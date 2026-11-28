@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
+import { StationSummary } from './radio.js'
 
 /** One live listener who has opted in to sharing with signed-in users on the server. */
 export const FriendActivity = z.object({
@@ -399,6 +400,7 @@ export const HomeItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('liked') }),
   z.object({ kind: z.literal('mix'), mix: MixSummary }),
   z.object({ kind: z.literal('radio'), radio: RadioSummary }),
+  z.object({ kind: z.literal('station'), station: StationSummary }),
 ])
 export type HomeItem = z.infer<typeof HomeItem>
 
@@ -412,6 +414,7 @@ export const HomeSection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('artists'), id: z.string(), title: z.string(), artists: z.array(ArtistSummary) }),
   z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary) }),
   z.object({ kind: z.literal('playlists'), id: z.string(), title: z.string(), playlists: z.array(PlaylistSummary) }),
+  z.object({ kind: z.literal('stations'), id: z.string(), title: z.string(), stations: z.array(StationSummary) }),
   z.object({ kind: z.literal('items'), id: z.string(), title: z.string(), items: z.array(HomeItem) }),
 ])
 export type HomeSection = z.infer<typeof HomeSection>
@@ -426,10 +429,13 @@ export type HomeResponse = z.infer<typeof HomeResponse>
  *   earlier releases (Recently played first), which app builds from before it know how to draw.
  * - `tz`: the device's IANA time zone ("Europe/Berlin"). With it, the personal Home puts first
  *   the rails that hold what the user plays at this time of day. An unknown zone is ignored.
+ * - `stations`: opt into station sections and cards. Earlier clients validate the exact kinds
+ *   they knew at release.
  */
 export const HomeQuery = z.object({
   layout: z.enum(['personal']).optional(),
   tz: z.string().max(64).optional(),
+  stations: z.literal('true').optional(),
 })
 export type HomeQuery = z.infer<typeof HomeQuery>
 

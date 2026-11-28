@@ -48,7 +48,7 @@ function timeZone(): string | undefined {
   }
 }
 
-export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ layout: 'personal', tz: timeZone() }) })
+export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ layout: 'personal', stations: 'true', tz: timeZone() }) })
 
 export function useHome() {
   return useQuery(homeQuery(useApi()))

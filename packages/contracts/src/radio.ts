@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { Artwork } from './catalog.js'
+import { Id } from './common.js'
 import { PlaybackContext, QueueSeed } from './session.js'
 
 /**
@@ -27,6 +29,20 @@ export const RadioPreset = z.discriminatedUnion('type', [
   z.object({ type: z.literal('deep-cuts') }),
 ])
 export type RadioPreset = z.infer<typeof RadioPreset>
+
+/** The song shown on a station card starts the queue if it still qualifies for the station. */
+export const RadioPresetRequest = RadioPreset.and(z.object({ startTrackId: Id.optional() }))
+export type RadioPresetRequest = z.infer<typeof RadioPresetRequest>
+
+export const StationSummary = z.object({
+  /** The station's session context id. */
+  id: z.string(),
+  title: z.string(),
+  preset: RadioPreset,
+  startTrackId: Id,
+  artwork: Artwork.nullable(),
+})
+export type StationSummary = z.infer<typeof StationSummary>
 
 /** `GET /api/v1/radio/presets`. Decades with playable tracks on this server. */
 export const RadioPresets = z.object({ decades: z.array(RadioDecade) })

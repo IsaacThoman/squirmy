@@ -1,5 +1,5 @@
 import { canFetch } from '@squirmy/client-core';
-import type { HomeSection, TrackSummary } from '@squirmy/contracts';
+import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useAccount, useWantlistEnabled } from '../../account/AccountProvider';
@@ -8,6 +8,7 @@ import { useHome } from '../../data/queries';
 import { useScanProgress } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
 import { homeEmpty } from '../../library/homeEmpty';
+import { useStationPlayback, type StationPlayback } from '../../library/stationPlayback';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, useCollectionDim, type Collection } from '../../library/shared';
 import { usePlaybackActions } from '../../playback';
@@ -32,6 +33,7 @@ function sectionSize(section: HomeSection) {
     case 'tracks': return section.tracks.length;
     case 'playlists': return section.playlists.length;
     case 'items': return section.items.length;
+    case 'stations': return section.stations.length;
     // A kind from a newer server than this app shows nothing.
     default: return 0;
   }
@@ -40,6 +42,7 @@ function sectionSize(section: HomeSection) {
 /** Home: what you played, your playlists, what is new on the server, as shelves of covers. */
 export function HomeScreen() {
   const home = useHome();
+  const stations = useStationPlayback();
   const wantlist = useWantlistEnabled();
   const { state } = useAccount();
   const viewer = useViewer();
@@ -62,24 +65,40 @@ export function HomeScreen() {
       <EmptyMessage icon={<Icon name={empty.icon} size={96} color={colors.secondary} />} title={empty.title} description={empty.description} />
     </Page>;
   }
-  const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items');
+  const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items' || section.kind === 'stations');
   return <Page onFocusCapture={first.onFocusCapture}>
     {sections.map((section, index) => {
       const hero = index === heroIndex;
-      const collections: Collection[] | null = section.kind === 'albums' ? section.albums.map(album => dim(albumCollection(album, link)))
+      const collections: (Collection | StationSummary)[] | null = section.kind === 'albums' ? section.albums.map(album => dim(albumCollection(album, link)))
         : section.kind === 'artists' ? section.artists.map(artist => artistCollection(artist, link))
           : section.kind === 'playlists' ? section.playlists.map(playlist => playlistCollection(playlist, link))
-            : section.kind === 'items' ? section.items.flatMap(item => homeItemCollection(item, link) ?? []).map(dim) : null;
+            : section.kind === 'stations' ? section.stations
+              : section.kind === 'items' ? section.items.flatMap<Collection | StationSummary>(item => {
+                if (item.kind === 'station') return [item.station];
+                const collection = homeItemCollection(item, link);
+                return collection ? [dim(collection)] : [];
+              }) : null;
       if (collections) {
-        return <Shelf key={section.id} title={section.title} items={collections} keyOf={item => item.key} lift={hero ? 60 : 40}
-          render={(item, at) => <CollectionLockup item={item} menu={menu} size={hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile}
-            hasTVPreferredFocus={first.preferred && hero && at === 0} />} />;
+        const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
+        return <Shelf key={section.id} title={section.title} items={collections} keyOf={item => 'preset' in item ? item.id : item.key} lift={hero ? 60 : 40}
+          render={(item, at) => {
+            const preferred = first.preferred && hero && at === 0;
+            return 'preset' in item
+              ? <StationTile station={item} playback={stations} size={size} preferred={preferred} />
+              : <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
+          }} />;
       }
       if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} />;
       return null;
     })}
     {home.isFetching && !home.isLoading ? null : <View style={styles.end} />}
   </Page>;
+}
+
+function StationTile({ station, playback, size, preferred }: { station: StationSummary; playback: StationPlayback; size: number; preferred: boolean }) {
+  return <Lockup artwork={station.artwork} title={station.title} subtitle={playback.starting === station.id ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'}
+    icon="dot.radiowaves.left.and.right" color="#563A3D" dim={playback.offline} size={size}
+    hasTVPreferredFocus={preferred} onPress={() => void playback.play(station)} />;
 }
 
 /** Songs as covers: choosing one plays the shelf from it. */

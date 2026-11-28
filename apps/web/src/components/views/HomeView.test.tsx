@@ -1,4 +1,4 @@
-import type { HomeResponse } from '@squirmy/contracts'
+import type { HomeResponse, RadioResponse, StationSummary } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
@@ -19,7 +19,7 @@ describe('personal home', () => {
   it('asks for the personal layout in the device’s time zone', async () => {
     const fake = renderHome(personalHome)
     await screen.findByRole('region', { name: 'Jump back in' })
-    expect(fake.api.catalog.home).toHaveBeenCalledWith({ layout: 'personal', tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
+    expect(fake.api.catalog.home).toHaveBeenCalledWith({ layout: 'personal', stations: 'true', tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
   })
 
   it('jumps back into albums, mixes, playlists, radios and Liked Songs, each with its own card', async () => {
@@ -48,6 +48,39 @@ describe('personal home', () => {
       startedFrom: 'collection',
     }))
     expect(fake.api.radio.mix).toHaveBeenCalledWith(mixes[0]!.id)
+  })
+
+  it('plays the illustrated opener from the entire station card and shows pending playback', async () => {
+    const opener = track('night-swimming')
+    const station: StationSummary = {
+      id: 'preset:mood:chill', title: 'Chill', preset: { type: 'mood', mood: 'chill' },
+      startTrackId: opener.id, artwork: opener.album?.artwork ?? null,
+    }
+    const fake = renderHome({ sections: [
+      { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'station', station }] },
+      { kind: 'stations', id: 'stations', title: 'Stations', stations: [station] },
+    ] })
+    let start!: (response: RadioResponse) => void
+    const response = new Promise<RadioResponse>(resolve => { start = resolve })
+    fake.api.radio.preset.mockReturnValue(response)
+    const rail = await screen.findByRole('region', { name: 'Stations' })
+    const card = within(rail).getByRole('button', { name: 'Play Chill station' })
+    expect(within(rail).queryByRole('link')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Radio presets' })).toBeNull()
+    await userEvent.click(within(card).getByText('Chill'))
+    expect(fake.api.radio.preset).toHaveBeenCalledWith({ ...station.preset, startTrackId: opener.id })
+    await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'true'))
+    const jump = screen.getByRole('region', { name: 'Jump back in' })
+    expect(within(jump).getByRole('button', { name: 'Play Chill station' })).toHaveAttribute('aria-busy', 'true')
+    const context = { type: 'radio', id: station.id, title: station.title } as const
+    start({ context, tracks: [{ trackId: opener.id, albumId: opener.album!.id, durationMs: opener.durationMs, state: 'ready' }] })
+    await waitFor(() => expect(fake.socket.commands.find(command => command.type === 'playTracks')).toMatchObject({ context, startIndex: 0 }))
+    expect(card).not.toHaveAttribute('aria-busy')
+
+    fake.api.radio.preset.mockRejectedValueOnce(new Error('There are no playable songs for this station'))
+    await userEvent.click(card)
+    expect(await screen.findByText(/Couldn’t start this station/)).toBeInTheDocument()
+    expect(card).not.toHaveAttribute('aria-busy')
   })
 
   it('starts a radio again from its card', async () => {

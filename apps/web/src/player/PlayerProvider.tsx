@@ -275,7 +275,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       client.dispatch({ type: 'playTracks', tracks, startIndex: 0, shuffle: false, seed: randomSeed(), context, startedFrom: 'collection' })
     },
     onError: (error, seed) => status.show({
-      message: seed.type === 'preset' ? 'Couldn’t start this radio preset' : seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
+      message: seed.type === 'preset' ? 'Couldn’t start this station' : seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
       detail: seed.type === 'preset' && error instanceof Error ? error.message : 'Try again.',
       tone: 'error',
       key: RADIO_STATUS,
