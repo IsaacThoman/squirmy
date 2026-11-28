@@ -395,6 +395,8 @@ describe('search page', () => {
     renderWithApp(<AppRoutes />, '/search', services)
     expect(await screen.findByRole('heading', { level: 2, name: 'Search your music' })).toBeInTheDocument()
     expect(screen.getByText('Find songs, albums, artists and playlists by name.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Radio presets' })).toBeNull()
+    expect(api.radio.presets).not.toHaveBeenCalled()
   })
 
   it('leaves the guidance out while genres load, and once there are genres to browse', async () => {

@@ -42,11 +42,17 @@ type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPl
  */
 export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, radioPresets, ...handlers }: HomeViewProps) {
   const { onPlayAlbum, onPlayPlaylist } = handlers
+  // Daily mixes need some listening first. Presets are available as soon as the server supports them.
+  let shown = sections
+  if (sections && radioPresets && !sections.some(section => section.id === 'made-for-you')) {
+    shown = [...sections]
+    shown.splice(shown.findIndex(section => section.id === 'jump-back-in') + 1, 0,
+      { kind: 'items', id: 'made-for-you', title: 'Made for you', items: [] })
+  }
   return (
     <>
       <PageHeader title="Listen now" />
       <Page className="flex flex-col gap-8">
-        {radioPresets}
         {!sections && (
           <div role="status" aria-label="Loading" className="flex flex-col gap-8">
             <RailSkeleton />
@@ -54,7 +60,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
           </div>
         )}
         {sections && empty && <EmptyLibrary canAddMusic={canAddMusic} canFindMusic={canFindMusic} scan={scan} />}
-        {sections?.map(section => {
+        {shown?.map(section => {
           switch (section.kind) {
             case 'albums':
               if (!section.albums.length) return null
@@ -71,13 +77,21 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
                   {section.artists.map(artist => <RailItem key={artist.id}><ArtistCard artist={artist} /></RailItem>)}
                 </Rail>
               )
-            case 'items':
-              if (!section.items.length) return null
+            case 'items': {
+              const action = section.id === 'made-for-you' ? radioPresets : undefined
+              if (!section.items.length) {
+                return action ? (
+                  <section key={section.id} aria-label={section.title}>
+                    <SectionHeader title={section.title} action={action} className="mb-0" />
+                  </section>
+                ) : null
+              }
               return (
-                <Rail key={section.id} title={section.title}>
+                <Rail key={section.id} title={section.title} action={action}>
                   {section.items.map(item => <RailItem key={itemKey(item)}><ItemCard item={item} {...handlers} /></RailItem>)}
                 </Rail>
               )
+            }
             case 'playlists':
               return (
                 <Rail key={section.id} title={section.title} href="/library?filter=playlists">
