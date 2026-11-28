@@ -356,6 +356,14 @@ function PolicySettings({ policy, managedRoots, onSave, failure }: { policy: Acq
       <SettingRow label="Prefer lossless" description="When a provider offers several versions. Off picks the smaller lossy files.">
         {save => <Switch aria-label="Prefer lossless" checked={policy.preferLossless} onCheckedChange={preferLossless => void save(() => onSave({ preferLossless }))} />}
       </SettingRow>
+      <SettingRow label="On-demand music in Subsonic clients" description="Include provider music in searches and fetch songs when played. Library sync stays local.">
+        {save => <Switch aria-label="On-demand music in Subsonic clients" checked={policy.subsonicOnDemand} onCheckedChange={subsonicOnDemand => void save(() => onSave({ subsonicOnDemand }))} />}
+      </SettingRow>
+      {policy.subsonicOnDemand && (
+        <Row htmlFor="policy-subsonic-wait" label="Subsonic playback wait" description="How long the client request can wait for delivery. Fast providers work best.">
+          <DraftField id="policy-subsonic-wait" field="subsonicStreamWaitSeconds" value={policy.subsonicStreamWaitSeconds} {...draft} type="number" className="w-24 text-right" unit="sec" inputMode="numeric" />
+        </Row>
+      )}
       <Row htmlFor="policy-file" label="Largest file" description="A delivery with a bigger file fails.">
         <DraftField id="policy-file" field="maxFileBytes" value={policy.maxFileBytes} {...draft} type="number" inputMode="decimal" step="any" className="w-24 text-right" unit="MB" {...inMegabytes} />
       </Row>

@@ -151,7 +151,7 @@ A device is listed only while its socket is connected, so a paused phone that iO
 ## OpenSubsonic
 
 - **A second router at `/rest`** over the same services. First-party apps keep the native API.
-- **Owned music only.** Gray items never appear, and playlists skip unowned tracks.
+- **Library sync uses local files.** An optional acquisition policy lets authorized users discover and play covered catalog music in Subsonic searches, artist and album pages, and playlists.
 - **Separate credentials.** Classic Subsonic auth needs a recoverable password, so users generate revocable app passwords, stored encrypted. The `apiKey` extension is supported too.
 - **XML and JSON responses,** plus synthesized folder browsing for older clients.
 - **Mappings:** star ↔ likes, scrobble ↔ plays, `replayGain`, `musicBrainzId` and `isrc` on songs, lyrics by song ID, play queue ↔ session queue.

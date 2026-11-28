@@ -21,6 +21,8 @@ import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, errorCode, signIn } from '../../test/api.js'
+import { createAppPassword } from '../auth/service.js'
+import { subsonicClient, tokenAuth } from '../../test/subsonic-client.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
@@ -31,8 +33,9 @@ import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { sessionsModule } from '../sessions/index.js'
-import { requestRecording } from './coverage.js'
+import { acquireAndWait, requestRecording } from './coverage.js'
 import { acquisitionModule } from './index.js'
+import { deleteCachedFile } from './evict.js'
 import { configureAcquisition, finishJob, providerFailed, sweepJobs } from './jobs.js'
 import { applyOutcome, recentOutcomes } from './outcomes.js'
 import { updateAcquisitionPolicy } from './policy.js'
@@ -816,4 +819,86 @@ describe('acquisition end to end', () => {
     expect([...(await trackAvailability(ids.slice(1))).values()]).toEqual(ids.slice(1).map(() => 'on_demand'))
     screens.close()
   })
+
+  it('bounds Subsonic waits per account while the shared job finishes after client timeouts', async () => {
+    const album = await createAlbum({ tracks: [{ title: 'Slow Delivery', durationMs: 2000 }] })
+    const track = album.tracks[0]!.recordingId
+    const id = `tr-${track}`
+    const listener = await signIn({ canAcquire: true })
+    const credentials = { username: listener.username, secret: (await createAppPassword(listener.id, 'player')).secret! }
+    const client = subsonicClient(app, credentials)
+    mock.settings.delayMs = 6500
+    await updateAcquisitionPolicy({ subsonicOnDemand: true, subsonicStreamWaitSeconds: 5 })
+    try {
+      const replies = await Promise.all(Array.from({ length: 7 }, () => client.json('stream', { id })))
+      expect(replies.every((reply) => reply.error?.code === 0)).toBe(true)
+      expect(replies.filter((reply) => reply.error.message.includes('Too many'))).toHaveLength(1)
+      expect(replies.filter((reply) => reply.error.message.includes('Try again'))).toHaveLength(6)
+      const retry = await client.raw('stream', { id }, { headers: { range: 'bytes=0-1' } })
+      expect(retry.statusCode).toBe(206)
+      await settle(track)
+      expect(await jobsFor(track)).toHaveLength(1)
+    } finally {
+      await updateAcquisitionPolicy({ subsonicOnDemand: false, subsonicStreamWaitSeconds: 30 })
+    }
+  })
+
+  it('serves a first Subsonic probe, download and transcode decision from one delivery after a waiter disconnects', async () => {
+    const album = await createAlbum({ title: 'First Subsonic play', tracks: [{ title: 'First probe', durationMs: 3000 }, { title: 'Coming up', durationMs: 3000 }] })
+    const track = album.tracks[0]!.recordingId
+    const next = album.tracks[1]!.recordingId
+    const id = `tr-${track}`
+    const listener = await signIn({ canAcquire: true })
+    const credentials = { username: listener.username, secret: (await createAppPassword(listener.id, 'player')).secret! }
+    const client = subsonicClient(app, credentials)
+    expect(await client.error('getSong', { id })).toBe(70)
+    await updateAcquisitionPolicy({ subsonicOnDemand: true })
+    try {
+      expect((await client.json('getSong', { id })).song).toMatchObject({ id, suffix: 'flac', duration: 3, albumId: `al-${album.albumId}` })
+      expect((await client.json('getAlbum', { id: `al-${album.albumId}` })).album.songCount).toBe(2)
+      expect((await client.json('search3', { query: '""' })).searchResult3.song ?? []).toEqual([])
+      const viewer = await signIn({ canAcquire: false })
+      const denied = subsonicClient(app, { username: viewer.username, secret: (await createAppPassword(viewer.id, 'player')).secret! })
+      expect(await denied.error('stream', { id })).toBe(70)
+      expect(await jobsFor(track)).toHaveLength(0)
+
+      mock.settings.delayMs = 700
+      const controller = new AbortController()
+      const query = new URLSearchParams({ ...tokenAuth(credentials), id, c: 'player', v: '1.16.1' })
+      const first = fetch(`${url}/rest/stream?${query}`, { signal: controller.signal, headers: { range: 'bytes=0-1' } }).catch(() => null)
+      await eventually(async () => expect(await jobsFor(track)).toHaveLength(1))
+      controller.abort()
+      await first
+      const [probe, download, decision, head, timeout] = await Promise.all([
+        client.raw('stream', { id }, { headers: { range: 'bytes=0-1' } }),
+        client.raw('download', { id }),
+        client.json('getTranscodeDecision', { mediaId: id, mediaType: 'song' }, {
+          jsonBody: { name: 'test', platform: 'test', transcodingProfiles: [{ container: 'mp3', audioCodec: 'mp3', protocol: 'http' }] },
+        }),
+        app.inject({ method: 'HEAD', url: `/rest/stream?${query}` }),
+        acquireAndWait(listener.id, track, 10, new AbortController().signal),
+      ])
+      expect(timeout).toBe('timeout')
+      expect(probe.statusCode).toBe(206)
+      expect(probe.rawPayload).toEqual(download.rawPayload.subarray(0, 2))
+      expect(probe.headers['content-range']).toBe(`bytes 0-1/${download.rawPayload.length}`)
+      expect(head.rawPayload.length).toBe(0)
+      expect(decision.transcodeDecision.sourceStream.codec).toBe('flac')
+      await settle(track)
+      await settle(next)
+      expect(await jobsFor(track)).toHaveLength(1)
+      expect((await jobsFor(next))[0]?.origin).toBe('prefetch')
+
+      // A negotiated client may come back with yesterday's signed decision after eviction.
+      const transcodeParams = decision.transcodeDecision.transcodeParams
+      expect(await deleteCachedFile(transcodeParams.split('.')[2])).toBeTruthy()
+      const replay = await client.raw('getTranscodeStream', { mediaType: 'song', mediaId: id, transcodeParams })
+      expect(replay.statusCode, replay.body.slice(0, 150)).toBe(200)
+      expect(replay.headers['content-type']).toBe('audio/mpeg')
+      await settle(track)
+      expect(await jobsFor(track)).toHaveLength(2)
+    } finally {
+      await updateAcquisitionPolicy({ subsonicOnDemand: false })
+    }
+  }, 90_000)
 })

@@ -7,7 +7,7 @@
 import type { AcquisitionOrigin, EntryFailure } from '@squirmy/contracts'
 import { AppError } from '../../lib/errors.js'
 import { requestTrack } from './jobs.js'
-import { announceOutcome, stillWorking } from './outcomes.js'
+import { announceOutcome, stillWorking, waitForRecording, type WaitResult } from './outcomes.js'
 import { activeProviders } from './providers.js'
 import { announceAvailability, coveredRecordings, type RecordingTarget } from './resolve.js'
 
@@ -81,4 +81,16 @@ async function refusalCause(code: string): Promise<EntryFailure> {
   if (code === 'not_available') return (await activeProviders()).length === 0 ? 'outage' : 'unavailable'
   if (code === 'track_not_found' || code === 'acquire_not_allowed') return 'unavailable'
   return 'error'
+}
+
+/** Start or join a playback fetch. Only the HTTP wait is bounded, the durable job continues. */
+export async function acquireAndWait(userId: string, id: string, timeoutMs: number, disconnect: AbortSignal, albumId: string | null = null): Promise<WaitResult> {
+  try {
+    return await waitForRecording(id, timeoutMs, disconnect, () => requestTrack(userId, id, albumId, 'play'))
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error
+    if (error.code === 'already_available') return 'ready'
+    if (['not_available', 'track_not_found', 'acquire_not_allowed'].includes(error.code)) return 'unavailable'
+    return 'error'
+  }
 }

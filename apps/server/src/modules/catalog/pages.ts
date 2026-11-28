@@ -3,7 +3,7 @@ import {
   ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW,
   type AlbumDetail, type AlbumDisc, type AlbumPage, type ArtistDetail, type ArtistReleasesQuery, type ArtistSection, type ArtistSectionKey, type Lyrics, type TrackSummary,
 } from '@squirmy/contracts'
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
@@ -98,7 +98,12 @@ export type AlbumTrack = { recordingId: string; disc: number; position: number |
  * and versions").
  */
 export async function albumTrackList(albumId: string, editionId?: string | null): Promise<AlbumTrack[]> {
-  return db.execute<AlbumTrack>(sql`
+  return db.execute<AlbumTrack>(albumTrackListQuery(sql`${albumId}`, editionId))
+}
+
+/** Also used laterally when Subsonic needs counts for several catalog albums. */
+export function albumTrackListQuery(albumId: SQL, editionId?: string | null): SQL {
+  return sql`
     with shown as (
       select coalesce(${editionId ?? null}::uuid, ${canonicalRelease('a')}) as id from albums a where a.id = ${albumId}
     ),
@@ -118,7 +123,7 @@ export async function albumTrackList(albumId: string, editionId?: string | null)
       union all
       select recording_id, coalesce((select max(disc) from canonical), 1), null, null, 1, first_path from extras
     ) list
-    order by part, disc, position, first_path, "recordingId"`)
+    order by part, disc, position, first_path, "recordingId"`
 }
 
 /** At most this many other versions on an album page. */
@@ -290,7 +295,7 @@ export function sectionOf(rows: readonly DiscographyRow[], { placeholder = false
  * of one of its editions ("Appears on"), newest first, each release once (`standingRows`),
  * with the section of each.
  */
-async function discography(artistId: string): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
+export async function discography(artistId: string): Promise<{ rows: DiscographyRow[]; section: (row: DiscographyRow) => ArtistSectionKey }> {
   const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid from artists where id = ${artistId}`)
   const rows = await db.execute<DiscographyRow>(sql`
     select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
