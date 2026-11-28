@@ -275,10 +275,12 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 - **Appearance**: light or dark, and the color theme. See [Appearance and themes](#appearance-and-themes).
 - **Account**: **Edit name** (for admins), **Change password** and **Log out**. **Log out** works even when the server can't be reached: this browser signs out at once, sign-in says the server couldn't be reached, and the session ends on the server the next time the app reaches it. When your session ends some other way (your password was changed, or your account was turned off), sign-in says **Your session ended**.
 - **Security**: two-factor authentication (**Turn on**, **New recovery codes**, **Turn off**), **Passkeys** (**Add passkey**, **Rename**, **Remove**; the sign-in page then offers **Sign in with a passkey**), the server's single sign-on (**Connect**, **Disconnect**; the sign-in page shows **Sign in with …** when the server has it), and **Where you're signed in**: every browser and app signed in to your account, with **Sign out** for one and **Sign out everywhere else**. See [Signing in and security](../server/authentication.md).
-- **Scrobbling** has [ListenBrainz and Last.fm](../server/scrobbling.md) and **Share what I’m listening to with other users on this server** for [Subsonic now playing](../server/subsonic.md#how-it-maps-onto-squirmy). Sharing starts off.
+- **Scrobbling** has [ListenBrainz and Last.fm](../server/scrobbling.md), **Share listening activity** for Squirmy’s **Listening now**, and **Share what I’m listening to with other users on this server** for [Subsonic now playing](../server/subsonic.md#how-it-maps-onto-squirmy). Both sharing switches start off.
 - **App passwords** for [Subsonic apps](../server/subsonic.md) and [scoped API tokens](../server/integrations.md#scoped-api-tokens).
 - **Webhooks** sends personal playback and library events to [configured destinations](../server/integrations.md#webhooks).
 - **About**: the server's name, version and address, and the main [keyboard shortcuts](./keyboard-shortcuts.md).
+
+The expanded sidebar shows **Listening now** while other users on this server are sharing and playing music. If you turn on **Share listening activity**, signed-in users on the server can see your name, song, artist, and album while your connected player is playing. **Listening now** follows the viewer’s explicit content setting.
 
 Each section has an address that opens the dialog on it, such as `/settings/appearance`.
 

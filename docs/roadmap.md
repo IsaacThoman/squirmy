@@ -110,7 +110,9 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Documentation site ([docs/](./index.md), built with VitePress)
 - [x] Docker health check on `/ready`, and the image reports its source version
 - [x] Sessions list and sign-out, TOTP two-factor with recovery codes (server, web, iOS and Apple TV sign-in) ([authentication.md](./server/authentication.md))
-- [x] Passkeys on the web: add, rename, remove, and username-less sign-in
+- [x] Passkeys on the web and associated iOS builds: add, rename, remove, and username-less sign-in ([iOS associated domains](./server/authentication.md#ios-associated-domains))
+- [x] Listening now on web and iOS, with a per-account opt-in and explicit content filtering
+- [x] Optional Discord Rich Presence for the headless speaker over local Discord IPC
 - [x] OpenID Connect single sign-on (server, web, admin settings, iOS sign-in), linking accounts, and turning password sign-in off
 - [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, radio, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
 - [x] iOS outside the app: Now Playing and Jump back in widgets on the Home and Lock Screen, Siri, Shortcuts and Spotlight through App Intents, Siri suggestions from what you play, and a downloads Live Activity ([ios.md](./use/ios.md#widgets-siri-and-shortcuts))
