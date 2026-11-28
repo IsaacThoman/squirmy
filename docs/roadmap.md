@@ -85,6 +85,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Fingerprinting for untagged files
 - [x] Offline downloads on mobile, with lyrics and search over what the phone holds while offline
 - [x] Artist downloads on iOS that follow library changes
+- [x] Web PWA offline app shell, song, album and playlist downloads with lyrics, and offline storage management
 - [x] Several accounts on one phone or Apple TV: a switcher, and each account's downloads, streaming cache and saved library kept on the device for switching back
 
 ## 8. Providers and extras
@@ -152,6 +153,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] W2. Gapless web playback through Media Source Extensions (Chromium; Firefox and Safari keep today's engine)
 - [x] W3. Limiter, equalizer and output device on the web
 - [x] W4. Crossfade on the web
+- [x] Web audio visualizer in Now Playing and full screen, with reduced-motion support
 
 ## Deferred
 

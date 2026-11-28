@@ -6,6 +6,7 @@ import { SplashView, UnreachableView } from '@/components/auth/AuthViews'
 import { Page } from '@/components/layout/Page'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
+import { OfflineDownloadsProvider } from '@/offline/OfflineDownloadsProvider'
 import { LibraryProvider } from '@/player/LibraryProvider'
 import { OnDemandProvider } from '@/player/OnDemandProvider'
 import { PlayerProvider } from '@/player/PlayerProvider'
@@ -47,15 +48,17 @@ export function SignedInOnly() {
   }
   return (
     <CurrentUserContext value={user}>
-      <RealtimeProvider>
-        <Suspense fallback={<SplashView />}>
-          <PlayerProvider>
-            <OnDemandProvider>
-              <LibraryProvider><Outlet /></LibraryProvider>
-            </OnDemandProvider>
-          </PlayerProvider>
-        </Suspense>
-      </RealtimeProvider>
+      <OfflineDownloadsProvider key={user.id} userId={user.id}>
+        <RealtimeProvider>
+          <Suspense fallback={<SplashView />}>
+            <PlayerProvider>
+              <OnDemandProvider>
+                <LibraryProvider><Outlet /></LibraryProvider>
+              </OnDemandProvider>
+            </PlayerProvider>
+          </Suspense>
+        </RealtimeProvider>
+      </OfflineDownloadsProvider>
     </CurrentUserContext>
   )
 }

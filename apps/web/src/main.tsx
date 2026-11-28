@@ -12,6 +12,7 @@ import { ErrorBoundary } from '@/components/layout/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { startAppearance } from '@/lib/appearance'
 import { startDensity } from '@/lib/density'
+import { registerServiceWorker } from '@/lib/service-worker'
 import { claimTabDevice } from '@/lib/device'
 import { EngineProvider } from '@/player/engine/EngineProvider'
 import { AppRoutes } from './App'
@@ -20,6 +21,7 @@ import './index.css'
 
 startAppearance()
 startDensity()
+void registerServiceWorker()
 // The player waits for this tab's device; asked now, it is usually settled before the first
 // render, which then does not stop at the splash screen.
 void claimTabDevice()

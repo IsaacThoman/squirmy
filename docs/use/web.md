@@ -4,6 +4,14 @@ The web app is served by your Squirmy server at its own address, such as `https:
 
 To open it like an app, install it from your browser (**Install** in Chrome or Edge, **Add to Dock** in Safari on a Mac, **Add to Home Screen** on a phone). It opens in a window of its own, with the Squirmy icon.
 
+## Listen offline
+
+Open Squirmy while online and signed in, then choose **Download for offline** from a song, album or playlist menu. The menu shows how many songs have been saved. A download arrow marks saved songs and completed collections. Only music available from the server can be downloaded, and lyrics are saved when available.
+
+Open **Downloads** in the sidebar to play saved music. If you open Home without a connection, Squirmy goes straight to Downloads. Use **Settings → Downloads** to see the audio storage used, remove a song or collection, or clear all downloads. Albums and playlists are saved as snapshots. Removing a collection keeps any of its songs that are still in another download. Removing an individual song also removes its copy from downloaded collections.
+
+Downloads and the offline app require HTTPS or localhost in a browser that supports service workers and local storage for offline files. Each browser profile and Squirmy account has its own downloads. Clearing the site's browser data also clears its downloads.
+
 ## Getting around
 
 The sidebar has **Home**, **Search**, **Library**, **Replay**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**, with **Liked Songs** first. The **+** next to Playlists makes a **Playlist** or a [**Smart playlist**](#smart-playlists), and the **Playlists** heading opens the page with all of them. A smart playlist has a small sparkle after its name. Right-click a playlist to **Play** it.
@@ -101,6 +109,8 @@ Under the song, the player says what happened to playback: a song that was skipp
 **Sleep timer**: the moon button in Now Playing, beside **Lyrics** and **Queue**, stops playback after 5 to 60 minutes, at the **End of song**, or at the **End of album** (or playlist, or queue). The one set has a check mark, and **Turn off timer** cancels it. While one is set the moon is highlighted, and the player bar shows a moon with the time left (or what it waits for); click it for the same menu. The music fades out over the last ten seconds. The timer is your session's: it stops whichever device plays. See [Sleep timer](../server/playback.md#sleep-timer).
 
 **Now Playing** sits over the cover's colors, which turn slowly behind it while the music plays and fade into the next song's colors when it changes. They stand still while the music is paused, and under your system's reduced-motion setting. Covers in the player fade from one song to the next.
+
+Turn on **Audio visualizer** in **Now Playing** for live spectrum bars, or use the same control in full screen for an ambient waveform. The choice is saved in this browser. With reduced motion enabled, the display stays still.
 
 **Full screen** (the button at the top of **Now Playing**, or **F**) is a lean-back view for watching from across the room or on a TV: the cover large, the lyrics beside it when the song has some, and the controls under them. While the music plays and nothing is touched, the controls and the pointer fade away after a few seconds; any key, pointer move or tap brings them back. A key that only brings them back does nothing else. On the screen itself Enter or Space plays and pauses, ← and → seek, and ↑ and ↓ change the volume; Tab goes to the controls, where ← and → move from button to button. **Exit full screen**, Escape or **F** leaves it, and **Q** or **Y** leaves it for Now Playing's queue or lyrics. A right-click on the cover opens the song's menu, as in Now Playing. A browser that cannot fill the screen (some TV browsers) fills its window instead.
 
@@ -259,6 +269,7 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 
 **Settings** opens as a dialog over the page you are on. Choose it in the account menu, or press Ctrl+, (⌘, on a Mac). Its sections:
 
+- **Downloads** shows offline storage used and lets you remove saved songs and collections.
 - **Playback**: the settings listed under [Playing music](#playing-music).
 - **Library**: **Show all of this server’s music in your library**, **Show star ratings** and, for people who may upload, **Your uploads**. Star ratings are off unless you turn them on: the heart is what keeps a song. With them on, a song's menu has **Rating**, from 5 stars down to 1 and **No rating**, and smart playlists can use **Rating**. Ratings are yours; Subsonic apps set and show the same ones.
 - **Appearance**: light or dark, and the color theme. See [Appearance and themes](#appearance-and-themes).

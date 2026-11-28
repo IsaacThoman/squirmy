@@ -1,6 +1,7 @@
 import { queryKeys, type SetupStatus, type User } from '@squirmy/contracts'
 import { defaultShouldDehydrateQuery, dehydrate, hydrate, type DehydratedState, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
-import { setupStatusKey } from '@/auth/session'
+import { setupStatusKey, signOutPending } from '@/auth/session'
+import { hasOfflineAudio } from '@/lib/offline-downloads'
 
 /**
  * Keeps the query cache in IndexedDB, so a reload paints the last Home, library and album
@@ -95,7 +96,13 @@ async function readStored(): Promise<Stored> {
   const userId = await get<string>(pointerKey())
   if (!userId) return {}
   const record = await get<CacheRecord>(recordKey(userId))
-  if (!record || record.build !== BUILD || Date.now() - record.savedAt > MAX_AGE_MS) return { userId }
+  if (!record || signOutPending()) return { userId }
+  if (record.build !== BUILD || Date.now() - record.savedAt > MAX_AGE_MS) {
+    // Downloads can outlive the browsing cache. Restore only the identity and setup
+    // for the offline shell, and let the server confirm both on reconnect.
+    if (!navigator.onLine && await hasOfflineAudio(userId)) return { userId, record: { ...record, state: { queries: [], mutations: [] } } }
+    return { userId }
+  }
   return { userId, record }
 }
 

@@ -6,7 +6,10 @@ import { thumbHashToDataURL } from 'thumbhash'
 export type ArtUrlBuilder = (artwork: Artwork, size: ArtSize) => string
 
 /** The server's art route, in the form both clients ask for. */
-export const apiArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl('', artwork, size)!
+export const apiArtUrl: ArtUrlBuilder = (artwork, size) => {
+  const url = artworkUrl('', artwork, size)!
+  return navigator.serviceWorker?.controller ? url.replace(/^\/api\/v1/, '') : url
+}
 
 /** How `Cover` turns artwork into an image URL. Defaults to the server's art route. */
 export const ArtUrlContext = createContext<ArtUrlBuilder>(apiArtUrl)

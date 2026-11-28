@@ -2,6 +2,7 @@ import { Volume2, WifiOff } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/feedback'
+import { useOffline } from '@/offline/context'
 import { useAudioUnlock } from '@/player/engine/engine-context'
 import { useRealtime } from '@/realtime/realtime-context'
 
@@ -14,11 +15,12 @@ import { useRealtime } from '@/realtime/realtime-context'
  */
 export function ShellNotices() {
   const { down } = useRealtime()
+  const offline = useOffline()
   const audio = useAudioUnlock()
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--player-height,0px)+1rem)] z-[60] flex flex-col items-center gap-2 px-4">
       <div role="status" className="contents">
-        {down && (
+        {down && !offline && (
           <Notice icon={<WifiOff />}>
             <span>Reconnecting to the server…</span>
             <Spinner className="size-4" label={null} />

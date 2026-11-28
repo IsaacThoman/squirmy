@@ -1,13 +1,21 @@
 {
+  "id": "/",
   "name": "Squirmy",
   "short_name": "Squirmy",
+  "description": "Listen to your music library, at home or offline.",
+  "categories": ["music", "entertainment"],
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#fbf9ff",
   "theme_color": "#fbf9ff",
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Search", "url": "/search" },
+    { "name": "Liked Songs", "url": "/liked" }
   ]
 }
