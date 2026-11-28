@@ -2,7 +2,7 @@ import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Check, CircleCheck, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Check, CircleCheck, Download, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { shareLinkDetail } from '@/components/share/share-detail'
@@ -16,6 +16,7 @@ import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { formatDate, formatRelative } from '@/lib/format'
+import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { modKey } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { WebhookSettings } from '../integrations/WebhookSettings'
@@ -27,6 +28,7 @@ import type { SettingsSection } from './settings-dialog'
 const sections: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'playback', label: 'Playback', icon: AudioLines },
   { id: 'library', label: 'Library', icon: Library },
+  { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'account', label: 'Account', icon: UserIcon },
   { id: 'security', label: 'Security', icon: Lock },
@@ -291,6 +293,8 @@ export function SettingsDialog({
                 )}
               </Panel>
             )}
+
+            {section === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
 
             {section === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
 

@@ -1,3 +1,5 @@
+import { DownloadedBadge } from '@/offline/DownloadedBadge'
+import type { DownloadTarget } from '@/lib/offline-downloads'
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus, Disc3, MicVocal, MoreHorizontal, Pin, PinOff, Play, Radio } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -38,6 +40,7 @@ type CardProps = {
   /** The menu from a right-click (or a long press) alone, with no ⋯ button: cards that never had one keep their look. */
   contextOnly?: boolean
   pin?: CardPin
+  download?: DownloadTarget
   /** An album or playlist dragged onto a sidebar playlist, the queue or the player brings its songs. */
   drag?: CollectionDrag
 }
@@ -112,7 +115,7 @@ function WithMenu({ menu, children }: { menu?: CardMenu; children: ReactNode }) 
 }
 
 /** Artwork, a title and a subtitle, linking to a page. The whole card is the link. */
-function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag }: CardProps) {
+function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag, download }: CardProps) {
   const menu = withPin(own, pin)
   return (
     <WithMenu menu={menu}>
@@ -141,6 +144,7 @@ function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, rou
             {title}
             {unavailable && unavailableName}
           </Link>
+          {download && <DownloadedBadge target={download} />}
           {menu && (!contextOnly || pin) && <MoreButton title={title} menu={menu} className="-my-1 -mr-1 size-6 [&_svg]:size-4" />}
         </div>
         {/*
@@ -192,7 +196,7 @@ type AlbumCardProps = {
 
 /**
  * An album that plays looks the same whether the server has all of it, part of it or none of it
- * yet: no badge, no count. It is dimmed only when nothing on it would play for this user.
+ * yet: availability does not add a badge or count. It is dimmed only when nothing on it would play for this user.
  */
 export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'artist', pin }: AlbumCardProps) {
   const viewer = useViewer()
@@ -204,6 +208,7 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
       to={`/album/${album.id}`}
       prefetch={prefetch}
       title={album.title}
+      download={{ kind: 'album', summary: album }}
       subtitle={subtitle === 'year'
         ? releaseSubtitle(album)
         : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ') : album.artistCredit}
@@ -261,6 +266,7 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
     <CollectionRow
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
+      download={{ kind: 'playlist', summary: playlist }}
       drag={{ kind: 'playlist', id: playlist.id, title: playlist.name }}
       subtitle={<PlaylistKind playlist={playlist} />}
       art={<PlaylistCover artworks={playlist.artworks} className={className} />}
@@ -276,6 +282,7 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
     <Card
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
+      download={{ kind: 'playlist', summary: playlist }}
       subtitle={<PlaylistKind playlist={playlist} />}
       art={<PlaylistCover artworks={playlist.artworks} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
@@ -349,13 +356,14 @@ type CollectionRowProps = {
   onPlay?: () => void
   menu?: CardMenu
   pin?: CardPin
+  download?: DownloadTarget
 }
 
 /**
  * A card laid out as a row: small artwork, the title and a subtitle. The Library's list view. It
  * keeps the card's controls: the play button over the artwork, and its menu.
  */
-export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, prefetch, drag, onPlay, menu: own, pin }: CollectionRowProps) {
+export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, prefetch, drag, onPlay, menu: own, pin, download }: CollectionRowProps) {
   const menu = withPin(own, pin)
   return (
     <WithMenu menu={menu}>
@@ -377,6 +385,7 @@ export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, p
           {/* Words, not a target, as on a card: a press on them belongs to the row's link. */}
           <div className={cn('pointer-events-none truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{unavailable && <UnavailableNote />}{subtitle}</div>
         </Link>
+        {download && <DownloadedBadge target={download} />}
         {menu && <MoreButton title={title} menu={menu} className="size-8 [&_svg]:size-4" />}
       </div>
     </WithMenu>
@@ -394,6 +403,7 @@ export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummar
     <CollectionRow
       to={`/album/${album.id}`}
       title={album.title}
+      download={{ kind: 'album', summary: album }}
       subtitle={subtitle}
       dimmed={dimmed}
       unavailable={dimmed}
