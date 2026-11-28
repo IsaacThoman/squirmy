@@ -14,6 +14,8 @@ import {
 import { Alert, AppState, Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
+import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
+import { carPlayResume, carPlayStart, type CarPlayStartCommand } from './carplay/playback';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
@@ -32,7 +34,7 @@ import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
-import { SystemVolume } from '../modules/now-playing';
+import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
@@ -50,7 +52,7 @@ type Runtime = {
   /** Its crossfades can follow the songs' outro and intro. */
   smartTransitions: boolean;
 };
-type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
+export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
 
 const defaultQuality: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'> = { qualityWifi: 'original', qualityCellular: 'high' };
 /** Two failures this close together mean the server, not the file, is the problem. */
@@ -194,6 +196,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const entry = findEntry({ ...session, ...queue }, entryId);
         return (entry && tracks.peek(entry.trackId, entry.albumId)) ?? (shown?.entryId === entryId ? shown.track : undefined);
       };
+      // CarPlay and the phone's player share metadata and remote commands. A car can ask
+      // for Play on connection even when this phone has yet to load an entry.
+      const ownsTransport = () => {
+        const { session } = client.getSnapshot();
+        return !getCarPlayState().connected || !session.activeDeviceId || session.activeDeviceId === device.id;
+      };
       const nowPlaying = connectNowPlaying(engine, entryId => {
         const { session, queue } = client.getSnapshot();
         const entry = findEntry({ ...session, ...queue }, entryId);
@@ -211,11 +219,18 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           durationMs: entry.durationMs || track.durationMs,
         };
       }, {
-        onPlay: () => send({ type: 'play' }),
-        onPause: () => send({ type: 'pause' }),
-        onNext: () => send({ type: 'next' }),
-        onPrevious: () => send({ type: 'previous' }),
-        onSeek: positionMs => seeks.seek(positionMs),
+        onPlay: () => {
+          const { session, connection, isActiveDevice } = client.getSnapshot();
+          if (!getCarPlayState().connected) return send({ type: 'play' });
+          // Resuming this phone can wake a parked socket, just as it can on the lock screen.
+          if (isActiveDevice || connection === 'online' || live.current.offline) {
+            carPlayResume(session, device.id, client.supportsPlayHere()).forEach(send);
+          }
+        },
+        onPause: () => { if (ownsTransport()) send({ type: 'pause' }); },
+        onNext: () => { if (ownsTransport()) send({ type: 'next' }); },
+        onPrevious: () => { if (ownsTransport()) send({ type: 'previous' }); },
+        onSeek: positionMs => { if (ownsTransport()) seeks.seek(positionMs); },
         favoriteFor: entryId => favoriteState(trackOf(entryId), live.current.likes),
         // The in-app heart's path: shown at once, sent (or queued offline), set back with a
         // failure on the heart if the server refuses. The app may be in the background; it still runs.
@@ -224,9 +239,43 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           if (track) live.current.setLiked('track', track.id, saved, track.title);
         },
       });
+      // The system's CarPlay template reads this from the same metadata as the lock screen.
+      let queuePosition = '';
+      const refreshQueuePosition = () => {
+        if (!getCarPlayState().connected || !shown) {
+          queuePosition = '';
+          return;
+        }
+        const { session, queue } = client.getSnapshot();
+        if (session.current?.id !== shown.entryId) return;
+        const index = queue.playedInCycle.length;
+        const count = index + queue.queue.length + 1;
+        const key = `${shown.entryId}:${index}:${count}`;
+        if (key === queuePosition) return;
+        queuePosition = key;
+        void NowPlaying?.setQueuePosition?.(index, count);
+      };
+      const followCarPlay = () => {
+        const { connected } = getCarPlayState();
+        void NowPlaying?.setCarPlayConnected?.(connected);
+        if (!connected && queuePosition) void NowPlaying?.setQueuePosition?.(null, null);
+        refreshQueuePosition();
+      };
+      const stopCarPlay = subscribeCarPlay(followCarPlay);
+      followCarPlay();
+      const stopQueueMetadata = client.subscribe(refreshQueuePosition);
+      const stopQueueEngine = engine.subscribe(event => {
+        if (event.type !== 'status') return;
+        if (!event.status.entryId) queuePosition = '';
+        refreshQueuePosition();
+      });
       onLikes.current = nowPlaying.refreshFavorite;
       const stopWaiting = tracks.subscribe(() => {
-        if (waitingForItem) return nowPlaying.refresh();
+        if (waitingForItem) {
+          nowPlaying.refresh();
+          refreshQueuePosition();
+          return;
+        }
         if (!shown) return;
         // A summary fetched again (a song the server just fetched gained its cover) replaces it.
         const { session, queue } = client.getSnapshot();
@@ -243,6 +292,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const preparing = isActiveDevice && session.playing && session.current?.state === 'preparing' ? session.current.id : null;
         engine.holdAudioSession(preparing !== null);
         nowPlaying.hold(preparing);
+        refreshQueuePosition();
       };
       const stopHolding = client.subscribe(holdWhilePreparing);
 
@@ -395,6 +445,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         loading.dispose();
         stopVolume();
         stopWaiting();
+        stopCarPlay();
+        stopQueueMetadata();
+        stopQueueEngine();
+        void NowPlaying?.setCarPlayConnected?.(false);
         nowPlaying.disconnect();
         client.dispose();
         engine.dispose?.();
@@ -472,6 +526,25 @@ function createActions(runtime: Runtime | null, canPlay: (track: TrackSummary) =
       send({ type: 'undo', commandId });
     } } });
   };
+  const startHere = (command: CarPlayStartCommand) => {
+    const current = session();
+    if (!runtime || followsJam(current)) return false;
+    const commands = carPlayStart(current, runtime.device.id, command, runtime.client.supportsPlayHere());
+    return commands.every(item => Boolean(send(item)));
+  };
+  const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context }: PlayOptions) => {
+    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay);
+    if (!seeds.length) return null;
+    return {
+      type: 'playTracks', tracks: seeds, seed: randomSeed(), shuffle, context: context ?? null,
+      startIndex: shuffle && start === undefined ? undefined : startIndex,
+      // A row names its song; a header's Play or Shuffle can skip an unavailable first song.
+      startedFrom: start === undefined || shuffle ? 'collection' : 'song',
+    } satisfies SessionCommand;
+  };
+  const radioCommand = ({ tracks, context }: RadioResponse, shuffle?: boolean): CarPlayStartCommand => ({
+    type: 'playTracks', tracks, context, startIndex: shuffle ? undefined : 0, shuffle, seed: randomSeed(), startedFrom: 'collection',
+  });
   return {
     playPause: () => send({ type: session().playing ? 'pause' : 'play' }),
     play: () => send({ type: 'play' }),
@@ -499,21 +572,35 @@ function createActions(runtime: Runtime | null, canPlay: (track: TrackSummary) =
      * Replaces the queue with the playable tracks of a list, starting at `start` (an
      * index into `tracks`). `shuffle` left out keeps the session's shuffle setting.
      */
-    playTracks: (tracks: readonly TrackSummary[], { start, shuffle, context }: PlayOptions = {}) => {
-      if (asMember(tracks, shuffle ? undefined : start)) return;
-      const { seeds, startIndex } = playableSeeds(tracks, start, canPlay);
-      if (!seeds.length) return;
-      send({
-        type: 'playTracks', tracks: seeds, seed: randomSeed(), shuffle, context: context ?? null,
-        startIndex: shuffle && start === undefined ? undefined : startIndex,
-        // A row names its song (`start`); a header's Play or Shuffle plays the list, past a first
-        // song that cannot be had.
-        startedFrom: start === undefined || shuffle ? 'collection' : 'song',
-      });
+    playTracks: (tracks: readonly TrackSummary[], options: PlayOptions = {}) => {
+      if (asMember(tracks, options.shuffle ? undefined : options.start)) return;
+      const command = tracksCommand(tracks, options);
+      if (command) send(command);
     },
     /** Starts, joins, leaves, ends or changes a jam (listening together). Resolves once the server has answered. */
     jam: (request: JamRequest): Promise<JamResult> => runtime?.client.jam(request) ?? Promise.resolve({ ok: false, error: 'offline' }),
-    playRadio: ({ tracks, context }: RadioResponse) => send({ type: 'playTracks', tracks, context, startIndex: 0, seed: randomSeed(), startedFrom: 'collection' }),
+    playRadio: (radio: RadioResponse) => send(radioCommand(radio)),
+    /** Explicit selections in the car or through Siri belong on this phone. */
+    playHere: (tracks: readonly TrackSummary[], options: PlayOptions = {}) => {
+      const command = tracksCommand(tracks, options);
+      return Boolean(command && startHere(command));
+    },
+    playRadioHere: (radio: RadioResponse, shuffle?: boolean) => startHere(radioCommand(radio, shuffle)),
+    playQueueEntryHere: (entryId: string, track: TrackSummary) => {
+      if (!runtime) return false;
+      const { queue, session: current } = runtime.client.getSnapshot();
+      const entry = [...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
+      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || queue.queue.includes(entry))
+        && startHere({ type: 'playQueueEntry', entryId }));
+    },
+    resumeHere: () => {
+      if (!runtime) return false;
+      const { session: current, queue } = runtime.client.getSnapshot();
+      if (!current.current && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
+      if (current.playing && current.activeDeviceId !== runtime.device.id) return false;
+      const commands = carPlayResume(current, runtime.device.id, runtime.client.supportsPlayHere());
+      return commands.length > 0 && commands.every(command => Boolean(send(command)));
+    },
     /** Plays one track now and keeps the queue: it goes to the front, then playback moves to it. */
     playNow: (track: TrackSummary) => {
       enqueue([track], 'next');

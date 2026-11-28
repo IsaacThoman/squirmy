@@ -56,7 +56,7 @@ const UNAVAILABLE_BEFORE_PAUSE = 5
 const MAX_DETACHED = 8
 /** An own session is discarded once its device has not been seen for this long. */
 const DETACHED_KEEP_MS = 7 * 24 * 60 * 60_000
-const CAPABILITIES: SessionCapability[] = ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam']
+const CAPABILITIES: SessionCapability[] = ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here']
 /** Longest a sleep timer's wait is scheduled in one go; a longer one is scheduled again when this runs out. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -966,17 +966,21 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (!device) return ack({ ok: false, error: 'hello_required' })
     const record = await sessionOf(userId, device.id)
     if (record.commandIds.has(commandId)) return ack({ ok: true, version: record.version })
+    const requested = envelope.data.command
+    if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
     if (following(record)) {
-      const route = memberCommandRoute(envelope.data.command)
-      if (route === 'jam') return toJam(record, device.id, commandId, envelope.data.command, ack)
+      const route = memberCommandRoute(requested)
+      if (route === 'jam') return toJam(record, device.id, commandId, requested, ack)
       if (route !== 'own') return ack({ ok: false, error: route })
     }
-    const command = await checkCommand(record, device.id, envelope.data.command)
+    const command = await checkCommand(record, device.id, requested)
     if (typeof command === 'string') return ack({ ok: false, error: command })
     const now = settings.now()
     const next = command.type === 'undo' ? undo(record, command.commandId, now, commandId) : reduceSession(record.session, { command, now, commandId, deviceId: device.canPlay ? device.id : undefined })
     if (typeof next === 'string') return ack({ ok: false, error: next })
     rememberCommand(record, commandId)
+    // A car's unsolicited Play must leave a remote device and its pending work alone.
+    if (command.type === 'play' && command.playHere && next === record.session) return ack({ ok: true, version: record.version })
     const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
     if (step) record.undo = pushUndo(record.undo, step)
     // Something new to play starts a new count of failures, and nothing before it is undone.

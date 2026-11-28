@@ -324,6 +324,7 @@ export class SessionClient {
   private fadeTimer: unknown = null
   /** The fade last given to an engine with `setFade`; null when it has to be given again. */
   private fade: number | null = null
+  private serverPlaysHere = false
   private move: Move | null = null
   private heldQueue: { version: number; queue: SessionQueue } | null = null
   /** The `queueVersion` of the newest queue held (`heldQueue`'s, else the server state's). Null before the first hello. */
@@ -487,6 +488,7 @@ export class SessionClient {
    */
   dispatch(command: SessionCommand): string | null {
     const parsed = SessionCommand.parse(command)
+    if ('playHere' in parsed && parsed.playHere && !this.serverPlaysHere) return null
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
     if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
@@ -497,6 +499,11 @@ export class SessionClient {
     this.recompute(parsed.type === 'seek')
     this.flush()
     return commandId
+  }
+
+  /** The server understands an atomic play command that claims its sending device. */
+  supportsPlayHere(): boolean {
+    return this.serverPlaysHere
   }
 
   /**
@@ -745,6 +752,10 @@ export class SessionClient {
     this.setDevices(reply.devices)
     this.detached = snapshot.scope?.type === 'device'
     this.serverDetaches = reply.capabilities?.includes('detach') ?? false
+    this.serverPlaysHere = reply.capabilities?.includes('play-here') ?? false
+    // A server downgraded while the client was away would ignore playHere. Do not send
+    // those old commands without their output rule.
+    if (!this.serverPlaysHere) this.pending = this.pending.filter(({ command }) => !('playHere' in command && command.playHere))
     this.serverUndoes = reply.capabilities?.includes('undo') ?? false
     this.serverSignals = reply.capabilities?.includes('signal') ?? false
     this.remoteSignal = reply.signal ?? null
