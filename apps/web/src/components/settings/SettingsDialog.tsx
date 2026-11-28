@@ -2,7 +2,7 @@ import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Check, CircleCheck, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Check, CircleCheck, Download, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { shareLinkDetail } from '@/components/share/share-detail'
@@ -16,6 +16,7 @@ import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { formatDate, formatRelative } from '@/lib/format'
+import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { modKey } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { WebhookSettings } from '../integrations/WebhookSettings'
@@ -27,6 +28,7 @@ import type { SettingsSection } from './settings-dialog'
 const sections: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'playback', label: 'Playback', icon: AudioLines },
   { id: 'library', label: 'Library', icon: Library },
+  { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'account', label: 'Account', icon: UserIcon },
   { id: 'security', label: 'Security', icon: Lock },
@@ -292,6 +294,8 @@ export function SettingsDialog({
               </Panel>
             )}
 
+            {section === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
+
             {section === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
 
             {section === 'account' && (
@@ -326,17 +330,24 @@ export function SettingsDialog({
             {section === 'scrobbling' && (
               <Panel title="Scrobbling" description="Send what you listen to to other services. Songs count once you have heard half of them, or four minutes.">
                 {settings ? (
-                  <Row
-                    htmlFor="share-now-playing"
-                    label="Share what I’m listening to with other users on this server"
-                    description="Lets other users see your current song in Subsonic apps."
-                  >
-                    <Switch
-                      id="share-now-playing"
-                      checked={settings.shareNowPlaying ?? false}
-                      onCheckedChange={shareNowPlaying => onSettingsChange({ shareNowPlaying })}
-                    />
-                  </Row>
+                  <>
+                    <Row htmlFor="share-activity" label="Share listening activity"
+                      description="Share what you’re listening to with others on this server.">
+                      <Switch id="share-activity" checked={settings.shareActivity ?? false}
+                        onCheckedChange={shareActivity => onSettingsChange({ shareActivity })} />
+                    </Row>
+                    <Row
+                      htmlFor="share-now-playing"
+                      label="Share what I’m listening to with other users on this server"
+                      description="Lets other users see your current song in Subsonic apps."
+                    >
+                      <Switch
+                        id="share-now-playing"
+                        checked={settings.shareNowPlaying ?? false}
+                        onCheckedChange={shareNowPlaying => onSettingsChange({ shareNowPlaying })}
+                      />
+                    </Row>
+                  </>
                 ) : failures?.sharing ?? <LoadingRows rows={1} />}
                 <Separator />
                 {lastFm && (

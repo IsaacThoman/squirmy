@@ -11,8 +11,8 @@ export type LibraryRow =
 /**
  * Show collections in the selected layout, with matching songs under their own heading.
  */
-export function libraryRows({ mode, items, songs, columns }: {
-  mode: 'grid' | 'list'; items: readonly Collection[]; songs: readonly SongRowItem[]; columns: number;
+export function libraryRows({ mode, items, songs, columns, showSongHeading = true }: {
+  mode: 'grid' | 'list'; items: readonly Collection[]; songs: readonly SongRowItem[]; columns: number; showSongHeading?: boolean;
 }): LibraryRow[] {
   const songRows = songs.map((song): LibraryRow => ({ kind: 'song', key: song.key, song }));
   const collections = (list: readonly Collection[]) => mode === 'grid'
@@ -20,6 +20,7 @@ export function libraryRows({ mode, items, songs, columns }: {
     : list.map((item): LibraryRow => ({ kind: 'row', key: item.key, item }));
   return [
     ...collections(items),
-    ...(songRows.length ? [{ kind: 'heading' as const, key: 'heading:songs', title: 'Songs' }, ...songRows] : []),
+    ...(showSongHeading && songRows.length ? [{ kind: 'heading' as const, key: 'heading:songs', title: 'Songs' }] : []),
+    ...songRows,
   ];
 }

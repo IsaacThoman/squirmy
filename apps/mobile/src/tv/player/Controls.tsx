@@ -2,7 +2,7 @@ import type { TrackSummary } from '@squirmy/contracts';
 import { useRouter, type Href } from 'expo-router';
 import { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { useSleepTimer, type PlaybackActions } from '../../playback';
+import { usePlaybackSpeed, useSleepTimer, type PlaybackActions } from '../../playback';
 import type { HeartButton } from '../../library/heart';
 import { SystemButton } from '../Button';
 import { Icon } from '../../ui';
@@ -10,6 +10,7 @@ import { useTrackMenu } from '../menus';
 import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
 import { colors, tv, type } from '../theme';
 import type { Panel } from './model';
+import { PLAYBACK_SPEEDS } from '../../player/speed';
 
 /** A mode that is on shows in the accent; filled would read as focused. */
 const on = (active: boolean) => active ? colors.accent : undefined;
@@ -35,9 +36,19 @@ type ModesProps = {
 export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake }: ModesProps) {
   const songMenu = useTrackMenu(track);
   const sleep = useSleepTimer();
-  const menu = !sleep.canSet ? songMenu : {
-    actions: [...songMenu.actions, sleepTimerSubmenu({ ...sleep, on: sleep.timer !== undefined })],
+  const speed = usePlaybackSpeed();
+  const menu = {
+    actions: [
+      ...songMenu.actions,
+      ...(speed.available ? [{
+        id: 'speed', title: `Playback speed, ${speed.rate}×`,
+        children: PLAYBACK_SPEEDS.map(rate => ({ id: `speed:${rate}`, title: `${rate}×`, checked: rate === speed.rate })),
+      }] : []),
+      ...(sleep.canSet ? [sleepTimerSubmenu({ ...sleep, on: sleep.timer !== undefined })] : []),
+    ],
     onAction: (id: string) => {
+      const rate = PLAYBACK_SPEEDS.find(rate => id === `speed:${rate}`);
+      if (rate !== undefined) return void speed.setRate(rate);
       const timer = chosenSleepTimer(id, sleep.choices);
       if (timer === undefined) songMenu.onAction(id);
       else actions.setSleepTimer(timer);

@@ -8,6 +8,7 @@ import { AppState } from 'react-native';
 import { io } from 'socket.io-client';
 import { useAccount } from '../account/AccountProvider';
 import { socketAddress } from '../account/address';
+import { getCarPlayState, subscribeCarPlay } from '../carplay/bridge';
 import { applyChanges } from './changes';
 import { Echoes } from './echoes';
 import { BackgroundPresence } from './presence';
@@ -184,6 +185,23 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     });
     next.io.on('ping', heard);
 
+    let releaseCarPlay: (() => void) | undefined;
+    const followCarPlay = () => {
+      const active = getCarPlayState().active;
+      if (Boolean(releaseCarPlay) === active) return;
+      const wasParked = parking.parked;
+      if (active) releaseCarPlay = parking.hold();
+      else {
+        releaseCarPlay?.();
+        releaseCarPlay = undefined;
+      }
+      if (!active || wasParked) return;
+      if (!next.connected) next.connect();
+      else if (Date.now() - lastHeard > staleAfterMs) renew();
+    };
+    const stopCarPlay = subscribeCarPlay(followCarPlay);
+    followCarPlay();
+
     const app = AppState.addEventListener('change', status => {
       if (status === 'background') return parking.setForeground(false);
       if (status !== 'active') return;
@@ -213,6 +231,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       setOffline(false);
       answers();
       batch.clear();
+      stopCarPlay();
       parking.dispose();
       presence.current = null;
       app.remove();

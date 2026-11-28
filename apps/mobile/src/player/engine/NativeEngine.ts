@@ -1,6 +1,16 @@
 import type { EngineEvent, EngineLoad, EnginePreload, EngineStatus, PlayerEngine } from '@squirmy/client-core';
-import type { NativeEqualizer, NativeItem, SquirmyAudio } from '../../../modules/audio-engine';
+import type { PlaybackTiming } from '@squirmy/contracts';
+import type { NativeEqualizer, NativeItem, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
+import type { NowPlayingItem, RemoteCommand } from '../../../modules/now-playing';
 import { playbackErrorMessage } from './state';
+
+/** Android's Media3 player owns position and play state for its MediaSession. */
+export type AndroidNowPlaying = {
+  setNowPlayingItem(entryId: string, item: NowPlayingItem): Promise<void>;
+  setNowPlayingFavorite(entryId: string, available: boolean, active: boolean, label: string): Promise<void>;
+  clearNowPlaying(): Promise<void>;
+  addListener(event: 'onRemoteCommand', callback: (command: RemoteCommand) => void): { remove(): void };
+};
 
 export type NativeEngineOptions = {
   native: SquirmyAudio;
@@ -15,11 +25,9 @@ export type NativeEngineOptions = {
 };
 
 /**
- * `PlayerEngine` on the native engine (`modules/audio-engine`), which decodes the streams
- * itself and plays them on one sample clock, so consecutive tracks are gapless. Everything
- * that times audio is native: the preload starts where the loaded entry ends and `ended` is
- * emitted from the feed loop, and the audio session's interruptions and route changes are
- * handled there too and arrive here only as what to tell the session.
+ * `PlayerEngine` on the native engine (`modules/audio-engine`). Native playback owns the
+ * clock, decoder queue, signal processing, and system audio focus. It reports transitions
+ * and interruptions so the client can keep Squirmy's shared session in sync.
  *
  * Gain is linear and may boost: a true-peak limiter at the end of the engine's chain keeps
  * what it turns up under -1 dBTP, so normalization is not held back to a song's peak.
@@ -31,20 +39,27 @@ export class NativeEngine implements PlayerEngine {
    * The sleep timer's fade, over both entries of a crossfade: where the build has it, the
    * client hands it here and leaves it out of the gains.
    */
+  readonly setRate?: (rate: number) => void;
   readonly setFade?: (level: number) => void;
   private readonly native: SquirmyAudio;
   private readonly listeners = new Set<(event: EngineEvent) => void>();
   private readonly subscriptions: { remove(): void }[];
+  readonly androidNowPlaying?: AndroidNowPlaying;
 
   constructor(private readonly options: NativeEngineOptions) {
     this.native = options.native;
     const native = this.native;
+    const mediaSession = native as SquirmyAudio & Partial<AndroidNowPlaying>;
+    if (mediaSession.setNowPlayingItem && mediaSession.setNowPlayingFavorite && mediaSession.clearNowPlaying) {
+      this.androidNowPlaying = mediaSession as SquirmyAudio & AndroidNowPlaying;
+    }
+    if (native.setRate) this.setRate = rate => native.setRate!(rate);
     if (native.setFade) this.setFade = level => native.setFade!(Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1);
     this.subscriptions = [
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
-      this.native.addListener('status', ({ entryId, state, positionMs }) => {
-        if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs } });
+      this.native.addListener('status', ({ entryId, state, positionMs, airPlay }) => {
+        if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
@@ -85,8 +100,8 @@ export class NativeEngine implements PlayerEngine {
   }
 
   getStatus(): EngineStatus {
-    const { entryId, state, positionMs } = this.native.getStatus();
-    return { entryId, state, positionMs };
+    const { entryId, state, positionMs, airPlay } = this.native.getStatus();
+    return { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) };
   }
 
   subscribe(listener: (event: EngineEvent) => void): () => void {
@@ -129,6 +144,16 @@ export class NativeEngine implements PlayerEngine {
     this.native.setCrossfade?.(seconds);
   }
 
+  /** The build's engine fits crossfades to the songs (`setSmartTransitions`). */
+  get smartTransitions(): boolean {
+    return typeof this.native.setSmartTransitions === 'function';
+  }
+
+  /** Crossfades follow the songs' outro and intro, from the next one on. */
+  setSmartTransitions(on: boolean): void {
+    this.native.setSmartTransitions?.(on);
+  }
+
   /** Stops listening to the native engine, which carries on as the process's one engine. */
   dispose(): void {
     for (const subscription of this.subscriptions) subscription.remove();
@@ -152,5 +177,12 @@ function item(request: Omit<EngineLoad, 'autoplay'> & { continuesAlbum?: boolean
     // file reader, so a format never alternates between two decoders.
     decoder: request.media?.transcoded ? 'stream' : 'file',
     albumRun: request.continuesAlbum ?? false,
+    timing: timingOf(request.media?.timing),
   };
+}
+
+/** The descriptor's timing as the native engine takes it: the part crossfades use. */
+function timingOf(timing: PlaybackTiming | null | undefined): NativeTiming | null {
+  if (!timing) return null;
+  return timing;
 }

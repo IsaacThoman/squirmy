@@ -1,0 +1,310 @@
+import AVFoundation
+import XCTest
+@testable import SquirmyAudioCore
+
+final class AirPlayTests: XCTestCase {
+  private let rate = 8_000.0
+  private let eq = EqualizerCurve(bandsDb: Array(repeating: 0, count: 10), preampDb: -6)
+  private var directory: URL!
+
+  override func setUpWithError() throws {
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: directory)
+  }
+
+  func testRouteChangesApplyRenderedAndDecodedLeads() throws {
+    let harness = try start(airPlay: false)
+    assertLead(harness, rendered: 0.4, decoded: 3)
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate)
+    harness.settle()
+    harness.settle()
+    assertLead(harness, rendered: 10, decoded: 12)
+
+    harness.engine.routeChanged(airPlay: false, sampleRate: rate)
+    harness.settle()
+    XCTAssertEqual(harness.output.queuedEnd - Int64(harness.output.currentFrame()), frames(0.4))
+    harness.run(seconds: 20)
+    assertLead(harness, rendered: 0.4, decoded: 3)
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
+  func testSpeedChangesPreserveThePlayheadAndUseNormalSpeedOnAirPlay() throws {
+    let harness = try start(airPlay: false)
+    advance(harness, by: 1000)
+    let position = harness.engine.status().positionMs
+    harness.engine.setRate(2)
+    harness.settle()
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+    XCTAssertEqual(harness.output.rate, 2)
+    assertLead(harness, rendered: 0.8, decoded: 6)
+
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate)
+    harness.settle()
+    XCTAssertTrue(harness.engine.status().airPlay)
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+
+    harness.engine.routeChanged(airPlay: false, sampleRate: rate)
+    harness.settle()
+    XCTAssertFalse(harness.engine.status().airPlay)
+    XCTAssertEqual(harness.output.rate, 2)
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+  }
+
+  func testEditsFlushAheadOnlyOnAirPlay() throws {
+    for airPlay in [false, true] {
+      let harness = try start(airPlay: airPlay)
+      let b = harness.item("b", try makeFile("b", seconds: 3))
+      let c = harness.item("c", try makeFile("c", seconds: 3))
+      advance(harness, by: 317)
+      let flushes = harness.output.fullFlushes
+      let cut = Int64(harness.output.currentFrame()) + frames(1.5)
+      for edit in [
+        { harness.engine.setEqualizer(self.eq) },
+        { harness.engine.preload(b) },
+        { harness.engine.preload(c) },
+        { harness.engine.preload(nil) },
+        { harness.engine.setCrossfade(seconds: 3) },
+        { harness.engine.setSmartTransitions(true) },
+      ] {
+        edit()
+        harness.settle()
+      }
+
+      XCTAssertEqual(harness.output.partialFlushes, airPlay ? Array(repeating: cut, count: 6) : [])
+      XCTAssertEqual(harness.output.fullFlushes, flushes)
+      XCTAssertEqual(harness.output.rate, 1)
+      XCTAssertEqual(Int64(harness.output.currentFrame()), 317)
+    }
+  }
+
+  func testPartialFlushKeepsStraddlingBufferAndRendersTheNewEQ() throws {
+    let file = try makeFile("a", seconds: 36)
+    let harness = try start(airPlay: true, file: file)
+    let decoded = decodeFile(file)
+    // The cut is inside a buffer. The renderer discards by buffer start timestamp.
+    advance(harness, by: 317)
+    harness.engine.setEqualizer(eq)
+    harness.settle()
+    harness.run(seconds: 2.5)
+    let heard = harness.output.heard
+    let cut = (317 + Int(frames(1.5))) * 2
+    XCTAssertTrue(heard.prefix(cut).elementsEqual(decoded.prefix(cut)))
+    let sample = Int(frames(2.2)) * 2
+    XCTAssertEqual(heard[sample], decoded[sample] * db(-6), accuracy: 1e-6)
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
+  func testRefusedPartialFlushRendersTheNewEQFromThePlayhead() throws {
+    let file = try makeFile("a", seconds: 36)
+    let harness = try start(airPlay: true, file: file)
+    harness.output.acceptsPartialFlush = false
+    advance(harness, by: 317)
+    let flushes = harness.output.fullFlushes
+    harness.engine.setEqualizer(eq)
+    harness.settle()
+    XCTAssertEqual(harness.output.partialFlushes, [317 + frames(1.5)])
+    XCTAssertEqual(harness.output.fullFlushes, flushes + 1)
+    XCTAssertEqual(harness.output.currentFrame(), 317)
+    harness.run(seconds: 0.2)
+    let sample = (317 + Int(frames(0.1))) * 2
+    XCTAssertEqual(harness.output.heard[sample], decodeFile(file)[sample] * db(-6), accuracy: 1e-6)
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
+  func testReplacingThePreloadReplansAnAirPlayCrossfade() throws {
+    let a = try makeFile("a", seconds: 5)
+    let b = try makeFile("b", seconds: 6)
+    let c = try makeFile("c", seconds: 7)
+    let harness = try start(airPlay: true, file: a)
+    harness.engine.setCrossfade(seconds: 2)
+    harness.engine.preload(harness.item("b", b))
+    harness.settle()
+    XCTAssertGreaterThan(harness.output.queuedEnd, frames(5))
+
+    harness.engine.preload(harness.item("c", c))
+    harness.engine.setCrossfade(seconds: 0)
+    harness.settle()
+    harness.run(seconds: 5.5)
+    let boundary = Int(frames(5)) * 2
+    XCTAssertTrue(harness.output.heard.prefix(boundary).elementsEqual(decodeFile(a)))
+    XCTAssertTrue(harness.output.heard.dropFirst(boundary).elementsEqual(decodeFile(c).prefix(harness.output.heard.count - boundary)))
+    XCTAssertEqual(harness.status.entryId, "c")
+    XCTAssertEqual(harness.ended, ["a"])
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
+  func testPendingPartialFlushSuspendsEnqueueingAndCanFinishAfterASeek() throws {
+    let file = try makeFile("a", seconds: 36)
+    let harness = try start(airPlay: true, file: file)
+    harness.output.defersPartialFlush = true
+    let beforeEdit = harness.output.queuedEnd
+    harness.engine.setEqualizer(eq)
+    harness.run(seconds: 0.5)
+    XCTAssertEqual(harness.output.queuedEnd, beforeEdit)
+
+    let flushes = harness.output.fullFlushes
+    harness.engine.seek(toMs: 20_000)
+    harness.settle()
+    XCTAssertEqual(harness.output.fullFlushes, flushes + 1)
+    harness.engine.queue.sync { harness.output.completePartialFlush() }
+    XCTAssertEqual(harness.status.positionMs, 20_000)
+    harness.run(seconds: 0.3)
+    XCTAssertEqual(harness.status.positionMs, 20_290, "the first 10 ms are the outgoing de-click tail")
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
+  func testAutomaticFlushUsesTheRouteHistoryAndSeeksOnlyOutsideIt() throws {
+    for (airPlay, history) in [(false, 2.0), (true, 12.0)] {
+      let file = try makeFile("a", seconds: 36)
+      let decoded = decodeFile(file)
+      let harness = try start(airPlay: airPlay, file: file)
+      var seeks = 0
+      harness.onEvent = { if case .log(let message) = $0, message.contains("outside PCM history") { seeks += 1 } }
+      harness.run(seconds: 15)
+      let playhead = Int64(harness.output.currentFrame())
+
+      let retained = playhead - frames(history - 0.1) + 17
+      systemFlush(harness, at: retained)
+      advance(harness, by: 337)
+      let index = Int(retained) * 2
+      XCTAssertTrue(harness.output.heard.elementsEqual(decoded[index..<index + 674]))
+      XCTAssertEqual(seeks, 0)
+
+      // Place the clock back where it was before the rewind so the history can age out.
+      harness.run(seconds: history)
+      let outside = Int64(harness.output.currentFrame()) - frames(history + 2.5)
+      systemFlush(harness, at: outside)
+      harness.settle()
+      advance(harness, by: 337)
+      let start = Int(outside) * 2
+      XCTAssertTrue(harness.output.heard.elementsEqual(decoded[start..<start + 674]))
+      XCTAssertEqual(seeks, 1)
+    }
+  }
+
+  func testOutputConfigurationFlushPreservesProcessedSamples() throws {
+    let file = try makeFile("a", seconds: 36)
+    let steady = try start(airPlay: true, file: file)
+    let recovering = try start(airPlay: true, file: file)
+    for harness in [steady, recovering] {
+      harness.engine.setEqualizer(eq)
+      harness.settle()
+      harness.run(seconds: 2)
+      advance(harness, by: 133)
+    }
+    let flushes = recovering.output.fullFlushes
+    recovering.engine.queue.sync { recovering.output.onEvent?(.configurationChanged) }
+    XCTAssertEqual(recovering.output.fullFlushes, flushes + 1)
+    for harness in [steady, recovering] { harness.run(seconds: 1) }
+    XCTAssertTrue(recovering.output.heard.elementsEqual(steady.output.heard))
+    XCTAssertEqual(recovering.output.starved, 0)
+  }
+
+  func testOutputConfigurationReadsTheNewRouteAndSampleRate() throws {
+    let harness = try start(airPlay: false)
+    harness.run(seconds: 1)
+    let previousPosition = harness.status.positionMs
+    let session = Session(airPlay: true, sampleRate: 16_000)
+
+    harness.engine.queue.sync {
+      harness.engine.session = session
+      harness.output.onEvent?(.configurationChanged)
+    }
+    harness.settle()
+    XCTAssertEqual(harness.output.sampleRate, 16_000)
+    XCTAssertEqual(harness.status.positionMs, previousPosition, accuracy: 0.001)
+    XCTAssertEqual(harness.output.queuedEnd - Int64(harness.output.currentFrame()), 160_000)
+    XCTAssertEqual(harness.output.rate, 1)
+  }
+
+  func testAirPlayWaitsForPrerollWhileLocalPlaybackStartsImmediately() throws {
+    for airPlay in [false, true] {
+      let harness = try start(airPlay: airPlay, ready: false)
+      XCTAssertEqual(harness.output.rate, airPlay ? 0 : 1)
+      XCTAssertEqual(harness.status.state, airPlay ? .buffering : .playing)
+      harness.engine.queue.sync { harness.output.hasSufficientMediaDataForReliablePlaybackStart = true }
+      harness.engine.tickNow()
+      XCTAssertEqual(harness.output.rate, 1)
+      XCTAssertEqual(harness.status.state, .playing)
+    }
+  }
+
+  func testAirPlayStartsWhenThePrerollDeadlineExpires() throws {
+    var now = 0.0
+    let harness = try start(airPlay: true, ready: false, now: { now })
+    now = 2.99
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.output.rate, 0)
+    now = 3
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.status.state, .playing)
+  }
+
+  private func start(airPlay: Bool, file: URL? = nil, ready: Bool = true,
+                     now: @escaping () -> TimeInterval = { 0 }) throws -> Harness {
+    let harness = Harness(rate: rate, now: now)
+    let file = try file ?? makeFile("a", seconds: 36)
+    harness.output.hasSufficientMediaDataForReliablePlaybackStart = ready
+    harness.engine.routeChanged(airPlay: airPlay, sampleRate: rate)
+    harness.engine.load(harness.item("a", file), autoplay: false)
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    return harness
+  }
+
+  private func assertLead(_ harness: Harness, rendered: Double, decoded: Double,
+                          file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertEqual(harness.output.queuedEnd - Int64(harness.output.currentFrame()), frames(rendered), file: file, line: line)
+    let ahead = harness.engine.decodedAhead()
+    XCTAssertGreaterThanOrEqual(ahead, frames(decoded) - frames(0.02), file: file, line: line)
+    // A decoder works in blocks of 4,096 frames.
+    XCTAssertLessThan(ahead, frames(decoded) + 4096, file: file, line: line)
+  }
+
+  private func frames(_ seconds: Double) -> Int64 { Int64((seconds * rate).rounded()) }
+
+  private func advance(_ harness: Harness, by frames: Int) {
+    harness.engine.queue.sync { harness.output.advance(frames) }
+  }
+
+  private func systemFlush(_ harness: Harness, at frame: Int64) {
+    harness.engine.queue.sync {
+      harness.output.resetHearing()
+      harness.output.flush()
+      harness.output.onEvent?(.flushedAutomatically(at: frame))
+    }
+  }
+
+  private final class Session: EngineSession {
+    let route: (airPlay: Bool, sampleRate: Double)
+
+    init(airPlay: Bool, sampleRate: Double) { route = (airPlay, sampleRate) }
+    func activate() -> Bool { true }
+    func deactivate() {}
+  }
+
+  private func makeFile(_ name: String, seconds: Double) throws -> URL {
+    let url = directory.appendingPathComponent("\(name)-\(seconds).caf")
+    if FileManager.default.fileExists(atPath: url.path) { return url }
+    let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    let settings = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: true)!.settings
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    let count = AVAudioFrameCount(frames(seconds))
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+    buffer.frameLength = count
+    let samples = sweep(rate: rate, seconds: seconds)
+    for frame in 0..<Int(count) {
+      buffer.floatChannelData![0][frame] = samples[frame * 2] * 0.001
+      buffer.floatChannelData![1][frame] = samples[frame * 2 + 1] * 0.001
+    }
+    try file.write(from: buffer)
+    return url
+  }
+}

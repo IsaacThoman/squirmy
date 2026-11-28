@@ -27,13 +27,13 @@ export type AppEngine = PlayerEngine & {
   /** The native engine's crossfade, where the build has it. */
   readonly crossfade?: boolean;
   setCrossfade?(seconds: number): void;
+  /** Its crossfades follow the songs' outro and intro, where the build has it. */
+  readonly smartTransitions?: boolean;
+  setSmartTransitions?(on: boolean): void;
 };
 
 /** Native playback reports position this often, in milliseconds. */
 const updateIntervalMs = 250;
-
-// Two seconds of silence, looped while the engine waits for a track the server is fetching.
-const silence = require('./silence.m4a') as number;
 
 let audioMode: Promise<void> | undefined;
 
@@ -80,12 +80,10 @@ export function playbackRequest(): PlaybackRequest {
 }
 
 /**
- * The phone's `PlayerEngine`: `kind` is this device's setting. Either plays in the background
- * and in silent mode, and takes the audio session exclusively, which the lock screen needs to
- * show the app as Now Playing. The native engine falls back to the classic one when this build
- * doesn't have it (an old build, Android) or it fails to start.
+ * Android defaults to its Media3 player. The Apple builds select their engine on launch.
+ * Older builds and startup failures use the classic player.
  */
-export function createPlayerEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupted' | 'onResumed'> = {}, kind: PlaybackEngineKind = 'classic'): AppEngine {
+export function createPlayerEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupted' | 'onResumed'> = {}, kind: PlaybackEngineKind = runningEngine()): AppEngine {
   const log = (message: string) => console.info(`[engine] ${message}`);
   if (kind === 'native') {
     const native = startNative();
@@ -118,11 +116,12 @@ function createClassicEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupte
     ...options,
     log,
     describeOutput: currentOutput,
+    isAirPlay: () => NowPlaying?.currentOutputs?.().some(output => output.type.toLowerCase() === 'airplay') ?? false,
     holdRunning: hold => void NowPlaying?.holdBackgroundTime?.(hold).catch(() => undefined),
     // Never AirPlay's external playback mode, in which iOS hands a player's URL to the
     // receiver to fetch and play itself: it cannot fetch the silence's local file. Decoded
     // here, the sound still goes to AirPlay through the audio route.
-    createSilence: () => createAudioPlayer(silence, { keepAudioSessionActive: true, allowsExternalPlayback: false }),
+    createSilence: () => createAudioPlayer(require('./silence.m4a') as number, { keepAudioSessionActive: true, allowsExternalPlayback: false }),
     // A player keeps the session active from its first play() until it is removed, so the
     // next entry can start without a gap. Before that first play() it keeps nothing; the
     // engine covers that time with silence.
@@ -136,7 +135,8 @@ function createClassicEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupte
 /**
  * Tells the classic engine what the audio session reports: interruptions (calls, Siri) and
  * the output going away; the native engine hears those itself. Logs route changes for either.
- * Returns a function that stops. Does nothing without the native module (Android, web).
+ * Returns a function that stops. Android's Media3 player reports focus and noisy route
+ * changes directly to the NativeEngine callbacks.
  */
 export function connectAudioSession(engine: AppEngine): () => void {
   const native = NowPlaying;
@@ -149,6 +149,7 @@ export function connectAudioSession(engine: AppEngine): () => void {
   });
   const routes = native.addListener('onRouteChange', ({ reason }) => {
     console.info(`[audio] route changed (${reason}): ${currentOutput() ?? 'unknown'}`);
+    classic?.routeChanged();
     if (reason === 'oldDeviceUnavailable') classic?.routeLost();
   });
   return () => {

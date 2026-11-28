@@ -9,6 +9,7 @@ import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, reloadAudioSettings } from '@/player/audio-settings'
+import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { SettingsDialog, type SettingsDialogProps } from './SettingsDialog'
 
@@ -104,7 +105,7 @@ afterEach(() => {
 describe('SettingsDialog', () => {
   it('lists its sections and opens on the one it is given', () => {
     renderSettings()
-    expect(sections().getAllByRole('button').map(button => button.textContent)).toEqual(['Playback', 'Library', 'Appearance', 'Account', 'Security', 'App passwords', 'Share links', 'Scrobbling', 'Webhooks', 'About'])
+    expect(sections().getAllByRole('button').map(button => button.textContent)).toEqual(['Playback', 'Library', 'Downloads', 'Appearance', 'Account', 'Security', 'App passwords', 'Share links', 'Scrobbling', 'Webhooks', 'About'])
     expect(sections().getByRole('button', { name: 'Playback' })).toHaveAttribute('aria-current', 'page')
     expect(panelTitles()).toEqual(['Settings', 'Playback'])
   })
@@ -198,6 +199,16 @@ describe('SettingsDialog', () => {
   })
 
   describe('Playback', () => {
+    it('defaults adaptive quality on and saves an opt-out to the account', async () => {
+      const { api, services } = fakeServices()
+      renderWithApp(<Harness {...props()} />, '/', services)
+      const toggle = await screen.findByRole('switch', { name: 'Adaptive quality' })
+      expect(toggle).toBeChecked()
+      await userEvent.click(toggle)
+      expect(api.userdata.updateSettings).toHaveBeenCalledWith({ adaptiveQuality: false })
+      await waitFor(() => expect(toggle).not.toBeChecked())
+    })
+
     it('shows the user’s settings', () => {
       renderSettings()
       expect(screen.getByRole('combobox', { name: 'Volume normalization' })).toHaveTextContent('Automatic')
@@ -254,6 +265,18 @@ describe('SettingsDialog', () => {
       await userEvent.click(screen.getByRole('option', { name: '6 seconds' }))
       expect(JSON.parse(localStorage.getItem(AUDIO_STORAGE_KEY)!).crossfadeSeconds).toBe(6)
       expect(crossfade).toHaveTextContent('6 seconds')
+    })
+
+    it('offers Smart transitions with a crossfade on, off until it is turned on', async () => {
+      renderSettings()
+      expect(screen.queryByRole('switch', { name: 'Smart transitions' })).toBeNull()
+      await userEvent.click(screen.getByRole('combobox', { name: 'Crossfade' }))
+      await userEvent.click(await screen.findByRole('option', { name: '6 seconds' }))
+      const smart = screen.getByRole('switch', { name: 'Smart transitions' })
+      expect(smart).not.toBeChecked()
+      await userEvent.click(smart)
+      expect(smart).toBeChecked()
+      expect(JSON.parse(localStorage.getItem(AUDIO_STORAGE_KEY)!).smartTransitions).toBe(true)
     })
 
     describe('equalizer', () => {
@@ -596,6 +619,14 @@ describe('SettingsDialog', () => {
   })
 
   describe('Scrobbling', () => {
+    it('keeps listening activity off by default and lets the user opt in', async () => {
+      const { onSettingsChange } = renderSettings({ section: 'scrobbling' })
+      const toggle = screen.getByRole('switch', { name: 'Share listening activity' })
+      expect(toggle).not.toBeChecked()
+      await userEvent.click(toggle)
+      expect(onSettingsChange).toHaveBeenCalledWith({ shareActivity: true })
+    })
+
     it('offers opt-in sharing for now playing', async () => {
       const { onSettingsChange } = renderSettings({ section: 'scrobbling' })
       const toggle = screen.getByRole('switch', { name: 'Share what I’m listening to with other users on this server' })

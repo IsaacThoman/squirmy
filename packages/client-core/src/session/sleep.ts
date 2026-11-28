@@ -4,7 +4,7 @@ import { positionAt } from './reducer.js'
 
 /** What the timer's arithmetic reads of a session and its queue (a whole `Session` will do). */
 export type SleepView = Pick<SessionState, 'sleepTimer' | 'current' | 'repeat' | 'context' | 'playing' | 'stalled' | 'positionMs' | 'anchorAt'>
-  & { queue: readonly QueueEntry[] }
+  & { queue: readonly QueueEntry[]; rate?: number }
 
 /**
  * The sleep timer as the apps show it (see "Sleep timer" in the session contract). One set of
@@ -63,7 +63,8 @@ export function sleepRemainingMs(session: SleepView, now: number, positionMs = p
   const { current } = session
   if (!current || current.durationMs <= 0 || current.state === 'failed') return null
   const left = Math.max(0, current.durationMs - positionMs)
-  if (timer.kind === 'track') return left
+  const rate = session.rate ?? 1
+  if (timer.kind === 'track') return left / rate
   if (session.repeat === 'one') return null
   let total = left
   for (const entry of session.queue) {
@@ -71,7 +72,7 @@ export function sleepRemainingMs(session: SleepView, now: number, positionMs = p
     if (entry.durationMs <= 0) return null
     total += entry.durationMs
   }
-  return total
+  return total / rate
 }
 
 /**

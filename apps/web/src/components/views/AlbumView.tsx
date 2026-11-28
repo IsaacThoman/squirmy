@@ -19,6 +19,8 @@ import { Button } from '@/components/ui/button'
 import { Badge, EmptyState } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { useDownloadMenu } from '@/offline/use-download-menu'
+import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { albumNote, albumPresentation, albumTypeLabel, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
 import { formatReleaseDate, formatTotalDuration, plural } from '@/lib/format'
 import { useLibrary } from '@/player/library-context'
@@ -59,6 +61,8 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
   const [editingTags, setEditingTags] = useState(false)
   const [fixing, setFixing] = useState(false)
   const tracks = album.discs.flatMap(disc => disc.tracks)
+  const target = { kind: 'album', summary: album } as const
+  const download = useDownloadMenu(target, () => tracks, tracks.some(track => track.availability === 'server' && isPlayable(track, viewer)))
   const context = { type: 'album' as const, id: album.id, title: album.title }
   const actions = useTrackActions(tracks, context)
   const wanted = library.isWanted(album.id, album.wanted)
@@ -95,7 +99,7 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
         title={album.title}
         tint={album.artwork?.color}
         art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={dimmed} />}
-        byline={<ArtistLinks credit={album} />}
+        byline={<><ArtistLinks credit={album} /><DownloadedBadge target={target} /></>}
         meta={[
           album.year ? String(album.year) : null,
           // The songs listed, as the iOS app counts them: `trackCount` can run ahead of the list while it fills in.
@@ -128,6 +132,7 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
                   onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
+                ...download,
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
               trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}

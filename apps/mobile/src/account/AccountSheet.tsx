@@ -1,14 +1,17 @@
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
+import { useIsFocused, useRouter } from 'expo-router';
 import { Alert, Platform } from 'react-native';
 import { closeSheet } from '../closeSheet';
+import { useUserSettings } from '../data/queries';
 import { useDownloadsSummary } from '../downloads/DownloadsProvider';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
 import { displayAddress, serverVersion } from './address';
-import { unsavedSignIn, useAccount } from './AccountProvider';
+import { unsavedSignIn, useAccount, useSignedInApi } from './AccountProvider';
 import { accountTitle } from './storageUsage';
+import { useShowsUploads } from './uploads';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -27,6 +30,7 @@ export function AccountSheet() {
   const router = useRouter();
   const { state, unsaved, accounts, signOut, addAccount, switchTo } = useAccount();
   const downloads = useDownloadsSummary();
+  const showUploads = useShowsUploads(Platform.OS === 'ios');
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const kept = Boolean(downloads?.collections.length);
@@ -69,17 +73,44 @@ export function AccountSheet() {
         {/* Opened over this sheet, so closing them comes back here. */}
         <SheetRow title="Replay" subtitle="What you’ve listened to most" icon="chart.bar" onPress={() => router.push('/replay')} />
         <SheetRow title="Settings" subtitle="Volume, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
-        {Platform.OS === 'ios' && server.supportsTvPairing && <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV"
+        {Platform.OS === 'ios' && server.supportsTvPairing && <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker"
           icon="appletv" onPress={() => router.push('/pair')} />}
         <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
           onPress={() => router.push('/downloads')} />
+        {showUploads && <SheetRow title="Your Uploads" subtitle="Manage the music you uploaded to this server" icon="square.and.arrow.up"
+          onPress={() => router.push('/your-uploads')} />}
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
         <SheetRow title="Sign out" icon="rectangle.portrait.and.arrow.right" destructive onPress={() => confirm(
           `Sign out of ${server.name}?`, signOutMessage, 'Sign Out', leave(signOut),
         )} />
       </SheetRows>
+      {Platform.OS === 'ios' && !Platform.isTV && <ListeningNow />}
       <SheetNote mark>{`${appVersion()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
     </SheetFrame>
   );
+}
+
+function ListeningNow() {
+  const api = useSignedInApi();
+  const { state } = useAccount();
+  const mobileSettings = useUserSettings();
+  const focused = useIsFocused();
+  const activity = useQuery({
+    queryKey: ['me', 'activity'],
+    queryFn: () => api!.userdata.activity(),
+    enabled: focused && !!api,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15_000,
+  });
+  const allowExplicit = state.status === 'signedIn' && !state.user.explicitRestricted && mobileSettings.data?.allowExplicit !== false;
+  const items = focused && !activity.isError && activity.isFetchedAfterMount
+    ? activity.data?.items.filter(item => allowExplicit || !item.track.explicit)
+    : null;
+  if (!items?.length) return null;
+  return <SheetRows title="Listening now">
+    {items.map(({ username, displayName, track, albumTitle }) => <SheetInfo key={username} icon="headphones"
+      title={displayName ?? username} subtitle={[track.title, track.artistCredit, albumTitle].filter(Boolean).join(' · ')} />)}
+  </SheetRows>;
 }

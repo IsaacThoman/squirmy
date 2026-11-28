@@ -6,9 +6,10 @@ How people sign in to a Squirmy server, and what an admin can do when something 
 |---|---|---|---|
 | Username and password | yes | yes | no |
 | Password and an authenticator code ([two-factor](#two-factor-authentication)) | yes | yes | no |
-| [Passkey](#passkeys) | yes | not yet | no |
+| [Passkey](#passkeys) | yes | [associated iOS build](#ios-associated-domains) | no |
 | [Single sign-on](#single-sign-on-openid-connect) (OpenID Connect) | yes | iOS: yes; Apple TV: no | no |
 | [TV pairing](#apple-tv-pairing) | approve | iOS: approve, Apple TV: sign in | no |
+| [Speaker pairing](./speaker.md#pairing) | approve | iOS: approve | no |
 | [App password](./users.md#app-passwords) | no | no | yes |
 
 ## Sessions
@@ -26,6 +27,8 @@ An admin can do the same for anyone, from **Admin → Users & invites → Manage
 Connect the TV to a server. It shows a QR code and an eight-character code that expire in ten minutes. The QR uses `PUBLIC_URL` when configured, or the server address the TV used. Squirmy draws the QR locally. Approve from an existing Squirmy session in your phone’s browser or iOS app. Password, authenticator, passkey, and single sign-on sessions can approve a TV. API tokens and Subsonic app passwords cannot approve one.
 
 Only approve a request you started. Check the code against the TV screen and review the TV name, IP address seen by the server, and the account to be signed in. Approval and redemption each work once. Ending the approving session before the TV redeems the code cancels the approval. The TV appears in **Settings → Security → Where you're signed in**, where you can sign it out independently.
+
+A [Squirmy speaker](./speaker.md) pairs the same way. It shows its code in its log and on its status page, and the web app also takes it in **Settings → Security → Add a speaker**. The approval page says it is a speaker, and the speaker is listed as a Squirmy speaker, signed in by pairing.
 
 ### LAN discovery
 
@@ -84,7 +87,15 @@ On the sign-in page, **Sign in with a passkey** lets the browser offer the passk
 
 An admin resetting someone's password or disabling their account removes their passkeys, as it does their app passwords. Changing your own password keeps them: check the list in **Settings → Security** if you think someone else had your account. Admins see someone's passkeys in **Manage → Sign-ins and security…**.
 
-The iOS and Apple TV apps don't offer passkeys yet: they need the app to be linked to your server's domain, which a self-hosted server can't set up for the app.
+### iOS associated domains
+
+On iOS 16 or later, a build linked to your server’s domain can register and use passkeys. Connect to the public HTTPS address in `PUBLIC_URL` on port 443.
+
+1. Enable Associated Domains for your app identifier in the Apple Developer portal and sign the app with a provisioning profile that includes that capability.
+2. In the Expo iOS configuration in `apps/mobile/app.json`, set `ios.associatedDomains` to include `webcredentials:music.example.com`. Use your server's host without a scheme, port, or path. Generate and sign the iOS project.
+3. Serve `https://music.example.com/.well-known/apple-app-site-association` as JSON over HTTPS. Use the application identifier from your signed build, for example `{"webcredentials":{"apps":["TEAMID.com.example.squirmy"]}}`. Configure your reverse proxy to serve this file. [Apple’s Associated Domains guide](https://developer.apple.com/documentation/xcode/supporting-associated-domains) covers delivery and debugging.
+
+Standard builds ship without a server-specific Associated Domains entry. On your associated build, go to **Account → Settings → Passkeys** to add, rename, or remove a passkey. **Sign in with Passkey** asks iOS for a passkey for that server. Apple TV and Android use their existing sign-in methods.
 
 ### Limits
 
