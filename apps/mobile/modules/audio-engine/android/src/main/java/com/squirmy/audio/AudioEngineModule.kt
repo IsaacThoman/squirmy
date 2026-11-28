@@ -99,6 +99,7 @@ class AudioEngineModule : Module() {
     Function("play") { onMain { engine().play() } }
     Function("pause") { onMain { engine().pause() } }
     Function("seek") { positionMs: Double -> onMain { engine().seek(positionMs.toLong()) } }
+    Function("setRate") { rate: Double -> onMain { engine().setRate(rate) } }
     Function("setGain") { gain: Double -> onMain { engine().setGain(gain) } }
     Function("stop") { onMain { engine().stop() } }
     Function("holdAudioSession") { hold: Boolean -> onMain { engine().hold(hold) } }

@@ -10,7 +10,7 @@ function client(state: Partial<SessionState>, isActiveDevice = true) {
   let now = 1_000
   const sent: SessionCommand[] = []
   const session: SessionState = {
-    current: entry(), playing: true, positionMs: 0, anchorAt: now, stalled: false, activeDeviceId: 'here',
+    current: entry(), playing: true, positionMs: 0, rate: 1, anchorAt: now, stalled: false, activeDeviceId: 'here',
     shuffle: false, repeat: 'off', autoplay: false, context: null, volumes: {}, ...state,
   }
   const value = {

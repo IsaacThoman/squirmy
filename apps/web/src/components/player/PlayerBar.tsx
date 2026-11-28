@@ -17,6 +17,7 @@ import { DevicesPopover } from './Devices'
 import { JamButton } from './ListenTogether'
 import { PlayerStatusLine } from './PlayerStatus'
 import { SleepTimerChip } from './SleepTimer'
+import { PlaybackSpeed } from './PlaybackSpeed'
 import { SongContextMenu } from './SongMenu'
 import { progressPosition } from './progress'
 import { PlayPauseButton, SeekBar, touchTarget, TransportButtons, VolumeControl } from './Transport'
@@ -210,6 +211,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         </div>
 
         <div className={cn('flex min-w-0 items-center justify-end gap-1', stacked && 'col-start-2 row-start-1')}>
+          <PlaybackSpeed player={player} compact />
           <SleepTimerChip player={player} />
           <JamButton player={player} />
           {lyricsFit && <IconButton label={lyricsOpen ? 'Hide lyrics' : 'Lyrics'} size="sm" pressed={lyricsOpen} disabled={!item} onClick={onToggleLyrics} className={touchTarget}><MessageSquareQuote /></IconButton>}

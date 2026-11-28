@@ -142,6 +142,28 @@ describe('sessions end to end', () => {
     })
   }
 
+  it('changes speed from a remote and keeps the position through transfer', async () => {
+    const a = await device('device-rate-local')
+    const b = await device('device-rate-remote')
+    a.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(a).state).toBe('playing'))
+
+    time += 4000
+    expect(b.client.getSnapshot().canSetRate).toBe(true)
+    b.client.dispatch({ type: 'setRate', rate: 2 })
+    await settled()
+    expect((await getSnapshot(userId)).state).toMatchObject({ rate: 2, positionMs: 4000, anchorAt: time })
+    time += 3000
+    expect(engineState(a).positionMs).toBe(10_000)
+
+    b.client.dispatch({ type: 'transfer', deviceId: b.id })
+    await settled()
+    await eventually(() => expect(engineState(b)).toMatchObject({ state: 'playing', positionMs: 10_000 }))
+    time += 4000
+    expect(engineState(b).positionMs).toBe(18_000)
+  })
+
   it('plays an album on one device while another follows and controls it', async () => {
     const a = await device('device-a-e2e1')
     const b = await device('device-b-e2e1')

@@ -58,6 +58,8 @@ export interface PlayerEngine {
   seek(positionMs: number): void
   /** Sets the gain of the loaded entry, immediately. Values above 1 boost when the output can. */
   setGain(gain: number): void
+  /** Sets pitch-preserving playback speed for the loaded and preloaded entries. */
+  setRate?(rate: number): void
   /** Unloads both entries and goes `idle` with `entryId: null`. Emits `status`. */
   stop(): void
   /** The current status, with `positionMs` read now. */
@@ -134,6 +136,8 @@ export type EngineStatus = {
   entryId: string | null
   state: EngineState
   positionMs: number
+  /** The local output is routed over AirPlay and runs at 1×. */
+  airPlay?: boolean
 }
 
 /**
@@ -169,6 +173,7 @@ export class FakeEngine implements PlayerEngine {
   private state: EngineState = 'idle'
   private basePosition = 0
   private baseTime = 0
+  private rate = 1
   private readonly listeners = new Set<(event: EngineEvent) => void>()
 
   constructor(private readonly now: () => number = () => Date.now()) {}
@@ -225,6 +230,12 @@ export class FakeEngine implements PlayerEngine {
   setGain(gain: number): void {
     this.calls.push(['setGain', gain])
     if (this.loaded) this.loaded.gain = gain
+  }
+
+  setRate(rate: number): void {
+    this.setPosition(this.position())
+    this.rate = rate
+    this.calls.push(['setRate', rate])
   }
 
   stop(): void {
@@ -286,7 +297,7 @@ export class FakeEngine implements PlayerEngine {
 
   private position(): number {
     const elapsed = this.state === 'playing' ? this.now() - this.baseTime : 0
-    return Math.min(this.durationMs, this.basePosition + elapsed)
+    return Math.min(this.durationMs, this.basePosition + elapsed * this.rate)
   }
 
   private setPosition(positionMs: number): void {

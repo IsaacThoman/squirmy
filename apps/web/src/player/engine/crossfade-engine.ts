@@ -73,6 +73,7 @@ export class CrossfadeEngine implements BrowserEngine {
   private readonly output = new EngineOutput()
   private context: AudioContext | null = null
   private seconds = 0
+  private rate = 1
   private smart = false
   /** What the loaded entry's descriptor said, its timing above all. */
   private media: EngineMedia | undefined
@@ -172,6 +173,14 @@ export class CrossfadeEngine implements BrowserEngine {
 
   setGain(gain: number): void {
     this.active.engine.setGain(gain)
+  }
+
+  setRate(rate: number): void {
+    if (rate === this.rate) return
+    this.settle()
+    this.rate = rate
+    for (const { engine } of this.slots) engine.setRate?.(rate)
+    this.watch()
   }
 
   stop(): void {
@@ -315,7 +324,7 @@ export class CrossfadeEngine implements BrowserEngine {
     const status = this.active.engine.getStatus()
     const plan = this.plan(standby.request)
     if (status.state !== 'playing' || !plan) return
-    const untilFade = plan.outgoingEndMs - status.positionMs - plan.fadeMs
+    const untilFade = (plan.outgoingEndMs - status.positionMs - plan.fadeMs) / this.rate
     if (plan.beatMatched && untilFade > 0) {
       // Wake between the usual polls. Read the playhead again in case playback paused or stalled.
       if (untilFade <= (this.options.watchMs ?? WATCH_MS)) {
@@ -335,7 +344,7 @@ export class CrossfadeEngine implements BrowserEngine {
     return crossfadePlan(
       { durationMs: duration, timing: this.media?.timing },
       { durationMs: incoming.media?.durationMs, timing: incoming.media?.timing },
-      { seconds: this.seconds, smart: this.smart },
+      { seconds: this.seconds * this.rate, smart: this.smart },
     )
   }
 
@@ -347,7 +356,7 @@ export class CrossfadeEngine implements BrowserEngine {
     const request = this.standby!.request
     const plan = this.plan(request) ?? { fadeMs: 0, outgoingEndMs: status.positionMs }
     // Over what is left of the outgoing song's sound, which stops when the fade does.
-    const seconds = Math.max(0.05, Math.min(plan.fadeMs, plan.outgoingEndMs - status.positionMs) / 1000)
+    const seconds = Math.max(0.05, Math.min(plan.fadeMs, plan.outgoingEndMs - status.positionMs) / (1000 * this.rate))
     const context = this.ensureContext()
     const now = context.currentTime
     curve(outgoing.fade, now, seconds, angle => Math.cos(angle))

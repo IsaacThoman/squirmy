@@ -106,7 +106,9 @@ class FakeServer implements Held {
       } else if (queue) {
         transport.push('session:queue', { version: held.version, queueVersion: held.queueVersion, queue: halves.queue })
       }
-      transport.push('session:state', { version: held.version, state: halves.state })
+      // Legacy clients ignore the new field and keep advancing at 1×.
+      const state = transport.legacyClock ? { ...halves.state, rate: 1 } : halves.state
+      transport.push('session:state', { version: held.version, state })
     }
   }
 
@@ -144,7 +146,7 @@ class FakeServer implements Held {
     if (this.old) return { serverTime: this.now(), snapshot, devices: this.devices() }
     const scope = held === this ? { type: 'shared' as const } : { type: 'device' as const, deviceId }
     const signal = this.signal && this.signal.entryId === held.session.current?.id && this.signal.deviceId === held.session.activeDeviceId ? this.signal : null
-    return { serverTime: this.now(), snapshot: { ...snapshot, scope }, devices: this.devices(), capabilities: this.queueOps ? ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo'] : ['detach', 'signal', 'sleepTimer'], ...(signal ? { signal } : {}) }
+    return { serverTime: this.now(), snapshot: { ...snapshot, scope }, devices: this.devices(), capabilities: this.queueOps ? ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'rate'] : ['detach', 'signal', 'sleepTimer', 'rate'], ...(signal ? { signal } : {}) }
   }
 
   /** As the server: keeps the active device's report about the current entry and passes it on. */
@@ -221,6 +223,7 @@ class FakeServer implements Held {
 /** One socket: two ordered queues of messages, delivered only by `flush`. Disconnects lose what is in flight. */
 class FakeTransport implements SessionTransport {
   connected = false
+  legacyClock = false
   deviceId: string | undefined
   /** Its hello accepted `queueOps` from a server that sends them. */
   acceptsOps = false
@@ -384,6 +387,36 @@ beforeEach(() => {
   vi.setSystemTime(1_000_000)
 })
 afterEach(() => vi.useRealTimers())
+
+describe('SessionClient playback speed', () => {
+  it('applies a speed change optimistically to the engine and preserves the playhead', async () => {
+    const { server, client, engine, settle } = setup()
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
+    await settle()
+    await vi.advanceTimersByTimeAsync(4000)
+    client.dispatch({ type: 'setRate', rate: 0.5 })
+    expect(client.getSnapshot().session).toMatchObject({ positionMs: 4000, rate: 0.5 })
+    expect(engine.getStatus().positionMs).toBe(4000)
+    await settle()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(engine.getStatus().positionMs).toBe(5000)
+    expect(server.session.rate).toBe(0.5)
+  })
+
+  it('corrects a client reading the old state shape when the server synchronizes position', async () => {
+    const { client, settle, server, transport } = setup({ canPlay: false })
+    await settle()
+    transport.legacyClock = true
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, WEB)
+    server.apply({ type: 'setRate', rate: 2 }, WEB)
+    await settle()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(client.getPositionMs()).toBe(4000)
+    server.apply({ type: 'syncPosition', entryId: server.session.current!.id, positionMs: 8000, stalled: false })
+    await settle()
+    expect(client.getPositionMs()).toBe(8000)
+  })
+})
 
 describe('SessionClient sync', () => {
   it('says hello, adopts the server snapshot and estimates the clock offset', async () => {

@@ -39,6 +39,7 @@ export class NativeEngine implements PlayerEngine {
    * The sleep timer's fade, over both entries of a crossfade: where the build has it, the
    * client hands it here and leaves it out of the gains.
    */
+  readonly setRate?: (rate: number) => void;
   readonly setFade?: (level: number) => void;
   private readonly native: SquirmyAudio;
   private readonly listeners = new Set<(event: EngineEvent) => void>();
@@ -52,12 +53,13 @@ export class NativeEngine implements PlayerEngine {
     if (mediaSession.setNowPlayingItem && mediaSession.setNowPlayingFavorite && mediaSession.clearNowPlaying) {
       this.androidNowPlaying = mediaSession as SquirmyAudio & AndroidNowPlaying;
     }
+    if (native.setRate) this.setRate = rate => native.setRate!(rate);
     if (native.setFade) this.setFade = level => native.setFade!(Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1);
     this.subscriptions = [
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
-      this.native.addListener('status', ({ entryId, state, positionMs }) => {
-        if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs } });
+      this.native.addListener('status', ({ entryId, state, positionMs, airPlay }) => {
+        if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
@@ -98,8 +100,8 @@ export class NativeEngine implements PlayerEngine {
   }
 
   getStatus(): EngineStatus {
-    const { entryId, state, positionMs } = this.native.getStatus();
-    return { entryId, state, positionMs };
+    const { entryId, state, positionMs, airPlay } = this.native.getStatus();
+    return { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) };
   }
 
   subscribe(listener: (event: EngineEvent) => void): () => void {

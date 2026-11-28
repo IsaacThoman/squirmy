@@ -24,6 +24,7 @@ import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
 import { QueueContent } from './Queue'
 import { SleepTimerButton } from './SleepTimer'
+import { PlaybackSpeed } from './PlaybackSpeed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { QualityBadge, TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
@@ -266,6 +267,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   <div className="order-2 flex gap-8 md:order-1 md:w-40 md:gap-1 short-landscape:order-2! short-landscape:w-auto! short-landscape:gap-8!">
                     <IconButton label={pane === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} aria-controls="now-playing-lyrics" pressed={pane === 'lyrics'} onClick={() => toggle('lyrics')} className="max-md:size-11 pointer-coarse:size-11"><MessageSquareQuote /></IconButton>
                     <IconButton label={pane === 'queue' ? 'Hide queue' : 'Show queue'} aria-controls="now-playing-queue" pressed={pane === 'queue'} onClick={() => toggle('queue')} className="max-md:size-11 pointer-coarse:size-11"><ListMusic /></IconButton>
+                    <PlaybackSpeed player={player} />
                     <SleepTimerButton player={player} className="max-md:size-11 pointer-coarse:size-11" />
                   </div>
                   <div className="order-1 md:order-2 short-landscape:order-1!"><TransportButtons player={player} large disabled={!item || hostControls(player.state)} /></div>

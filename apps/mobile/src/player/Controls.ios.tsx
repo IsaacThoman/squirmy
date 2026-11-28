@@ -7,10 +7,11 @@ import type { ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction } from '../library/trackActions';
-import { usePlaybackActions, useSleepTimer } from '../playback';
+import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback';
 import { IconButton, Symbol, TrackMenu, hitShape, plainButton } from '../native/Controls';
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
+import { PLAYBACK_SPEEDS } from './speed';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
@@ -38,8 +39,20 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
 export function TrackMenuButton({ track }: TrackMenuButtonProps) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <TrackMenu track={track} label="Song options" color={colors.text}><SleepTimerMenu /></TrackMenu>
+    <TrackMenu track={track} label="Song options" color={colors.text}><PlaybackSpeedMenu /><SleepTimerMenu /></TrackMenu>
   </Host>;
+}
+
+function PlaybackSpeedMenu() {
+  const { available, rate, setRate } = usePlaybackSpeed();
+  if (!available) return null;
+  return <>
+    <Divider />
+    <Menu label={`Playback speed, ${rate}×`}>
+      {PLAYBACK_SPEEDS.map(value => <Button key={value} label={`${value}×`}
+        systemImage={value === rate ? 'checkmark' : undefined} onPress={() => setRate(value)} />)}
+    </Menu>
+  </>;
 }
 
 /**

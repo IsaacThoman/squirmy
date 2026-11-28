@@ -116,6 +116,7 @@ function createClassicEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupte
     ...options,
     log,
     describeOutput: currentOutput,
+    isAirPlay: () => NowPlaying?.currentOutputs?.().some(output => output.type.toLowerCase() === 'airplay') ?? false,
     holdRunning: hold => void NowPlaying?.holdBackgroundTime?.(hold).catch(() => undefined),
     // Never AirPlay's external playback mode, in which iOS hands a player's URL to the
     // receiver to fetch and play itself: it cannot fetch the silence's local file. Decoded
@@ -148,6 +149,7 @@ export function connectAudioSession(engine: AppEngine): () => void {
   });
   const routes = native.addListener('onRouteChange', ({ reason }) => {
     console.info(`[audio] route changed (${reason}): ${currentOutput() ?? 'unknown'}`);
+    classic?.routeChanged();
     if (reason === 'oldDeviceUnavailable') classic?.routeLost();
   });
   return () => {
