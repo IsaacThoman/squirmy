@@ -1,9 +1,11 @@
 import { audioQualityLabel, signalQuality, type TrackInfoSection } from '@squirmy/client-core';
-import type { SignalPath } from '@squirmy/contracts';
+import { queryKeys, type SignalPath } from '@squirmy/contracts';
+import { useQuery } from '@tanstack/react-query';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
+import { useSignedInApi } from '../../account/AccountProvider';
 import { usePlaybackState } from '../../playback';
 import { trackInfoNote, trackInfoSections } from '../../player/trackInfo';
 import { Icon } from '../../ui';
@@ -22,6 +24,15 @@ const panelWidth = 1120;
 export function TrackInfoScreen() {
   const { track, signal, output, session } = usePlaybackState();
   const router = useRouter();
+  const api = useSignedInApi();
+  const trackId = track?.id;
+  const sonic = useQuery({
+    queryKey: [...queryKeys.track(trackId ?? ''), 'sonic'],
+    queryFn: () => api!.catalog.sonic(trackId!),
+    enabled: Boolean(api && trackId),
+    retry: false,
+  }).data;
+  const analysis = [sonic?.bpm != null ? `${Math.round(sonic.bpm)} BPM` : null, sonic?.key].filter(Boolean).join(' · ');
   useMenuKey(useIsFocused(), () => router.back());
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -41,6 +52,7 @@ export function TrackInfoScreen() {
       <View style={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>Track info</Text>
         <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
+        {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
         <View style={styles.columns}>
           {columns.map((column, index) => <View key={index} style={styles.column}>
             {column.map(section => <Section key={section.title} section={section} />)}
@@ -81,6 +93,7 @@ const styles = StyleSheet.create({
   content: { flex: 1, padding: 44 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
+  analysis: { ...type.caption, color: colors.secondary, marginTop: 8 },
   columns: { flexDirection: 'row', gap: 56, marginTop: 34 },
   column: { flex: 1, gap: 34 },
   section: { gap: 4 },

@@ -1,6 +1,6 @@
 import { ApiError, EXPLICIT_OFF_LABEL, explicitBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
-  AcquisitionJob, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
+  AcquisitionJob, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 
 /**
@@ -49,19 +49,20 @@ export type DownloadRow = {
   lyrics?: Lyrics | null;
 };
 
-export type CollectionKind = 'album' | 'playlist' | 'liked' | 'songs';
+export type CollectionKind = 'album' | 'artist' | 'playlist' | 'liked' | 'songs';
 
-/** Something downloaded as a whole: an album, a playlist, Liked Songs, or the songs downloaded one by one. */
+/** Something downloaded as a whole: an album, artist, playlist, Liked Songs, or the songs downloaded one by one. */
 export type CollectionRow = {
-  /** `album:<id>`, `playlist:<id>`, `liked` or `songs`. */
+  /** `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked` or `songs`. */
   id: string;
   kind: CollectionKind;
   title: string;
   subtitle: string;
   artworks: readonly Artwork[];
-  /** The album or playlist as last seen, so its page opens with no connection. */
+  /** The collection as last seen, so its page opens with no connection. */
   album: Omit<AlbumDetail, 'discs'> | null;
   playlist: PlaylistSummary | null;
+  artist?: ArtistSummary;
   /**
    * All of its tracks in order, also those that will not download (the server has no file
    * and will not get one for this user), so its status counts every song.
@@ -69,7 +70,7 @@ export type CollectionRow = {
   trackIds: readonly string[];
   /** Cover files of `artworks`. */
   art: readonly string[];
-  /** The server no longer has the album or playlist. Its downloads stay until removed. */
+  /** The server no longer has this collection. Its downloads stay until removed. */
   gone: boolean;
   addedAt: number;
   syncedAt: number | null;
@@ -83,6 +84,7 @@ export type NetworkKind = 'wifi' | 'cellular' | 'other' | 'none';
 export const songsId = 'songs';
 export const likedId = 'liked';
 export const albumCollectionId = (id: string) => `album:${id}`;
+export const artistCollectionId = (id: string) => `artist:${id}`;
 export const playlistCollectionId = (id: string) => `playlist:${id}`;
 
 /** Downloads running at once. */

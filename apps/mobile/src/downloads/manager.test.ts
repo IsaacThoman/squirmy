@@ -1,13 +1,14 @@
 import { ApiError } from '@squirmy/client-core';
 import type {
-  AcquireQuery, AcquireResponse, AcquisitionJob, AlbumDetail, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
+  AcquireQuery, AcquireResponse, AcquisitionJob, AlbumDetail, ArtistDetail, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
+import { artistDownload } from './artist';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DownloadManager, type CollectionContent, type DownloadFiles, type DownloadIndex, type DownloadSource, type Transfer,
 } from './manager';
 import {
-  albumCollectionId, downloadStatus, fetchGapMs, maxAttempts, playlistCollectionId, type CollectionRow, type DownloadRow, type NetworkKind,
+  albumCollectionId, artistCollectionId, downloadStatus, fetchGapMs, maxAttempts, playlistCollectionId, type CollectionRow, type DownloadRow, type NetworkKind,
 } from './model';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -243,6 +244,59 @@ beforeEach(() => {
   MemoryIndex.accounts.clear();
 });
 afterEach(() => vi.useRealTimers());
+
+const artist = { id: id(901), mbid: null, name: 'Artist', image: null, inLibrary: true };
+
+describe('artist downloads', () => {
+  it('walks the full discography and keeps only the artist’s recordings on appearances', async () => {
+    const { album, manager } = setup();
+    const preview = album(1);
+    const later = { ...album(1), id: id(902), discs: [{ disc: 1, title: null, tracks: [track(2)] }] };
+    const appearance = { ...album(2), id: id(903), discs: [{ disc: 1, title: null, tracks: [
+      { ...track(3), artists: [{ id: artist.id, name: artist.name }] }, track(4),
+    ] }] };
+    const detail: ArtistDetail = {
+      ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: true,
+      topTracks: [], albums: [preview], similar: [], sections: [
+        { key: 'album', title: 'Albums', total: 2, items: [preview] },
+        { key: 'appears_on', title: 'Appears On', total: 1, items: [appearance] },
+      ],
+    };
+    const result = await artistDownload({
+      artist: async () => detail,
+      artistReleases: async (_, query) => query.cursor
+        ? { items: [later], nextCursor: null } : { items: [preview], nextCursor: 'more' },
+      album: async albumId => [preview, later, appearance].find(item => item.id === albumId)!,
+    }, artist.id);
+    expect(result.artist).toMatchObject(artist);
+    expect(result.tracks.map(track => track.id)).toEqual([id(1), id(2), id(3)]);
+    manager.dispose();
+  });
+
+  it('persists owned, permitted songs and syncs updates while sharing files with other downloads', async () => {
+    const { create, index, manager, source, settle } = setup({ canFetch: true });
+    manager.setOptions({ viewer: { role: 'member', canAcquire: true, allowsExplicit: false } });
+    const key = artistCollectionId(artist.id);
+    source.collections.set(artist.id, { artist, tracks: [track(1), track(2, 'on_demand'), { ...track(3), explicit: true }] });
+    manager.addTrack(track(1));
+    expect(await manager.addArtist(artist.id)).toBe(true);
+    expect(index.load().collections.find(row => row.id === key)?.trackIds).toEqual([id(1)]);
+    manager.dispose();
+    await settle();
+
+    const reopened = create();
+    reopened.start();
+    reopened.setOnline(true);
+    expect(reopened.collectionRow(key)?.artist).toEqual(artist);
+    source.collections.set(artist.id, { artist, tracks: [track(1), track(4)] });
+    await reopened.syncKinds(['artist']);
+    expect(reopened.collectionRow(key)?.trackIds).toEqual([id(1), id(4)]);
+    reopened.removeCollection(key);
+    expect(index.row(id(4))).toBeUndefined();
+    expect(index.row(id(1))).toBeDefined();
+    reopened.dispose();
+  });
+});
 
 describe('DownloadManager queue', () => {
   it('downloads an album three at a time, verifying sizes, with its cover', async () => {
