@@ -12,18 +12,12 @@ import { usePlaylistActions } from '../data/library';
 import { useAllPlaylists } from '../data/queries';
 import { pageHref, type Page } from '../library/links';
 import { tabIn } from '../library/tabs';
-import { trackActionKey, useTrackActions, type TrackAction, type TrackActionOptions } from '../library/trackActions';
+import { trackActionKey, useTrackActions, type TrackActionOptions } from '../library/trackActions';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { MenuAction } from './Menu';
-import { chosenPlaylist, playlistSubmenu, rowMenu } from './menuModel';
+import { chosenPlaylist, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 export { chosenPlaylist, playlistSubmenu, rowMenu };
-
-/**
- * Downloads are the phone's: the TV streams, and tvOS may clear what an app stores. Credits
- * open a sheet the TV has no route for.
- */
-const notOnTv = new Set<TrackAction['id']>(['download', 'retryDownload', 'removeDownload', 'credits']);
 
 const noPlaylists: PlaylistSummary[] = [];
 const OwnPlaylistsContext = createContext<PlaylistSummary[]>(noPlaylists);
@@ -67,14 +61,6 @@ export function useAddToPlaylist() {
   };
 }
 
-/** A song action as an entry of the system's menu, with its submenu (Rating's stars). */
-function menuAction(action: TrackAction): MenuAction {
-  return {
-    id: trackActionKey(action), title: action.title, subtitle: action.subtitle, image: action.icon, destructive: action.destructive,
-    checked: action.checked, children: action.children?.map(menuAction),
-  };
-}
-
 /**
  * A song's context menu, the phone's song menu in the system's glass menu: play, queue, the
  * heart, the stars (for a user who shows ratings), the radios, its album and artist, a playlist,
@@ -82,15 +68,13 @@ function menuAction(action: TrackAction): MenuAction {
  */
 export function useTrackMenu(track: TrackSummary | undefined, options: TrackActionOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
   // The page the song is shown on is not offered again (Go to album on its own album page).
-  const base = useTrackActions(track, options).filter(action => !notOnTv.has(action.id)
-    && !(action.page?.page === 'album' && action.page.id === options.album)
-    && !(action.page?.page === 'artist' && action.page.id === options.artist));
+  const base = tvTrackActions(useTrackActions(track, options), options);
   const playlists = useOwnPlaylists();
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
   // Keyed with the page too: a song by two artists has a Go to artist for each.
-  const actions: MenuAction[] = base.map(action => action.id === 'playlist' ? playlistSubmenu(playlists) : menuAction(action));
+  const actions: MenuAction[] = base.map(action => action.id === 'playlist' ? playlistSubmenu(playlists) : trackMenuEntry(action));
   const onAction = (id: string) => {
     if (!track) return;
     const playlist = chosenPlaylist(id, playlists);

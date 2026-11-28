@@ -80,9 +80,11 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 - [x] Imports: upload API, inbox folder, staging, zip extraction, duplicates, filing into a managed root (server)
 - [x] Upload screen in the web app: folders, files and zips with progress, pause and cancel; the imports list and detail; import settings
-- [x] A personal library: the library is what you heart (uploads hearted for their uploader), the server's music on Home and On this server, an opt-in to include all of it; Your uploads and Admin → Uploads to delete uploaded music (web; iOS next)
+- [x] iPhone Library categories for playlists, albums, artists and songs
+- [x] A personal library: the library is what you heart (uploads hearted for their uploader), the server's music on Home and On this server, an opt-in to include all of it; Your Uploads to manage uploaded music (web and iOS), and Admin → Uploads on the web
 - [x] Fingerprinting for untagged files
-- [x] Offline downloads on mobile, with their lyrics, and search over what the phone holds while offline
+- [x] Offline downloads on mobile, with lyrics and search over what the phone holds while offline
+- [x] Artist downloads on iOS that follow library changes
 - [x] Web PWA offline app shell, song, album and playlist downloads with lyrics, and offline storage management
 - [x] Several accounts on one phone or Apple TV: a switcher, and each account's downloads, streaming cache and saved library kept on the device for switching back
 
@@ -98,14 +100,13 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Radio and autoplay (server, API, web and iOS, and Subsonic similar songs)
 - [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Because you listened to, Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
 - [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it, and the web app has **Songs that sound like this** ([sonic-analysis.md](./server/sonic-analysis.md))
-- [ ] Sonic radio on iOS and Apple TV, tempo and key in the song info
+- [x] Sonic radio on iOS and Apple TV, with tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
 - [ ] Beat-matched crossfades (both beat grids aligned when the tempos are within a few percent)
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
-- [x] Smart playlists: rules evaluated live on the server, a rule editor on the web, read-only in Subsonic and the iOS and Apple TV apps ([web.md](./use/web.md#smart-playlists))
+- [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))
 - [x] Collaborative playlists with edit or add-only access, personal folders, custom artwork, file import and export, and duplicate removal ([web.md](./use/web.md#organizing-and-sharing-playlists), [ios.md](./use/ios.md#using-it), [subsonic.md](./server/subsonic.md#how-it-maps-onto-squirmy))
-- [ ] Edit smart playlist rules in the iOS app
 - [x] Documentation site ([docs/](./index.md), built with VitePress)
 - [x] Docker health check on `/ready`, and the image reports its source version
 - [x] Sessions list and sign-out, TOTP two-factor with recovery codes (server, web, iOS and Apple TV sign-in) ([authentication.md](./server/authentication.md))
@@ -123,7 +124,9 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Manual server connection and password sign-in, remote navigation and library browsing
 - [x] Bonjour server discovery and phone-approved QR sign-in
 - [x] Now Playing, lyrics, queue and Connect playback transfer, and AirPlay from the playback device panel
-- [x] Settings in the system's style: account, playback, library and scrobbling state
+- [x] Seek from synced lyrics with the remote, with automatic return to the sung line
+- [x] Shift Now Playing artwork and labels slightly during idle playback when Reduce Motion is off
+- [x] Settings in the system's style: account, playback, library, scrobbling state and streaming cache controls
 - [x] Layered app icon and Top Shelf images
 - [ ] First tvOS TestFlight distribution
 
@@ -135,8 +138,8 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] S1. Transcode priorities and cancelling abandoned encodes
 - [x] S2. Exact lengths and priming per file, estimated gains for unmeasured files
 - [x] S3. Fragmented MP4 profiles (FLAC, Opus, AAC) with exact gapless numbers, and seeking live transcodes
-- [ ] C1. Queue diffs with checkpoints on the session socket
-- [ ] C2. Undoing queue edits
+- [x] C1. Queue diffs with checkpoints on the session socket
+- [x] C2. Undoing queue edits
 - [x] M1. The native iOS and tvOS engine, behind a setting
 - [x] M2. Streaming to the cache in one pass
 - [x] M3. Fragmented MP4 transcodes and live seeking on iOS

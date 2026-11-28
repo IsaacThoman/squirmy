@@ -17,13 +17,13 @@ import { tapFeedback } from './shared';
  * the server has, and for a user who may have music fetched, what it can get, which the
  * download asks it for. Offline, only a download already made shows.
  */
-export function useDownloadControl(collectionId: string, title: string, tracks: readonly TrackSummary[] | undefined,
-  start: () => void): { nav: AlbumNavProps | false; status: ReactNode } {
+export function useDownloadControl(collectionId: string, title: string, tracks: readonly TrackSummary[] | boolean | undefined,
+  start: () => void, { removeOnFailure = false }: { removeOnFailure?: boolean } = {}): { nav: AlbumNavProps | false; status: ReactNode } {
   const download = useCollectionDownload(collectionId);
   const actions = useDownloadActions();
   const viewer = useViewer();
   const { offline } = useRealtime();
-  const startable = Boolean(tracks?.some(track => isPlayable(track, viewer)));
+  const startable = typeof tracks === 'boolean' ? tracks : Boolean(tracks?.some(track => isPlayable(track, viewer)));
   const remove = (cancel: boolean) => {
     tapFeedback();
     Alert.alert(cancel ? `Stop downloading “${title}”?` : `Remove “${title}” from this device?`,
@@ -44,7 +44,9 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
       selected: true, onPress: () => remove(false),
     };
   } else if (download.state === 'failed') {
-    nav = { icon: 'exclamationmark.circle', label: `Retry downloading ${title}`, onPress: () => { tapFeedback(); actions.retry(); } };
+    nav = removeOnFailure
+      ? { icon: 'exclamationmark.circle', label: `Remove ${title} from this device`, onPress: () => remove(false) }
+      : { icon: 'exclamationmark.circle', label: `Retry downloading ${title}`, onPress: () => { tapFeedback(); actions.retry(); } };
   } else {
     nav = { icon: 'arrow.down.circle.dotted', label: `Downloading ${title}. Stop download`, busy: download.state === 'downloading', onPress: () => remove(true) };
   }
@@ -54,7 +56,9 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
 function DownloadStatus({ download, onRetry }: { download: CollectionDownload; onRetry: () => void }) {
   const colors = useColors();
   const styles = useStyles();
-  const { icon, text, retry } = downloadStatus(download);
+  const { icon, text, retry } = download.total === 0
+    ? { icon: 'arrow.down.circle', text: 'No songs available to download', retry: false }
+    : downloadStatus(download);
   // At accessibility sizes the icon goes above the line, which then has the page's whole width.
   const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
   return <View style={[styles.status, stacked && styles.stacked]} accessibilityRole="text">

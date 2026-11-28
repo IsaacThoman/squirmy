@@ -9,6 +9,7 @@ import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetU
 import { displayAddress, serverVersion } from './address';
 import { unsavedSignIn, useAccount } from './AccountProvider';
 import { accountTitle } from './storageUsage';
+import { useShowsUploads } from './uploads';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -27,6 +28,7 @@ export function AccountSheet() {
   const router = useRouter();
   const { state, unsaved, accounts, signOut, addAccount, switchTo } = useAccount();
   const downloads = useDownloadsSummary();
+  const showUploads = useShowsUploads(Platform.OS === 'ios');
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const kept = Boolean(downloads?.collections.length);
@@ -73,6 +75,8 @@ export function AccountSheet() {
           icon="appletv" onPress={() => router.push('/pair')} />}
         <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
           onPress={() => router.push('/downloads')} />
+        {showUploads && <SheetRow title="Your Uploads" subtitle="Manage the music you uploaded to this server" icon="square.and.arrow.up"
+          onPress={() => router.push('/your-uploads')} />}
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
         <SheetRow title="Sign out" icon="rectangle.portrait.and.arrow.right" destructive onPress={() => confirm(

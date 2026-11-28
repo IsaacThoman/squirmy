@@ -1,9 +1,9 @@
-import { ApiError } from '@squirmy/client-core';
+import { ApiError, isPlayable, type Viewer } from '@squirmy/client-core';
 import type {
-  AcquireQuery, AcquireResponse, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
+  AcquireQuery, AcquireResponse, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 import {
-  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, checkIntervalMs, collectionDownload, concurrency, dueFetches,
+  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, artistCollectionId, checkIntervalMs, collectionDownload, concurrency, dueFetches,
   extensionFor, fetchGapMs, fetchPauseMs, nextToStart, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
   withTrack, type AcquireOutcome, type CollectionDownload, type CollectionKind, type CollectionRow, type DownloadRow,
   type NetworkKind, type TrackDownload, type WaitReason,
@@ -57,7 +57,7 @@ export type CachedStreams = {
 
 export type DownloadNetwork = { kind(): NetworkKind; subscribe(listener: () => void): () => void };
 
-export type CollectionContent = { tracks: readonly TrackSummary[]; album?: AlbumDetail; playlist?: PlaylistDetail };
+export type CollectionContent = { tracks: readonly TrackSummary[]; album?: AlbumDetail; artist?: ArtistSummary; playlist?: PlaylistDetail };
 
 /** The server, as downloads need it. */
 export type DownloadSource = {
@@ -81,10 +81,10 @@ export type DownloadSource = {
  * `capBytes` is the device's storage limit, for every account's downloads together:
  * `otherBytes` is what the other accounts on the device have downloaded.
  */
-export type DownloadOptions = { quality: StreamQuality; wifiOnly: boolean; capBytes: number | null; canFetch: boolean; otherBytes?: number };
+export type DownloadOptions = { quality: StreamQuality; wifiOnly: boolean; capBytes: number | null; canFetch: boolean; otherBytes?: number; viewer?: Viewer | null };
 
 /** What `addCollection` needs to know about the album, playlist or Liked Songs. */
-export type CollectionMeta = Pick<CollectionRow, 'id' | 'kind' | 'title' | 'subtitle' | 'artworks'> & Partial<Pick<CollectionRow, 'album' | 'playlist'>>;
+export type CollectionMeta = Pick<CollectionRow, 'id' | 'kind' | 'title' | 'subtitle' | 'artworks'> & Partial<Pick<CollectionRow, 'album' | 'artist' | 'playlist'>>;
 
 type Job = {
   transfer: Transfer | null;
@@ -129,6 +129,7 @@ export class DownloadManager {
   private readonly progress = new Map<string, number>();
   private readonly jobs = new Map<string, Job>();
   private readonly art = new Set<string>();
+  private readonly artistSyncs = new Map<string, symbol>();
   private readonly artFetches = new Map<string, Promise<string | null>>();
   private readonly listeners = new Set<() => void>();
   private readonly fileListeners = new Set<() => void>();
@@ -342,6 +343,26 @@ export class DownloadManager {
     this.pump();
   }
 
+  /** Reads the owned discography before saving it, so a failed lookup can be retried. */
+  async addArtist(id: string): Promise<boolean> {
+    const key = artistCollectionId(id);
+    if (this.collections.has(key)) return true;
+    const { artist, tracks } = await this.ports.source.collection('artist', id);
+    if (this.disposed || !artist) return false;
+    const playable = this.artistTracks(tracks);
+    if (!playable.length) return false;
+    if (!this.collections.has(key)) this.addCollection(this.artistMeta(key, artist), playable);
+    return true;
+  }
+
+  private artistTracks(tracks: readonly TrackSummary[]): TrackSummary[] {
+    return tracks.filter(track => track.availability === 'server' && isPlayable(track, this.ports.options.viewer));
+  }
+
+  private artistMeta(id: string, artist: ArtistSummary): CollectionMeta {
+    return { id, kind: 'artist', artist, title: artist.name, subtitle: 'Artist', artworks: artist.image ? [artist.image] : [] };
+  }
+
   /** Downloads one track on its own. */
   addTrack(track: TrackSummary): void {
     const songs = this.collections.get(songsId);
@@ -356,6 +377,7 @@ export class DownloadManager {
   removeCollection(id: string): void {
     if (!this.collections.has(id)) return;
     this.collections.delete(id);
+    this.artistSyncs.delete(id);
     this.ports.index.removeCollection(id);
     this.dropUnreferenced();
     this.changed();
@@ -379,6 +401,7 @@ export class DownloadManager {
   removeAll(): void {
     for (const id of [...this.collections.keys()]) this.ports.index.removeCollection(id);
     this.collections.clear();
+    this.artistSyncs.clear();
     this.dropUnreferenced();
     this.changed();
   }
@@ -799,21 +822,37 @@ export class DownloadManager {
   }
 
   private async syncCollection(collection: CollectionRow): Promise<void> {
-    let content: CollectionContent;
+    const { kind, id } = collection;
+    if (kind === 'songs' || this.disposed || !this.online || !this.collections.has(id)) return;
+    const request = Symbol();
+    // Library invalidations can overlap a periodic refresh during a large discography read.
+    // Only the latest artist read can update it, and removing it invalidates that read.
+    if (kind === 'artist') this.artistSyncs.set(id, request);
+    const latest = () => !this.disposed && (kind !== 'artist' || this.artistSyncs.get(id) === request)
+      ? this.collections.get(id) : undefined;
     try {
-      content = await this.ports.source.collection(collection.kind as Exclude<CollectionKind, 'songs'>, collection.id.slice(collection.id.indexOf(':') + 1));
-    } catch (error) {
-      const current = this.collections.get(collection.id);
-      if (current && error instanceof ApiError && error.status === 404) this.putCollection({ ...current, gone: true });
-      return;
+      let content: CollectionContent;
+      try {
+        content = await this.ports.source.collection(kind, id.slice(id.indexOf(':') + 1));
+      } catch (error) {
+        const current = latest();
+        if (current && error instanceof ApiError && error.status === 404) this.putCollection({ ...current, gone: true });
+        return;
+      }
+      const { album, artist, playlist, tracks } = content;
+      const current = latest();
+      if (!current) return;
+      if (kind === 'artist' && artist) {
+        this.addCollection(this.artistMeta(id, artist), this.artistTracks(tracks));
+        return;
+      }
+      const meta: Partial<CollectionRow> = album
+        ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
+        : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
+      this.addCollection({ ...current, ...meta }, tracks);
+    } finally {
+      if (this.artistSyncs.get(id) === request) this.artistSyncs.delete(id);
     }
-    const current = this.collections.get(collection.id);
-    if (!current || this.disposed) return;
-    const { album, playlist, tracks } = content;
-    const meta: Partial<CollectionRow> = album
-      ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
-      : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
-    this.addCollection({ ...current, ...meta }, tracks);
   }
 
   /** Flags songs downloaded on their own that the server no longer has. */
