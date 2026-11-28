@@ -182,6 +182,5 @@ function item(request: Omit<EngineLoad, 'autoplay'> & { continuesAlbum?: boolean
 /** The descriptor's timing as the native engine takes it: the part crossfades use. */
 function timingOf(timing: PlaybackTiming | null | undefined): NativeTiming | null {
   if (!timing) return null;
-  const { audibleStartMs, audibleEndMs, introEndMs, outroStartMs } = timing;
-  return { audibleStartMs, audibleEndMs, introEndMs, outroStartMs };
+  return timing;
 }

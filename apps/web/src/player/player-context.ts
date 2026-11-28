@@ -1,5 +1,5 @@
 import { type AwayDevice, deviceLabel, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
-import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
+import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RadioPreset, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
 import type { PlayerStatus } from './status'
@@ -79,7 +79,7 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  */
 export type PlayOptions = { shuffle?: boolean; collection?: boolean }
 /** `sonic`: a radio of songs that sound like the track (`POST /radio/sonic/:id`). */
-export type RadioSeed = { type: 'track' | 'artist' | 'sonic'; id: string }
+export type RadioSeed = { type: 'track' | 'artist' | 'sonic'; id: string } | { type: 'preset'; id: string; preset: RadioPreset }
 
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {

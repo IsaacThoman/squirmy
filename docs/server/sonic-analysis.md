@@ -49,6 +49,8 @@ On an Apple Silicon Mac a four-minute song takes about 0.6 seconds: 0.4 seconds 
 - **Songs that sound like this.** In the web app, a song's menu starts a radio that leans on sound much more than on artist and genre. A song that is not analysed yet gets an ordinary radio, and its analysis is queued at once.
 - Songs the server would fetch through a [provider](./acquisition.md) have no file to analyse. In ordinary radio they count as average, so analysis never favours songs you own. In a "sounds like this" radio they rank below songs known to sound alike.
 
+**Radio presets** on Home and Search pick songs by mood, decade or listening history. Mood stations use mood tags, energy, danceability and tempo, with some weight for your taste. Decade stations use album release years from the server collection and favor songs you like or have not heard recently. **Deep cuts** looks for songs you played at most once in the last 30 days and favors saved artists and less popular songs. Presets use the same artist and album variety rules and explicit-content settings as other radios.
+
 ## How mixes use it
 
 Your daily mixes under **Made for you** ([Home](../use/web.md#home)) use the analysis three ways:
@@ -59,12 +61,14 @@ Your daily mixes under **Made for you** ([Home](../use/web.md#home)) use the ana
 
 ## How crossfades use it
 
-The [playback](./playback.md) answer for a song carries its file's timing: where its sound starts and stops, where its intro reaches full level and where its outro begins. Apps that crossfade (the web app, and the iPhone and Apple TV with the native engine) use it:
+The [playback](./playback.md) answer for a song carries its file's timing: where its sound starts and stops, where its intro reaches full level and where its outro begins. Apps that crossfade (the web app and the native engines on iPhone, Apple TV and Android) use it:
 
 - **Silence is skipped.** The fade ends where the outgoing song falls silent, not at the end of its file, and the next song starts where its sound does. Songs that follow each other on an album you play in order still play gaplessly, silence and all, and crossfade off plays every song whole.
 - **Smart transitions** (a setting beside **Crossfade**, off by default) fit each fade to the songs: it lasts as long as the outgoing song's ending or the incoming song's intro, whichever is longer, at least a second and at most the crossfade length you set. A song that fades out is mixed over its fade-out; one that stops dead is cut close to the next.
 
-A song that is not analysed crossfades as before, over the length you set, at the ends of its file. Beats are not matched yet.
+- **Beat matching** also runs with Smart transitions. When both beat grids are known and the tempos are within 6% after accounting for half or double time, the fade can start up to half an outgoing beat earlier or later. The first incoming beat in the overlap lands on an outgoing beat when the adjustment fits inside both songs. The incoming song keeps its original speed.
+
+A song without timing crossfades over the length you set at the ends of its file.
 
 ## When a file cannot be analysed
 

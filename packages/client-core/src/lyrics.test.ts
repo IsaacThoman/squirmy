@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseLrc, stripWordStamps, wordProgress } from './lyrics.js'
+import { availableLyricAlternates, parseLrc, shownLyricAlternates, stripWordStamps, withLyricAlternates, wordProgress } from './lyrics.js'
 
 describe('parseLrc', () => {
   it('reads timed lines in order, with repeated stamps, tags and gaps', () => {
@@ -87,5 +87,28 @@ describe('wordProgress', () => {
     expect(wordProgress(words, 1550)).toEqual({ index: 0, fraction: 1 })
     expect(wordProgress(words, 1700)).toEqual({ index: 1, fraction: 0.25 })
     expect(wordProgress(words, 2000)).toEqual({ index: 2, fraction: 0 })
+  })
+})
+
+describe('alternate lyrics', () => {
+  it('aligns both sidecars by effective time and preserves word timing and inline translations', () => {
+    const lines = parseLrc('[00:01.00]<00:01.00>こんにちは<00:01.80>\n[00:02.00]さようなら\n[00:02.00]Goodbye\n[00:03.00]')
+    const withAlternates = withLyricAlternates(lines, {
+      translation: '[offset:200]\n[00:01.20]Hello\n[00:03.20]Skip this gap',
+      romanized: '[00:01.00]Konnichiwa\n[00:02.00]Sayōnara',
+    })
+    expect(withAlternates).toEqual([
+      { ...lines[0], translation: 'Hello', romanized: 'Konnichiwa' },
+      { ...lines[1], romanized: 'Sayōnara' },
+      lines[2],
+    ])
+    expect(availableLyricAlternates(withAlternates).map(option => option.field)).toEqual(['translation', 'romanized'])
+    expect(shownLyricAlternates(withAlternates[0]!, { translation: false, romanized: true })).toEqual(['Konnichiwa'])
+  })
+
+  it('keeps lines at different source times distinct when an offset moves both to zero', () => {
+    expect(parseLrc('[offset:2000]\n[00:01.00]First\n[00:01.50]Second')).toEqual([
+      { text: 'First', startMs: 0 }, { text: 'Second', startMs: 0 },
+    ])
   })
 })

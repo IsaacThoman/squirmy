@@ -36,4 +36,29 @@ final class TransitionPlanTests: XCTestCase {
                    TransitionPlan(fadeMs: TransitionPlan.smartShortestMs, outgoingEndMs: 199_900, incomingStartMs: 100))
     XCTAssertEqual(plan(out: 200_000, hardEnd, into: 180_000, hardStart, seconds: 0.5, smart: true).fadeMs, 500)
   }
+
+  func testMatchesTheFirstIncomingBeatAtCompatibleTempos() {
+    let outgoing = ItemTiming(audibleEndMs: 199_000, bpm: 120, beatOffsetMs: 50)
+    let cases: [(bpm: Double, offset: Double, expected: Double)] = [
+      (120, 200, 6150), (60, 200, 6150), (240, 200, 6150), (127.2, 200, 6150),
+      (127.3, 200, 6000), (120, 0, 5950), (120, -1, 6000), (0, 200, 6000)
+    ]
+    for (bpm, offset, expected) in cases {
+      let incoming = ItemTiming(bpm: bpm, beatOffsetMs: offset)
+      XCTAssertEqual(plan(out: 200_000, outgoing, into: 180_000, incoming, smart: true),
+                     TransitionPlan(fadeMs: expected, outgoingEndMs: 199_000, incomingStartMs: 0))
+    }
+  }
+
+  func testMatchesAfterLeadingSilenceAndHonorsFadeTrackAndAudibleBounds() {
+    let outgoing = ItemTiming(audibleEndMs: 199_000, bpm: 120, beatOffsetMs: 50)
+    let incoming = ItemTiming(audibleStartMs: 100, bpm: 120, beatOffsetMs: 200)
+    XCTAssertEqual(plan(out: 200_000, outgoing, into: 180_000, incoming, smart: true),
+                   TransitionPlan(fadeMs: 6050, outgoingEndMs: 199_000, incomingStartMs: 100))
+    XCTAssertEqual(plan(out: 200_000, outgoing, into: 12_000, incoming, smart: true).fadeMs, 6000)
+    let short = ItemTiming(audibleStartMs: 100, audibleEndMs: 6000, bpm: 120, beatOffsetMs: 200)
+    XCTAssertEqual(plan(out: 200_000, outgoing, into: 12_000, short, smart: true).fadeMs, 5900)
+    XCTAssertEqual(plan(out: 200_000, outgoing, into: 180_000, incoming, seconds: 0, smart: true).fadeMs, 0)
+    XCTAssertEqual(plan(out: 200_000, outgoing, into: 180_000, incoming, smart: false).fadeMs, 6000)
+  }
 }
