@@ -87,6 +87,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Artist downloads on iOS that follow library changes
 - [x] Web PWA offline app shell, song, album and playlist downloads with lyrics, and offline storage management
 - [x] Several accounts on one phone or Apple TV: a switcher, and each account's downloads, streaming cache and saved library kept on the device for switching back
+- [x] iPhone CarPlay browsing, playback and Siri media requests ([iOS guide](./use/ios.md#carplay))
 
 ## 8. Providers and extras
 
