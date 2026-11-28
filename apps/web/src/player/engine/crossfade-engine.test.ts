@@ -222,6 +222,22 @@ describe('CrossfadeEngine', () => {
       expect(out![3]).toBeCloseTo(5, 1)
     })
 
+    it('starts beat-matched fades on the planned beat instead of using the ordinary startup lead', () => {
+      engine.setCrossfade(4)
+      engine.setSmartTransitions(true)
+      const media = { transcoded: false, durationMs: DURATION }
+      engine.load({ ...request('a', { media: { ...media, timing: timing({ bpm: 120, beatOffsetMs: 50 }) } }), startMs: DURATION - 10_000, autoplay: true })
+      engine.preload(request('b', { media: { ...media, timing: timing({ bpm: 120, beatOffsetMs: 200 }) } }))
+      // The outgoing deck is at 175,850 ms when the fade begins. The incoming beat
+      // 200 ms later lands at 176,050 ms, a beat on the outgoing grid.
+      vi.advanceTimersByTime(5_849)
+      expect(second().getStatus().state).toBe('paused')
+      vi.advanceTimersByTime(1)
+      expect(second().getStatus().state).toBe('playing')
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out![3]).toBeCloseTo(4.15, 2)
+    })
+
     it('plays gaplessly into the next song of the album, silence and all', () => {
       engine.setCrossfade(4)
       engine.setSmartTransitions(true)

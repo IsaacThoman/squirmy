@@ -182,7 +182,7 @@ type Profile = {
 const genreKey = (genre: string) => genre.trim().toLowerCase()
 
 /** The album a recording is shown with: an owned file's album, else one it appears on. */
-function albumOf(recording: string): SQL {
+export function albumOf(recording: string): SQL {
   return sql.raw(`coalesce(
     (select mf.album_id from media_files mf where mf.recording_id = ${recording} and mf.missing_since is null and mf.album_id is not null order by mf.added_at, mf.id limit 1),
     (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recording} order by rel.album_id limit 1))`)
@@ -455,12 +455,12 @@ const steps: { related: boolean; level: (typeof levels)[number] }[] = [
  */
 export const FILL_UP_TO = WINDOW
 
-function fits(candidate: Candidate, placed: Placed, recent: Placed[], level: (typeof levels)[number]): boolean {
+function fits(placed: Placed, recent: Placed[], level: (typeof levels)[number]): boolean {
   const last = recent.at(-1)
   if (!level.backToBack && last && placed.artistId && last.artistId === placed.artistId) return false
   const count = (match: (one: Placed) => boolean) => recent.filter(match).length
   if (placed.artistId && count((one) => one.artistId === placed.artistId) >= level.perArtist) return false
-  if (candidate.albumId && count((one) => one.albumId === candidate.albumId) >= level.perAlbum) return false
+  if (placed.albumId && count((one) => one.albumId === placed.albumId) >= level.perAlbum) return false
   return !placed.bySeedArtist || count((one) => one.bySeedArtist) < level.bySeedArtists
 }
 
@@ -470,8 +470,10 @@ function fits(candidate: Candidate, placed: Placed, recent: Placed[], level: (ty
  * (`transitionCost`), ties to the earlier in score order. The first pick goes to an owned
  * candidate within `INSTANT_MARGIN` of the best one, when there is one.
  */
-function pick(ranked: Candidate[], history: Placed[], profile: Profile, limit: number): Candidate[] {
-  const placedOf = (candidate: Candidate): Placed => ({
+type Ranked = Pick<Candidate, 'id' | 'albumId' | 'artistIds' | 'primaryArtistId' | 'owned' | 'related' | 'score'>
+
+function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Profile, 'points' | 'artists'>, limit: number): T[] {
+  const placedOf = (candidate: T): Placed => ({
     id: candidate.id,
     artistId: candidate.primaryArtistId ?? candidate.artistIds[0] ?? null,
     albumId: candidate.albumId,
@@ -479,15 +481,15 @@ function pick(ranked: Candidate[], history: Placed[], profile: Profile, limit: n
   })
   const sequence = [...history]
   const left = [...ranked]
-  const chosen: Candidate[] = []
+  const chosen: T[] = []
   while (chosen.length < limit && left.length > 0) {
     const recent = sequence.slice(-(WINDOW - 1))
     const previous = profile.points.get(sequence.at(-1)?.id ?? '')
-    const value = (candidate: Candidate) => candidate.score - transitionCost(previous, profile.points.get(candidate.id), weights)
+    const value = (candidate: T) => candidate.score - transitionCost(previous, profile.points.get(candidate.id), weights)
     let index = -1
     for (const step of steps) {
       if (!step.related && chosen.length >= FILL_UP_TO) continue
-      const allowed = (candidate: Candidate) => candidate.related === step.related && fits(candidate, placedOf(candidate), recent, step.level)
+      const allowed = (candidate: T) => candidate.related === step.related && fits(placedOf(candidate), recent, step.level)
       const best = bestOf(left, (candidate) => allowed(candidate), value)
       index = best.index
       if (index < 0) continue
@@ -506,7 +508,7 @@ function pick(ranked: Candidate[], history: Placed[], profile: Profile, limit: n
 }
 
 /** The candidate `allowed` accepts with the highest `value`; the earliest on a tie. */
-function bestOf(candidates: Candidate[], allowed: (candidate: Candidate) => boolean, value: (candidate: Candidate) => number) {
+function bestOf<T>(candidates: T[], allowed: (candidate: T) => boolean, value: (candidate: T) => number) {
   let best = { index: -1, value: -Infinity }
   candidates.forEach((candidate, index) => {
     if (!allowed(candidate)) return
@@ -574,4 +576,9 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     durationMs: candidate.durationMs,
     state: candidate.owned ? 'ready' : 'preparing',
   }))
+}
+
+/** Every preset candidate is already on theme. Use the same sliding variety window as seed radios. */
+export function pickPresetTracks<T extends Omit<Ranked, 'artistIds' | 'related'>>(ranked: T[], points: Map<string, SonicPoint>, limit: number): T[] {
+  return pick(ranked.map(track => ({ ...track, artistIds: [], related: true })), [], { points, artists: new Set() }, limit)
 }

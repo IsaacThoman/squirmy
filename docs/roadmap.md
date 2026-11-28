@@ -23,6 +23,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Streaming: playback descriptor, signed URLs, Range, transcode cache
 - [x] Loudness measurement and normalization values
 - [x] Likes, ratings, playlists, history, user settings
+- [x] Translated and romanized lyrics from TTML and LRC, with Now Playing toggles on the web, phone and Apple TV
 - [x] Lyrics: embedded, sidecar and LRCLIB, shown on web and iOS, word by word from Enhanced LRC and TTML
 - [x] Web app: setup, login, library, album and artist pages, player, queue
 - [x] Web app on a desktop: multi-select in song lists and the queue, dragging songs and cards to playlists, the queue and the player, right-click menus on cards and the player, a command palette, keyboard shortcuts, a pop-out player
@@ -102,7 +103,8 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it, and the web app has **Songs that sound like this** ([sonic-analysis.md](./server/sonic-analysis.md))
 - [x] Sonic radio on iOS and Apple TV, with tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
-- [ ] Beat-matched crossfades (both beat grids aligned when the tempos are within a few percent)
+- [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
+- [x] Mood, decade and deep cuts radio presets on the web and phone
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
 - [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))

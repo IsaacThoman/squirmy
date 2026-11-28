@@ -432,20 +432,44 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val timing = outgoing.item.timing
     val upcoming = incoming.item.timing
     val incomingLength = incoming.item.gapless?.takeIf { it.sampleRate > 0 }
-      ?.let { (it.frames * 1000.0 / it.sampleRate).toLong() }
-      ?: standby?.player?.duration?.takeIf { it > 0 }
-    val incomingHalf = incomingLength?.div(2) ?: Long.MAX_VALUE
-    fun within(value: Double?, low: Long, high: Long): Long? =
-      value?.takeIf { it.isFinite() && it >= low && it <= high }?.toLong()
-    val end = within(timing?.audibleEndMs, length / 2, length) ?: length
-    val start = within(upcoming?.audibleStartMs, 0, incomingHalf) ?: 0L
-    var span = minOf((fadeSeconds * 1000).toLong(), length / 2, incomingHalf)
+      ?.let { it.frames * 1000.0 / it.sampleRate }
+      ?: standby?.player?.duration?.takeIf { it > 0 }?.toDouble()
+    val inLength = incomingLength ?: Double.POSITIVE_INFINITY
+    val outgoingHalf = length / 2.0
+    val incomingHalf = inLength / 2
+    fun within(value: Double?, low: Double, high: Double): Double? =
+      value?.takeIf { it.isFinite() && it >= low && it <= high }
+    val end = within(timing?.audibleEndMs, outgoingHalf, length.toDouble()) ?: length.toDouble()
+    val start = within(upcoming?.audibleStartMs, 0.0, incomingHalf) ?: 0.0
+    var span = minOf(fadeSeconds * 1000, outgoingHalf, incomingHalf)
     if (smart) {
-      val outro = within(timing?.outroStartMs, length / 2, end)?.let { end - it }
+      val outro = within(timing?.outroStartMs, outgoingHalf, end)?.let { end - it }
       val intro = within(upcoming?.introEndMs, start, incomingHalf)?.let { it - start }
-      if (outro != null || intro != null) span = minOf(span, maxOf(1000, outro ?: 0, intro ?: 0))
+      if (outro != null || intro != null) span = minOf(span, maxOf(1000.0, outro ?: 0.0, intro ?: 0.0))
+      val outBpm = within(timing?.bpm, 0.0, Double.MAX_VALUE) ?: 0.0
+      val inBpm = within(upcoming?.bpm, 0.0, Double.MAX_VALUE) ?: 0.0
+      val inEnd = within(upcoming?.audibleEndMs, incomingHalf, inLength) ?: inLength
+      val outBeat = within(timing?.beatOffsetMs, 0.0, end)
+      val inBeat = within(upcoming?.beatOffsetMs, 0.0, inEnd)
+      if (span > 0 && outBpm > 0 && inBpm > 0 && outBeat != null && inBeat != null) {
+        val ratio = inBpm / outBpm
+        val normalized = ratio / Math.pow(2.0, kotlin.math.floor(kotlin.math.log2(ratio) + 0.5))
+        if (kotlin.math.abs(normalized - 1) <= 0.06 + Math.ulp(1.0)) {
+          val outPeriod = 60_000 / outBpm
+          val inPeriod = 60_000 / inBpm
+          val outStart = within(timing?.audibleStartMs, 0.0, outgoingHalf) ?: 0.0
+          val maxFade = minOf(outgoingHalf, incomingHalf, end - outStart, inEnd - start)
+          span = minOf(span, maxFade)
+          val incomingBeat = inBeat + maxOf(0.0, kotlin.math.ceil((start - inBeat) / inPeriod)) * inPeriod
+          val delay = incomingBeat - start
+          val nearest = outBeat + kotlin.math.floor((end - span + delay - outBeat) / outPeriod + 0.5) * outPeriod
+          val matchedStart = nearest - delay
+          val matchedFade = end - matchedStart
+          if (nearest >= outBeat && matchedFade > delay && matchedFade <= maxFade) span = matchedFade
+        }
+      }
     }
-    return if (span > 0) Plan(end - span, end, start) else null
+    return if (span > 0) Plan((end - span).toLong(), end.toLong(), start.toLong()) else null
   }
 
   private fun advanceOverlap() {

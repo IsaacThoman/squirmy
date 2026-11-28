@@ -598,6 +598,8 @@ export const lyrics = pgTable('lyrics', {
   recordingId: uuid('recording_id').primaryKey().references(() => recordings.id, { onDelete: 'cascade' }),
   synced: text('synced'),
   plain: text('plain'),
+  translation: text('translation'),
+  romanized: text('romanized'),
   instrumental: boolean('instrumental').notNull().default(false),
   /** embedded | sidecar | lrclib | none (looked up, nothing found) */
   source: text('source').notNull(),
