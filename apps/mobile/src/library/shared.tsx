@@ -1,5 +1,5 @@
 import { albumPresentation, type Viewer } from '@squirmy/client-core';
-import type { AlbumSummary } from '@squirmy/contracts';
+import type { AlbumSummary, StationSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo } from 'react';
@@ -13,6 +13,7 @@ import type { Collection } from './collections';
 import { Cover, Icon } from '../ui';
 import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
+import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
@@ -64,7 +65,7 @@ const gradients = {
   radio: { colors: ['#7A5A5E', '#563A3D', '#382325'], icon: 'dot.radiowaves.left.and.right' },
 } as const;
 
-export function CollectionCover({ item, size, radius = 13 }: { item: Collection; size: number; radius?: number }) {
+export function CollectionCover({ item, size, radius = 13 }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
   const styles = useStyles();
   const covers = mosaicCovers(item.artworks ?? []);
   let cover;
@@ -128,7 +129,8 @@ export function OfflineBadge({ style }: { style?: StyleProp<ViewStyle> }) {
   </View>;
 }
 
-const railKey = (item: Collection) => item.key;
+type RailItem = Collection | StationSummary;
+const railKey = (item: RailItem) => 'preset' in item ? item.id : item.key;
 function RailGap() {
   return <View style={{ width: 12 }} />;
 }
@@ -138,19 +140,40 @@ function RailGap() {
  * those near the screen: an artist with thousands of releases mounted them all and froze.
  * A long press on a tile shows its menu.
  */
-export function CollectionRail({ items, size: baseSize = 131 }: { items: readonly Collection[]; size?: number }) {
+export function CollectionRail({ items, size: baseSize = 131, stations }: { items: readonly RailItem[]; size?: number; stations?: StationPlayback }) {
   const styles = useStyles();
   const { width, fontScale } = useWindowDimensions();
   const size = railTileSize(baseSize, width, fontScale);
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
-  const data = useMemo(() => items.map(collectionDim), [items, collectionDim]);
-  const renderItem = useCallback(({ item }: { item: Collection }) => <CollectionTile title={item.title} subtitle={item.subtitle} size={size}
-    dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} actions={actionsFor(item)} />, [actionsFor, size]);
+  const data = useMemo(() => items.map(item => 'preset' in item ? item : collectionDim(item)), [items, collectionDim]);
+  const renderItem = useCallback(({ item }: { item: RailItem }) => {
+    if ('preset' in item) return stations ? <StationTile station={item} size={size} playback={stations} /> : null;
+    return <CollectionTile title={item.title} subtitle={item.subtitle} size={size}
+      dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} actions={actionsFor(item)} />;
+  }, [actionsFor, size, stations]);
   return <FlatList horizontal data={data} renderItem={renderItem} keyExtractor={railKey} ItemSeparatorComponent={RailGap}
     initialNumToRender={4} maxToRenderPerBatch={4} windowSize={3} showsHorizontalScrollIndicator={false}
     contentContainerStyle={styles.railContent} />;
 }
+
+function StationTile({ station, size, playback }: { station: StationSummary; size: number; playback: StationPlayback }) {
+  const starting = playback.starting === station.id;
+  return <CollectionTile title={station.title} subtitle={starting ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'} size={size}
+    dim={playback.offline} busy={starting} disabled={playback.offline || playback.starting !== null}
+    onPress={() => { tapFeedback(); void playback.play(station); }}
+    cover={<View>
+      <CollectionCover item={station.artwork ? { artwork: station.artwork } : { special: 'radio' }} size={size} />
+      {station.artwork && <View style={stationStyles.mark}><Icon name="dot.radiowaves.left.and.right" size={14} color="#FFF8FF" /></View>}
+    </View>} />;
+}
+
+const stationStyles = StyleSheet.create({
+  mark: {
+    position: 'absolute', left: 8, top: 8, width: 27, height: 27, borderRadius: 14,
+    backgroundColor: '#0009', alignItems: 'center', justifyContent: 'center',
+  },
+});
 
 /**
  * The heading of a section of a page: a rail, a song list, About. `detail` follows the title

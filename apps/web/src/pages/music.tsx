@@ -5,10 +5,10 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  */
 import { ApiError, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { HomeSection, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
-import { SearchFacets, queryKeys, radioMoods, type RadioPreset } from '@squirmy/contracts'
-import { useMutation, useQuery, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
-import { Compass, Download, Folder, Image, Layers, Radio, Users } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { SearchFacets, queryKeys } from '@squirmy/contracts'
+import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
+import { Compass, Download, Folder, Image, Layers, Users } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
@@ -28,7 +28,7 @@ import { SmartPlaylistDialog } from '@/components/layout/SmartPlaylistDialog'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { type MenuEntry } from '@/components/ui/menu'
 import { EmptyState } from '@/components/ui/feedback'
 import { LoadError, QueryState } from '@/components/ui/query-state'
 import { AlbumView } from '@/components/views/AlbumView'
@@ -51,7 +51,7 @@ import { useRecentSearches } from '@/lib/recent-searches'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
-import { RadioPendingContext, usePlayerControls, type PlayOptions } from '@/player/player-context'
+import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
 import { useServerEvent } from '@/realtime/realtime-context'
 
@@ -99,36 +99,6 @@ function useScanProgress(): ScanProgress | null {
   return scans.length ? { processed: scans.reduce((sum, scan) => sum + scan.processed, 0), total: scans.reduce((sum, scan) => sum + scan.total, 0) } : null
 }
 
-function RadioPresetsMenu() {
-  const api = useApi()
-  const user = useCurrentUser()
-  const controls = usePlayerControls()
-  const pending = useContext(RadioPendingContext)
-  const { data } = useQuery({ queryKey: ['radio-presets', user.id], queryFn: () => api.radio.presets(), retry: false })
-  if (!data) return null
-  const item = (label: string, preset: RadioPreset): MenuEntry => ({
-    label,
-    onSelect: () => controls.startRadio({ type: 'preset', id: label, preset }),
-  })
-  return (
-    <div className="self-start">
-      <DropdownMenu align="start" trigger={<Button size="sm" variant="outline" disabled={Boolean(pending)}>
-        <Radio />{pending?.type === 'preset' ? 'Starting radio…' : 'Radio presets'}
-      </Button>} entries={[
-        { kind: 'label', label: 'Mood' },
-        ...(Object.keys(radioMoods) as (keyof typeof radioMoods)[]).map(mood => item(radioMoods[mood], { type: 'mood', mood })),
-        ...(data.decades.length ? [
-          { kind: 'separator' } as const,
-          { kind: 'label', label: 'Decade' } as const,
-          ...data.decades.map(decade => item(`${decade}s`, { type: 'decade', decade })),
-        ] : []),
-        { kind: 'separator' },
-        item('Deep cuts', { type: 'deep-cuts' }),
-      ]} />
-    </div>
-  )
-}
-
 export function HomePage() {
   const { playAlbum, playPlaylist, playMix, playLoaded } = usePlayCollections()
   const controls = usePlayerControls()
@@ -142,7 +112,6 @@ export function HomePage() {
   if (home.error && !home.data) return <ErrorPage error={home.error} retrying={home.isFetching} onRetry={() => void home.refetch()} />
   return (
     <HomeView
-      radioPresets={<RadioPresetsMenu />}
       sections={home.data?.sections}
       empty={Boolean(home.data) && home.data!.sections.every(isEmptySection)}
       canAddMusic={user.role === 'admin'}
@@ -164,6 +133,7 @@ const isEmptySection = (section: HomeSection) => {
     case 'playlists': return !section.playlists.length
     case 'tracks': return !section.tracks.length
     case 'items': return !section.items.length
+    case 'stations': return !section.stations.length
     // A kind from a newer server than this app shows nothing.
     default: return true
   }
@@ -506,7 +476,6 @@ export function SearchPage() {
 
   return (
     <SearchView
-      radioPresets={term ? undefined : <RadioPresetsMenu />}
       query={typed}
       onQueryChange={q => {
         setTyped(q)

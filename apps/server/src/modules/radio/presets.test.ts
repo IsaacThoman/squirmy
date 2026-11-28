@@ -1,12 +1,13 @@
-import { RadioPresets, RadioResponse } from '@squirmy/contracts'
+import { HomeResponse, RadioPresets, RadioResponse } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { likes, mediaFiles, recordings, sonicAnalyses, sonicHints } from '../../database/schema.js'
+import { albums, likes, mediaFiles, plays, recordings, sonicAnalyses, sonicHints } from '../../database/schema.js'
+import { newId } from '../../lib/ids.js'
 import { body, errorCode, signIn } from '../../test/api.js'
-import { createPlay } from '../../test/catalog.js'
+import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { presetRadio } from './presets.js'
@@ -116,6 +117,47 @@ describe('radio presets', () => {
     expect(radio.tracks.some(track => track.trackId === unavailable!.recordingId)).toBe(false)
     const local = await presetRadio(userId, { type: 'mood', mood: 'chill' }, () => 0)
     expect(local.tracks.every(track => track.state === 'ready')).toBe(true)
+  })
+
+  it('shows playable stations with stable opener art and resumes them from Jump back in', async () => {
+    const art = await createAsset()
+    await db.update(albums).set({ artworkAssetId: art.id }).where(eq(albums.id, albumIds.get(forgotten)!))
+    const readHome = async (query: string) =>
+      body(await app.inject({ url: `/api/v1/home?layout=personal&${query}`, headers }), HomeResponse)
+    const stationsOf = async () => {
+      const section = (await readHome('stations=true')).sections.find(section => section.kind === 'stations')
+      expect(section?.title).toBe('Stations')
+      return section?.stations ?? []
+    }
+    const stations = await stationsOf()
+    expect(await stationsOf()).toEqual(stations)
+    expect(stations.map(station => station.id)).toEqual([
+      'preset:mood:focus', 'preset:mood:upbeat', 'preset:mood:energetic', 'preset:mood:chill', 'preset:mood:late_night',
+      'preset:deep-cuts', 'preset:decade:2020', 'preset:decade:1990',
+    ])
+    expect(stations.find(station => station.id === 'preset:deep-cuts')).toMatchObject({ startTrackId: forgotten, artwork: { id: art.id } })
+    expect(stations.find(station => station.id === 'preset:decade:2020')?.artwork).toBeNull()
+    for (const station of stations) {
+      const radio = body(await app.inject({ method: 'POST', url: '/api/v1/radio/preset', headers,
+        payload: { ...station.preset, startTrackId: station.startTrackId },
+      }), RadioResponse)
+      expect(radio.context.id).toBe(station.id)
+      expect(radio.tracks[0]?.trackId).toBe(station.startTrackId)
+      expect(radio.tracks.some(track => track.trackId === explicit)).toBe(false)
+    }
+    const changed = body(await app.inject({ method: 'POST', url: '/api/v1/radio/preset', headers,
+      payload: { type: 'mood', mood: 'chill', startTrackId: explicit },
+    }), RadioResponse)
+    expect(changed.tracks[0]?.trackId).not.toBe(explicit)
+    await db.insert(plays).values({
+      id: newId(), userId, recordingId: forgotten, albumId: albumIds.get(forgotten), startedAt: new Date(), msPlayed: 120_000,
+      completed: true, contextType: 'radio', contextId: 'preset:deep-cuts',
+    })
+    const jump = (await readHome('stations=true')).sections.find(section => section.id === 'jump-back-in')
+    expect(jump?.kind === 'items' && jump.items[0]).toMatchObject({ kind: 'station', station: { id: 'preset:deep-cuts' } })
+    const legacy = (await readHome('')).sections
+    expect(legacy.some(section => section.kind === 'stations')).toBe(false)
+    expect(legacy.flatMap(section => section.kind === 'items' ? section.items : []).some(item => item.kind === 'station')).toBe(false)
   })
 
   it('rejects unknown presets and reports an empty decade', async () => {

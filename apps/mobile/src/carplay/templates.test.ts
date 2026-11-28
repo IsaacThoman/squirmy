@@ -1,4 +1,4 @@
-import type { AlbumSummary, Artwork, HomeResponse, LibraryItem, QueueEntry, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, Artwork, HomeResponse, LibraryItem, QueueEntry, StationSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   artistPage, downloadsPage, homePage, libraryPage, loadingPage, messagePage, queuePage, songsPage,
@@ -57,6 +57,22 @@ describe('CarPlay browse templates', () => {
     expect(actions['home:jump-back-in:mix:mix']).toMatchObject({ type: 'open', route: { type: 'mix', id: 'mix' } });
     expect(actions['home:jump-back-in:radio:track:song']).toEqual({ type: 'radio', seed: 'track', id: 'song' });
     expect(homePage(home, { ...presentation, offline: true }).actions['home:jump-back-in:radio:track:song']).toBeUndefined();
+  });
+
+  it('shows a station cover on Home and starts the preset when selected', () => {
+    const station: StationSummary = { id: 'preset:mood:focus', title: 'Focus', preset: { type: 'mood', mood: 'focus' }, startTrackId: 'opener', artwork: art };
+    const home: HomeResponse = { sections: [
+      { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'station', station }] },
+      { kind: 'stations', id: 'stations', title: 'Stations', stations: [station] },
+    ] };
+    const result = homePage(home, presentation);
+    expect(visibleRows(result)).toMatchObject([
+      { title: 'Focus', detail: 'Station', imageUrl: 'file:///row-cover.webp' },
+      { title: 'Focus', detail: 'Station', imageUrl: 'file:///row-cover.webp' },
+    ]);
+    const action = { type: 'station', preset: { ...station.preset, startTrackId: 'opener' } };
+    expect(result.actions).toEqual({ 'home:jump-back-in:preset:mood:focus': action, 'home:stations:preset:mood:focus': action });
+    expect(homePage(home, { ...presentation, offline: true }).actions).toEqual({});
   });
 
   it('falls back to individual rows for dimmed and currently playing songs', () => {
