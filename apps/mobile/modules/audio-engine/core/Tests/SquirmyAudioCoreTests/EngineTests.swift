@@ -382,7 +382,7 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(harness.status.state, .playing)
   }
 
-  func testReplacingAQueuedPreloadLocallyKeepsTheCommittedLead() {
+  func testReplacingAQueuedPreloadRendersTheTailAgain() {
     let harness = Harness()
     let flac = Fixtures.pair("flac", "flac")
     let alac = Fixtures.pair("alac", "m4a")
@@ -391,24 +391,17 @@ final class EngineTests: XCTestCase {
     harness.settle()
     // Up to where the preload's start is in the lead.
     harness.run(seconds: 1.15)
-    let leadEnd = Int(harness.output.queuedEnd)
-    let flushes = harness.output.fullFlushes
     harness.engine.preload(harness.item("c", alac.b))
     harness.settle()
-    harness.run(seconds: 3)
+    harness.run(seconds: 2)
     XCTAssertEqual(harness.ended, ["a", "c"])
-    XCTAssertEqual(harness.output.fullFlushes, flushes)
-    XCTAssertTrue(harness.output.partialFlushes.isEmpty)
     let decodedA = decodeFile(flac.a)
-    let decodedB = decodeFile(flac.b)
     let decodedC = decodeFile(alac.b)
-    // The old preload is audible only from audio already handed to the renderer.
+    // Rendered again from the playhead: the first entry is heard to its end, then the new one whole.
     let heard = harness.output.heard
     let boundary = (start(of: decodedA, in: heard)! + split) * 2
-    let cut = leadEnd * 2
-    XCTAssertTrue(heard[(boundary - 8000)..<boundary].elementsEqual(decodedA.suffix(8000)))
-    XCTAssertTrue(heard[boundary..<cut].elementsEqual(decodedB.prefix(cut - boundary)))
-    XCTAssertTrue(heard[cut..<cut + decodedC.count].elementsEqual(decodedC))
+    XCTAssertEqual(Array(heard[(boundary - 8000)..<boundary]), Array(decodedA[(decodedA.count - 8000)...]))
+    XCTAssertEqual(Array(heard[boundary..<boundary + decodedC.count]), decodedC)
   }
 
   func testGainRampsInsteadOfJumping() {

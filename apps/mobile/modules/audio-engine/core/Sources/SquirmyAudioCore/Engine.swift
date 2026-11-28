@@ -374,7 +374,11 @@ final class Engine {
       next.heardGain = item.gain
       if next.albumRun != item.albumRun {
         next.albumRun = item.albumRun
-        flushAheadForEdit()
+        if airPlay {
+          flushAheadForEdit()
+        } else if segments.contains(where: { $0.slot === next }) {
+          flushAndRender(from: Int64(output.currentFrame()))
+        }
       }
       return
     }
@@ -384,8 +388,12 @@ final class Engine {
     if let old {
       if crossfade?.to === old { crossfade = nil }
       old.pipeline.release()
+      if !airPlay, segments.contains(where: { $0.slot === old }) {
+        // Its start is queued already: what follows the loaded entry has to be rendered again.
+        flushAndRender(from: Int64(output.currentFrame()))
+      }
     }
-    flushAheadForEdit()
+    if airPlay { flushAheadForEdit() }
     tick()
   }
 
@@ -403,7 +411,7 @@ final class Engine {
       seeking = true
     }
     wantsPlay = true
-    setState(airPlay ? .buffering : .playing)
+    setState(airPlay && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing)
     resumeTicking()
     tick()
   }
@@ -798,7 +806,7 @@ final class Engine {
     guard chunk.slot === current || chunk.mix === current, let current else { return }
     if state == .loading {
       log("\(current.entryId) \(wantsPlay ? "playing" : "ready") at \(Int(Double(anchor) / output.sampleRate * 1000)) ms")
-      setState(wantsPlay ? (airPlay && output.rate == 0 ? .buffering : .playing) : .paused)
+      setState(wantsPlay ? (airPlay && output.rate == 0 && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing) : .paused)
     } else if seeking {
       seeking = false
       emit(.status(makeStatus()))
