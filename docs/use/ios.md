@@ -45,6 +45,8 @@ For working on the app itself, the [README](https://github.com/IsaacThoman/squir
 2. Choose **Continue**. The first time it reaches a server on your local network, iOS asks to allow Local Network access; allow it.
 3. Sign in with your username and password, or create an account with an invite code from your admin. If your account has [two-factor authentication](../server/authentication.md#two-factor-authentication) on, the app then asks for the code from your authenticator app (or a recovery code). When the server has [single sign-on](../server/authentication.md#single-sign-on-openid-connect), **Sign In with …** opens its sign-in page in the system's sign-in sheet and returns to the app.
 
+On an [iOS build associated with your server’s domain](../server/authentication.md#ios-associated-domains), choose **Sign in with Passkey** to use a saved passkey. Open **Account → Settings → Passkeys** to add, rename, or remove one.
+
 If the server has not been set up, the app says so, shows which version of Squirmy it runs, and offers **Open in Browser** to create the admin account. On a public address over plain HTTP, the sign-in screen warns that your password is sent unencrypted; see [Reverse proxies and HTTPS](../server/reverse-proxy.md). For connection errors, see [Troubleshooting](../server/troubleshooting.md#the-app-cannot-connect).
 
 The sign-in screen and the account sheet show the server's address and its Squirmy version, as the server reports it now: a release number such as `1.4.0`, or `dev` (with the commit, for example `dev+1a2b3c4`) for a server run from a checkout or an image built without a version.
@@ -61,6 +63,8 @@ The app keeps every account you sign in to on the phone: on other servers, or so
 - **Sign out** signs out of the account you are using and opens its sign-in. Its downloads and the rest stay on the phone, so signing in again as the same person on the same server finds them; another person's account never sees them. To remove them, use **Settings** → **Storage**.
 
 **Settings** → **Storage** lists each account on the phone under its server's name, with how much its downloads and its streaming cache take. **Remove Downloads for This Server** removes that account's downloads after asking. For an account you are not using, **Remove Account** removes it from the phone with everything it keeps there; you can sign in to it again later. The download storage limit and the streaming cache's limit belong to the phone, and count every account's music together.
+
+When other people on the server are sharing and playing music, **Listening now** appears in **Account**. To share your own current song, turn on **Share Listening Activity** in **Account → Settings → Privacy**. Sharing starts off, and other signed-in users can see your display name, song, artist, and album while your connected player is playing.
 
 ## Using it
 

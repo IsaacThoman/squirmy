@@ -1,7 +1,10 @@
+import { useQuery } from '@tanstack/react-query'
 import type { PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
 import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
+import { useUserSettings } from '@/api/queries'
+import { useApi } from '@/api/services'
 import { errorMessage } from '@/api/errors'
 import { LikedCover, PlaylistCover, SmartMark } from '@/components/music/CollectionArt'
 import { Equalizer } from '@/components/music/Equalizer'
@@ -17,6 +20,35 @@ import { usePlayer } from '@/player/player-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { FolderTarget } from './PlaylistTools'
 import { LogoMark } from './Logo'
+
+function ListeningNow({ user }: { user: User }) {
+  const api = useApi()
+  const settings = useUserSettings()
+  const allowExplicit = !user.explicitRestricted && settings.data?.allowExplicit !== false
+  const activity = useQuery({
+    queryKey: ['me', 'activity', user.id],
+    queryFn: () => api.userdata.activity(),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15_000,
+  })
+  const items = activity.isError ? null : activity.data?.items.filter(item => allowExplicit || !item.track.explicit)
+  if (!items?.length) return null
+  return (
+    <section aria-label="Listening now" className="mx-2 mt-4 rounded-lg border border-sidebar-border px-2 py-2">
+      <h2 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Listening now</h2>
+      <ul className="mt-1 space-y-1.5">
+        {items.map(({ username, displayName, track, albumTitle }) => {
+          const song = [track.title, track.artistCredit, albumTitle].filter(Boolean).join(' · ')
+          return <li key={username}>
+            <p className="truncate text-sm">{displayName ?? username}</p>
+            <p className="truncate text-xs text-muted-foreground" title={song}>{song}</p>
+          </li>
+        })}
+      </ul>
+    </section>
+  )
+}
 
 export type SidebarFolders = {
   items: PlaylistFolder[]
@@ -219,6 +251,7 @@ const SidebarView = memo(function SidebarView({
           {library.wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
           {canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}
         </nav>
+        {!collapsed && (!mobile || mobileOpen) && <ListeningNow user={user} />}
 
         {/*
           * Folded, Liked Songs and the playlists stay as a column of covers under a rule, each named

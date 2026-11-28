@@ -87,6 +87,8 @@ export const explicitLabel = 'Allow explicit content';
 export const explicitNote = 'Turn it off to gray out songs marked explicit and keep them out of search, radio and your queue. A clean version plays instead when there is one.';
 export const explicitRestrictedNote = 'An admin turned explicit content off for your account. Ask them to turn it back on.';
 
+export const shareActivityLabel = 'Share Listening Activity';
+export const shareActivityNote = 'Share what you’re listening to with others on this server.';
 export const shareNowPlayingLabel = 'Share what I’m listening to with other users on this server';
 export const shareNowPlayingNote = 'Lets other users see your current song in Subsonic apps.';
 
@@ -192,6 +194,7 @@ export function useSettingsScreen() {
     update: (change: UpdateUserSettings) => save('playback', change),
     /** Whether the library holds all of the server's music, not only what the user saved. */
     setLibraryIncludesServerMusic: (libraryIncludesServerMusic: boolean) => save('library', { libraryIncludesServerMusic }),
+    setShareActivity: (shareActivity: boolean) => save('privacy', { shareActivity }),
     setShareNowPlaying: (shareNowPlaying: boolean) => save('privacy', { shareNowPlaying }),
     /** Whether song menus offer 1 to 5 stars, as on web. */
     setShowRatings: (showRatings: boolean) => save('library', { showRatings }),
