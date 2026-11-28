@@ -123,7 +123,7 @@ final class Pipeline {
   /// Decodes up to `frame` (or the end), in the background.
   func want(_ frame: Int64) {
     lock.lock()
-    wanted = max(wanted, frame)
+    wanted = frame
     let start = !pumping && !released && !ended && failure == nil && end < wanted
     if start { pumping = true }
     lock.unlock()
@@ -153,6 +153,7 @@ final class Pipeline {
     ended = false
     wanted = frame
     pumping = true
+    if rate != nil { estimated = nil }
     lock.unlock()
     queue.async {
       self.lock.lock()
@@ -167,6 +168,12 @@ final class Pipeline {
       }
       self.decodedTo = frame
       if let decoder = self.decoder {
+        if rate != nil {
+          let estimated = decoder.estimatedFrames.map { Int64((Double($0) * self.engineRate / decoder.sampleRate).rounded()) }
+          self.lock.lock()
+          if serial == self.generation { self.estimated = estimated }
+          self.lock.unlock()
+        }
         do {
           try self.seekDecoder(decoder, to: self.sourceFrame(frame, decoder))
           self.resampler?.reset()
