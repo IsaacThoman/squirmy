@@ -198,15 +198,15 @@ final class CrossfadeTests: XCTestCase {
     let harness = start(a, then: b, crossfade: 2)
     // The fade into b begins at 3 s and is queued 0.4 s ahead.
     harness.run(seconds: 2.8)
-    let leadEnd = Int(harness.output.queuedEnd)
     harness.engine.preload(harness.item("c", c))
     harness.run(seconds: 2.7)
     XCTAssertEqual(harness.ended, ["a"])
     XCTAssertEqual(harness.status.entryId, "c")
     let heard = harness.output.heard
     let first = try XCTUnwrap(firstSound(heard))
-    // The portion of b already queued still plays. c fades in once the engine can mix it.
-    XCTAssertLessThan(toneLevel(Array(heard.dropFirst(leadEnd * 2)), 1_500), 1e-4)
+    // What was queued of b is never heard. c fades in from about where b would have (later by
+    // what was queued before c had frames to mix), and plays on alone once a is over.
+    XCTAssertLessThan(toneLevel(Array(heard), 1_500), 1e-4)
     let inFade = Array(heard[(first + Int(rate * 4.2) - 1200) * 2..<(first + Int(rate * 4.2) + 1200) * 2])
     XCTAssertGreaterThan(toneLevel(inFade, 700), Double(amplitude) * 0.5)
     XCTAssertGreaterThan(toneLevel(inFade, 1_000), Double(amplitude) * 0.3)
