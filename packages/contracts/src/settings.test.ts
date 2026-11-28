@@ -8,6 +8,13 @@ describe('settings patches', () => {
     expect(UpdateUserSettings.parse({ normalization: 'off' })).toEqual({ normalization: 'off' })
   })
 
+  it('defaults adaptive quality on and preserves an explicit opt-out', () => {
+    expect(UserSettings.parse({}).adaptiveQuality).toBe(true)
+    expect(UserSettings.parse({ adaptiveQuality: false }).adaptiveQuality).toBe(false)
+    expect(UpdateUserSettings.parse({ adaptiveQuality: false })).toEqual({ adaptiveQuality: false })
+    expect(UpdateUserSettings.safeParse({ adaptiveQuality: 'false' }).success).toBe(false)
+  })
+
   it('can change every stored setting', () => {
     const derived = new Set(['listenBrainzTokenSet', 'acoustIdKeySet', 'fanartKeySet', 'lastFmKeySet', 'ssoClientSecretSet', 'ssoCallbackUrl'])
     const patchable = Object.keys(UpdateServerSettings.shape)
