@@ -24,7 +24,7 @@ import { dataPath, retryFailedAfterMs, storeImage } from '../artwork/store.js'
 import { createAppPassword } from '../auth/service.js'
 import { updateUserSettings } from '../userdata/settings.js'
 import { addPlaylistItems, createPlaylist } from '../userdata/playlists.js'
-import { subsonicClient, type SubsonicClient } from '../../test/subsonic-client.js'
+import { jsonShape, subsonicClient, type SubsonicClient, xmlShape } from '../../test/subsonic-client.js'
 import { setTranscodeSlotLimit } from '../streaming/transcode.js'
 import { LIVE_ENCODES_PER_USER, liveEncode, planStream } from './transcode.js'
 
@@ -392,7 +392,23 @@ describe('subsonic media', () => {
 
     await updateUserSettings(userId, { qualityWifi: 'data_saver' })
     try {
-      const { transcodeDecision } = await client.call('getTranscodeDecision', params, { jsonBody })
+      const decisionFor = async (body: Record<string, unknown>) => {
+        const { transcodeDecision } = await client.json('getTranscodeDecision', params, { jsonBody: body })
+        const xml = await client.xml('getTranscodeDecision', params, { jsonBody: body })
+        const xmlDecision = xml.children.find(child => child.name === 'transcodeDecision')!
+        // The expiry and the signature that covers it can change between HTTP calls.
+        const stableTarget = (token: string) => {
+          expect(token).toMatch(/^[^.]+\.\d+\.[\da-f-]+\.[^.]+$/)
+          const [profile, , file] = token.split('.')
+          return `${profile}.${file}`
+        }
+        expect(xml.attributes.status).toBe('ok')
+        expect({
+          ...xmlShape(xmlDecision), transcodeParams: stableTarget(xmlDecision.attributes.transcodeParams!),
+        }).toEqual(jsonShape({ ...transcodeDecision, transcodeParams: stableTarget(transcodeDecision.transcodeParams) }))
+        return transcodeDecision
+      }
+      const transcodeDecision = await decisionFor(jsonBody)
       expect(transcodeDecision).toMatchObject({
         canDirectPlay: false, canTranscode: true, transcodeReason: ['UserQualityLimit'],
         transcodeStream: { container: 'mp4', codec: 'aac', protocol: 'http', audioBitrate: 128_000 },
@@ -407,12 +423,12 @@ describe('subsonic media', () => {
       expect((await get('getTranscodeStream', { ...params, mediaId: mp3.id, transcodeParams })).statusCode).toBe(400)
       expect((await get('getTranscodeStream', { ...params, transcodeParams: transcodeParams + 'x' })).statusCode).toBe(400)
 
-      const fallback = (await client.call('getTranscodeDecision', params, { jsonBody: {
+      const fallback = await decisionFor({
         ...jsonBody,
         codecProfiles: [{ type: 'AudioCodec', name: 'aac', limitations: [
           { name: 'audioBitrate', comparison: 'LessThanEqual', required: true, values: ['64000'] },
         ] }],
-      } })).transcodeDecision
+      })
       expect(fallback.transcodeStream).toMatchObject({ container: 'mp3', audioBitrate: 192_000 })
       const legacy = await get('getTranscodeStream', { ...params, transcodeParams: fallback.transcodeParams, offset: 1 })
       expect(legacy.statusCode, legacy.body.slice(0, 100)).toBe(200)
