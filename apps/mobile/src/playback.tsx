@@ -1,11 +1,11 @@
 import {
-  addedByName, ApiError, artworkUrl, createInitialSession, followsJam, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   sleepTimerChoices, sleepTimerLabel, splitSession,
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary, UserSettings,
+  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -27,7 +27,7 @@ import { wordsStarted } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
   deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
-  qualityFor, seedOf,
+  qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { createNoticeReporter } from './player/playbackNotices';
@@ -43,6 +43,7 @@ export type { QueueEntry };
 
 type Runtime = {
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
+  updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
   /** The engine has the equalizer. */
@@ -54,7 +55,6 @@ type Runtime = {
 };
 export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
 
-const defaultQuality: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'> = { qualityWifi: 'original', qualityCellular: 'high' };
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
 const lockScreenArtSize = 600;
@@ -95,15 +95,20 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
-  const network = Network.useNetworkState();
+  const { type } = Network.useNetworkState();
+  const network: PlaybackNetwork = type === Network.NetworkStateType.CELLULAR ? 'cellular' : type === Network.NetworkStateType.WIFI ? 'wifi' : 'other';
+  const qualityWifi = qualityFor(settings, 'wifi');
+  const qualityCellular = qualityFor(settings, 'cellular');
+  const adaptiveQuality = settings?.adaptiveQuality ?? true;
   const [runtime, setRuntime] = useState<Runtime | null>(null);
-  // Read when a track is resolved, so a change applies from the next track on.
-  const stream = useRef({ settings, network: network.type });
-  stream.current = { settings, network: network.type };
+  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network });
+  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network };
+  const normalization = settings?.normalization;
+  const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
   // rebuilding it stops the music.
-  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked });
-  live.current = { downloads, cache, offline, api, tracks, likes, setLiked };
+  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget });
+  live.current = { downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget };
   const onOffline = useRef<((offline: boolean) => void) | null>(null);
   useEffect(() => onOffline.current?.(offline), [offline]);
   // A heart changed, here or on another device: the lock screen's star follows.
@@ -132,6 +137,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopOutput = followOutputSettings(engine);
       const saved = loadSession(account);
       if (saved) tracks.prime(saved.tracks);
+      let configured = stream.current;
+      const abr = new AdaptiveBitrate(qualityFor(configured, configured.network), configured.adaptiveQuality);
       const client: SessionClient = new SessionClient({
         transport: createSocketTransport(socket),
         device,
@@ -158,19 +165,17 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             : `${here} is playing with your other devices again.` });
         },
         player: {
-          engine,
+          engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
           baseUrl: serverUrl,
           canBoost: engine.canBoost,
           limiter: engine.limiter,
           // On iOS this phone's volume is the system's; the player stays at full volume.
           systemVolume: SystemVolume !== null,
-          normalization: stream.current.settings?.normalization,
-          normalizationTarget: stream.current.settings?.normalizationTarget,
+          normalization: live.current.normalization,
+          normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
-          resolvePlayback: entry => {
-            const { settings: current, network: type } = stream.current;
-            const kind = type === Network.NetworkStateType.CELLULAR ? 'cellular' : type === Network.NetworkStateType.WIFI ? 'wifi' : 'other';
-            return resolvePlayback(entry, qualityFor(current ?? defaultQuality, kind), {
+          resolvePlayback: entry =>
+            resolvePlayback(entry, abr.quality, {
               downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
               cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
@@ -180,10 +185,18 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
                   // The native engine keeps what it streams, under the key the cache gives the stream.
                   .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
               },
-            }, live.current.offline);
-          },
+            }, live.current.offline),
         },
       });
+      const updateStreamQuality = () => {
+        const next = stream.current;
+        const reset = (next.network === 'wifi' && configured.network !== 'wifi')
+          || configured.qualityWifi !== next.qualityWifi || configured.qualityCellular !== next.qualityCellular;
+        configured = next;
+        const changed = abr.configure(qualityFor(next, next.network), next.adaptiveQuality);
+        if (reset && !changed) abr.reset();
+        if (reset || changed) client.forgetPlayback();
+      };
       // Seeks from the app and the lock screen alike: one made while the server fetches the song waits for it.
       const seeks = new PendingSeek(client);
 
@@ -419,7 +432,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       client.start();
       followPlaying();
       holdWhilePreparing();
-      setRuntime({ client, device, loading, seeks, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
+      setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true, smartTransitions: engine.smartTransitions === true });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
@@ -471,11 +484,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (runtime && cache) return followSession(cache, runtime.client);
   }, [cache, runtime]);
 
-  const normalization = settings?.normalization;
+  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality]);
+
   useEffect(() => {
     if (runtime && normalization) runtime.client.setNormalization(normalization);
   }, [normalization, runtime]);
-  const normalizationTarget = settings?.normalizationTarget;
   useEffect(() => {
     if (runtime && normalizationTarget !== undefined) runtime.client.setNormalizationTarget(normalizationTarget);
   }, [normalizationTarget, runtime]);

@@ -103,9 +103,11 @@ export function isRemote(state: Pick<SessionState, 'activeDeviceId'>, thisDevice
   return state.activeDeviceId !== null && state.activeDeviceId !== thisDeviceId;
 }
 
+export type PlaybackNetwork = 'wifi' | 'cellular' | 'other';
+
 /** What `GET /tracks/:id/playback` should ask for on this network: Wi-Fi rules unless on cellular. */
-export function qualityFor(settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'>, network: 'wifi' | 'cellular' | 'other'): StreamQuality {
-  return network === 'cellular' ? settings.qualityCellular : settings.qualityWifi;
+export function qualityFor(settings: Pick<UserSettings, 'qualityWifi' | 'qualityCellular'> | undefined, network: PlaybackNetwork): StreamQuality {
+  return network === 'cellular' ? settings?.qualityCellular ?? 'high' : settings?.qualityWifi ?? 'original';
 }
 
 /** Codecs AVPlayer decodes natively. Opus and Vorbis would need a transcode on iOS. */
