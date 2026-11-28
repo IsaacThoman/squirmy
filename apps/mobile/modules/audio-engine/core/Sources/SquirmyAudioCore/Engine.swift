@@ -31,6 +31,7 @@ enum EngineEvent {
 
 /// The audio session, on iOS and tvOS (`AudioSessionController`).
 protocol EngineSession: AnyObject {
+  var route: (airPlay: Bool, sampleRate: Double) { get }
   /// Before sound: makes the session active. False when the system refuses.
   func activate() -> Bool
   /// With nothing to play.
@@ -48,6 +49,8 @@ struct EngineConfig {
   /// Kept behind the playhead, to render again after an automatic flush.
   var history = 2.0
   var airPlayHistory = 12.0
+  var airPlayEditLead = 1.5
+  var airPlayStartTimeout = 3.0
   /// The clock stops below this lead when nothing more is decoded, and starts again with
   /// this much decoded ahead (or the stream's end).
   var underrun = 0.06
@@ -196,6 +199,7 @@ final class Engine {
   private let output: AudioOutput
   private let factory: SourceFactory
   private let config: EngineConfig
+  private let now: () -> TimeInterval
   private var timer: DispatchSourceTimer?
 
   private var current: Slot?
@@ -206,11 +210,16 @@ final class Engine {
   private var interruptedEntryId: String?
   private var systemInterrupted = false
   private var airPlay = false
-  private var queuedAudio = QueuedAudio()
+  private var startDeadline: TimeInterval?
+  private var editFlush: UUID?
+  private var pcmHistory = PCMHistory()
+  /// After a system flush, the next frame of history to hand back to the renderer.
+  private var replayFrame: Int64?
   /// A de-click tail belongs to the output clock, outside the new entry's position.
   private var outgoing: OutputChunk?
 
   /// The next timeline frame to queue, and what is queued.
+  private var timelineStart: Int64 = 0
   private var enqueued: Int64 = 0
   private var segments: [Segment] = []
   /// Between the entries' gain and the limiter, for everything queued.
@@ -236,11 +245,14 @@ final class Engine {
   private var buffering = false
   private var rebuilds = 0
 
-  init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(), queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive)) {
+  init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
+       queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive),
+       now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
     self.output = output
     self.factory = factory
     self.config = config
     self.queue = queue
+    self.now = now
     limiter = Limiter(sampleRate: output.sampleRate)
     equalizer = Equalizer(sampleRate: output.sampleRate)
     output.onEvent = { [weak self] event in self?.outputEvent(event) }
@@ -256,13 +268,31 @@ final class Engine {
   func setGain(_ gain: Float) { queue.async { self.current?.gain = gain } }
   func stop() { queue.async { self.doStop() } }
   func holdAudioSession(_ hold: Bool) { queue.async { self.doHold(hold) } }
-  /// The equalizer's curve, or `nil` for none. Heard after the lead, crossfaded over 10 ms.
-  func setEqualizer(_ curve: EqualizerCurve?) { queue.async { self.equalizer.set(curve) } }
-  /// How long the next entry overlaps the loaded one's end, in seconds; 0 for none. For the
-  /// crossfades not queued yet.
-  func setCrossfade(seconds: Double) { queue.async { self.crossfadeSeconds = max(0, seconds) } }
-  /// Fits crossfades not queued yet to the items' outro and intro.
-  func setSmartTransitions(_ on: Bool) { queue.async { self.smartTransitions = on } }
+  /// The equalizer's curve, or `nil` for none, crossfaded over 10 ms.
+  func setEqualizer(_ curve: EqualizerCurve?) {
+    queue.async {
+      guard self.equalizer.target != curve else { return }
+      self.equalizer.set(curve)
+      self.flushAheadForEdit()
+    }
+  }
+  /// How long the next entry overlaps the loaded one's end, in seconds; 0 for none.
+  func setCrossfade(seconds: Double) {
+    queue.async {
+      let length = max(0, seconds)
+      guard self.crossfadeSeconds != length else { return }
+      self.crossfadeSeconds = length
+      self.flushAheadForEdit()
+    }
+  }
+  /// Fits crossfades to the items' outro and intro.
+  func setSmartTransitions(_ on: Bool) {
+    queue.async {
+      guard self.smartTransitions != on else { return }
+      self.smartTransitions = on
+      self.flushAheadForEdit()
+    }
+  }
   /// A level from 0 to 1 over everything that plays, whichever entries those are: the sleep
   /// timer's fade. Heard after the lead.
   func setFade(_ level: Float) { queue.async { self.fadeLevel = min(1, max(0, level)) } }
@@ -281,11 +311,7 @@ final class Engine {
   /// The route changed. AirPlay receivers buffer, so the engine renders further ahead there.
   func routeChanged(airPlay: Bool, sampleRate: Double) {
     queue.async {
-      if airPlay != self.airPlay {
-        self.airPlay = airPlay
-        self.log("lead \(airPlay ? self.config.airPlayLead : self.config.lead) s (\(airPlay ? "AirPlay" : "local"))")
-      }
-      self.changeRate(to: sampleRate)
+      self.updateRoute(airPlay: airPlay, sampleRate: sampleRate)
       self.tick()
     }
   }
@@ -302,8 +328,13 @@ final class Engine {
 
   /// For tests: waits for every decoder to catch up with what the feed loop wants.
   func settle() {
-    let pipelines = queue.sync { [current, next].compactMap { $0?.pipeline } }
+    let pipelines = queue.sync { [current, next, crossfade?.from].compactMap { $0?.pipeline } }
     pipelines.forEach { $0.settle() }
+  }
+
+  /// For tests: decoded past the loaded entry's render cursor.
+  func decodedAhead() -> Int64 {
+    queue.sync { current.map { $0.pipeline.decoded.end - $0.nextFrame } ?? 0 }
   }
 
   // MARK: - Command handling, on the queue
@@ -343,21 +374,18 @@ final class Engine {
       next.heardGain = item.gain
       if next.albumRun != item.albumRun {
         next.albumRun = item.albumRun
-        // A crossfade into it, or a gapless start that should now be one, is queued already.
-        if segments.contains(where: { $0.slot === next }) { renderAgain(from: Int64(output.currentFrame()), flushed: false) }
+        flushAheadForEdit()
       }
       return
     }
+    guard next != nil || item != nil else { return }
     let old = next
     next = item.map(makeSlot)
     if let old {
       if crossfade?.to === old { crossfade = nil }
       old.pipeline.release()
-      // Its start is queued already: what follows the loaded entry has to be rendered again.
-      if segments.contains(where: { $0.slot === old }) {
-        renderAgain(from: Int64(output.currentFrame()), flushed: false)
-      }
     }
+    flushAheadForEdit()
     tick()
   }
 
@@ -375,7 +403,7 @@ final class Engine {
       seeking = true
     }
     wantsPlay = true
-    setState(.playing)
+    setState(airPlay ? .buffering : .playing)
     resumeTicking()
     tick()
   }
@@ -526,7 +554,7 @@ final class Engine {
       crossfade = nil
       fade.from.pipeline.release()
     }
-    guard let current, wantsPlay, state == .playing, !seeking, next == nil || next!.nextFrame == 0 else { return }
+    guard editFlush == nil, replayFrame == nil, let current, wantsPlay, state == .playing, !seeking else { return }
     let decoded = current.pipeline.decoded
     if decoded.ended, current.nextFrame >= decoded.end, next == nil, playhead >= enqueued {
       wantsPlay = false
@@ -587,7 +615,7 @@ final class Engine {
     }
     guard wantsPlay, state == .playing, !seeking, output.rate > 0 else { return }
     let atEnd = current.pipeline.decoded.ended && current.nextFrame >= current.pipeline.decoded.end && next == nil
-    if enqueued - playhead < frames(seconds: config.underrun), !atEnd, nextRun(planning: false) == nil {
+    if (replayFrame ?? enqueued) - playhead < frames(seconds: config.underrun), !atEnd, nextRun(planning: false) == nil {
       // The renderer's clock runs on when it runs dry, which would skip what comes next.
       output.setRate(0, at: playhead)
       buffering = true
@@ -600,13 +628,23 @@ final class Engine {
   /// session stays active and iOS keeps the app running), or silence alone while the app
   /// holds the session with nothing loaded.
   private func fill() {
+    guard editFlush == nil else { return }
     let playhead = Int64(output.currentFrame())
     let lead = frames(seconds: airPlay ? config.airPlayLead : config.lead)
     let silenceLead = frames(seconds: config.silenceLead)
+    while let frame = replayFrame {
+      guard frame < playhead + lead, output.isReadyForMoreMediaData else { return }
+      guard let chunk = pcmHistory.chunk(at: frame) else {
+        replayFrame = nil
+        break
+      }
+      output.enqueue(chunk.slice(from: frame, to: chunk.end), at: frame)
+      replayFrame = chunk.end < enqueued ? chunk.end : nil
+    }
     if let outgoing, enqueued < outgoing.end {
       guard output.isReadyForMoreMediaData else { return }
       let start = max(enqueued, outgoing.start)
-      output.enqueue(outgoing.slice(from: start, to: outgoing.end), at: start)
+      enqueuePCM(outgoing.slice(from: start, to: outgoing.end), at: start)
       enqueued = outgoing.end
     }
     // A paused replacement must not be queued while the clock is still playing the tail.
@@ -617,7 +655,7 @@ final class Engine {
       emit(.status(makeStatus()))
     }
     while enqueued < playhead + lead, output.isReadyForMoreMediaData {
-      if let chunk = takeChunk() {
+      if let chunk = takeChunk(maxFrames: Int(playhead + lead - enqueued)) {
         enqueue(chunk)
         continue
       }
@@ -628,7 +666,7 @@ final class Engine {
       limiter.reset()
       equalizer.reset()
       marks.append(Mark(frame: enqueued, limiterGain: 1, equalizer: equalizer, fade: heardFade))
-      output.enqueue([Float](repeating: 0, count: count * 2)[...], at: enqueued)
+      enqueuePCM([Float](repeating: 0, count: count * 2)[...], at: enqueued)
       append(Segment(start: enqueued, end: enqueued + Int64(count), slot: nil, itemStart: 0))
       enqueued += Int64(count)
     }
@@ -637,8 +675,8 @@ final class Engine {
   /// What to queue next: the loaded entry's frames, then the preloaded one's once the loaded
   /// one is decoded to its end and queued, or the two mixed in a crossfade. `planning` starts
   /// the crossfade when its time has come; without it, this only looks.
-  private func nextRun(planning: Bool) -> Run? {
-    let most = config.chunkFrames
+  private func nextRun(planning: Bool, maxFrames: Int = .max) -> Run? {
+    let most = min(config.chunkFrames, maxFrames)
     if let fade = crossfade, !fade.isQueued {
       let to = fade.to.pipeline.decoded
       let incoming = Int(to.end - fade.to.nextFrame)
@@ -693,8 +731,8 @@ final class Engine {
     return fade
   }
 
-  private func takeChunk() -> Chunk? {
-    switch nextRun(planning: true) {
+  private func takeChunk(maxFrames: Int) -> Chunk? {
+    switch nextRun(planning: true, maxFrames: maxFrames) {
     case nil:
       return nil
     case .solo(let slot, let count):
@@ -737,6 +775,11 @@ final class Engine {
   }
 
   private func enqueue(_ chunk: Chunk) {
+    if airPlay, wantsPlay, state == .loading || seeking, output.rate > 0 {
+      // The clock may already be playing silence to keep the session active. Give the
+      // renderer a chance to buffer the music before letting it play that as well.
+      output.setRate(0, at: Int64(output.currentFrame()))
+    }
     var samples = chunk.samples
     let count = samples.count / 2
     let limited = chunk.limited || equalizer.isActive
@@ -748,19 +791,23 @@ final class Engine {
     } else {
       limiter.pass(samples[...])
     }
-    queuedAudio.append(samples[...], at: enqueued)
-    output.enqueue(samples[...], at: enqueued)
+    enqueuePCM(samples[...], at: enqueued)
     append(Segment(start: enqueued, end: enqueued + Int64(count), slot: chunk.slot, itemStart: chunk.itemStart, mix: chunk.mix, mixStart: chunk.mixStart))
     enqueued += Int64(count)
     // The loaded entry's first frames since a load or seek, alone or fading out.
     guard chunk.slot === current || chunk.mix === current, let current else { return }
     if state == .loading {
       log("\(current.entryId) \(wantsPlay ? "playing" : "ready") at \(Int(Double(anchor) / output.sampleRate * 1000)) ms")
-      setState(wantsPlay ? .playing : .paused)
+      setState(wantsPlay ? (airPlay && output.rate == 0 ? .buffering : .playing) : .paused)
     } else if seeking {
       seeking = false
       emit(.status(makeStatus()))
     }
+  }
+
+  private func enqueuePCM(_ samples: ArraySlice<Float>, at frame: Int64) {
+    pcmHistory.append(samples, at: frame)
+    output.enqueue(samples, at: frame)
   }
 
   /// The fade over everything, moving to a new level over `fadeRamp`.
@@ -863,15 +910,32 @@ final class Engine {
   /// and stops it otherwise.
   private func runClock() {
     let playhead = Int64(output.currentFrame())
-    let sounding = current != nil && wantsPlay && !buffering && (state == .playing || state == .loading)
+    let sounding = current != nil && wantsPlay && !buffering &&
+      (state == .playing || state == .buffering || state == .loading)
     let fading = outgoing.map { playhead < $0.end } ?? false
     let shouldRun = !systemInterrupted && (sounding || fading || (current == nil && holding))
-    if shouldRun, output.rate == 0, enqueued > playhead {
-      guard session?.activate() ?? true else { return }
+    if shouldRun, output.rate == 0, (replayFrame ?? enqueued) > playhead {
+      if startDeadline == nil {
+        guard session?.activate() ?? true else { return }
+        if let route = session?.route, updateRoute(airPlay: route.airPlay, sampleRate: route.sampleRate) { return }
+      }
+      if airPlay && !output.hasSufficientMediaDataForReliablePlaybackStart {
+        let time = now()
+        let deadline = startDeadline ?? time + config.airPlayStartTimeout
+        startDeadline = deadline
+        if time < deadline {
+          if sounding && state != .loading { setState(.buffering) }
+          return
+        }
+        log("AirPlay playback start timed out, starting with available data")
+      }
+      startDeadline = nil
       output.setRate(1, at: playhead)
+      if sounding, state == .buffering { setState(.playing) }
       rebuilds = 0
-    } else if !shouldRun, output.rate != 0 {
-      output.setRate(0, at: playhead)
+    } else if !shouldRun {
+      startDeadline = nil
+      if output.rate != 0 { output.setRate(0, at: playhead) }
     }
   }
 
@@ -897,12 +961,17 @@ final class Engine {
 
   private func forgetHistory() {
     let playhead = Int64(output.currentFrame())
-    queuedAudio.forget(before: playhead)
-    guard let current else { return }
-    let keep = frames(seconds: (airPlay ? config.airPlayHistory + config.airPlayLead : config.history + config.lead))
-    current.pipeline.forget(before: current.nextFrame - keep)
-    segments.removeAll { $0.end < playhead - keep }
-    marks.removeAll { $0.frame < playhead - keep }
+    let floor = playhead - frames(seconds: airPlay ? config.airPlayHistory : config.history)
+    pcmHistory.forget(before: floor)
+    segments.removeAll { $0.end <= floor }
+    if let index = marks.lastIndex(where: { $0.frame <= floor }) {
+      marks.removeFirst(index)
+    }
+    for slot in [current, next, crossfade?.from].compactMap({ $0 }) {
+      let segment = segments.first { $0.slot === slot || $0.mix === slot }
+      let from = segment.map { ($0.slot === slot ? $0.itemStart : $0.mixStart) + max(0, floor - $0.start) }
+      if let from { slot.pipeline.forget(before: from) }
+    }
   }
 
   private func finishOutgoing() {
@@ -936,15 +1005,16 @@ final class Engine {
       if outgoing.map({ playhead >= $0.end }) ?? true {
         let fadeEnd = playhead + frames(seconds: config.fadeOut)
         let segment = segments.first { $0.slot != nil && $0.start <= playhead && playhead < $0.end }
-        outgoing = segment.flatMap { queuedAudio.fadeOut(from: playhead, to: min(fadeEnd, $0.end)) }
+        outgoing = segment.flatMap { pcmHistory.fadeOut(from: playhead, to: min(fadeEnd, $0.end)) }
       }
     } else {
       outgoing = nil
     }
-    output.flush()
+    flushOutput()
+    timelineStart = playhead
     enqueued = playhead
     segments.removeAll()
-    queuedAudio.reset()
+    pcmHistory.reset()
     limiter.reset()
     equalizer.reset()
     marks.removeAll()
@@ -974,20 +1044,72 @@ final class Engine {
   private func rebuildOutput() {
     let playhead = Int64(output.currentFrame())
     output.rebuild()
-    output.setRate(0, at: playhead)
-    renderAgain(from: playhead, flushed: true)
+    recoverOutput(from: playhead)
   }
 
-  /// Queues again from timeline frame `from`: after the output threw away what it had from
-  /// there (`flushed`), or to replace what follows the loaded entry. The decoded history
-  /// has the frames, so the decoders need not go back. The clock starts again in `tick`.
-  private func renderAgain(from frame: Int64, flushed: Bool) {
-    let position = itemFrame(at: frame)
-    if !flushed {
-      output.setRate(0, at: frame)
-      output.flush()
+  private func flushOutput() {
+    editFlush = nil
+    replayFrame = nil
+    startDeadline = nil
+    output.flush()
+  }
+
+  /// Replace the AirPlay lead using the latest edits. While flushing, the clock can still
+  /// play the prefix, but nothing new is enqueued until the renderer confirms the cut.
+  private func flushAheadForEdit() {
+    let playhead = Int64(output.currentFrame())
+    guard airPlay, current != nil, enqueued > playhead, editFlush == nil else { return }
+    let source = playhead + frames(seconds: config.airPlayEditLead)
+    let boundary = min(enqueued, pcmHistory.boundary(at: source))
+    let id = UUID()
+    editFlush = id
+    output.flush(from: source) { [weak self] succeeded in
+      guard let self else { return }
+      guard self.editFlush == id else {
+        // A seek or route change may have reset the timeline while the renderer was
+        // flushing. A late successful flush may also have removed buffers on that timeline.
+        if succeeded { self.recoverOutput(from: Int64(self.output.currentFrame())) }
+        return
+      }
+      self.editFlush = nil
+      let playhead = Int64(self.output.currentFrame())
+      if succeeded, playhead <= boundary {
+        if boundary < self.enqueued { self.renderAgain(from: boundary) }
+      } else {
+        self.log("AirPlay lead flush unavailable, rendering again from the playhead")
+        self.flushAndRender(from: playhead)
+      }
+      self.tick()
     }
-    queuedAudio.discard(from: frame)
+  }
+
+  private func flushAndRender(from frame: Int64) {
+    output.setRate(0, at: frame)
+    flushOutput()
+    renderAgain(from: frame)
+  }
+
+  /// The output has discarded its queue. Restore the same PCM on that timeline, including
+  /// gain ramps, filters and mixes that may have changed since that audio was rendered.
+  private func recoverOutput(from frame: Int64) {
+    let hadEdit = editFlush != nil
+    let frame = max(timelineStart, min(frame, enqueued))
+    output.setRate(0, at: frame)
+    // A buffer submitted before delivery of the notification can still be in the renderer.
+    flushOutput()
+    if !hadEdit, pcmHistory.chunk(at: frame) != nil {
+      replayFrame = frame
+    } else {
+      renderAgain(from: frame)
+    }
+    tick()
+  }
+
+  /// Replaces the suffix with newly rendered PCM, from the item positions at the cut.
+  private func renderAgain(from frame: Int64) {
+    let position = itemFrame(at: frame)
+    if let replayFrame, replayFrame >= frame { self.replayFrame = nil }
+    pcmHistory.discard(from: frame)
     enqueued = frame
     segments.removeAll { $0.start >= frame }
     if let last = segments.last, last.end > frame { segments[segments.count - 1].end = frame }
@@ -1005,23 +1127,28 @@ final class Engine {
       equalizer.reset()
     }
     // From before a crossfade, it is begun again when its time comes.
-    if let fade = crossfade, frame < fade.start { crossfade = nil }
+    let replanningFade = crossfade.map { $0.from === current && frame <= $0.start } ?? false
+    if replanningFade { crossfade = nil }
+    let nextFrame = position.flatMap { $0.slot === next && !replanningFade ? $0.frame : nil }
     next?.nextFrame = 0
-    if let current {
-      if let position, position.slot === current {
-        current.nextFrame = position.frame
-        if !current.pipeline.holds(position.frame) { current.pipeline.seek(to: position.frame) }
-        // Inside a crossfade into it: the one fading out goes on from there too.
-        if let mix = position.mix { mix.slot.nextFrame = mix.frame }
-      } else if let position, position.slot === next {
-        next?.nextFrame = position.frame
-        if let mix = position.mix { mix.slot.nextFrame = mix.frame }
-      } else if position == nil {
-        current.nextFrame = anchor
-        if !current.pipeline.holds(anchor) { current.pipeline.seek(to: anchor) }
-      }
+    if let position, position.slot === current {
+      rewind(position.slot, to: position.frame)
+    } else if let next, let nextFrame {
+      rewind(next, to: nextFrame)
+    } else if position == nil, let current {
+      rewind(current, to: anchor)
     }
-    tick()
+    if let mix = position?.mix, mix.slot === current || mix.slot === crossfade?.from {
+      rewind(mix.slot, to: mix.frame)
+    }
+  }
+
+  private func rewind(_ slot: Slot, to frame: Int64) {
+    slot.nextFrame = frame
+    if !slot.pipeline.holds(frame) {
+      log("\(slot.entryId) frame \(frame) outside PCM history, seeking the decoder")
+      slot.pipeline.seek(to: frame)
+    }
   }
 
   /// What plays at timeline `frame`: whose frame, and in a crossfade, the outgoing entry's too.
@@ -1031,11 +1158,37 @@ final class Engine {
       let offset = frame - segment.start
       return (slot, segment.itemStart + offset, segment.mix.map { ($0, segment.mixStart + offset) })
     }
+    guard let current else { return nil }
+    if frame < enqueued {
+      // An unusually late system flush can reach before the history. Use the current
+      // item's timeline mapping to locate the decoder seek.
+      guard let first = segments.first(where: { $0.slot === current }) else { return nil }
+      return (current, max(anchor, first.itemStart - (first.start - frame)), nil)
+    }
     // Past everything queued: where what is being queued would go on.
-    guard frame >= enqueued, let current else { return nil }
     if let fade = crossfade, !fade.isQueued { return (fade.to, fade.to.nextFrame, (fade.from, fade.from.nextFrame)) }
     if let next, next.nextFrame > 0 { return (next, next.nextFrame, nil) }
     return (current, current.nextFrame, nil)
+  }
+
+  /// Returns whether the queued lead was reset and must be filled before the clock runs.
+  @discardableResult
+  private func updateRoute(airPlay: Bool, sampleRate: Double) -> Bool {
+    let leavingAirPlay = self.airPlay && !airPlay
+    if self.airPlay != airPlay {
+      self.airPlay = airPlay
+      startDeadline = nil
+      log("lead \(airPlay ? config.airPlayLead : config.lead) s (\(airPlay ? "AirPlay" : "local"))")
+    }
+    if sampleRate > 0, sampleRate != output.sampleRate {
+      changeRate(to: sampleRate)
+      return true
+    }
+    if leavingAirPlay, enqueued > Int64(output.currentFrame()) {
+      flushAndRender(from: Int64(output.currentFrame()))
+      return true
+    }
+    return false
   }
 
   /// A new output rate: everything is rendered again at it, from where it is.
@@ -1047,12 +1200,13 @@ final class Engine {
     // Rendered again from the loaded entry's position, which a crossfade into it would cut.
     dropCrossfade()
     output.setRate(0, at: Int64(output.currentFrame()))
-    output.flush()
+    flushOutput()
     output.sampleRate = rate
     output.setRate(0, at: 0)
     enqueued = 0
+    timelineStart = 0
     segments.removeAll()
-    queuedAudio.reset()
+    pcmHistory.reset()
     if outgoing != nil && current == nil && !holding { session?.deactivate() }
     outgoing = nil
     limiter = Limiter(sampleRate: rate)
@@ -1076,9 +1230,13 @@ final class Engine {
     switch event {
     case .flushedAutomatically(let frame):
       log("output flushed itself at frame \(frame)")
-      renderAgain(from: max(frame, Int64(output.currentFrame())), flushed: true)
+      recoverOutput(from: frame)
     case .configurationChanged:
-      tick()
+      if let route = session?.route, updateRoute(airPlay: route.airPlay, sampleRate: route.sampleRate) {
+        tick()
+      } else {
+        recoverOutput(from: Int64(output.currentFrame()))
+      }
     }
   }
 
