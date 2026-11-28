@@ -1,8 +1,8 @@
 import {
-  ApiError, followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
+import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useUserSettings } from '@/api/queries'
@@ -81,12 +81,12 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
 }
 
 /**
- * The session client of this tab. Playback is resolved with the user's streaming quality,
- * which `setQuality` keeps current, and the streams the page's engine plays.
+ * The session client of this tab. Downloads play from their blobs, and server streams
+ * resolve at the current adaptive quality.
  */
-function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback) {
-  let quality: StreamQuality = 'original'
-  const client = new SessionClient({
+function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined) {
+  const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
+  const client: SessionClient = new SessionClient({
     transport: createSocketTransport(socket),
     device,
     onJamEvent: event => {
@@ -105,12 +105,12 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
       key: NOTICE_STATUS,
     }, STATUS_ERROR_MS),
     player: {
-      engine,
+      engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
       baseUrl: '',
       canBoost: engine.canBoost,
       limiter: engine.limiter,
       resolvePlayback: entry => offline.resolve(entry, () =>
-        api.streaming.playback(entry.trackId, { albumId: entry.albumId ?? undefined, quality, ...engine.playbackQuery() })),
+        api.streaming.playback(entry.trackId, { albumId: entry.albumId ?? undefined, quality: abr.quality, ...engine.playbackQuery() })),
       // A failure that may pass is retried by the client. A track the server refused to stream
       // (gone, or not allowed) is told once and skipped, as one the browser cannot play.
       onLoadError: (entry, error, willRetry) => {
@@ -119,7 +119,16 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
       },
     },
   })
-  return { client, setQuality: (next: StreamQuality) => { quality = next } }
+  return {
+    client,
+    setQuality: (target: StreamQuality, enabled: boolean) => {
+      if (abr.configure(target, enabled)) client.forgetPlayback()
+    },
+    resetQuality: () => {
+      abr.reset()
+      client.forgetPlayback()
+    },
+  }
 }
 
 function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[] {
@@ -166,7 +175,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
   const [invites] = useState(() => new InviteBox())
-  const [{ client, setQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback))
+  const [{ client, setQuality, resetQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback, settings))
   const jamInvite = useSyncExternalStore(invites.subscribe, invites.get)
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
@@ -210,10 +219,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!settings) return
-    setQuality(settings.qualityWifi)
     client.setNormalization(settings.normalization)
     client.setNormalizationTarget(settings.normalizationTarget ?? -18)
-  }, [client, setQuality, settings])
+  }, [client, settings])
+  const qualityWifi = settings?.qualityWifi ?? 'original'
+  const adaptiveQuality = settings?.adaptiveQuality ?? true
+  useEffect(() => setQuality(qualityWifi, adaptiveQuality), [setQuality, qualityWifi, adaptiveQuality])
+  useEffect(() => {
+    window.addEventListener('online', resetQuality)
+    return () => window.removeEventListener('online', resetQuality)
+  }, [resetQuality])
 
   const { session, queue } = snapshot
   useEffect(() => {

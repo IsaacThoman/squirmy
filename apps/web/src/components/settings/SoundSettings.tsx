@@ -1,5 +1,11 @@
+import { queryKeys, type UserSettings } from '@squirmy/contracts'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useId, useState } from 'react'
+import { errorMessage } from '@/api/errors'
+import { useUserSettings } from '@/api/queries'
+import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
+import { FormError } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
@@ -22,13 +28,14 @@ const DEFAULT_DEVICE = 'default'
 const formatGain = (gain: number) => (gain > 0 ? `+${gain}` : gain < 0 ? `−${-gain}` : '0')
 const formatBand = (frequency: number) => (frequency >= 1000 ? `${frequency / 1000}k` : String(frequency))
 
-/** Settings → Playback, for this browser: crossfade, the equalizer and, where the browser can send Web Audio to one (`choosesOutput`), the output device. */
+/** Settings → Playback controls for adaptive quality, crossfade, equalizer and output. */
 export function SoundSettings({ choosesOutput }: { choosesOutput: boolean }) {
   const { equalizer, outputDevice, crossfadeSeconds, smartTransitions } = useAudioSettings()
   const gains = eqGains(equalizer)
   const bandsLabel = useId()
   return (
     <>
+      <AdaptiveQualitySetting />
       <Row htmlFor="crossfade" label="Crossfade" description="Fades each song into the next. Songs of an album played in order still follow each other without a gap. Kept in this browser.">
         <Select id="crossfade" label="Crossfade" value={String(crossfadeSeconds)} options={crossfadeOptions} onValueChange={seconds => setAudioSettings({ crossfadeSeconds: Number(seconds) })} className="w-40" />
       </Row>
@@ -57,6 +64,27 @@ export function SoundSettings({ choosesOutput }: { choosesOutput: boolean }) {
         </div>
       )}
       {choosesOutput && <OutputDevice value={outputDevice} />}
+    </>
+  )
+}
+
+function AdaptiveQualitySetting() {
+  const api = useApi()
+  const queryClient = useQueryClient()
+  const { data: settings } = useUserSettings()
+  const update = useMutation({
+    mutationFn: (adaptiveQuality: boolean) => api.userdata.updateSettings({ adaptiveQuality }),
+    onSuccess: ({ adaptiveQuality }) => {
+      queryClient.setQueryData<UserSettings>(queryKeys.settings(), current => current && { ...current, adaptiveQuality })
+    },
+  })
+  if (!settings) return null
+  return (
+    <>
+      <Row htmlFor="adaptive-quality" label="Adaptive quality" description="Lowers streaming quality after repeated buffering and raises it again when playback is stable.">
+        <Switch id="adaptive-quality" checked={settings.adaptiveQuality ?? true} disabled={update.isPending} onCheckedChange={adaptiveQuality => update.mutate(adaptiveQuality)} />
+      </Row>
+      <FormError message={update.error ? `Couldn’t save adaptive quality. ${errorMessage(update.error)}` : undefined} />
     </>
   )
 }

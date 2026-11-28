@@ -8,7 +8,7 @@ import { displayAddress } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { serviceNames } from '../account/scrobbling';
 import {
-  explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   qualityOptions, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
 import { loadFailure } from '../data/errors';
@@ -174,6 +174,8 @@ export function TvSettingsScreen() {
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
+        <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality ?? true)} note={adaptiveQualityNote} onNote={setNote}
+          onPress={() => screen.update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
         {equalizerAvailable && <Row title="Equalizer" value={optionLabel(equalizerOptions, equalizer.preset)} chevron
           note={equalizerNote} onNote={setNote} onPress={() => open('equalizer')} />}
         {crossfadeAvailable && <Row title="Crossfade" value={optionLabel(crossfadeOptions, crossfade)} chevron
