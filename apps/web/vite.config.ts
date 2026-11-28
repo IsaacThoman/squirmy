@@ -1,5 +1,7 @@
 /// <reference types="vitest/config" />
-import { createReadStream, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -41,8 +43,34 @@ function devAudio(): Plugin {
   }
 }
 
+/** Include lazy chunks, fonts and the AudioWorklet so a first offline visit can load them. */
+function offlineShell(): Plugin {
+  return {
+    name: 'squirmy-offline-shell',
+    apply: 'build',
+    writeBundle: {
+      order: 'post',
+      handler({ dir }) {
+        if (!dir) return
+        const files = readdirSync(dir, { recursive: true, withFileTypes: true })
+          .filter(file => file.isFile())
+          .map(file => join(file.parentPath, file.name).slice(dir.length + 1))
+          .filter(file => file !== 'sw.js' && !file.endsWith('.map'))
+          .sort()
+        const worker = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8')
+        const hash = createHash('sha256').update(worker)
+        for (const file of files) hash.update(file).update(readFileSync(join(dir, file)))
+        const revision = hash.digest('hex').slice(0, 16)
+        writeFileSync(join(dir, 'sw.js'), `const BUILD_REVISION = '${revision}'
+const SHELL_PATHS = ${JSON.stringify(files.map(file => '/' + file))}
+${worker}`)
+      },
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), devAudio()],
+  plugins: [react(), tailwindcss(), devAudio(), offlineShell()],
   resolve: {
     alias: { '@': new URL('./src', import.meta.url).pathname },
   },

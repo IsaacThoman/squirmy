@@ -1,3 +1,5 @@
+import { DownloadedBadge } from '@/offline/DownloadedBadge'
+import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
 import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
@@ -56,6 +58,8 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   const share: MenuEntry[] = library.sharingEnabled && (owned || playlist.isPublic)
     ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }]
     : []
+  const target = { kind: 'playlist', summary: playlist } as const
+  const download = useDownloadMenu(target, () => playlist.items.map(item => item.track), playlist.items.length > 0)
   const smart = Boolean(playlist.rules)
   const canAdd = owned || Boolean(playlist.collaboratorRole)
   const changesItems = (owned || playlist.collaboratorRole === 'edit') && !smart
@@ -67,7 +71,7 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       title={playlist.name}
       art={<PlaylistCover artworks={playlist.artworks} />}
       tint={playlist.artworks[0]?.color}
-      byline={<span className="text-muted-foreground">{playlist.ownerName}</span>}
+      byline={<><span className="text-muted-foreground">{playlist.ownerName}</span><DownloadedBadge target={target} /></>}
       description={playlist.description}
       tracks={tracks}
       addedAt={shown.map(index => playlist.items[index].addedAt)}
@@ -92,10 +96,11 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
           ? { label: 'Make private', icon: <Lock />, onSelect: onTogglePublic }
           : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic },
         ...share,
+        ...download,
         ...(extraMenu ?? []),
         { kind: 'separator' },
         { label: 'Delete playlist', icon: <Trash2 />, danger: true, onSelect: onDelete },
-      ] : [...share, ...(extraMenu ?? [])]}
+      ] : [...share, ...download, ...(extraMenu ?? [])]}
       empty={playlist.items.length ? (
         <EmptyState icon={<SearchX />} title="No songs match" description={`Nothing in this playlist matches “${query.trim()}”.`} action={<Button variant="outline" onClick={() => setQuery('')}>Show every song</Button>} />
       ) : smart ? (
