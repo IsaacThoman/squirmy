@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AdaptiveBitrate, adaptivePlayback } from './abr.js'
-import { FakeEngine } from './engine.js'
+import { FakeEngine, type PlayerEngine } from './engine.js'
 
 describe('AdaptiveBitrate', () => {
   it('steps down within a sliding window and waits for a fresh pair of stalls after the cooldown', () => {
@@ -126,10 +126,20 @@ describe('adaptivePlayback', () => {
 
   it('forwards optional setRate when the underlying engine supports it', () => {
     const { engine, player } = playback()
-    expect(player.setRate).toBeUndefined()
-    const setRate = vi.fn()
-    const withRate = adaptivePlayback({ ...engine, setRate }, new AdaptiveBitrate('original', true), () => 0, () => {})
-    withRate.setRate?.(1.5)
-    expect(setRate).toHaveBeenCalledWith(1.5)
+    player.setRate?.(1.5)
+    expect(engine.calls).toContainEqual(['setRate', 1.5])
+    const fixed: PlayerEngine = {
+      load: req => engine.load(req),
+      preload: req => engine.preload(req),
+      play: () => engine.play(),
+      pause: () => engine.pause(),
+      seek: ms => engine.seek(ms),
+      setGain: gain => engine.setGain(gain),
+      stop: () => engine.stop(),
+      getStatus: () => engine.getStatus(),
+      subscribe: listener => engine.subscribe(listener),
+    }
+    const withoutRate = adaptivePlayback(fixed, new AdaptiveBitrate('original', true), () => 0, () => {})
+    expect(withoutRate.setRate).toBeUndefined()
   })
 })
