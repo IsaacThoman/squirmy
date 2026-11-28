@@ -20,7 +20,10 @@ class FakeNode {
   readonly name: string
   constructor(name: string) { this.name = name }
   connect(next: FakeNode) { this.outputs.add(next); return next }
-  disconnect() { this.outputs.clear() }
+  disconnect(next?: FakeNode) {
+    if (next) this.outputs.delete(next)
+    else this.outputs.clear()
+  }
 }
 
 class FakeGain extends FakeNode {
@@ -34,11 +37,17 @@ class FakeFilter extends FakeNode {
   readonly gain = new FakeParam(0)
 }
 
+class FakeAnalyser extends FakeNode {
+  fftSize = 2048
+  smoothingTimeConstant = 0
+}
+
 class FakeContext {
   currentTime = 5
   readonly destination = new FakeNode('destination')
   readonly gains: FakeGain[] = []
   readonly filters: FakeFilter[] = []
+  createAnalyser = vi.fn(() => new FakeAnalyser('analyser'))
   setSinkId = vi.fn(async (_id: string) => {})
   createGain() {
     const node = new FakeGain(`gain ${this.gains.length}`)
@@ -184,4 +193,23 @@ describe('equalizer', () => {
     expect(parseEqualizer({ preset: 'loud', custom: [20, -20, 0, 0, 0, 0, 0, 0, 0, 1] })).toEqual({ preset: 'off', custom: [12, -12, 0, 0, 0, 0, 0, 0, 0, 1] })
     expect(parseEqualizer({ preset: 'custom', custom: [0, 0, 0, 0, Number.NaN, 0, 0, 0, 0, 0] })).toEqual({ preset: 'custom', custom: Array(10).fill(0) })
   })
+})
+
+it('taps the final signal only while a visualizer holds a tap', async () => {
+  const context = new FakeContext()
+  const limiter = limiterNode()
+  const output = chainOn(context, async () => limiter)
+  expect(context.createAnalyser).not.toHaveBeenCalled()
+  const tap = output.tapAnalyser()!
+  const node = tap.node as unknown as FakeAnalyser
+  expect(node).toMatchObject({ fftSize: 256, smoothingTimeConstant: 0.8 })
+  const bus = context.gains[1]!
+  expect(bus.outputs).toEqual(new Set([context.destination, node]))
+  await Promise.resolve()
+  expect(bus.outputs).toEqual(new Set([limiter]))
+  expect(limiter.outputs).toEqual(new Set([context.destination, node]))
+  tap.release()
+  tap.release()
+  expect(limiter.outputs).toEqual(new Set([context.destination]))
+  output.dispose()
 })

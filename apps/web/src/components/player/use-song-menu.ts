@@ -4,6 +4,7 @@ import { trackMenuEntries } from '@/components/music/track-menu'
 import type { TrackAction } from '@/components/music/TrackList'
 import type { MenuEntry } from '@/components/ui/menu'
 import { isPlayable } from '@/lib/catalog'
+import { useDownloadMenu } from '@/offline/use-download-menu'
 import { useViewer } from '@/player/on-demand-context'
 import { useJamRights, usePlayerControls } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
@@ -34,6 +35,7 @@ export function useSongMenuEntries({ track, unavailable = false, queued, onNavig
   const controls = usePlayerControls()
   const actions = useTrackActions(noTracks)
   const rights = useJamRights()
+  const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], track.availability === 'server')
   const act = (action: TrackAction) => {
     if (queued && (action === 'play-next' || action === 'enqueue')) return controls.moveEntry(queued.entryId, action === 'play-next' ? 0 : queued.count - 1)
     return actions.onAction(action, track, 0)
@@ -50,7 +52,7 @@ export function useSongMenuEntries({ track, unavailable = false, queued, onNavig
       void navigate(to)
     },
     queued: queued && { index: queued.index, count: queued.count },
-    extraMenu,
+    extraMenu: [...download, ...(extraMenu ?? [])],
     rights,
   })
 }

@@ -1,8 +1,10 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { AdminOnly, Bootstrap, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
-import { Page } from '@/components/layout/Page'
+import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
+import { DownloadsPanel } from '@/offline/DownloadsPanel'
+import { useOffline, useOfflineDownloads } from '@/offline/context'
 import { LoginPage, RegisterPage, SetupPage } from '@/pages/account'
 import {
   AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, HomePage, LibraryPage, LibraryRedirect, LikedPage, MixPage, NotFoundPage, PlaylistPage, SearchPage, WantlistPage,
@@ -46,6 +48,21 @@ function Loading({ children }: { children: ReactNode }) {
   return <Suspense fallback={<Page className="flex justify-center pt-24"><Spinner /></Page>}>{children}</Suspense>
 }
 
+function HomeRoute() {
+  const offline = useOffline()
+  const downloads = useOfflineDownloads()
+  return offline && downloads ? <Navigate to="/downloads" replace /> : <HomePage />
+}
+
+function DownloadsPage() {
+  return (
+    <Page className="max-w-3xl space-y-4 pt-14 md:pt-8">
+      <PageTitle>Downloads</PageTitle>
+      <DownloadsPanel />
+    </Page>
+  )
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -63,7 +80,8 @@ export function AppRoutes() {
           <Route path="/pair" element={<PairPage />} />
           <Route element={<SignedInOnly />}>
             <Route element={<ShellPage />}>
-              <Route index element={<HomePage />} />
+              <Route index element={<HomeRoute />} />
+              <Route path="downloads" element={<DownloadsPage />} />
               <Route path="replay" element={<Loading><ReplayPage /></Loading>} />
               <Route path="track/:id" element={<Loading><ReplayTrackPage /></Loading>} />
               <Route path="search" element={<SearchPage />} />
