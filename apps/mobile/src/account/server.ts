@@ -10,6 +10,7 @@ export type Server = {
   url: string; name: string; version: string; registrationRequiresInvite: boolean; wantlistEnabled: boolean; supportsTvDevices?: true; supportsTvPairing?: true;
   /** The server's single sign-on provider, for "Sign in with …". */
   ssoName?: string;
+  passkeysAvailable?: boolean;
   /** Present when the server turned password sign-in off. */
   passwordLogin?: false;
   /** Whether members can make public share links. Absent from servers saved before it was known. */
@@ -35,6 +36,7 @@ export function serverFrom(url: string, status: SetupStatus): Server {
     sharingEnabled: status.sharingEnabled === true,
     ...(status.supportsTvPairing === true && { supportsTvPairing: true as const }),
     ...(status.supportsTvDevices === true && { supportsTvDevices: true as const }),
+    ...(status.passkeysAvailable === true && { passkeysAvailable: true }),
     ...(typeof status.ssoName === 'string' && { ssoName: status.ssoName }),
     ...(status.passwordLoginEnabled === false && { passwordLogin: false as const }),
   };

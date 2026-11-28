@@ -16,7 +16,7 @@ import { createThemedStyles, useColors } from '../theme';
 import {
   explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
-  shareNowPlayingNote, targetOptions, useSettingsScreen,
+  shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
 
 export function SettingsScreen() {
@@ -107,6 +107,11 @@ export function SettingsScreen() {
       <StorageSection />
       {settings && <>
         <Text style={styles.heading}>Privacy</Text>
+        <SheetRows>
+          <SheetRow title={shareActivityLabel} icon="headphones" selected={settings.shareActivity ?? false}
+            onPress={() => screen.setShareActivity(!settings.shareActivity)} />
+        </SheetRows>
+        <Text style={styles.note}>{shareActivityNote}</Text>
         <SheetRows>
           <SheetRow title={shareNowPlayingLabel} icon="eye" selected={settings.shareNowPlaying ?? false}
             onPress={() => screen.setShareNowPlaying(!settings.shareNowPlaying)} />

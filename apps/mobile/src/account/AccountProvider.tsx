@@ -1,3 +1,4 @@
+import { getPasskey } from '../../modules/passkeys';
 import { ApiError, createApiClient } from '@squirmy/client-core';
 import { queryKeys, TwoFactorChallenge } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -96,6 +97,7 @@ type AccountContextValue = {
    * quietly when the person closes it; rejects with the provider's error code as `SsoError`.
    */
   signInWithSso: () => Promise<void>;
+  signInWithPasskey: () => Promise<boolean>;
   register: (inviteCode: string, username: string, password: string) => Promise<void>;
   /**
    * Signs out of the account in use: its token goes and the server is told. What it keeps on
@@ -237,6 +239,17 @@ export function AccountProvider({ children }: PropsWithChildren) {
         }
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
+      },
+      signInWithPasskey: async () => {
+        if (!api || !server || state.status !== 'signIn') return false;
+        const { challenge, options } = await api.auth.passkeyLoginOptions();
+        const credential = await getPasskey(server.url, options);
+        if (!credential) return false;
+        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice(server.supportsTvDevices) });
+        rememberUsername(server.url, response.user.username);
+        await open(response.user);
+        dispatch({ type: 'signedIn', token: response.token, user: response.user });
+        return true;
       },
       signInWithSso: async () => {
         const redirect = `${appScheme()}://auth/sso`;

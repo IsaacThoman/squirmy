@@ -608,6 +608,14 @@ describe('SettingsDialog', () => {
   })
 
   describe('Scrobbling', () => {
+    it('keeps listening activity off by default and lets the user opt in', async () => {
+      const { onSettingsChange } = renderSettings({ section: 'scrobbling' })
+      const toggle = screen.getByRole('switch', { name: 'Share listening activity' })
+      expect(toggle).not.toBeChecked()
+      await userEvent.click(toggle)
+      expect(onSettingsChange).toHaveBeenCalledWith({ shareActivity: true })
+    })
+
     it('offers opt-in sharing for now playing', async () => {
       const { onSettingsChange } = renderSettings({ section: 'scrobbling' })
       const toggle = screen.getByRole('switch', { name: 'Share what I’m listening to with other users on this server' })

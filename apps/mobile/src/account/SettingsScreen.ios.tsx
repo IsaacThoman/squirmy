@@ -22,11 +22,12 @@ import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from 
 import { SheetFormHeader, SheetPickerRow } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { useColors } from '../theme';
+import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
   explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, nativeQualityNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
-  shareNowPlayingNote, targetOptions, useSettingsScreen,
+  shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
 
 const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })];
@@ -100,8 +101,14 @@ export function SettingsScreen() {
         </> : screen.settingsFailure
           ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
           : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+        <PasskeysSection />
         <StorageSection />
-        {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareNowPlayingNote}</Text>}>
+        {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareActivityNote}</Text>}>
+          <Toggle isOn={settings.shareActivity ?? false} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
+            <Text modifiers={[font({ textStyle: 'body' })]}>{shareActivityLabel}</Text>
+          </Toggle>
+        </Section>}
+        {settings && <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareNowPlayingNote}</Text>}>
           <Toggle isOn={settings.shareNowPlaying ?? false} onIsOnChange={screen.setShareNowPlaying} modifiers={[tint(colors.accent)]}>
             <Text modifiers={[font({ textStyle: 'body' })]}>{shareNowPlayingLabel}</Text>
           </Toggle>
