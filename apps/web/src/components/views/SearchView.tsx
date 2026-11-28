@@ -59,6 +59,7 @@ export type SearchList = {
 const filterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' }
 
 type SearchViewProps = {
+  radioPresets?: React.ReactNode
   query: string
   onQueryChange: (query: string) => void
   filter: SearchFilter
@@ -145,6 +146,7 @@ export function SearchView(props: SearchViewProps) {
         />
       </PageHeader>
       <Page className="flex flex-col gap-6">
+        {props.radioPresets}
         <div ref={rows} onKeyDown={onRowsKeyDown} className="contents">
           {term ? (
             <>

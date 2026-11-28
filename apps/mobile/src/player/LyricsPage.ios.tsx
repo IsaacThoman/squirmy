@@ -1,6 +1,7 @@
+import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { LyricWord } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { AccessibilityInfo, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
   Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue, withTiming,
   type SharedValue,
@@ -10,6 +11,7 @@ import { useTrackLyrics } from './useTrackLyrics';
 import { usePlaybackState, usePosition } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
+import { useColors } from '../theme';
 import { selectionFeedback } from './design';
 import {
   activeLine, blurReachFor, chromeDeadline, initialChrome, lineLook, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, springRemaining, waveDuration,
@@ -54,6 +56,7 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
 export default function LyricsPage({ selected, ref, onControlsHidden, keepControls }: LyricsProps) {
+  const colors = useColors();
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -61,6 +64,8 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
+  const alternates = availableLyricAlternates(lines);
+  const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
   const position = usePosition(visible && synced);
   const sung = synced ? activeLine(lines, position) : -1;
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
@@ -194,6 +199,14 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
       // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
+      {alternates.length > 0 && <View style={styles.alternates}>
+        {alternates.map(({ field, label }) => <Pressable key={field} accessibilityRole="togglebutton"
+          accessibilityState={{ checked: shownAlternates[field] }}
+          onPress={() => { selectionFeedback(); setShownAlternates(current => ({ ...current, [field]: !current[field] })); }}
+          style={[styles.alternate, shownAlternates[field] && { backgroundColor: colors.overlay }]}>
+          <Text style={{ color: shownAlternates[field] ? colors.text : colors.muted, fontWeight: '600' }}>{label}</Text>
+        </Pressable>)}
+      </View>}
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
@@ -229,7 +242,7 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
         {lines.map((line, index) => {
           // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
           const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
-          return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={line.translation}
+          return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
             startMs={line.startMs} active={timed && index === sung}
             opacity={look.opacity} blur={look.blur}
             wave={wave} onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
@@ -298,5 +311,7 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingHorizontal: 25, marginBottom: 4 },
+  alternate: { justifyContent: 'center', borderRadius: 20, minHeight: 44, paddingHorizontal: 12 },
   content: { paddingHorizontal: 25 },
 });

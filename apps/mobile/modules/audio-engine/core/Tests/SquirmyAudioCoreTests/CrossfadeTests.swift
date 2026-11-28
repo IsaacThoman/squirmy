@@ -293,11 +293,11 @@ final class CrossfadeTests: XCTestCase {
     harness.engine.setCrossfade(seconds: 4)
     harness.engine.setSmartTransitions(true)
     var a = harness.item("a", pair.a)
-    a.timing = ItemTiming(audibleEndMs: 900, outroStartMs: 700)
+    a.timing = ItemTiming(audibleEndMs: 900, outroStartMs: 700, bpm: 120, beatOffsetMs: 50)
     harness.engine.load(a, autoplay: false)
     var next = harness.item("b", pair.b)
     next.albumRun = true
-    next.timing = ItemTiming(audibleStartMs: 100, introEndMs: 300)
+    next.timing = ItemTiming(audibleStartMs: 100, introEndMs: 300, bpm: 60, beatOffsetMs: 200)
     harness.engine.preload(next)
     harness.settle()
     harness.engine.play()

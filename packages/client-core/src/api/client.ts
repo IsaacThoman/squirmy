@@ -148,6 +148,8 @@ import {
   PlaylistSummary,
   type RegisterRequest,
   RadioResponse,
+  type RadioPreset,
+  RadioPresets,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -641,6 +643,8 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
+      presets: () => get('/radio/presets', RadioPresets),
+      preset: (preset: RadioPreset) => send('POST', '/radio/preset', RadioResponse, preset),
       track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
       artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
       /** A mix made for the user, from Home's Made for you. */

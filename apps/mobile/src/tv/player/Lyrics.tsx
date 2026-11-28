@@ -1,3 +1,4 @@
+import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType } from 'react';
 import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, View, type ScrollViewProps } from 'react-native';
@@ -35,6 +36,8 @@ export const Lyrics = memo(function Lyrics({ track, live }: { track: TrackSummar
 });
 
 function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; credit: string | null; live: boolean }) {
+  const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
+  const [shown, setShown] = useState({ translation: true, romanized: false });
   const position = usePositionEvery(200, live);
   const active = activeLine(lines, position);
   const { seek } = usePlaybackActions();
@@ -90,13 +93,20 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
     return () => cancelAnimationFrame(frame);
   }, [following, laidOut, live, reduceMotion, target]);
 
-  return <ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.synced}
-    showsVerticalScrollIndicator={false} removeClippedSubviews={false}
-    onContentSizeChange={() => setLaidOut(count => count + 1)}>
-    {lines.map((line, index) => <Line key={index} index={index} text={line.text} look={lookOf(index - active)}
-      reduceMotion={reduceMotion} rows={rows.current} tops={tops.current} onFocus={onFocus} onBlur={onBlur} onSelect={onSelect} />)}
-    {credit && <Text style={styles.credit}>{`Written by ${credit}`}</Text>}
-  </ScrollView>;
+  return <View style={styles.panel}>
+    {alternates.length > 0 && <View style={styles.alternates}>
+      {alternates.map(({ field, label }) => <Button key={field} label={label}
+        accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} active={shown[field]}
+        onPress={() => setShown(current => ({ ...current, [field]: !current[field] }))} />)}
+    </View>}
+    <ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.synced}
+      showsVerticalScrollIndicator={false} removeClippedSubviews={false}
+      onContentSizeChange={() => setLaidOut(count => count + 1)}>
+      {lines.map((line, index) => <Line key={index} index={index} text={line.text} alternate={shownLyricAlternates(line, shown).join('\n')} look={lookOf(index - active)}
+        reduceMotion={reduceMotion} rows={rows.current} tops={tops.current} onFocus={onFocus} onBlur={onBlur} onSelect={onSelect} />)}
+      {credit && <Text style={styles.credit}>{`Written by ${credit}`}</Text>}
+    </ScrollView>
+  </View>;
 }
 
 /**
@@ -111,8 +121,8 @@ function lookOf(distance: number): number {
 }
 
 /** The sung line and the remote's focus are highlighted independently. */
-const Line = memo(function Line({ index, text, look, reduceMotion, rows, tops, onFocus, onBlur, onSelect }: {
-  index: number; text: string; look: number; reduceMotion: boolean;
+const Line = memo(function Line({ index, text, alternate, look, reduceMotion, rows, tops, onFocus, onBlur, onSelect }: {
+  index: number; text: string; alternate: string; look: number; reduceMotion: boolean;
   rows: Map<number, LyricRowRef>; tops: number[];
   onFocus: (index: number) => void; onBlur: (index: number) => void; onSelect: (index: number) => void;
 }) {
@@ -131,6 +141,7 @@ const Line = memo(function Line({ index, text, look, reduceMotion, rows, tops, o
     onFocus={() => { setFocused(true); onFocus(index); }} onBlur={() => { setFocused(false); onBlur(index); }}
     onPress={() => onSelect(index)} style={[styles.lyricRow, focused && styles.lyricFocused]}>
     <Animated.Text style={[styles.line, { opacity }]}>{text}</Animated.Text>
+    {alternate ? <Animated.Text style={[styles.alternate, { opacity }]}>{alternate}</Animated.Text> : null}
   </Pressable>;
 });
 
@@ -167,6 +178,8 @@ function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
 
 const styles = StyleSheet.create({
   panel: { flex: 1, overflow: 'hidden' },
+  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, padding: 12 },
+  alternate: { fontSize: 32, lineHeight: 42, fontWeight: '600', color: colors.secondary },
   synced: { paddingTop: leadIn, paddingBottom: 900, gap: 34 },
   lyricRow: { borderRadius: 18, paddingHorizontal: 14, marginHorizontal: -14 },
   lyricFocused: { backgroundColor: colors.platter },

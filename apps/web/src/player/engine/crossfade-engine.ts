@@ -80,6 +80,7 @@ export class CrossfadeEngine implements BrowserEngine {
   private standby: Standby | null = null
   private fade: Fade | null = null
   private watcher: ReturnType<typeof setInterval> | null = null
+  private beatWake: ReturnType<typeof setTimeout> | undefined
   private readonly listeners = new Set<(event: EngineEvent) => void>()
   private readonly detach: (() => void)[] = []
 
@@ -305,14 +306,24 @@ export class CrossfadeEngine implements BrowserEngine {
     this.sync()
   }
 
-  /** Plays the incoming entry once the active one is the fade's length (and a little) from its end. */
+  /** Plays the incoming entry when the fade is due, with a startup lead for ordinary fades. */
   private watch(): void {
+    clearTimeout(this.beatWake)
+    this.beatWake = undefined
     const standby = this.standby
     if (!standby?.ready || standby.starting) return
     const status = this.active.engine.getStatus()
     const plan = this.plan(standby.request)
     if (status.state !== 'playing' || !plan) return
-    if (plan.outgoingEndMs - status.positionMs > plan.fadeMs + START_LEAD_MS) return
+    const untilFade = plan.outgoingEndMs - status.positionMs - plan.fadeMs
+    if (plan.beatMatched && untilFade > 0) {
+      // Wake between the usual polls. Read the playhead again in case playback paused or stalled.
+      if (untilFade <= (this.options.watchMs ?? WATCH_MS)) {
+        this.beatWake = setTimeout(() => this.watch(), Math.ceil(untilFade))
+      }
+      return
+    }
+    if (untilFade > START_LEAD_MS) return
     standby.starting = true
     this.other(this.active).engine.play()
   }
@@ -402,6 +413,8 @@ export class CrossfadeEngine implements BrowserEngine {
   }
 
   private stopWatching(): void {
+    clearTimeout(this.beatWake)
+    this.beatWake = undefined
     if (this.watcher) clearInterval(this.watcher)
     this.watcher = null
   }

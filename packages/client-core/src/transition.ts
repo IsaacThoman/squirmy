@@ -32,6 +32,8 @@ export type TransitionPlan = {
   outgoingEndMs: number
   /** Where the incoming song starts when the fade does. */
   incomingStartMs: number
+  /** Start on the plan without the web engine’s usual playback lead. */
+  beatMatched?: true
 }
 
 /** The shortest fade Smart transitions make between two songs with hard edges. */
@@ -48,9 +50,37 @@ export function crossfadePlan(outgoing: TransitionSide & { durationMs: number },
   if (!options.smart) return { fadeMs: fade, outgoingEndMs: end, incomingStartMs: start }
   const outroStart = within(out?.outroStartMs, outLength / 2, end)
   const introEnd = within(into?.introEndMs, start, inLength / 2)
-  if (outroStart === null && introEnd === null) return { fadeMs: fade, outgoingEndMs: end, incomingStartMs: start }
   const span = Math.max(outroStart === null ? 0 : end - outroStart, introEnd === null ? 0 : introEnd - start)
-  return { fadeMs: Math.min(fade, Math.max(SMART_SHORTEST_MS, span)), outgoingEndMs: end, incomingStartMs: start }
+  const duration = outroStart === null && introEnd === null ? fade : Math.min(fade, Math.max(SMART_SHORTEST_MS, span))
+  return { outgoingEndMs: end, incomingStartMs: start, ...beatMatchedFade(out, into, outLength, inLength, end, start, duration) }
+}
+
+/** Place the first incoming beat in the fade on the nearest outgoing beat. */
+function beatMatchedFade(
+  out: PlaybackTiming | null | undefined, into: PlaybackTiming | null | undefined,
+  outLength: number, inLength: number, end: number, start: number, fade: number,
+): Pick<TransitionPlan, 'fadeMs' | 'beatMatched'> {
+  const outBpm = out?.bpm ?? 0
+  const inBpm = into?.bpm ?? 0
+  const outBeat = within(out?.beatOffsetMs, 0, end)
+  const inEnd = within(into?.audibleEndMs, inLength / 2, inLength) ?? inLength
+  const inBeat = within(into?.beatOffsetMs, 0, inEnd)
+  if (!fade || !Number.isFinite(outBpm) || !Number.isFinite(inBpm) || outBpm <= 0 || inBpm <= 0 || outBeat === null || inBeat === null) return { fadeMs: fade }
+  const ratio = inBpm / outBpm
+  const normalized = ratio / 2 ** Math.round(Math.log2(ratio))
+  if (!(Math.abs(normalized - 1) <= 0.06 + Number.EPSILON)) return { fadeMs: fade }
+  const outPeriod = 60_000 / outBpm
+  const inPeriod = 60_000 / inBpm
+  const outStart = within(out?.audibleStartMs, 0, outLength / 2) ?? 0
+  const maxFade = Math.min(outLength / 2, inLength / 2, end - outStart, inEnd - start)
+  const boundedFade = Math.min(fade, maxFade)
+  const incomingBeat = inBeat + Math.max(0, Math.ceil((start - inBeat) / inPeriod)) * inPeriod
+  const delay = incomingBeat - start
+  const nearest = outBeat + Math.round((end - boundedFade + delay - outBeat) / outPeriod) * outPeriod
+  const matchedStart = nearest - delay
+  const matchedFade = end - matchedStart
+  if (nearest >= outBeat && matchedFade > delay && matchedFade <= maxFade) return { fadeMs: matchedFade, beatMatched: true }
+  return { fadeMs: boundedFade }
 }
 
 /** `value` when it is a number from `low` to `high`, else null. */

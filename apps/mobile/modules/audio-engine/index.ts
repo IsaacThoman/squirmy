@@ -32,7 +32,7 @@ export type NativeItem = {
  * of the file, for crossfades: the engine skips the silence and, with Smart transitions, mixes
  * over the outro and intro. Each is null when unknown.
  */
-export type NativeTiming = { audibleStartMs: number | null; audibleEndMs: number | null; introEndMs: number | null; outroStartMs: number | null };
+export type NativeTiming = { bpm: number | null; beatOffsetMs: number | null; audibleStartMs: number | null; audibleEndMs: number | null; introEndMs: number | null; outroStartMs: number | null };
 
 /** The equalizer's curve: a gain for each band from 31 Hz to 16 kHz, and the preamp, in dB. */
 export type NativeEqualizer = { bandsDb: number[]; preampDb: number };

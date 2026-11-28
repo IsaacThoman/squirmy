@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { lyrics } from '../../database/schema.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { parseLyricsText } from '../library/lyrics.js'
 import { lrclib } from '../metadata/index.js'
 import { changed, currentId, day } from './rows.js'
 
@@ -32,9 +33,16 @@ export async function fetchLyrics(id: string): Promise<void> {
   if (row.source && (row.source !== 'none' || Date.now() - new Date(row.fetchedAt!).getTime() < retryMissAfterMs)) return
 
   const found = await lrclib.getLyrics({ title: row.title, artist: row.artist, ...(row.album ? { album: row.album } : {}), durationMs: row.durationMs })
-  const values = found
-    ? { synced: found.synced, plain: found.plain, instrumental: found.instrumental, source: 'lrclib', fetchedAt: new Date() }
-    : { synced: null, plain: null, instrumental: false, source: 'none', fetchedAt: new Date() }
+  const parsed = found?.synced ? parseLyricsText(found.synced) : null
+  const values = {
+    synced: found?.synced ?? null,
+    plain: parsed?.translation ? parsed.plain : found?.plain ?? null,
+    translation: parsed?.translation ?? null,
+    romanized: null,
+    instrumental: found?.instrumental ?? false,
+    source: found ? 'lrclib' : 'none',
+    fetchedAt: new Date(),
+  }
   await db.insert(lyrics).values({ recordingId, ...values })
     .onConflictDoUpdate({ target: lyrics.recordingId, set: values, setWhere: sql`${lyrics.source} = 'none'` })
   if (found) await changed([queryKeys.lyrics(recordingId), queryKeys.track(recordingId)])

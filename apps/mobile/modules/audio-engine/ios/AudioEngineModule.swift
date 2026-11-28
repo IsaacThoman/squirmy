@@ -8,13 +8,15 @@ struct GaplessRecord: Record {
 
 /// `NativeTiming` in `index.ts`.
 struct TimingRecord: Record {
+  @Field var bpm: Double?
+  @Field var beatOffsetMs: Double?
   @Field var audibleStartMs: Double?
   @Field var audibleEndMs: Double?
   @Field var introEndMs: Double?
   @Field var outroStartMs: Double?
 
   func timing() -> ItemTiming {
-    ItemTiming(audibleStartMs: audibleStartMs, audibleEndMs: audibleEndMs, introEndMs: introEndMs, outroStartMs: outroStartMs)
+    ItemTiming(audibleStartMs: audibleStartMs, audibleEndMs: audibleEndMs, introEndMs: introEndMs, outroStartMs: outroStartMs, bpm: bpm, beatOffsetMs: beatOffsetMs)
   }
 }
 
