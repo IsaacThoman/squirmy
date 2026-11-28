@@ -2,7 +2,7 @@ import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary, 
 import { FolderPlus, Search } from 'lucide-react'
 import { Link } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, RadioCard } from '@/components/music/Cards'
+import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, RadioCard, StationCard } from '@/components/music/Cards'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { TrackList } from '@/components/music/TrackList'
@@ -16,7 +16,6 @@ import { useTrackActions } from '@/player/use-track-actions'
 export type ScanProgress = { processed: number; total: number }
 
 type HomeViewProps = {
-  radioPresets?: React.ReactNode
   /** Undefined while loading. */
   sections: HomeSection[] | undefined
   /** Nothing played, added or liked yet: no section has anything in it. */
@@ -40,13 +39,12 @@ type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPl
  * Home sections, in the order the server sends them, each drawn by its kind alone. A kind this
  * app does not know (from a newer server) is left out.
  */
-export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, radioPresets, ...handlers }: HomeViewProps) {
+export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, ...handlers }: HomeViewProps) {
   const { onPlayAlbum, onPlayPlaylist } = handlers
   return (
     <>
       <PageHeader title="Listen now" />
       <Page className="flex flex-col gap-8">
-        {radioPresets}
         {!sections && (
           <div role="status" aria-label="Loading" className="flex flex-col gap-8">
             <RailSkeleton />
@@ -69,6 +67,13 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
               return (
                 <Rail key={section.id} title={section.title}>
                   {section.artists.map(artist => <RailItem key={artist.id}><ArtistCard artist={artist} /></RailItem>)}
+                </Rail>
+              )
+            case 'stations':
+              if (!section.stations.length) return null
+              return (
+                <Rail key={section.id} title={section.title}>
+                  {section.stations.map(station => <RailItem key={station.id}><StationCard station={station} /></RailItem>)}
                 </Rail>
               )
             case 'items':
@@ -103,6 +108,7 @@ function itemKey(item: HomeItem): string {
     case 'liked': return 'liked'
     case 'mix': return `mix:${item.mix.id}`
     case 'radio': return `radio:${item.radio.seed}:${item.radio.id}`
+    case 'station': return item.station.id
   }
 }
 
@@ -114,6 +120,7 @@ function ItemCard({ item, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked, o
     case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} />
     case 'liked': return <LikedCard onPlay={onPlayLiked} />
     case 'mix': return <HomeMixCard mix={item.mix} onPlay={() => onPlayMix(item.mix)} />
+    case 'station': return <StationCard station={item.station} />
     case 'radio': return <RadioCard radio={item.radio} onPlay={() => onStartRadio(item.radio)} />
     default: return null
   }

@@ -149,7 +149,7 @@ import {
   PlaylistSummary,
   type RegisterRequest,
   RadioResponse,
-  type RadioPreset,
+  type RadioPresetRequest,
   RadioPresets,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
@@ -646,7 +646,7 @@ export function createApiClient(options: ApiClientOptions) {
     },
     radio: {
       presets: () => get('/radio/presets', RadioPresets),
-      preset: (preset: RadioPreset) => send('POST', '/radio/preset', RadioResponse, preset),
+      preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
       track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
       artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
       /** A mix made for the user, from Home's Made for you. */
