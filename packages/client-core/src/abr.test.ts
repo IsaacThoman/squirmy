@@ -123,4 +123,13 @@ describe('adaptivePlayback', () => {
     engine.finish()
     expect(abr.quality).toBe('original')
   })
+
+  it('forwards optional setRate when the underlying engine supports it', () => {
+    const { engine, player } = playback()
+    expect(player.setRate).toBeUndefined()
+    const setRate = vi.fn()
+    const withRate = adaptivePlayback({ ...engine, setRate }, new AdaptiveBitrate('original', true), () => 0, () => {})
+    withRate.setRate?.(1.5)
+    expect(setRate).toHaveBeenCalledWith(1.5)
+  })
 })
