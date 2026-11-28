@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { StreamIntent, UserSettings, type StreamQuality } from '@squirmy/contracts'
 import { and, eq, isNull } from 'drizzle-orm'
@@ -6,12 +7,13 @@ import { db } from '../../../database/client.js'
 import { mediaFiles } from '../../../database/schema.js'
 import { sign, verify } from '../../../lib/crypto.js'
 import { assertFileAllowed } from '../../catalog/explicit.js'
-import { openStream, selectFile, streamSignal } from '../../streaming/index.js'
+import { openStream, streamSignal } from '../../streaming/index.js'
 import {
   codecFamily, outputBitDepth, outputSampleRate, profiles, type MediaFile, type TranscodeProfile,
 } from '../../streaming/profiles.js'
 import { expectId } from '../ids.js'
 import { invalidParameter, notFound, sent, type Context, type Handler } from '../protocol.js'
+import { onDemandPolicy, playableFile, prefetchAlbum } from '../on-demand.js'
 import { resolve } from './browsing.js'
 
 const identifier = z.string().trim().min(1).max(128)
@@ -159,6 +161,7 @@ function targetFor(file: MediaFile, source: StreamDetails, info: ClientInfo, qua
 
 const tokenPurpose = 'subsonic-transcode'
 const tokenAgeSeconds = 86_400
+const sourceKey = (file: MediaFile) => createHash('sha256').update(JSON.stringify(sourceDetails(file))).digest('base64url')
 
 function songId({ params }: Context) {
   const id = params.required('mediaId')
@@ -166,19 +169,13 @@ function songId({ params }: Context) {
   return resolve('track', expectId(id, 'track').id)
 }
 
-async function selectedSong(context: Context) {
-  const recordingId = await songId(context)
-  const selection = await selectFile(recordingId, { quality: 'original', userId: context.user.id })
-  if (!selection) throw notFound('Song')
-  await assertFileAllowed(context.user.id, selection.file)
-  return selection.file
-}
-
 async function getTranscodeDecision(context: Context) {
   const { request, user } = context
   const info = clientInfo.safeParse(request.body)
   if (!info.success) throw invalidParameter('ClientInfo')
-  const file = await selectedSong(context)
+  const recordingId = await songId(context)
+  const file = await playableFile(context, recordingId)
+  if (!file) return sent
   const { qualityWifi } = UserSettings.parse(user.settings)
   const sourceStream = sourceDetails(file)
   const reasons = info.data.directPlayProfiles.map((direct) => directReason(file, sourceStream, info.data, direct, qualityWifi))
@@ -193,7 +190,8 @@ async function getTranscodeDecision(context: Context) {
   if (!target) return { transcodeDecision: { ...decision, errorReason: 'No compatible transcoding profile' } }
   const expires = Math.floor(Date.now() / 1000) + tokenAgeSeconds
   const params = `${target.profile}.${expires}.${file.id}`
-  const signature = sign(tokenPurpose, `${user.id}:${params}`)
+  const source = sourceKey(file)
+  const signature = source + '~' + sign(tokenPurpose, `${user.id}:${params}:${recordingId}:${source}`)
   return {
     transcodeDecision: { ...decision, transcodeStream: target.stream, transcodeParams: `${params}.${signature}` },
   }
@@ -204,10 +202,22 @@ async function getTranscodeStream(context: Context): Promise<typeof sent> {
   const [profile, expires, fileId, signature, extra] = params.required('transcodeParams').split('.')
   if (!fileId || !z.uuid().safeParse(fileId).success || !profile || !Object.hasOwn(profiles, profile) || !expires || !/^\d+$/.test(expires)
     || Number(expires) < Math.floor(Date.now() / 1000) || !signature || extra !== undefined) throw invalidParameter('transcodeParams')
-  if (!verify(tokenPurpose, `${user.id}:${profile}.${expires}.${fileId}`, signature)) throw invalidParameter('transcodeParams')
   const recordingId = await songId(context)
-  const [file] = await db.select().from(mediaFiles).where(and(eq(mediaFiles.id, fileId), isNull(mediaFiles.missingSince)))
-  if (!file) throw notFound('Song')
+  const signed = `${user.id}:${profile}.${expires}.${fileId}`
+  const [source, proof, trailing] = signature.split('~')
+  if (trailing !== undefined) throw invalidParameter('transcodeParams')
+  const bound = proof && verify(tokenPurpose, `${signed}:${recordingId}:${source}`, proof)
+  if (!bound && !verify(tokenPurpose, signed, signature)) throw invalidParameter('transcodeParams')
+  let [file] = await db.select().from(mediaFiles).where(and(eq(mediaFiles.id, fileId), isNull(mediaFiles.missingSince)))
+  if (!file) {
+    // Older tokens authorize just one file. New tokens can survive cache eviction
+    // if the delivery for the same recording still satisfies the negotiated profile.
+    if (!bound || !await onDemandPolicy(user)) throw notFound('Song')
+    const replacement = await playableFile(context, recordingId)
+    if (!replacement) return sent
+    if (sourceKey(replacement) !== source) throw invalidParameter('transcodeParams')
+    file = replacement
+  }
   if (file.recordingId !== recordingId) throw invalidParameter('transcodeParams')
   await assertFileAllowed(user.id, file)
   const offset = params.string('offset') ?? '0'
@@ -216,6 +226,7 @@ async function getTranscodeStream(context: Context): Promise<typeof sent> {
   if (!Number.isSafeInteger(startMs) || (startMs > 0 && startMs >= file.durationMs)) throw invalidParameter('offset')
   const intent = StreamIntent.safeParse(params.string('intent') ?? 'play')
   if (!intent.success) throw invalidParameter('intent')
+  if (intent.data === 'play') prefetchAlbum(context, recordingId, file.albumId)
   const response = await openStream(file, profile as TranscodeProfile, {
     range: startMs ? undefined : request.headers.range,
     ifRange: [request.headers['if-range']].flat()[0],

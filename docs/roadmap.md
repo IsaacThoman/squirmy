@@ -59,6 +59,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] `/rest` router with XML and JSON ([subsonic.md](./server/subsonic.md))
 - [x] App passwords and API keys
 - [x] Browsing, search, streaming, cover art, stars, playlists, scrobble, play queue, lyrics
+- [x] Opt-in on-demand search and playback for Subsonic clients, with local-only library sync
 - [x] Enhanced lyrics, playback timelines, negotiated transcoding, sonic similarity and BPM and mood metadata
 - [x] Client test pass: py-opensonic, py-sonic, subsonic-api (Node) and Airsonic Refix
 

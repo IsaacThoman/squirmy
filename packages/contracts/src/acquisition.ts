@@ -323,6 +323,8 @@ export type AcquireResponse = z.infer<typeof AcquireResponse>
 export const AcquisitionPolicy = z.object({
   /** Prefer lossless offers when a provider returns several. */
   preferLossless: z.boolean().default(true),
+  subsonicOnDemand: z.boolean().default(false),
+  subsonicStreamWaitSeconds: z.number().int().min(5).max(120).default(30),
   /** Reject deliveries larger than this per file. */
   maxFileBytes: z.number().int().min(0).default(500 * 1024 ** 2),
   /**
@@ -359,6 +361,8 @@ export type AcquisitionUsage = z.infer<typeof AcquisitionUsage>
 /** `PATCH /admin/acquisition/policy`. Keys left out keep their value. */
 export const UpdateAcquisitionPolicy = z.object({
   preferLossless: z.boolean(),
+  subsonicOnDemand: z.boolean(),
+  subsonicStreamWaitSeconds: z.number().int().min(5).max(120),
   maxFileBytes: z.number().int().min(0),
   storageQuotaBytes: z.number().int().min(0),
   timeoutSeconds: z.number().int().min(30).max(86_400),

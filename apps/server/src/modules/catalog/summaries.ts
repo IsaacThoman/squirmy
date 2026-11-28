@@ -114,6 +114,9 @@ const albumCandidates = sql`(
 ) candidate`
 const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candidate.edition, candidate.year, candidate.tiebreak`
 
+/** The native album choice for a requested recording (lateral to `req` and `r`). */
+export const albumForTrack = sql`select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1`
+
 /** `trackSummaries`, but with null in place of each id that does not exist, so results line up with `refs`. */
 export async function alignedTrackSummaries(userId: string, refs: readonly TrackRef[]): Promise<(TrackSummary | null)[]> {
   if (refs.length === 0) return []
@@ -141,9 +144,7 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
         coalesce(own.thumbhash, other.thumbhash) as "artworkThumbhash"
       from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
       join recordings r on r.id = req.id
-      left join lateral (
-        select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1
-      ) chosen on true
+      left join lateral (${albumForTrack}) chosen on true
       left join albums al on al.id = chosen.album_id
       left join assets own on own.id = al.artwork_asset_id and ${servable('own')}
       -- A track whose album has no cover shows another album it is on that has one.

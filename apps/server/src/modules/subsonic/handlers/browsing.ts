@@ -7,7 +7,10 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
 import { matchKey } from '../../../lib/text.js'
-import { albumTrackList } from '../../catalog/pages.js'
+import { ensureAlbumDetail, ensureArtistDetail } from '../../enrichment/detail.js'
+import { queueAlbumResolve } from '../../acquisition/coverage.js'
+import { onDemandPolicy } from '../on-demand.js'
+import { albumTrackList, discography } from '../../catalog/pages.js'
 import { shownVersion } from '../../catalog/versions.js'
 import { resolveOne, type MergeableTable } from '../../catalog/redirects.js'
 import { uuidArray } from '../../catalog/sql.js'
@@ -16,7 +19,7 @@ import { suggestAutoplay } from '../../radio/suggest.js'
 import { albumAsChild, albums } from '../albums.js'
 import { allLibraryArtists, artistID3, artistRows, artUrl, IGNORED_ARTICLES, indexArtist, indexByLetter } from '../artists.js'
 import { rootParam } from '../folders.js'
-import { albumId, artistId, expectId, trackId, type IdKind } from '../ids.js'
+import { artistId, expectId, trackId, type IdKind } from '../ids.js'
 import { sonicNeighbours } from '../../sonic/index.js'
 import { ErrorCode, SubsonicError, notFound, type Context, type Handler, type Payload } from '../protocol.js'
 import { songs } from '../songs.js'
@@ -50,18 +53,22 @@ async function artistAlbumIds(userId: string, artist: string, rootId?: string): 
  * not number (bonus tracks) are numbered after the last track of their disc, so clients that
  * sort by number put them last and no two songs share one.
  */
-async function albumSongs(userId: string, album: string): Promise<Payload[]> {
+async function albumSongs(userId: string, album: string, editionId: string | null, includeOnDemand: boolean): Promise<Payload[]> {
   const [listed, filed] = await Promise.all([
-    shownVersion(userId, album).then((shown) => albumTrackList(album, shown.editionId)),
+    albumTrackList(album, editionId),
     db.execute<{ id: string }>(sql`
       select distinct f.recording_id as id from media_files f
       where f.album_id = ${album} and f.recording_id is not null and ${libraryFile('f', userId, undefined, 'server')}`),
   ])
   // The songs whose files are filed under this album.
   const own = new Set(filed.map((row) => row.id))
-  const tracks = listed.filter((track) => own.has(track.recordingId))
-  const list = await songs(userId, tracks.map((track) => ({ id: track.recordingId, albumId: album })))
+  const tracks = includeOnDemand ? listed : listed.filter((track) => own.has(track.recordingId))
+  const list = await songs(userId, tracks.map((track) => ({ id: track.recordingId, albumId: album })), includeOnDemand)
   const byId = new Map(list.map((song) => [song.id, song]))
+  if (includeOnDemand) {
+    const unknown = tracks.filter((track) => !own.has(track.recordingId) && byId.has(trackId(track.recordingId)))
+    await queueAlbumResolve(unknown.map((track) => track.recordingId), album)
+  }
   const last = new Map<number, number>()
   for (const track of tracks) if (track.position !== null) last.set(track.disc, Math.max(last.get(track.disc) ?? 0, track.position))
   return tracks.flatMap((track) => {
@@ -74,38 +81,50 @@ async function albumSongs(userId: string, album: string): Promise<Payload[]> {
 }
 
 async function getArtistPayload({ user, params, baseUrl }: Context) {
-  const artist = await resolve('artist', expectId(params.required('id'), 'artist').id)
-  const [row] = await artistRows(user.id, [artist], undefined, 'server')
+  let artist = await resolve('artist', expectId(params.required('id'), 'artist').id)
+  const includeOnDemand = !!await onDemandPolicy(user)
+  if (includeOnDemand) {
+    await ensureArtistDetail(artist)
+    artist = await resolve('artist', artist)
+  }
+  const [row] = await artistRows(user.id, [artist], undefined, 'server', includeOnDemand)
   if (!row) throw notFound('Artist')
-  return { row, albums: await albums(user.id, await artistAlbumIds(user.id, artist), { reach: 'server' }), baseUrl }
+  const ids = includeOnDemand ? (await discography(artist)).rows.map((album) => album.id) : await artistAlbumIds(user.id, artist)
+  const list = await albums(user.id, ids, { reach: 'server', includeOnDemand })
+  return { row: includeOnDemand ? { ...row, albumCount: list.length } : row, albums: list, baseUrl }
 }
 
-async function getAlbum({ user, params }: Context): Promise<Payload> {
-  const album = await resolve('album', expectId(params.required('id'), 'album').id)
-  const [summary] = await albums(user.id, [album], { reach: 'server' })
+async function albumPayload({ user, params }: Context) {
+  let album = await resolve('album', expectId(params.required('id'), 'album').id)
+  const includeOnDemand = !!await onDemandPolicy(user)
+  if (includeOnDemand) {
+    await ensureAlbumDetail(album)
+    album = await resolve('album', album)
+  }
+  const { editionId } = await shownVersion(user.id, album)
+  const [summary] = await albums(user.id, [album], { reach: 'server', includeOnDemand, editionId })
   if (!summary) throw notFound('Album')
-  return { album: { ...summary, song: await albumSongs(user.id, album) } }
+  const song = await albumSongs(user.id, album, editionId, includeOnDemand)
+  return { ...summary, ...(includeOnDemand ? { songCount: song.length, duration: song.reduce((sum, item) => sum + Number(item.duration ?? 0), 0) } : {}), song }
 }
 
 async function getMusicDirectory(context: Context): Promise<Payload> {
-  const { user, params } = context
+  const { params } = context
   const parsed = expectId(params.required('id'), 'artist', 'album')
   if (parsed.kind === 'artist') {
     const { row, albums: list } = await getArtistPayload(context)
     return { directory: { id: artistId(row.id), name: row.name, starred: row.starred ?? undefined, userRating: row.rating ?? undefined, child: list.map(albumAsChild) } }
   }
-  const album = await resolve('album', parsed.id)
-  const [summary] = await albums(user.id, [album], { reach: 'server' })
-  if (!summary) throw notFound('Album')
+  const summary: Payload = await albumPayload(context)
   return {
     directory: {
-      id: albumId(album),
+      id: summary.id,
       parent: (summary.artists as { id: string }[])[0]?.id,
       name: summary.name,
       starred: summary.starred,
       userRating: summary.userRating,
       playCount: summary.playCount,
-      child: await albumSongs(user.id, album),
+      child: summary.song,
     },
   }
 }
@@ -163,11 +182,17 @@ async function artistInfo({ user, params, baseUrl }: Context, id3: boolean): Pro
   }
 }
 
-async function albumInfo({ params, baseUrl }: Context): Promise<Payload> {
+async function albumInfo({ user, params, baseUrl }: Context): Promise<Payload> {
   const parsed = expectId(params.required('id'), 'album', 'track')
   const id = await resolve(parsed.kind, parsed.id)
-  const [row] = await db.execute<{ description: string | null; mbid: string | null; artworkId: string | null }>(parsed.kind === 'album'
-    ? sql`select description, mbid, ${servableArt('artwork_asset_id')} as "artworkId" from albums where id = ${id}`
+  let album = parsed.kind === 'album' ? id : null
+  if (!album && await onDemandPolicy(user)) {
+    const [song] = await songs(user.id, [{ id }], true)
+    if (!song?.albumId) throw notFound('Album')
+    album = expectId(String(song.albumId), 'album').id
+  }
+  const [row] = await db.execute<{ description: string | null; mbid: string | null; artworkId: string | null }>(album
+    ? sql`select description, mbid, ${servableArt('artwork_asset_id')} as "artworkId" from albums where id = ${album}`
     : sql`select a.description, a.mbid, ${servableArt('a.artwork_asset_id')} as "artworkId" from media_files f join albums a on a.id = f.album_id
         where f.recording_id = ${id} and f.missing_since is null order by f.added_at desc limit 1`)
   if (!row) throw notFound('Album')
@@ -181,17 +206,17 @@ async function albumInfo({ params, baseUrl }: Context): Promise<Payload> {
 }
 
 /** Library tracks credited to the artist, most played on this server first, then most popular. */
-async function topTrackIds(userId: string, artist: string, limit: number): Promise<string[]> {
+async function topTrackIds(userId: string, artist: string, limit: number, includeOnDemand = false, offset = 0): Promise<string[]> {
   const rows = await db.execute<{ id: string }>(sql`
     select r.id from recordings r
     where r.id in (
         select ra.recording_id from recording_artists ra where ra.artist_id = ${artist}
         union select led.id from recordings led where led.primary_artist_id = ${artist}
       )
-      and r.merged_into_id is null and ${libraryRecording('r.id', userId)}
+      and r.merged_into_id is null ${includeOnDemand ? sql`` : sql`and ${libraryRecording('r.id', userId)}`}
     order by (select count(*) from plays p where p.recording_id = r.id and p.completed) desc,
       r.popularity desc nulls last, r.title_key, r.id
-    limit ${limit}`)
+    limit ${limit} offset ${offset}`)
   return rows.map((row) => row.id)
 }
 
@@ -224,8 +249,21 @@ async function getTopSongs({ user, params }: Context): Promise<Payload> {
       limit 1`)
     artist = row?.id
   }
-  const ids = artist ? await topTrackIds(user.id, artist, count) : []
-  return { topSongs: { song: await songs(user.id, ids.map((id) => ({ id }))) } }
+  const includeOnDemand = !!await onDemandPolicy(user)
+  if (!artist || count === 0) return { topSongs: { song: [] } }
+  if (includeOnDemand) {
+    await ensureArtistDetail(artist)
+    artist = await resolve('artist', artist)
+  }
+  // A missed or restricted recording never uses up one of the requested slots.
+  const list: Payload[] = []
+  const batch = includeOnDemand ? Math.max(32, count) : count
+  for (let offset = 0; list.length < count; offset += batch) {
+    const ids = await topTrackIds(user.id, artist, batch, includeOnDemand, offset)
+    list.push(...await songs(user.id, ids.map((id) => ({ id })), includeOnDemand))
+    if (!includeOnDemand || ids.length < batch) break
+  }
+  return { topSongs: { song: list.slice(0, count) } }
 }
 
 /**
@@ -285,9 +323,9 @@ export const browsingEndpoints: Record<string, Handler> = {
     const { row, albums: list, baseUrl } = await getArtistPayload(context)
     return { artist: { ...artistID3(row, baseUrl), album: list } }
   },
-  getAlbum,
+  getAlbum: async (context) => ({ album: await albumPayload(context) }),
   getSong: async ({ user, params }) => {
-    const [song] = await songs(user.id, [{ id: await resolve('track', expectId(params.required('id'), 'track').id) }])
+    const [song] = await songs(user.id, [{ id: await resolve('track', expectId(params.required('id'), 'track').id) }], !!await onDemandPolicy(user))
     if (!song) throw notFound('Song')
     return { song }
   },

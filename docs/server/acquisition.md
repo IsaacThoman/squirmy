@@ -91,6 +91,8 @@ Under **Admin → Providers → Policy**, or `GET` and `PATCH /api/v1/admin/acqu
 
 | Key | Default | What it does |
 |---|---|---|
+| `subsonicOnDemand` | `false` | Let users with fetch permission search provider music and play it in [Subsonic clients](./subsonic.md#on-demand-search-and-playback). |
+| `subsonicStreamWaitSeconds` | `30` | Seconds a Subsonic request waits for a missing song, from 5 to 120. The job can finish after the client disconnects. |
 | `preferLossless` | `true` | With several offers, take lossless first, then the highest quality. |
 | `maxFileBytes` | 500 MiB | A delivered file above this fails the job. A job may receive 1.25 × this per requested track in all, and four files per track plus two (audio, cover, lyrics, cue sheet); more fails the job. |
 | `storageQuotaBytes` | `0` (no limit) | **Cache limit** on screen. The cache limit: once fetched music adds up to more, the least recently played files nobody holds on to are deleted, down to 90%. A fetch is never refused because of it. See [The cache](#the-cache). |
@@ -127,7 +129,7 @@ Upgrading from a version where the quota refused new fetches: if fetched music w
 - Any other failure skips the song with **Couldn’t play “Title”**; after three of those in a row playback pauses rather than skipping through the queue.
 - Autoplay and radios include tracks the provider can fetch for members allowed to fetch, chosen for how well they fit, not for being on the server already (a song on the server only wins a near tie for the first spot, so it starts at once); other members get only tracks on the server. For members allowed to fetch, a radio can start from any artist or song the provider covers, even with none of it on the server; for others, an artist radio is offered only when the server has some of that artist's music, and a song radio only from a song they can play.
 - A member without **Can fetch missing music** sees those tracks gray, and their row and menu say to ask an admin.
-- Subsonic apps never see on-demand music, nor music fetched only because someone played it: they show each person's library, limited to songs with a file on the server ([details](./subsonic.md)).
+- Subsonic apps sync each person’s library from files already on the server. The optional [on-demand policy](./subsonic.md#on-demand-search-and-playback) also lets eligible listeners discover provider music in live search and fetch it on first play.
 
 ## How deliveries are verified
 
