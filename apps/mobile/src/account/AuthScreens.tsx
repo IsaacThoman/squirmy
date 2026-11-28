@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import { Linking, Platform } from 'react-native';
+import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
@@ -68,10 +69,15 @@ export function ConnectScreen() {
 type Mode = 'signIn' | 'register';
 
 export function SignInScreen() {
-  const { state, unsaved, signIn, signInWithCode, signInWithSso, register, addAccount } = useAccount();
+  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, register, addAccount } = useAccount();
   const sso = useMutation({
     mutationFn: signInWithSso,
     onSuccess: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+    onError: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
+  });
+  const passkey = useMutation({
+    mutationFn: signInWithPasskey,
+    onSuccess: signedIn => { if (signedIn) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
     onError: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
   });
   const [mode, setMode] = useState<Mode>('signIn');
@@ -129,6 +135,7 @@ export function SignInScreen() {
   if (state.status !== 'signIn') return null;
 
   const { server, notice } = state;
+  const changeServer = () => { if (!passkey.isPending) addAccount(); };
   const registering = mode === 'register';
   const inviteRequired = server.registrationRequiresInvite;
   const ready = Boolean(username.trim() && password && (!registering || !inviteRequired || inviteCode.trim()));
@@ -137,11 +144,18 @@ export function SignInScreen() {
   const ssoName = server.ssoName ?? 'single sign-on';
   const error = sso.error
     ? sso.error instanceof SsoError ? ssoErrorMessage(sso.error.code, ssoName) : signInErrorMessage(sso.error, server.name)
-    : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
+    : passkey.error instanceof PasskeyError || (passkey.error instanceof ApiError && passkey.error.code === 'invalid_challenge')
+      ? passkey.error.message
+      : passkey.error ? signInErrorMessage(passkey.error, server.name)
+        : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
   const passwordsOff = server.passwordLogin === false && !registering;
   const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
   const submit = () => {
-    if (ready && !attempt.isPending) attempt.mutate();
+    if (ready && !attempt.isPending && !sso.isPending && !passkey.isPending) {
+      sso.reset();
+      passkey.reset();
+      attempt.mutate();
+    }
   };
 
   if (challenge) {
@@ -149,7 +163,7 @@ export function SignInScreen() {
       if (code.trim() && !attempt.isPending) attempt.mutate();
     };
     return <AuthPage title="Enter your code" message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
-      <AuthServer server={server} onChange={addAccount} />
+      <AuthServer server={server} onChange={changeServer} />
       <AuthSection footer={error ?? 'Lost your phone? Enter one of your recovery codes instead.'} tone={error ? 'error' : 'note'}>
         <AuthField kind="code" placeholder="Authentication code" value={code} onChange={setCode} onSubmit={submitCode} autoFocus />
       </AuthSection>
@@ -166,14 +180,19 @@ export function SignInScreen() {
   }
 
   const ssoButton = server.ssoName && !registering
-    ? <AuthSubmit title={`Sign In with ${server.ssoName}`} busyTitle="Signing In…" busy={sso.isPending} disabled={attempt.isPending}
-      onPress={() => { attempt.reset(); sso.mutate(); }} />
+    ? <AuthSubmit title={`Sign In with ${server.ssoName}`} busyTitle="Signing In…" busy={sso.isPending} disabled={attempt.isPending || passkey.isPending}
+      onPress={() => { attempt.reset(); passkey.reset(); sso.mutate(); }} />
+    : null;
+
+  const passkeyButton = server.passkeysAvailable && supportsPasskeys() && !registering
+    ? <AuthSubmit title="Sign in with Passkey" busyTitle="Signing In…" busy={passkey.isPending} disabled={attempt.isPending || sso.isPending}
+      onPress={() => { attempt.reset(); sso.reset(); passkey.mutate(); }} />
     : null;
 
   if (passwordsOff) {
-    // Only single sign-on (passkeys are web-only for now): what went wrong is said in the page's message.
-    return <AuthPage title="Sign in" message={error ?? notice ?? (server.ssoName ? `Sign in to listen to ${server.name}.` : `${server.name} doesn’t take passwords, and has no single sign-on set up.`)}>
-      <AuthServer server={server} onChange={addAccount} />
+    return <AuthPage title="Sign in" message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
+      <AuthServer server={server} onChange={changeServer} />
+      {passkeyButton}
       {ssoButton}
     </AuthPage>;
   }
@@ -183,7 +202,7 @@ export function SignInScreen() {
     message={notice ?? (unsaved ? unsavedSignIn : registering
       ? inviteRequired ? `Use the invite code you were given to join ${server.name}.` : `Create an account on ${server.name}.`
       : `Sign in to listen to ${server.name}.`)}>
-    <AuthServer server={server} onChange={addAccount} />
+    <AuthServer server={server} onChange={changeServer} />
     {registering && <AuthSection footer={inviteRequired
       ? 'Ask the person who runs this server for an invite code.'
       : 'An invite code can give your account more permissions. You can leave it empty.'}>
@@ -197,12 +216,16 @@ export function SignInScreen() {
         onChange={setPassword} onSubmit={submit} autoFocus={!registering && Boolean(remembered)} />
     </AuthSection>
     <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
-      busy={attempt.isPending} disabled={!ready || sso.isPending} onPress={() => { sso.reset(); submit(); }} />
+      busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
+    {passkeyButton}
     {ssoButton}
     <AuthSection>
       <AuthLink title={registering ? 'I already have an account' : inviteRequired ? 'Join with an invite code' : 'Create an account'}
         icon={registering ? 'person.crop.circle' : 'ticket'} onPress={() => {
+          if (attempt.isPending || sso.isPending || passkey.isPending) return;
           attempt.reset();
+          passkey.reset();
+          sso.reset();
           // A password typed to sign in is not one chosen for a new account.
           clearPassword();
           setMode(registering ? 'signIn' : 'register');

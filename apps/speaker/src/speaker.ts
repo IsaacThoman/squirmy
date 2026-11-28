@@ -1,7 +1,8 @@
 import { createApiClient, followsJam, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { type ClientDevice, queryKeys, type StreamQuality, type UserSettings } from '@squirmy/contracts'
+import { type ClientDevice, queryKeys, type StreamQuality, type TrackSummary, type UserSettings } from '@squirmy/contracts'
 import { io } from 'socket.io-client'
+import type { DiscordPresence } from './discord.js'
 import type { PcmEngine } from './engine.js'
 
 /**
@@ -31,6 +32,7 @@ export type SpeakerOptions = {
   /** Replaces socket.io's own (for tests). */
   socket?: (server: string, token: string) => SquirmySocket
   reportIntervalMs?: number
+  discord?: Pick<DiscordPresence, 'update'>
 }
 
 export type Speaker = {
@@ -131,6 +133,50 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       volume = next
       mixer.set(next)
     }))
+  }
+
+  const discord = options.discord
+  if (discord) {
+    type PlayingTrack = { id: string; track: TrackSummary | null; publishedStart: number | null }
+    let playing: PlayingTrack | null = null
+
+    const refresh = () => {
+      const { session, isActiveDevice } = client.getSnapshot()
+      const audio = engine.getStatus()
+      const entry = isActiveDevice && session.playing && audio.state === 'playing'
+        && session.current?.id === audio.entryId ? session.current : null
+      if (!entry) {
+        playing = null
+        discord.update(null)
+        return
+      }
+      if (entry.id !== playing?.id) {
+        const pending: PlayingTrack = { id: entry.id, track: null, publishedStart: null }
+        playing = pending
+        discord.update(null)
+        void api.catalog.track(entry.trackId, { albumId: entry.albumId ?? undefined }).then(summary => {
+          if (playing !== pending) return
+          pending.track = summary
+          refresh()
+        }, () => {})
+        return
+      }
+      const { track, publishedStart } = playing
+      const startedAt = Date.now() - audio.positionMs
+      if (!track || (publishedStart !== null && Math.abs(publishedStart - startedAt) < 2000)) return
+      playing.publishedStart = startedAt
+      discord.update({
+        title: track.title, artist: track.artistCredit, album: track.album?.title ?? null,
+        startedAt, endsAt: entry.durationMs ? startedAt + entry.durationMs : null,
+      })
+    }
+
+    cleanup.push(client.subscribe(refresh), engine.subscribe(event => {
+      if (event.type === 'status') refresh()
+    }), () => {
+      playing = null
+      discord.update(null)
+    })
   }
 
   client.start()

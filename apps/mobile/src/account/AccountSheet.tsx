@@ -1,13 +1,15 @@
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
+import { useIsFocused, useRouter } from 'expo-router';
 import { Alert, Platform } from 'react-native';
 import { closeSheet } from '../closeSheet';
+import { useUserSettings } from '../data/queries';
 import { useDownloadsSummary } from '../downloads/DownloadsProvider';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
 import { displayAddress, serverVersion } from './address';
-import { unsavedSignIn, useAccount } from './AccountProvider';
+import { unsavedSignIn, useAccount, useSignedInApi } from './AccountProvider';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 
@@ -83,7 +85,32 @@ export function AccountSheet() {
           `Sign out of ${server.name}?`, signOutMessage, 'Sign Out', leave(signOut),
         )} />
       </SheetRows>
+      {Platform.OS === 'ios' && !Platform.isTV && <ListeningNow />}
       <SheetNote mark>{`${appVersion()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
     </SheetFrame>
   );
+}
+
+function ListeningNow() {
+  const api = useSignedInApi();
+  const { state } = useAccount();
+  const mobileSettings = useUserSettings();
+  const focused = useIsFocused();
+  const activity = useQuery({
+    queryKey: ['me', 'activity'],
+    queryFn: () => api!.userdata.activity(),
+    enabled: focused && !!api,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15_000,
+  });
+  const allowExplicit = state.status === 'signedIn' && !state.user.explicitRestricted && mobileSettings.data?.allowExplicit !== false;
+  const items = focused && !activity.isError && activity.isFetchedAfterMount
+    ? activity.data?.items.filter(item => allowExplicit || !item.track.explicit)
+    : null;
+  if (!items?.length) return null;
+  return <SheetRows title="Listening now">
+    {items.map(({ username, displayName, track, albumTitle }) => <SheetInfo key={username} icon="headphones"
+      title={displayName ?? username} subtitle={[track.title, track.artistCredit, albumTitle].filter(Boolean).join(' · ')} />)}
+  </SheetRows>;
 }

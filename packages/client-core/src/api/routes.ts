@@ -113,6 +113,7 @@ export const apiRoutes = {
   'streaming.playback': 'GET /tracks/:id/playback',
 
   'userdata.settings': 'GET /me/settings',
+  'userdata.activity': 'GET /me/activity',
   'userdata.updateSettings': 'PATCH /me/settings',
   'userdata.rate': 'PUT /me/ratings/:type/:id',
   'userdata.like': 'PUT /me/likes/:type/:id',

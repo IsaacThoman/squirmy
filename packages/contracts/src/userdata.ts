@@ -2,6 +2,20 @@ import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
 
+/** One live listener who has opted in to sharing with signed-in users on the server. */
+export const FriendActivity = z.object({
+  username: z.string(),
+  displayName: z.string().nullable(),
+  track: TrackSummary.pick({ id: true, title: true, artistCredit: true, explicit: true }),
+  albumTitle: z.string().nullable(),
+  updatedAt: IsoDateTime,
+})
+export type FriendActivity = z.infer<typeof FriendActivity>
+
+/** `GET /me/activity` */
+export const ActivityResponse = z.object({ items: z.array(FriendActivity) })
+export type ActivityResponse = z.infer<typeof ActivityResponse>
+
 /**
  * `PUT/DELETE /me/likes/:type/:id`, both idempotent: the heart, the one way to save something
  * to a library. A user's library is the server's collection plus what they saved, so saving

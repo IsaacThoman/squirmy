@@ -39,6 +39,8 @@ const Environment = z.object({
   SQUIRMY_SPEAKER_STATUS_PORT: z.preprocess(blank, z.coerce.number().int().min(0).max(65_535).default(4790)),
   /** Advertise the speaker and look for servers on the LAN with mDNS (Bonjour). */
   SQUIRMY_SPEAKER_MDNS: z.preprocess(blank, flag.default(true)),
+  SQUIRMY_DISCORD_RPC: z.preprocess(blank, flag.default(false)),
+  SQUIRMY_DISCORD_CLIENT_ID: optional(z.string().trim()),
   FFMPEG_PATH: optional(z.string().min(1)),
 })
 
@@ -56,6 +58,8 @@ export type SpeakerConfig = {
   mixer: { control: string; card: string | undefined } | null
   statusPort: number
   mdns: boolean
+  discord: boolean
+  discordClientId: string | undefined
   ffmpegPath: string | undefined
 }
 
@@ -86,6 +90,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SpeakerConfig 
     mixer: value.SQUIRMY_SPEAKER_MIXER ? { control: value.SQUIRMY_SPEAKER_MIXER, card: value.SQUIRMY_SPEAKER_MIXER_CARD } : null,
     statusPort: value.SQUIRMY_SPEAKER_STATUS_PORT,
     mdns: value.SQUIRMY_SPEAKER_MDNS,
+    discord: value.SQUIRMY_DISCORD_RPC,
+    discordClientId: value.SQUIRMY_DISCORD_CLIENT_ID,
     ffmpegPath: value.FFMPEG_PATH,
   }
 }

@@ -1,4 +1,5 @@
 import {
+  ActivityResponse,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -551,6 +552,7 @@ export function createApiClient(options: ApiClientOptions) {
     },
     userdata: {
       settings: () => get('/me/settings', UserSettings),
+      activity: () => get('/me/activity', ActivityResponse),
       updateSettings: (body: UpdateUserSettings) => send('PATCH', '/me/settings', UserSettings, body),
       /**
        * The heart: saves to your library (the only way in). For a requester the server also

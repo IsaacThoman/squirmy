@@ -14,6 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { renderUnicodeCompact } from 'uqr'
 import { loadConfig } from './config.js'
 import { ffmpegDecoder } from './decoder.js'
+import { createDiscordPresence } from './discord.js'
 import { PcmEngine } from './engine.js'
 import { alsaMixer } from './mixer.js'
 import { createSink, outputFormat } from './output.js'
@@ -32,14 +33,17 @@ function log(message: string, error?: unknown) {
 const help = `squirmy-speaker ${version}: plays your Squirmy session on this computer's sound card.
 
 Usage:
-  squirmy-speaker          Pair if needed, then wait for music
+  squirmy-speaker [--discord]  Pair if needed, then wait for music
   squirmy-speaker unpair   Forget this speaker's sign-in
 
 Settings are environment variables (SQUIRMY_SERVER, SQUIRMY_SPEAKER_NAME,
 SQUIRMY_SPEAKER_DEVICE…). See https://github.com/IsaacThoman/squirmy/blob/dev/docs/server/speaker.md`
 
 async function main() {
-  const command = process.argv[2]
+  const args = process.argv.slice(2)
+  const discordFlag = args.includes('--discord')
+  const [command, ...extra] = args.filter(arg => arg !== '--discord')
+  if (extra.length) throw new Error(`Unknown argument ${extra[0]}. Try --help.`)
   if (command === '--help' || command === '-h' || command === 'help') return console.log(help)
   if (command === '--version') return console.log(version)
   if (command && command !== 'unpair' && command !== 'run') throw new Error(`Unknown command ${command}. Try --help.`)
@@ -73,9 +77,13 @@ async function main() {
     onLog: log,
   })
 
+  const discord = (discordFlag || config.discord) && config.discordClientId
+    ? createDiscordPresence(config.discordClientId)
+    : undefined
   const shutdown = () => {
     stop.abort()
     speaker?.stop()
+    discord?.close()
     engine.dispose()
     void page?.close().finally(() => process.exit(0))
     if (!page) process.exit(0)
@@ -109,7 +117,7 @@ async function main() {
     let signOut = () => {}
     const signedOut = new Promise<void>(resolve => { signOut = resolve })
     const running = startSpeaker({
-      server, token: state.token!, device, engine, quality: config.quality, onLog: log,
+      server, token: state.token!, device, engine, quality: config.quality, discord, onLog: log,
       mixer: config.mixer ? alsaMixer(config.mixer.control, config.mixer.card, log) : null,
       onSignedOut: () => signOut(),
     })

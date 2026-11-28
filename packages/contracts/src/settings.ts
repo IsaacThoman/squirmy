@@ -23,6 +23,8 @@ export const UserSettings = z.object({
    */
   libraryIncludesServerMusic: z.boolean().default(false),
   shareNowPlaying: z.boolean().default(false),
+  // Older servers omit this on the wire. Parsing their settings still defaults to off.
+  shareActivity: z.boolean().default(false).optional(),
   /**
    * Whether the apps offer 1 to 5 star ratings of songs beside the heart. Off by default: the
    * heart is the one way to keep something, and ratings are for people who also want to grade
@@ -53,6 +55,7 @@ export const UpdateUserSettings = z.object({
   scrobbleLastFm: z.boolean(),
   libraryIncludesServerMusic: z.boolean(),
   shareNowPlaying: z.boolean(),
+  shareActivity: z.boolean(),
   showRatings: z.boolean(),
   /** Turning it on while an admin restricts the user is 403 `explicit_restricted`. */
   allowExplicit: z.boolean(),
