@@ -22,10 +22,21 @@ struct OutputChunk {
   }
 }
 
-/// Retains the queued music so a transport command can reuse its actual output (including
-/// gain, ramps and DSP) without asking a decoder to render it again.
-struct QueuedAudio {
+/// Timeline history of decoded PCM as sent to the renderer. Keeping the output of the DSP
+/// here preserves its sample continuity on a system flush, even across a track boundary.
+struct PCMHistory {
   private var chunks: [OutputChunk] = []
+
+  func chunk(at frame: Int64) -> OutputChunk? {
+    chunks.first { $0.start <= frame && frame < $0.end }
+  }
+
+  /// The renderer flushes by buffer start timestamp, so a buffer crossing the requested
+  /// time stays queued in its entirety.
+  func boundary(at frame: Int64) -> Int64 {
+    guard let chunk = chunk(at: frame), chunk.start < frame else { return frame }
+    return chunk.end
+  }
 
   mutating func append(_ samples: ArraySlice<Float>, at frame: Int64) {
     chunks.append(OutputChunk(start: frame, samples: samples))
@@ -79,7 +90,11 @@ protocol AudioOutput: AnyObject {
   func enqueue(_ samples: ArraySlice<Float>, at frame: Int64)
   /// Throws away everything queued.
   func flush()
+  /// Throws away buffers starting at or after the given frame, if the route supports it.
+  /// Calls back on the feed queue, possibly after the operation returns.
+  func flush(from frame: Int64, completion: @escaping (Bool) -> Void)
   var isReadyForMoreMediaData: Bool { get }
+  var hasSufficientMediaDataForReliablePlaybackStart: Bool { get }
   /// Failed beyond repair; `rebuild` makes it new.
   var failure: Error? { get }
   func rebuild()
@@ -116,20 +131,25 @@ final class RendererOutput: AudioOutput {
   }
 
   private func attach() {
+    // The engine gates AirPlay starts itself so it can bound the wait.
+    synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
     synchronizer.addRenderer(renderer)
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     let center = NotificationCenter.default
     observers = [
-      center.addObserver(forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: nil) { [weak self] note in
+      center.addObserver(forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: nil) { [weak self, weak renderer] note in
         let time = (note.userInfo?[AVSampleBufferAudioRendererFlushTimeKey] as? NSValue)?.timeValue ?? .invalid
         self?.queue.async {
-          guard let self else { return }
-          let frame = time.isValid ? Int64((time.seconds * self.sampleRate).rounded()) : Int64(self.currentFrame())
+          guard let self, self.renderer === renderer else { return }
+          let frame = time.isNumeric ? Int64((time.seconds * self.sampleRate).rounded()) : Int64(self.currentFrame())
           self.onEvent?(.flushedAutomatically(at: frame))
         }
       },
-      center.addObserver(forName: .AVSampleBufferAudioRendererOutputConfigurationDidChange, object: renderer, queue: nil) { [weak self] _ in
-        self?.queue.async { self?.onEvent?(.configurationChanged) }
+      center.addObserver(forName: .AVSampleBufferAudioRendererOutputConfigurationDidChange, object: renderer, queue: nil) { [weak self, weak renderer] _ in
+        self?.queue.async {
+          guard let self, self.renderer === renderer else { return }
+          self.onEvent?(.configurationChanged)
+        }
       },
     ]
   }
@@ -145,6 +165,8 @@ final class RendererOutput: AudioOutput {
   }
 
   var isReadyForMoreMediaData: Bool { renderer.isReadyForMoreMediaData }
+
+  var hasSufficientMediaDataForReliablePlaybackStart: Bool { renderer.hasSufficientMediaDataForReliablePlaybackStart }
 
   var failure: Error? { renderer.status == .failed ? (renderer.error ?? EngineError(message: "The audio output failed")) : nil }
 
@@ -167,6 +189,13 @@ final class RendererOutput: AudioOutput {
 
   func flush() {
     renderer.flush()
+  }
+
+  func flush(from frame: Int64, completion: @escaping (Bool) -> Void) {
+    let time = CMTime(value: frame, timescale: CMTimeScale(sampleRate))
+    renderer.flush(fromSourceTime: time) { [queue, weak self, weak renderer] success in
+      queue.async { completion(success && self?.renderer === renderer) }
+    }
   }
 
   /// After the media services were reset, or the renderer failed: a new renderer and clock.
