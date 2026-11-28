@@ -105,7 +105,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Sonic radio on iOS and Apple TV, with tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
-- [x] Mood, decade and deep cuts radio presets on the web and phone
+- [x] Mood, decade and Deep cuts stations on Home with opening-song artwork (web, iOS, Apple TV and CarPlay)
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
 - [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))

@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, collectionPlays, homePicks, plays, playlistItems, playlists } from '../../database/schema.js'
+import { albums, collectionPlays, homePicks, plays, playlistItems, playlists, sonicHints } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -17,10 +17,11 @@ import { byTimeOfDay, daypartFit, daypartHours, fitOf } from './home.js'
 import { homePicksDue } from './home-picks.js'
 import { catalogModule } from './index.js'
 
+const covered = vi.hoisted(() => new Set<string>())
 const similar = vi.hoisted(() => ({ artists: [] as { artistId: string; name: string; score: number }[] }))
 vi.mock('../radio/similar.js', () => ({ similarArtists: vi.fn(async () => similar.artists) }))
 vi.mock('../acquisition/coverage.js', () => ({
-  onDemandRecordings: vi.fn(async () => new Set<string>()),
+  onDemandRecordings: vi.fn(async (ids: readonly string[]) => new Set(ids.filter(id => covered.has(id)))),
   requestRecording: vi.fn(async () => {}),
 }))
 vi.mock('../../jobs/index.js', async (importOriginal) => ({ ...(await importOriginal<object>()), schedule: vi.fn(async () => {}) }))
@@ -112,12 +113,34 @@ describe('personal home', () => {
   })
 
   it('shows a new listener the server’s music, and the classic layout to older apps', async () => {
-    await shelf('Opening Act', 'pop')
     const fresh = await signIn()
+    expect(await homeOf(fresh, 'layout=personal&stations=true')).toEqual([])
+    await shelf('Opening Act', 'pop')
     expect(ids(await homeOf(fresh))).toEqual(['recently-added'])
     expect(ids(await homeOf(fresh, ''))).toEqual(['recently-added'])
     // Nothing played: no run is due, so none is queued.
     expect(await homePicksDue(fresh.id, undefined, 0)).toBe(false)
+  })
+
+  it('shows an on-demand station only when its song is covered and the listener may fetch it', async () => {
+    const album = await createAlbum({ year: 1986, owned: false, tracks: [{ title: 'Open air' }] })
+    const [track] = album.tracks
+    await db.insert(sonicHints).values({ recordingId: track!.recordingId, deezerBpm: 90 })
+    const requester = await signIn({ role: 'member', canAcquire: true })
+    const listener = await signIn({ role: 'member', canAcquire: false })
+    const cards = async (user: typeof listener, tz = '') => section(await homeOf(user, `layout=personal&stations=true&tz=${encodeURIComponent(tz)}`), 'stations', 'stations').stations
+    expect((await cards(requester)).map(station => station.id)).toEqual(['preset:deep-cuts', 'preset:decade:2020'])
+    covered.add(track!.recordingId)
+    try {
+      expect((await cards(listener)).map(station => station.id)).toEqual(['preset:deep-cuts', 'preset:decade:2020'])
+      const stations = await cards(requester)
+      expect(stations.find(station => station.id === 'preset:mood:focus')).toMatchObject({ startTrackId: track!.recordingId, artwork: null })
+      expect(stations.map(station => station.id)).toEqual(['preset:mood:focus', 'preset:mood:late_night', 'preset:deep-cuts', 'preset:decade:2020'])
+      const evening = await cards(requester, zoneAt(20))
+      expect(evening.slice(0, 2).map(station => station.id)).toEqual(['preset:mood:late_night', 'preset:mood:focus'])
+    } finally {
+      covered.delete(track!.recordingId)
+    }
   })
 
   it('jumps back into the places played from, newest first, each once', async () => {

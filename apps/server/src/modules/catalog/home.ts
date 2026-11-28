@@ -1,9 +1,9 @@
-import type { HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, PlaylistSummary, RadioSummary, TrackSummary } from '@squirmy/contracts'
+import type { HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, PlaylistSummary, RadioSummary, StationSummary, TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { isRequester, listMixes, mixSummaries } from '../radio/index.js'
+import { isRequester, listMixes, listStations, mixSummaries } from '../radio/index.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
 import { explicitAllowed, withoutExplicit } from './explicit.js'
@@ -33,7 +33,8 @@ const MIN_ARTIST_PLAYS = 3
  * (`layout: 'personal'`) and the earlier one, `classicHome`, to app builds from before it.
  */
 export async function home(userId: string, query: HomeQuery = {}): Promise<HomeResponse> {
-  return query.layout === 'personal' ? personalHome(userId, query.tz) : classicHome(userId)
+  const showStations = query.stations === 'true'
+  return query.layout === 'personal' ? personalHome(userId, query.tz, showStations) : classicHome(userId, showStations)
 }
 
 /**
@@ -53,10 +54,10 @@ export async function home(userId: string, query: HomeQuery = {}): Promise<HomeR
  *   newest first (`newReleaseAlbumIds`).
  * - `wantlist`: albums on the user's wantlist, newest first. Only while the wantlist is on.
  */
-async function classicHome(userId: string): Promise<HomeResponse> {
+async function classicHome(userId: string, showStations: boolean): Promise<HomeResponse> {
   const { wantlistEnabled } = await getServerSettings()
   if (wantlistEnabled) await refreshWants(userId)
-  const [recentlyAdded, recentlyPlayed, mostPlayed, playlists, wanted, newReleases] = await Promise.all([
+  const [recentlyAdded, recentlyPlayed, mostPlayed, playlists, wanted, newReleases, stations] = await Promise.all([
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     db.execute<{ id: string }>(sql`
       select recent.album_id as id from (
@@ -68,10 +69,12 @@ async function classicHome(userId: string): Promise<HomeResponse> {
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
     wantlistEnabled ? wantedAlbumIds(userId, RAIL).then(albumSummaries) : [],
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
+    showStations ? Promise.all([explicitAllowed(userId), isRequester(userId)]).then(([allowed, requester]) => listStations(userId, allowed, requester, false)) : [],
   ])
   const sections: HomeSection[] = [
     { kind: 'albums', id: 'recently-played', title: 'Recently played', albums: recentlyPlayed },
     { kind: 'tracks', id: 'most-played', title: 'Most played', tracks: mostPlayed },
+    stationsSection(stations),
     { kind: 'playlists', id: 'playlists', title: 'Your playlists', playlists: playlists.items },
     { kind: 'albums', id: 'recently-added', title: 'New on this server', albums: recentlyAdded.items },
     { kind: 'albums', id: 'new-releases', title: 'New releases', albums: newReleases },
@@ -93,6 +96,7 @@ async function classicHome(userId: string): Promise<HomeResponse> {
  *   when there are at least three.
  * - `rediscover` (tracks): songs the user played a lot six to 24 months ago and not lately
  *   (without explicit ones for a user who has explicit content off, as Most played).
+ * - `stations`: playable radio presets, in mood, Deep cuts and decade order.
  * - `most-played`: as in the classic Home.
  * - `playlists`, `new-releases`, `recently-added`, `wantlist`: as in the classic Home.
  *
@@ -102,14 +106,16 @@ async function classicHome(userId: string): Promise<HomeResponse> {
  * how well they fit this part of the day, by when the user plays their artists (`daypartFit`),
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
-async function personalHome(userId: string, tz: string | undefined): Promise<HomeResponse> {
+async function personalHome(userId: string, tz: string | undefined, showStations: boolean): Promise<HomeResponse> {
   const { wantlistEnabled } = await getServerSettings()
   if (wantlistEnabled) await refreshWants(userId)
   const [picks, mixes, requester, allowsExplicit] = await Promise.all([homePicksOf(userId), listMixes(userId), isRequester(userId), explicitAllowed(userId)])
   const playable = (track: TrackSummary) =>
     (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
-  const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
-    jumpBackIn(userId),
+  const hour = tz ? localHour(tz, new Date()) : null
+  const stationsReady = showStations ? listStations(userId, allowsExplicit, requester, hour !== null && (hour >= 17 || hour < 5)) : Promise.resolve([])
+  const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart, stations] = await Promise.all([
+    jumpBackIn(userId, stationsReady),
     picks ? artistSummaries(picks.becauseArtistIds, userId) : [],
     picks?.becauseArtistId ? artistSummaries([picks.becauseArtistId], userId).then((found) => found[0]) : undefined,
     picks ? artistSummaries(picks.topArtistIds, userId) : [],
@@ -120,6 +126,7 @@ async function personalHome(userId: string, tz: string | undefined): Promise<Hom
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
     wantlistEnabled ? wantedAlbumIds(userId, RAIL).then(albumSummaries) : [],
     tz && picks ? daypartFit(picks.hourly, tz) : null,
+    stationsReady,
     queueHomePicksWhenDue(userId, picks, mixes.length),
   ])
 
@@ -142,6 +149,7 @@ async function personalHome(userId: string, tz: string | undefined): Promise<Hom
   ]
   const sections: HomeSection[] = [
     { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: jump },
+    stationsSection(stations),
     ...byTimeOfDay(personal.filter((one) => hasItems(one.section)), (one) => fit(one.cards)).map((one) => one.section),
     { kind: 'playlists', id: 'playlists', title: 'Your playlists', playlists: playlists.items },
     { kind: 'albums', id: 'new-releases', title: 'New releases', albums: newReleases },
@@ -151,6 +159,7 @@ async function personalHome(userId: string, tz: string | undefined): Promise<Hom
   return { sections: sections.filter(hasItems) }
 }
 
+const stationsSection = (stations: StationSummary[]): HomeSection => ({ kind: 'stations', id: 'stations', title: 'Stations', stations })
 const trackArtists = (track: TrackSummary) => track.artists.map((artist) => artist.id)
 const mixItem = (mix: MixSummary): HomeItem => ({ kind: 'mix', mix })
 
@@ -194,7 +203,7 @@ const radioId = /^(track|artist):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
  * older than the latest 500. Places that are gone, or a playlist they may no longer see,
  * are left out.
  */
-export async function jumpBackIn(userId: string): Promise<HomeItem[]> {
+async function jumpBackIn(userId: string, stations: Promise<StationSummary[]>): Promise<HomeItem[]> {
   const places = await db.execute<Place>(jumpBackInQuery(userId))
   const idsOf = (kind: Place['kind']) => places.flatMap((place) => (place.kind === kind ? [place.id] : []))
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -204,13 +213,14 @@ export async function jumpBackIn(userId: string): Promise<HomeItem[]> {
     return match ? [{ seed: match[1]!.toLowerCase() as 'track' | 'artist', id: match[2]!.toLowerCase() }] : []
   })
   const [albumIds, artistIds] = await Promise.all([resolveMerged('albums', valid(idsOf('album'))), resolveMerged('artists', valid(idsOf('artist')))])
-  const [albums, artists, playlists, mixes, radioTracks, radioArtists] = await Promise.all([
+  const [albums, artists, playlists, mixes, radioTracks, radioArtists, availableStations] = await Promise.all([
     albumSummaries([...new Set(albumIds.values())]),
     artistSummaries([...new Set(artistIds.values())], userId),
     playlistSummaries(valid(idsOf('playlist')), userId),
     mixSummaries(userId, valid(idsOf('mix'))),
     trackSummaries(userId, radios.filter((radio) => radio.seed === 'track').map((radio) => ({ id: radio.id }))),
     artistSummaries(radios.filter((radio) => radio.seed === 'artist').map((radio) => radio.id), userId),
+    places.some(place => place.kind === 'radio' && place.id.startsWith('preset:')) ? stations : [],
   ])
   // A place played before a merge is listed as the row it became.
   const albumById = new Map(albums.map((album) => [album.id, album]))
@@ -225,6 +235,7 @@ export async function jumpBackIn(userId: string): Promise<HomeItem[]> {
   }
   for (const artist of radioArtists) radioOf.set(`artist:${artist.id}`, { seed: 'artist', id: artist.id, title: artist.name, subtitle: null, albumId: null, artwork: artist.image })
 
+  const stationOf = new Map(availableStations.map(station => [station.id, station]))
   const items: HomeItem[] = []
   const seen = new Set<string>()
   const add = (key: string, item: HomeItem | undefined) => {
@@ -259,6 +270,11 @@ export async function jumpBackIn(userId: string): Promise<HomeItem[]> {
         break
       }
       case 'radio': {
+        const station = stationOf.get(place.id)
+        if (station) {
+          add(station.id, { kind: 'station', station })
+          break
+        }
         const match = radioId.exec(place.id)
         const radio = match ? radioOf.get(`${match[1]!.toLowerCase()}:${match[2]!.toLowerCase()}`) : undefined
         add(`radio:${radio?.seed}:${radio?.id}`, radio && { kind: 'radio', radio })
@@ -342,5 +358,6 @@ function hasItems(section: HomeSection): boolean {
     case 'tracks': return section.tracks.length > 0
     case 'playlists': return section.playlists.length > 0
     case 'items': return section.items.length > 0
+    case 'stations': return section.stations.length > 0
   }
 }

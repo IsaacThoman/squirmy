@@ -86,8 +86,8 @@ export function homeItemCollection(item: HomeItem, link: Link): Collection | nul
     case 'liked': return likedCollection(link);
     case 'mix': return mixCollection(item.mix, link);
     case 'radio': return radioCollection(item.radio, link);
-    // A kind from a newer server than this app.
-    default: return null;
+    case 'station': return null; // Station tiles play directly on Home and have no page to link to.
+    default: return null; // A kind from a newer server than this app.
   }
 }
 
