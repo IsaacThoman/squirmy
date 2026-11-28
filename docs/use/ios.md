@@ -104,6 +104,21 @@ To listen with someone else on your server, open **Playback device** and choose 
 
 In a session, the sheet lists who is listening, with the host marked; the host can remove people, choose **Who can add songs**, and **End for everyone**. A member sees **Leave**. As a member the host controls playback: the play and skip buttons are dimmed, and playing a song adds it to the queue for everyone when the host lets everyone add. The queue says who added each song. Members' queue edits have no **Undo**; the host's changes the queue for everyone. A song your phone can't play, such as an explicit one while explicit content is off for you, isn't skipped for everyone: the phone stays quiet, the player says it **isn’t playing for you**, and you hear the next song with everyone. See [Listening together](../server/playback.md#listening-together).
 
+## CarPlay
+
+Connect your iPhone to CarPlay, then open **Squirmy** on the car’s display. Connect to your server and sign in on the iPhone first. The car shows **Home** and **Library**, plus **Downloads** once you’ve downloaded music. Albums, artists, playlists, Liked Songs and individually downloaded songs are available there as you download them. Open an album, playlist or Liked Songs to play it in order, shuffle it, or start at a song. Artist pages show top songs, releases and a station when available. Songs on the phone can play offline, and other songs show **Not downloaded**.
+
+Picking music in the car plays it through your iPhone, moving the shared session there if another device was playing. A car that sends Play on connection leaves music running on your other device. When you’re listening together as a guest, the host still chooses what plays. Open **Now Playing** for playback controls, shuffle, repeat, the heart, the current album and **Up Next**. The heart saves or removes the song from your library. You can also ask Siri to play a song, album, artist or playlist on Squirmy.
+
+CarPlay is available in builds signed with an Apple-approved CarPlay Audio capability. To build one yourself, request CarPlay Audio for your app ID and use a provisioning profile with CarPlay Audio and Siri. Then run these commands from `apps/mobile`:
+
+```sh
+SQUIRMY_IOS_CARPLAY=1 npx expo prebuild --platform ios --clean
+SQUIRMY_IOS_CARPLAY=1 npx expo run:ios --device --configuration Release
+```
+
+The separate Squirmy Dev app (`com.isaacthoman.music.dev`) needs its own entitled profile only if you want to run CarPlay from that build on an iPhone. During development, use Apple’s CarPlay Simulator with that iPhone, then verify in a vehicle or with an aftermarket CarPlay system. [Apple’s CarPlay Simulator guide](https://developer.apple.com/documentation/carplay/testing-your-app-in-carplay-simulator)
+
 ## Playing separately on one device
 
 To have the phone play its own music while your other devices play something else (two people on one account, or two rooms), open **Playback device** and choose **Play separately on this iPhone**. It happens at once: if the phone was playing it carries on and your other devices pause where they were; otherwise it starts from a paused copy of the queue. While it plays separately, the highlighted device button uses a crossed-out link. In Now Playing it is labeled **Only on this device**. Open **Playback device** to see:

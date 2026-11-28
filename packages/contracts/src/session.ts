@@ -428,7 +428,8 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   reducer leaves the session as it is, and the server's answer brings the change.
  */
 export const SessionCommand = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('play') }),
+  // Resume on the sending device if playHere is set and another device isn't already playing.
+  z.object({ type: z.literal('play'), playHere: z.literal(true).optional() }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('next') }),
   z.object({ type: z.literal('previous'), restart: z.boolean().optional() }),
@@ -444,9 +445,11 @@ export const SessionCommand = z.discriminatedUnion('type', [
     seed: z.number().int(),
     context: PlaybackContext.nullable().optional(),
     startedFrom: z.enum(['song', 'collection']).optional(),
+    // Make the sending device the output in the same operation as starting the new queue.
+    playHere: z.literal(true).optional(),
   }),
   z.object({ type: z.literal('enqueue'), tracks: seeds, placement: z.enum(['next', 'last']) }),
-  z.object({ type: z.literal('playQueueEntry'), entryId: z.string() }),
+  z.object({ type: z.literal('playQueueEntry'), entryId: z.string(), playHere: z.literal(true).optional() }),
   z.object({ type: z.literal('removeFromQueue'), entryId: z.string() }),
   z.object({ type: z.literal('moveInQueue'), entryId: z.string(), toIndex: z.number().int().min(0) }),
   z.object({ type: z.literal('clearQueue') }),
@@ -732,8 +735,9 @@ export type SessionHello = z.infer<typeof SessionHello>
  * `setSleepTimer` and `SessionState.sleepTimer`. `queueOps`: `session:queueOps` to sockets
  * that accept it, and `session:sync` (see "Queue diffs"). `undo`: the `undo` command
  * (see "Undo"). `jam`: `session:jam`, `SessionState.jam` and the rest of "Listen together".
+ * `play-here`: the play commands can select the sending device atomically.
  */
-export const SessionCapability = z.enum(['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam'])
+export const SessionCapability = z.enum(['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here'])
 export type SessionCapability = z.infer<typeof SessionCapability>
 
 export const SessionHelloAck = z.object({
