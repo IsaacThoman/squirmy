@@ -1,6 +1,6 @@
 import { useIsFocused, useRouter, type Href } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
 import { useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
@@ -39,6 +39,7 @@ function Playing() {
   const [panel, setPanel] = useState<Panel>('none');
   const failed = session.current?.state === 'failed';
   const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, panel, failed }));
+  const shift = useIdleShift(focused && chrome === 'idle' && panel === 'none');
   const { current, autoplay } = session;
   const { history, queue: upNext, autoplayQueue } = queue;
   const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, queue: upNext, autoplayQueue }),
@@ -69,18 +70,20 @@ function Playing() {
   const toSide = aside.interpolate({ inputRange: [0, 1], outputRange: [0, sideLeft - (1920 - coverSize) / 2] });
   return <View style={styles.screen}>
     <Ambience artwork={track?.album?.artwork} />
-    <Animated.Text numberOfLines={1} style={[styles.container, {
-      color: inks.title,
-      // A panel takes the top of the screen; the line gives way to it, as in the system's lyrics.
-      opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
-      transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
-    }]}>
-      {containerTitle(session.context, track?.album?.title)}
-    </Animated.Text>
-    <Carousel slots={slots} aside={aside} settled={settled} inks={inks} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
-    <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
-      <Status remote={elsewhere} where={where} detached={detached} />
-      <QualityBadge signal={signal} />
+    <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
+      <Animated.Text numberOfLines={1} style={[styles.container, {
+        color: inks.title,
+        // A panel takes the top of the screen; the line gives way to it, as in the system's lyrics.
+        opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
+        transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
+      }]}>
+        {containerTitle(session.context, track?.album?.title)}
+      </Animated.Text>
+      <Carousel slots={slots} aside={aside} settled={settled} inks={inks} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
+      <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
+        <Status remote={elsewhere} where={where} detached={detached} />
+        <QualityBadge signal={signal} />
+      </Animated.View>
     </Animated.View>
     {panel !== 'none' && <PanelView key={panel}>
       {panel === 'lyrics' ? <Lyrics track={track} live={focused} /> : <UpNext />}
@@ -98,6 +101,47 @@ function Playing() {
       </Animated.View>
     </View>
   </View>;
+}
+
+const idleOffsets = [[3, 2], [-2, 4], [-4, -2], [2, -3]] as const;
+
+/** Move the artwork and labels slightly during extended idle playback. */
+function useIdleShift(idle: boolean) {
+  const x = useRef(new Animated.Value(0)).current;
+  const y = useRef(new Animated.Value(0)).current;
+  const [reduceMotion, setReduceMotion] = useState(true);
+  useEffect(() => {
+    let listening = true;
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', enabled => {
+      listening = false;
+      setReduceMotion(enabled);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then(enabled => {
+      if (listening) setReduceMotion(enabled);
+    }, () => undefined);
+    return () => { listening = false; subscription.remove(); };
+  }, []);
+  useEffect(() => {
+    if (!idle || reduceMotion) {
+      x.setValue(0);
+      y.setValue(0);
+      return;
+    }
+    let step = 0;
+    const timer = setInterval(() => {
+      const [nextX, nextY] = idleOffsets[step++ % idleOffsets.length]!;
+      Animated.parallel([
+        Animated.timing(x, { toValue: nextX, duration: 1800, useNativeDriver: true, isInteraction: false }),
+        Animated.timing(y, { toValue: nextY, duration: 1800, useNativeDriver: true, isInteraction: false }),
+      ]).start();
+    }, 60_000);
+    return () => {
+      clearInterval(timer);
+      x.stopAnimation();
+      y.stopAnimation();
+    };
+  }, [idle, reduceMotion, x, y]);
+  return { x, y };
 }
 
 /** The lyrics or the queue, fading in to the right of the cover. */

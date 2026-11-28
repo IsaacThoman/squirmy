@@ -9,7 +9,7 @@ import { useAccount, useSignedInApi, useWantlistEnabled } from './account/Accoun
 import { shade } from './data/color';
 import {
   libraryMatchLimit, libraryMatchMinLength, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
-  useLibraryItems, useLibraryMatches, useServerAlbums,
+  useLibraryItems, useLibraryList, useLibraryMatches, useServerAlbums,
 } from './data/queries';
 import { useLibraryActions, useLikeFailures } from './data/library';
 import { useViewer } from './downloads/DownloadsProvider';
@@ -154,6 +154,10 @@ const underChips = 12;
 const libraryBatch = 12;
 const libraryWindow = 7;
 
+const libraryCategories = ['All', 'Playlists', 'Albums', 'Artists', 'Songs'] as const;
+type LibraryCategory = typeof libraryCategories[number];
+const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
+
 const libraryRowKey = (row: LibraryRow) => row.key;
 
 /** The space a pushed page keeps over its title for the floating back button (`albumNavSize` on the other pages). */
@@ -178,32 +182,39 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
   const scrollOffset = useScrollOffset(list);
   useTabRetap(() => list.current?.scrollToOffset({ offset: 0, animated: true }));
   const [sortName, setSortName] = useState<SortName>(server ? serverDefaultSort : defaultSort);
+  const [songSortName, setSongSortName] = useState<SortName>(serverDefaultSort);
+  const [category, setCategory] = useState<LibraryCategory>('All');
+  const showSongs = category === 'Songs';
   const [grid, setGrid] = useState(true);
   const [showSearch, setShowSearch] = useState(false);
   const [query, setQuery] = useState('');
-  const [playlistScope, setPlaylistScope] = useState<string | null>(null);
-  const folders = usePlaylistFolders(!server && Boolean(playlistScope));
-  const currentFolder = folders.data?.find(folder => folder.id === playlistScope);
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const playlistScope = category === 'Playlists';
+  const folders = usePlaylistFolders(playlistScope);
+  const currentFolder = folders.data?.find(folder => folder.id === folderId);
   const folderIds = useMemo(() => new Set(folders.data?.map(folder => folder.id)), [folders.data]);
   const sort = sortOptions[sortName];
   const columns = gridColumns(width, fontScale);
   const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
   const libraryItems = useLibraryItems(sort, !server);
   const serverAlbums = useServerAlbums(server && sort !== 'played' ? sort : serverSort(serverDefaultSort), server);
-  const library = server ? serverAlbums : libraryItems;
+  const songSort = sortOptions[songSortName];
+  const songs = useLibraryList('tracks', songSort === 'played' ? 'recent' : songSort, showSongs);
+  const library = server ? serverAlbums : showSongs ? songs : libraryItems;
   // A single character narrows what is loaded. Longer queries search the server's library, or
   // offline what the phone holds of it (`useLocalSearch`), ranked the same way.
   const searching = [...query.trim()].length >= libraryMatchMinLength;
   const libraryFound = useLibraryMatches(offline || playlistScope ? '' : query);
   const localFound = useLocalSearch(query, server ? 'all' : 'library', searching && offline && !playlistScope);
   // Every playlist, so one far down the list is found too.
-  const playlists = useAllPlaylists((searching || Boolean(playlistScope)) && !server);
+  const playlists = useAllPlaylists((playlistScope || (searching && category === 'All')) && !server);
   // The search finds albums with any file on the server; the Albums list's own membership
   // decides which of them are in the library (`libraryAlbumMatches`). On this server keeps them all.
-  const albumIds = useLibraryAlbumIds(searching && !server && !playlistScope);
+  const needsAlbumMembership = !server && !playlistScope && !showSongs && category !== 'Artists';
+  const albumIds = useLibraryAlbumIds(searching && needsAlbumMembership);
   // A list that could not be read cannot rule a match out.
   const membership = useMemo(() => albumIds.data ?? (albumIds.isError ? { ids: [], complete: false } : undefined), [albumIds.data, albumIds.isError]);
-  const pending = !offline && (libraryFound.pending || (!server && albumIds.isPending && !albumIds.isError));
+  const pending = !offline && (libraryFound.pending || (needsAlbumMembership && albumIds.isPending && !albumIds.isError));
   const matched = useMemo(() => localFound ? localResults(localFound)
     : libraryFound.data && shownMatches(libraryFound.data, server ? 'server' : 'library', membership),
   [libraryFound.data, localFound, membership, server]);
@@ -225,35 +236,47 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
       }
     }), [albumSubtitle, libraryItems.items, link, server, serverAlbums.items]);
   const items = useMemo(() => {
+    if (showSongs) return [];
     if (playlistScope) {
+      if (offline && !playlists.data && !currentFolder) {
+        return allItems.filter(item => (item.kind === 'playlist' || item.kind === 'liked')
+          && matches(query, item.title, item.subtitle)).map(collectionDim);
+      }
       const nested = playlists.items.filter(playlist => currentFolder ? playlist.folderId === currentFolder.id
         : query.trim() || !playlist.folderId || !folderIds.has(playlist.folderId));
+      const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
       return [...(currentFolder ? [] : [likedCollection(link)]), ...nested.map(playlist => playlistCollection(playlist, link))]
-        .filter(item => matches(query, item.title, item.subtitle)).map(collectionDim);
+        .filter(item => matches(query, item.title, item.subtitle))
+        .map(item => ({ ...collectionDim(item), pinned: pins.has(item.key) }))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
     }
-    if (!searching) return allItems.filter(item => matches(query, item.title, item.subtitle)).map(collectionDim);
+    const categoryMatches = (item: Collection) => category === 'All' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
+    if (!searching) return allItems.filter(item => categoryMatches(item) && matches(query, item.title, item.subtitle)).map(collectionDim);
     const matchingPlaylists = server ? [] : [likedCollection(link), ...playlists.items.map(playlist => playlistCollection(playlist, link))]
       .filter(item => matches(query, item.title, item.subtitle));
     return [
       ...matchingPlaylists,
       ...(matched?.albums ?? []).map(album => albumCollection(album, link)),
       ...(matched?.artists ?? []).map(artist => artistCollection(artist, link)),
-    ].map(collectionDim);
-  }, [allItems, link, matched, collectionDim, playlists.items, query, searching, server, playlistScope, currentFolder, folderIds]);
-  const tracks = useMemo(() => searching && !playlistScope ? matched?.tracks ?? [] : [], [matched, searching, playlistScope]);
+    ].filter(categoryMatches).map(collectionDim);
+  }, [allItems, category, link, matched, collectionDim, offline, playlists.data, playlists.items, query, searching, server, showSongs, playlistScope, currentFolder, folderIds]);
+  const tracks = useMemo(() => {
+    if (searching) return category === 'All' || showSongs ? matched?.tracks ?? [] : [];
+    return showSongs ? songs.items.filter(track => matches(query, track.title, track.artistCredit, track.album?.title ?? '')) : [];
+  }, [category, matched, query, searching, showSongs, songs.items]);
   const songItems = useSongListItems({
     tracks, onTrackMenu: track => onTrackMenu(track),
     onPlay: start => actions.playTracks(tracks, { start, context: { type: 'other', id: null, title: 'Songs' } }),
   });
   const empty = !items.length && !tracks.length;
-  const libraryEmpty = !query && library.data && !library.hasNextPage
+  const libraryEmpty = category === 'All' && !query && library.data && !library.hasNextPage
     && listsNothing(server ? { server, items: serverAlbums.items } : { server, items: libraryItems.items });
   // Counted before what is outside the library is left out: the server stopped at the limit either way.
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
 
-  const rows = useMemo(() => libraryRows({ mode: grid ? 'grid' : 'list', items, songs: songItems.data, columns }),
-    [columns, items, grid, songItems.data]);
+  const rows = useMemo(() => libraryRows({ mode: grid ? 'grid' : 'list', items, songs: songItems.data, columns, showSongHeading: !showSongs }),
+    [columns, items, grid, showSongs, songItems.data]);
   const renderSong = songItems.renderItem;
   const renderRow = useCallback(({ item: row }: { item: LibraryRow }) => {
     switch (row.kind) {
@@ -273,7 +296,9 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
     { title: 'Browse this server', onPress: () => { tapFeedback(); onOpen(serverMusicHref('library')); } },
     { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } },
   ];
-  const title = server ? 'On this server' : currentFolder?.name ?? (playlistScope ? 'Playlists' : 'Library');
+  const title = server ? 'On this server' : currentFolder?.name ?? 'Library';
+  const scrollToTop = () => list.current?.scrollToOffset({ offset: 0, animated: false });
+  const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do.
   const contentTop = top + (onBack ? backButtonSpace : contentGap);
 
@@ -286,7 +311,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
     <Animated.FlatList ref={list} data={rows} renderItem={renderRow} keyExtractor={libraryRowKey}
       initialNumToRender={libraryBatch} maxToRenderPerBatch={libraryBatch} windowSize={libraryWindow}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-      onEndReached={playlistScope || searching ? undefined : library.loadMore} onEndReachedThreshold={1.5}
+      onEndReached={loadMore ? library.loadMore : undefined} onEndReachedThreshold={1.5}
       contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
       contentContainerStyle={[styles.libraryBody, { paddingTop: contentTop, paddingBottom: bottomInset }]}
       ListHeaderComponent={<>
@@ -301,40 +326,49 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
             setShowSearch(!showSearch);
           }} />
         </View>
-        {!server && <View style={styles.sortRow}>
-          <BrowseButton label={playlistScope ? 'Back to Library' : 'Open Playlists'} title={playlistScope ? 'Library' : 'Playlists'}
-            icon={playlistScope ? 'chevron.left' : 'music.note.list'} onPress={() => {
-              setPlaylistScope(playlistScope ? null : 'root');
-              setQuery('');
-              list.current?.scrollToOffset({ offset: 0, animated: false });
-            }} />
-          {currentFolder && <BrowseButton label="All playlist folders" title="All folders" icon="folder" onPress={() => setPlaylistScope('root')} />}
+        {!server && <LibraryFilters options={libraryCategories} value={category} onChange={next => {
+          tapFeedback();
+          setCategory(next);
+          setFolderId(null);
+          scrollToTop();
+        }} />}
+        {currentFolder && <View style={styles.sortRow}>
+          <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
         </View>}
         {playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
           <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
-            onPress={() => { setPlaylistScope(folder.id); list.current?.scrollToOffset({ offset: 0, animated: false }); }} /></View>)}
+            onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
         {showSearch && <View style={styles.librarySearch}>
           <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
         </View>}
         <View style={styles.sortRow}>
           {/* Matches from the server come best first, whatever the sort. */}
-          {!playlistScope && !searching && (server
+          {!playlistScope && !searching && (showSongs
+            ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
+            : server
             ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
             : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />)}
           <View style={styles.libraryActions}>
             {!offline && !server && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
-            <BrowseButton label={grid ? 'Show list view' : 'Show grid view'} icon={grid ? 'list.bullet' : 'square.grid.2x2'}
-              onPress={() => { tapFeedback(); setGrid(!grid); }} />
+            {!showSongs && <BrowseButton label={grid ? 'Show list view' : 'Show grid view'} icon={grid ? 'list.bullet' : 'square.grid.2x2'}
+              onPress={() => { tapFeedback(); setGrid(!grid); }} />}
           </View>
         </View>
-        {!active.data && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
+        {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
         {!playlistScope && libraryEmpty && (server ? <EmptyState {...emptyServer} /> : <EmptyState {...emptyLibrary} actions={emptyActions} />)}
+        {!playlistScope && category !== 'All' && !query && active.data && empty && !loadMore
+          && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
+            description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
         {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
-        {query && active.data && empty && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
+        {query && active.data && empty && !loadMore && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
           description="Try another search." />}
       </>}
       ListFooterComponent={<>
         {(!playlistScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <ActivityIndicator style={styles.more} />}
+        {loadMore && !library.isFetchingNextPage && (library.isFetchNextPageError || (category !== 'All' && !showSongs)) && <View style={styles.sortRow}>
+          <BrowseButton label={library.isFetchNextPageError ? 'Try again' : 'Load more'}
+            title={library.isFetchNextPageError ? 'Try again' : 'Load more'} onPress={library.loadMore} />
+        </View>}
         {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentTop - top} />

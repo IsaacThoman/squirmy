@@ -1,9 +1,19 @@
 import type { PlaylistSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { sleepTimerChoices } from '@squirmy/client-core';
-import { chosenPlaylist, chosenSleepTimer, playlistSubmenu, rowMenu, sleepTimerSubmenu } from './menuModel';
+import { chosenPlaylist, chosenSleepTimer, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
+
+it('carries the shared sonic radio command into the native TV menu', () => {
+  const actions = tvTrackActions([
+    { id: 'sonicRadio', title: 'Songs that sound like this', icon: 'waveform' },
+    { id: 'download', title: 'Download', icon: 'arrow.down.circle' },
+  ], {});
+  expect(actions.map(trackMenuEntry)).toMatchObject([
+    { id: 'sonicRadio', title: 'Songs that sound like this', image: 'waveform' },
+  ]);
+});
 
 describe('playlistSubmenu', () => {
   it('lists each playlist under Add to playlist', () => {
