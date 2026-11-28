@@ -3,7 +3,9 @@ import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { Cover } from '@/components/music/Cover'
 import { IconButton } from '@/components/ui/icon-button'
 import { cn } from '@/lib/utils'
-import { hostControls, type Player } from '@/player/player-context'
+import { useAudioSettings } from '@/player/audio-settings'
+import { hostControls, playingElsewhere, type Player } from '@/player/player-context'
+import { AudioVisualizer, VisualizerToggle } from './AudioVisualizer'
 import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
 import { SongContextMenu } from './SongMenu'
@@ -22,6 +24,7 @@ type LeanBackProps = { player: Player; onExit: () => void; onNavigate: () => voi
  */
 export function LeanBack({ player, onExit, onNavigate }: LeanBackProps) {
   const { state, controls } = player
+  const { visualizer } = useAudioSettings()
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const hasLyrics = state.lyricsStatus !== 'none' && Boolean(item?.track.hasLyrics)
@@ -67,7 +70,8 @@ export function LeanBack({ player, onExit, onNavigate }: LeanBackProps) {
       onKeyDown={onKeyDown}
       className={cn('relative flex min-h-0 flex-1 flex-col outline-none', idle && 'cursor-none')}
     >
-      <div className={cn('grid min-h-0 flex-1 items-center gap-[6vw] px-[7vw] pb-[clamp(8rem,18vh,12rem)] pt-[6vh]', hasLyrics ? 'grid-cols-[minmax(0,5fr)_minmax(0,6fr)]' : 'justify-items-center')}>
+      {visualizer && item && <AudioVisualizer mode="wave" tint={artwork?.color} playing={state.playing && !state.waiting && !playingElsewhere(state)} className="absolute inset-x-0 bottom-[6vh] h-[40vh] opacity-55" />}
+      <div className={cn('relative grid min-h-0 flex-1 items-center gap-[6vw] px-[7vw] pb-[clamp(8rem,18vh,12rem)] pt-[6vh]', hasLyrics ? 'grid-cols-[minmax(0,5fr)_minmax(0,6fr)]' : 'justify-items-center')}>
         <div className="flex min-w-0 flex-col gap-[3vh]">
           {item
             ? <SongContextMenu track={item.track} onNavigate={onNavigate}><div><Cover artwork={artwork} size={1200} crossfade className="size-[min(62vh,40vw)] rounded-2xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" /></div></SongContextMenu>
@@ -97,6 +101,7 @@ export function LeanBack({ player, onExit, onNavigate }: LeanBackProps) {
         <div ref={row} data-own-keys="" onKeyDown={onRowKeyDown} className="relative mx-auto mt-2 flex max-w-5xl items-center justify-center">
           <TransportButtons player={player} large disabled={!item || hostControls(player.state)} />
           <div className="absolute inset-y-0 right-0 flex items-center">
+            <VisualizerToggle className="size-11 text-foreground" />
             <IconButton label="Exit full screen" size="lg" onClick={onExit} className="size-11 text-foreground"><Minimize2 /></IconButton>
           </div>
         </div>

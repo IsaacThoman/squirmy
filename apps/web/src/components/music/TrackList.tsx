@@ -1,3 +1,5 @@
+import { DownloadedBadge } from '@/offline/DownloadedBadge'
+import { useDownloadMenu } from '@/offline/use-download-menu'
 import { MemberAvatar } from '@/components/player/ListenTogether'
 import type { AlbumDisc, TrackSummary } from '@squirmy/contracts'
 import { Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
@@ -180,6 +182,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Only this row's part of the session: it renders again when it becomes or stops being the current track, or that track plays, pauses or waits.
   const playback = useTrackPlayback(track.id)
   const { liked } = track
+  const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], track.availability === 'server' && isPlayable(track, viewer))
   const unavailable = playback === 'failed' || !isPlayable(track, viewer)
   // A song that failed to play says so; one gray for being explicit says that.
   const unavailableText = playback === 'failed' ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
@@ -204,7 +207,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Album rows are on that album's page already. One of several picked rows opens their menu.
   const menu = () => (selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, extraMenu, reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights }))
+    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights }))
 
   const onDragOver = (event: DragEvent) => {
     const drag = draggedTracks(event)
@@ -253,6 +256,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   const title = (
     <div className="flex min-w-0 items-center gap-1.5">
       <span title={track.title} className={cn('truncate text-sm font-medium', unavailable && 'text-faded-foreground')}>{movementName ?? track.title}</span>
+      <DownloadedBadge track={track} />
       {track.explicit && <ExplicitBadge />}
       {credits.length > 0 && (
         <DropdownMenu

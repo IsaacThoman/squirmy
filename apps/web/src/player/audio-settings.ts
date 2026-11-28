@@ -16,10 +16,11 @@ export type AudioSettings = {
   crossfadeSeconds: number
   /** Each crossfade follows the songs' outro and intro (client-core's `crossfadePlan`). */
   smartTransitions: boolean
+  visualizer: boolean
 }
 
 export const AUDIO_STORAGE_KEY = 'squirmy.audio'
-const DEFAULTS: AudioSettings = { equalizer: DEFAULT_EQUALIZER, outputDevice: '', crossfadeSeconds: 0, smartTransitions: false }
+const DEFAULTS: AudioSettings = { equalizer: DEFAULT_EQUALIZER, outputDevice: '', crossfadeSeconds: 0, smartTransitions: false, visualizer: false }
 
 let current: AudioSettings = DEFAULTS
 let started = false
@@ -34,6 +35,7 @@ function read(): AudioSettings {
       outputDevice: typeof stored.outputDevice === 'string' ? stored.outputDevice : '',
       crossfadeSeconds: (CROSSFADE_SECONDS as readonly unknown[]).includes(stored.crossfadeSeconds) ? stored.crossfadeSeconds as number : 0,
       smartTransitions: stored.smartTransitions === true,
+      visualizer: stored.visualizer === true,
     }
   } catch {
     return DEFAULTS
