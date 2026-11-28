@@ -108,7 +108,7 @@ Click a song, use **Play** in an album’s menu, or press **Play** on a playlist
 
 Under the song, the player says what happened to playback: a song that was skipped, why playback stopped, a radio starting (**Starting radio…**) or one that could not start, an album or playlist that did not load to play, **Couldn’t load the whole list** when only part of a long list (Liked Songs, your songs) loaded to play (it plays what did), a device you could not move playback to, and **History cleared**. It is read out by screen readers. A note about one song goes away after a few seconds; one about a stop stays until playback carries on.
 
-**Playback speed.** Open the speed button in Now Playing and choose 0.5× to 2×. The player bar shows the current speed when it differs from 1×. Click that pill to change it again.
+**Playback speed.** In Now Playing, open **⋯ → Playback speed** and choose 0.5× to 2×. When playback speed differs from 1×, the player bar shows a pill for the current speed; click it to change or reset it.
 
 **Sleep timer**: the moon button in Now Playing, beside **Lyrics** and **Queue**, stops playback after 5 to 60 minutes, at the **End of song**, or at the **End of album** (or playlist, or queue). The one set has a check mark, and **Turn off timer** cancels it. While one is set the moon is highlighted, and the player bar shows a moon with the time left (or what it waits for); click it for the same menu. The music fades out over the last ten seconds. The timer is your session's: it stops whichever device plays. See [Sleep timer](../server/playback.md#sleep-timer).
 
