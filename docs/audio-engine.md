@@ -266,7 +266,7 @@ interface SquirmyAudio {
 ### Rollout
 
 - Apple builds pick the engine from the device's `playbackEngine: 'classic' | 'native'` setting, shown in Settings → Playback in development and TestFlight builds. Android starts with Media3. Both use `ExpoAudioEngine` when the selected native module is missing or fails to start.
-- Default `classic` until the engine has the [Implementation plan](#implementation-plan)'s first three iOS pull requests and has been verified on a device with AirPlay and CarPlay; then `native` in TestFlight for a release; then `native` everywhere. `ExpoAudioEngine`, `silence.m4a` and the `expo-audio` dependency are removed one release after that.
+- Apple builds with the native module default to `native` unless the listener selected `classic` on that device. Development and TestFlight builds keep the Classic choice for one TestFlight release to verify the rollout, including on AirPlay and CarPlay. After that cycle, M9's second step removes the choice, `ExpoAudioEngine`, `silence.m4a`, `holdBackgroundTime` and `expo-audio`.
 
 ### Testing
 
@@ -413,6 +413,12 @@ The same split chirp, played in Playwright's Chromium 159 (headless shell) throu
 - **Fallback.** Without MSE (or `ManagedMediaSource` on iOS, which needs `disableRemotePlayback`, so no AirPlay from Safari), or without a supported codec, `WebPlayerEngine` stays, with its gain changes ramped. As built, `createBrowserEngine` (`engine/choose.ts`) picks `MseEngine` in Chromium only (client hints, or the user agent on plain HTTP, where there are none), from the measurements above.
 - **Content-Security-Policy.** The element gets its `MediaSource` through a `blob:` URL, which `media-src 'self'` refuses (measured), so the server allows `media-src 'self' blob:`.
 
+## Adaptive streaming quality
+
+Web and mobile start at the account's streaming quality for the network. Two mid-song buffering events within 45 seconds lower the quality of subsequent stream resolutions one tier, from Original to High to Data Saver. Each step down starts a 45-second cooldown. Three consecutive server-streamed songs that finish without a stall restore one tier, up to the configured quality. Downloads and cached files play locally and leave the controller alone. The current stream keeps playing when the quality changes, and upcoming streams resolve again at the new tier.
+
+Adaptive quality is on by default and can be turned off in Settings. The preference follows the account. Each player keeps its own short-term playback history and resets it after a quality setting change, when the browser comes back online, or when mobile switches to Wi-Fi.
+
 ## Connect queue transport
 
 ### Diffs with checkpoints
@@ -509,7 +515,7 @@ Implemented on web, iOS, tvOS and Android. Gapless boundaries use media time and
 
 Implemented. `AirPlayTests` measures rendered leads of 0.4 s and 10 s on the fake output. The tests check decode-ahead within one decoder block, sample-exact recovery inside both history windows, decoder seeks outside those windows, and a 3 s preroll timeout. At 48 kHz, stereo float PCM uses about 3.84 MB for 10 s and 4.61 MB for 12 s, before buffer and DSP state overhead. Receiver latency, CPU use and the speaker checks above remain to be measured on hardware.
 
-**M9. `feat(mobile): make the native engine the default`** — after M1 to M3 and M8 have been on TestFlight for a release: default `native`, then remove `ExpoAudioEngine`, `silence.m4a`, `holdBackgroundTime` and `expo-audio`. Deps: M1, M2, M3, M8.
+**M9. Native engine by default.** Step 1 defaults to the native module on Apple builds that include it and keeps Classic available in development and TestFlight for one release. Step 2 removes the fallback and its dependency after that release is verified. Dependencies are M1, M2, M3 and M8.
 
 ### Web
 
@@ -527,7 +533,7 @@ Implemented. `AirPlayTests` measures rendered leads of 0.4 s and 10 s on the fak
 S1 ─────────────────────────────────────────────┐
 S2 ──► S3 ──┬──► M3 ──┐                          │
             └──► W2 ──► W3 ──► W4                │
-M1 ──┬──► M2 ────────┼──► M9 (after a TestFlight release)
+M1 ──┬──► M2 ────────┼──► M9 (Classic removal after a TestFlight release)
      ├──► M4 ──► M5, M6
      ├──► M7
      └──► M8 ────────┘

@@ -9,6 +9,7 @@ import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, reloadAudioSettings } from '@/player/audio-settings'
+import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { SettingsDialog, type SettingsDialogProps } from './SettingsDialog'
 
@@ -198,6 +199,16 @@ describe('SettingsDialog', () => {
   })
 
   describe('Playback', () => {
+    it('defaults adaptive quality on and saves an opt-out to the account', async () => {
+      const { api, services } = fakeServices()
+      renderWithApp(<Harness {...props()} />, '/', services)
+      const toggle = await screen.findByRole('switch', { name: 'Adaptive quality' })
+      expect(toggle).toBeChecked()
+      await userEvent.click(toggle)
+      expect(api.userdata.updateSettings).toHaveBeenCalledWith({ adaptiveQuality: false })
+      await waitFor(() => expect(toggle).not.toBeChecked())
+    })
+
     it('shows the user’s settings', () => {
       renderSettings()
       expect(screen.getByRole('combobox', { name: 'Volume normalization' })).toHaveTextContent('Automatic')
