@@ -235,6 +235,10 @@ export class WebPlayerEngine implements BrowserEngine {
     this.output.setEqualizer(gains)
   }
 
+  tapAnalyser() {
+    return this.output.chain?.tapAnalyser()
+  }
+
   setOutputDevice(sinkId: string): Promise<void> {
     return this.output.setSink(sinkId)
   }

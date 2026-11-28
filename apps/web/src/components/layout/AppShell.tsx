@@ -1,3 +1,4 @@
+import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { PanelLeftOpen } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
@@ -435,6 +436,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
             </div>
 
             <div ref={bottom} className="shrink-0">
+              <OfflineIndicator />
               <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
             </div>
           </div>

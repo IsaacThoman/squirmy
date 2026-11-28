@@ -1,5 +1,5 @@
 import type { PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
-import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
+import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { errorMessage } from '@/api/errors'
@@ -10,6 +10,7 @@ import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { canUploadMusic } from '@/lib/catalog'
 import { draggedMusic, endTrackDrag, startCollectionDrag, type CollectionDrag, type MusicDrag } from '@/lib/drag'
 import { modKey } from '@/lib/platform'
+import { useOfflineDownloads } from '@/offline/context'
 import { cn } from '@/lib/utils'
 import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { usePlayer } from '@/player/player-context'
@@ -70,6 +71,7 @@ const SidebarView = memo(function SidebarView({
 }: SidebarProps & { playing: PlayingCollection | null }) {
   const library = useLibrary()
   const navigate = useNavigate()
+  const downloads = useOfflineDownloads()
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
   const folderItems = folders?.items
   const grouped = useMemo(() => {
@@ -212,6 +214,7 @@ const SidebarView = memo(function SidebarView({
           {navItem('/', 'Home', House, { end: true })}
           {navItem('/search', 'Search', Search, { hint: mobile ? undefined : <Kbd>{modKey}K</Kbd> })}
           {navItem('/library', 'Library', Library)}
+          {downloads && navItem('/downloads', 'Downloads', Download)}
           {navItem('/replay', 'Replay', AudioLines)}
           {library.wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
           {canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}

@@ -6,6 +6,7 @@ import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { albumPresentation, isPlayable } from '@/lib/catalog'
+import { useDownloadMenu } from '@/offline/use-download-menu'
 import { useLibrary } from './library-context'
 import { useViewer } from './on-demand-context'
 import { usePlayerControls } from './player-context'
@@ -35,7 +36,8 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
   }
   const wanted = library.isWanted(album.id, detail?.wanted)
 
-  const entries = albumMenuEntries({
+  const download = useDownloadMenu({ kind: 'album', summary: album }, () => withTracks(tracks => tracks), album.availability === 'full' || album.availability === 'partial')
+  const entries = [...albumMenuEntries({
     artists: album.artists,
     playable: !dimmed,
     onPlay: onPlay ?? (() => void playAlbum(album)),
@@ -52,6 +54,6 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
     want: library.wantlistEnabled && dimmed ? { wanted, onToggle: () => library.setWanted({ type: 'album', album }, !wanted) } : undefined,
     onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
     onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
-  })
+  }), ...download]
   return { entries, onOpenChange: setOpen }
 }
