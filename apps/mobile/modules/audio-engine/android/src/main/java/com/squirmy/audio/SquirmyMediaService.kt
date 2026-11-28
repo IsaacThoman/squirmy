@@ -1,0 +1,200 @@
+package com.squirmy.audio
+
+import android.app.PendingIntent
+import android.os.Bundle
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingSimpleBasePlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+
+private const val QUEUE = "squirmy:queue"
+private val favoriteCommand = SessionCommand("com.squirmy.audio.FAVORITE", Bundle.EMPTY)
+
+@UnstableApi
+class SquirmyMediaService : MediaLibraryService() {
+  private lateinit var engine: AndroidAudioEngine
+  private lateinit var session: MediaLibrarySession
+  private lateinit var player: SessionPlayer
+
+  override fun onCreate() {
+    super.onCreate()
+    engine = AndroidAudioEngine.get(this)
+    player = SessionPlayer(engine)
+    val builder = MediaLibrarySession.Builder(this, player, Library())
+    packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+      builder.setSessionActivity(PendingIntent.getActivity(this, 0, intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+    }
+    session = builder.build()
+    engine.service = this
+    addSession(session)
+    refreshFavorite()
+  }
+
+  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
+    if (controllerInfo.isTrusted || controllerInfo.packageName == packageName) session else null
+
+  override fun onDestroy() {
+    engine.service = null
+    session.release()
+    player.detach()
+    super.onDestroy()
+  }
+
+  internal fun refreshPlayer() = player.refresh()
+  internal fun refreshLibrary() = session.notifyChildrenChanged(QUEUE, engine.browseItems().size, null)
+  internal fun refreshFavorite() {
+    val favorite = engine.favorite
+    session.setMediaButtonPreferences(if (favorite == null) emptyList() else listOf(
+      CommandButton.Builder(if (favorite.active) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+        .setDisplayName(favorite.label)
+        .setSessionCommand(favoriteCommand)
+        .setSlots(CommandButton.SLOT_OVERFLOW)
+        .build()
+    ))
+  }
+
+  private inner class Library : MediaLibrarySession.Callback {
+    override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+      if (!controller.isTrusted && controller.packageName != packageName) {
+        return MediaSession.ConnectionResult.reject()
+      }
+      return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+          .buildUpon().add(favoriteCommand).build()).build()
+    }
+
+    override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+      params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
+      Futures.immediateFuture(LibraryResult.ofItem(root, params))
+
+    override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+      mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
+      val item = if (mediaId == QUEUE) root else engine.browseItems().find { it.mediaId == mediaId }
+      return Futures.immediateFuture(if (item == null) LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+      else LibraryResult.ofItem(item, null))
+    }
+
+    override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+      parentId: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+      val items = if (parentId == QUEUE) engine.browseItems() else emptyList()
+      val start = (page.toLong() * pageSize).coerceIn(0, items.size.toLong()).toInt()
+      val end = (start.toLong() + pageSize).coerceIn(start.toLong(), items.size.toLong()).toInt()
+      return Futures.immediateFuture(LibraryResult.ofItemList(items.subList(start, end), params))
+    }
+
+    override fun onSetMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+      mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+      val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId
+      val item = engine.browseItems().find { it.mediaId == id }
+        ?: return Futures.immediateFailedFuture(IllegalArgumentException("Unknown queue entry"))
+      return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, startPositionMs))
+    }
+
+    override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
+      command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+      val favorite = engine.favorite
+      if (command != favoriteCommand || favorite == null || favorite.entryId != engine.shownEntryId()) {
+        return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+      }
+      engine.remote("favorite")
+      return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+    }
+  }
+
+  private val root = MediaItem.Builder().setMediaId(QUEUE).setMediaMetadata(
+    MediaMetadata.Builder().setTitle("Squirmy Queue").setIsBrowsable(true).setIsPlayable(false).build()
+  ).build()
+}
+
+/** A stable session player even when an overlap promotes the other ExoPlayer. */
+@UnstableApi
+private class SessionPlayer(private val engine: AndroidAudioEngine) : ForwardingSimpleBasePlayer(engine.player) {
+  fun refresh() {
+    setPlayer(engine.player)
+    invalidateState()
+  }
+
+  fun detach() { release() }
+
+  override fun getState(): State {
+    val state = super.getState()
+    val commands = state.availableCommands.buildUpon()
+      .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+      .remove(Player.COMMAND_SET_REPEAT_MODE)
+      .remove(Player.COMMAND_SET_SHUFFLE_MODE)
+      .remove(Player.COMMAND_SET_SPEED_AND_PITCH)
+      .remove(Player.COMMAND_SET_VOLUME)
+      .remove(Player.COMMAND_SET_PLAYLIST_METADATA)
+    if (engine.shownEntryId() != null) {
+      commands.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        .add(Player.COMMAND_SET_MEDIA_ITEM)
+    }
+    val builder = state.buildUpon().setAvailableCommands(commands.build())
+    engine.heldMetadata?.let { builder.setPlaylist(getPlayer().currentTimeline, Tracks.EMPTY, it) }
+    return builder.build()
+  }
+
+  override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+    engine.remote(if (playWhenReady) "play" else "pause")
+    return Futures.immediateVoidFuture()
+  }
+
+  override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
+
+  override fun handleStop(): ListenableFuture<*> {
+    engine.remote("pause")
+    return Futures.immediateVoidFuture()
+  }
+
+  override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int,
+    startPositionMs: Long): ListenableFuture<*> {
+    val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId
+    if (id != null && id != engine.shownEntryId() && engine.browseItems().any { it.mediaId == id }) {
+      engine.remote("next")
+    } else if (id == engine.shownEntryId() && startPositionMs != C.TIME_UNSET) {
+      engine.remote("seek", startPositionMs.coerceAtLeast(0))
+    }
+    return Futures.immediateVoidFuture()
+  }
+
+  override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+    val player = getPlayer()
+    when (seekCommand) {
+      Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.remote("next")
+      Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.remote("previous")
+      Player.COMMAND_SEEK_BACK -> engine.remote("seek", (player.currentPosition - player.seekBackIncrement).coerceAtLeast(0))
+      Player.COMMAND_SEEK_FORWARD -> engine.remote("seek", player.currentPosition + player.seekForwardIncrement)
+      Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
+        if (mediaItemIndex == player.currentMediaItemIndex) engine.remote("seek", positionMs.coerceAtLeast(0))
+        else if (mediaItemIndex > player.currentMediaItemIndex) engine.remote("next")
+        else if (mediaItemIndex >= 0) engine.remote("previous")
+      }
+      else -> engine.remote("seek", positionMs.coerceAtLeast(0))
+    }
+    return Futures.immediateVoidFuture()
+  }
+
+  override fun handleRelease(): ListenableFuture<*> {
+    // Swapping detaches the forwarding listener without releasing the engine's deck.
+    val detached = object : androidx.media3.common.SimpleBasePlayer(applicationLooper) {
+      override fun getState(): State = State.Builder().build()
+    }
+    setPlayer(detached)
+    return super.handleRelease()
+  }
+}

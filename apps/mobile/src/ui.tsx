@@ -33,6 +33,24 @@ const material: Record<string, AndroidSymbol> = {
   'arrow.down.circle': 'download', 'arrow.down.circle.fill': 'download_done', 'arrow.down.circle.dotted': 'downloading',
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
   'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download',
+  'airplay.audio': 'cast_connected', 'appletv': 'tv', 'appletv.fill': 'tv',
+  'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
+  'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
+  'arrow.uturn.backward': 'undo', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle_outline',
+  'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
+  'exclamationmark.triangle': 'warning_amber', 'eye': 'visibility', 'folder': 'folder',
+  'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
+  'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info_outline',
+  'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
+  'music.note.square.stack.fill': 'library_music', 'pause.circle': 'pause_circle',
+  'pencil': 'edit', 'person.2': 'group', 'person.2.fill': 'group',
+  'person.crop.circle.badge.minus': 'group_remove', 'personalhotspot.slash': 'portable_wifi_off',
+  'pin': 'push_pin', 'pin.fill': 'push_pin', 'pin.slash': 'wrong_location',
+  'play.circle': 'play_circle_outline', 'play.circle.fill': 'play_circle',
+  'plus.square.on.square': 'add_to_photos', 'slider.horizontal.3': 'tune', 'slider.vertical.3': 'equalizer',
+  'sparkles': 'auto_awesome', 'speaker.minus.fill': 'volume_down', 'speaker.plus.fill': 'volume_up',
+  'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
+  'waveform.path': 'graphic_eq',
 };
 
 export function Icon({ name, size = 22, color, style }: {
@@ -42,7 +60,7 @@ export function Icon({ name, size = 22, color, style }: {
   style?: StyleProp<ViewStyle>;
 }) {
   const colors = useColors();
-  const alternate = material[name] ?? 'music_note';
+  const alternate = material[name] ?? 'help_outline';
   return <SymbolView
     name={{ ios: name as AppleSymbol, android: alternate, web: alternate }}
     style={[{ width: size, height: size }, style]}
