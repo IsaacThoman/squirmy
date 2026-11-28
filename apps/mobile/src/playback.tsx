@@ -63,7 +63,7 @@ const saveDelayMs = 5000;
 
 const idle: SessionClientSnapshot = (() => {
   const { state, queue } = splitSession(createInitialSession());
-  return { session: state, queue, devices: [], connection: 'offline', isActiveDevice: false, detached: false, canDetach: false, canSetSleepTimer: false, canUndo: false, canJam: false, outage: null, away: null, signal: null };
+  return { session: state, queue, devices: [], connection: 'offline', isActiveDevice: false, detached: false, canDetach: false, canSetSleepTimer: false, canSetRate: false, canUndo: false, canJam: false, outage: null, away: null, signal: null };
 })();
 const idleSnapshot = () => idle;
 const noSubscription = () => () => undefined;
@@ -640,6 +640,13 @@ function createActions(runtime: Runtime | null, canPlay: (track: TrackSummary) =
       return true;
     },
   };
+}
+
+export function usePlaybackSpeed() {
+  const runtime = useContext(RuntimeContext);
+  const rate = useSessionValue(({ session }) => session.rate);
+  const available = useSessionValue(snapshot => snapshot.canSetRate);
+  return { rate, available, setRate: (value: number) => runtime?.client.dispatch({ type: 'setRate', rate: value }) };
 }
 
 export type PlaybackActions = ReturnType<typeof createActions>;

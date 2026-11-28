@@ -89,6 +89,7 @@ public class AudioEngineModule: Module {
     Function("play") { SharedEngine.shared.engine.play() }
     Function("pause") { SharedEngine.shared.engine.pause() }
     Function("seek") { (positionMs: Double) in SharedEngine.shared.engine.seek(toMs: positionMs) }
+    Function("setRate") { (rate: Double) in SharedEngine.shared.engine.setRate(rate) }
     Function("setGain") { (gain: Double) in SharedEngine.shared.engine.setGain(Float(gain)) }
     Function("stop") { SharedEngine.shared.engine.stop() }
     Function("holdAudioSession") { (hold: Bool) in SharedEngine.shared.engine.holdAudioSession(hold) }
@@ -113,7 +114,7 @@ public class AudioEngineModule: Module {
   }
 
   private static func payload(_ status: EngineStatus) -> [String: Any] {
-    ["entryId": status.entryId ?? NSNull(), "state": status.state.rawValue, "positionMs": status.positionMs, "playing": status.playing]
+    ["entryId": status.entryId ?? NSNull(), "state": status.state.rawValue, "positionMs": status.positionMs, "playing": status.playing, "airPlay": status.airPlay]
   }
 
   private func forward(_ event: EngineEvent) {

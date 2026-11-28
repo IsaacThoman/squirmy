@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -37,6 +38,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var tag = 0L
   private var curve: EqualizerCurve? = null
   private var fadeSeconds = 0.0
+  private var playbackRate = 1.0
   private var smart = false
   private var sleepLevel = 1f
   private var held = false
@@ -81,6 +83,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       .build()
 
     init {
+      player.playbackParameters = PlaybackParameters(playbackRate.toFloat())
       player.addListener(object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
           if (this@Deck !== deck) return
@@ -199,6 +202,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     if (positionMs < bound && player.playbackState == Player.STATE_ENDED) deliveredEnd = false
     player.seekTo(positionMs.coerceIn(0, bound))
     updateStatus(force = true)
+  }
+
+  fun setRate(rate: Double) {
+    if (rate !in 0.5..2.0 || rate == playbackRate) return
+    playbackRate = rate
+    val parameters = PlaybackParameters(rate.toFloat())
+    deck.player.playbackParameters = parameters
+    standby?.player?.playbackParameters = parameters
   }
 
   fun setGain(gain: Double) {
@@ -441,7 +452,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       value?.takeIf { it.isFinite() && it >= low && it <= high }
     val end = within(timing?.audibleEndMs, outgoingHalf, length.toDouble()) ?: length.toDouble()
     val start = within(upcoming?.audibleStartMs, 0.0, incomingHalf) ?: 0.0
-    var span = minOf(fadeSeconds * 1000, outgoingHalf, incomingHalf)
+    var span = minOf(fadeSeconds * 1000 * playbackRate, outgoingHalf, incomingHalf)
     if (smart) {
       val outro = within(timing?.outroStartMs, outgoingHalf, end)?.let { end - it }
       val intro = within(upcoming?.introEndMs, start, incomingHalf)?.let { it - start }
@@ -494,17 +505,17 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       setMix(progress)
       if (!prepared.player.playWhenReady) prepared.player.play()
       // Leave one timer interval before ExoPlayer would advance its fallback playlist.
-      if (active.duration * (1.0 - progress) <= 25) finishOverlap(prepared, incoming)
+      if (active.duration * (1.0 - progress) <= 25 * playbackRate) finishOverlap(prepared, incoming)
     } else if (prepared != null && player.isPlaying && position >= plan.start) {
       val remaining = plan.end - position
-      if (remaining < 200) {
+      if (remaining < 200 * playbackRate) {
         missedFade = true
         cancelOverlap()
       } else if (prepared.player.playbackState == Player.STATE_READY) {
         fade = Fade(position, remaining)
         prepared.player.play()
       }
-    } else if (prepared == null && position >= plan.start - 5000 && position < plan.end - 200) {
+    } else if (prepared == null && position >= plan.start - 5000 * playbackRate && position < plan.end - 200 * playbackRate) {
       standby = Deck(false).also {
         it.player.volume = 0f
         it.player.setMediaSource(incoming.create(), plan.incomingStart)

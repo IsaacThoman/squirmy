@@ -32,6 +32,29 @@ final class AirPlayTests: XCTestCase {
     XCTAssertEqual(harness.output.starved, 0)
   }
 
+  func testSpeedChangesPreserveThePlayheadAndUseNormalSpeedOnAirPlay() throws {
+    let harness = try start(airPlay: false)
+    advance(harness, by: 1000)
+    let position = harness.engine.status().positionMs
+    harness.engine.setRate(2)
+    harness.settle()
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+    XCTAssertEqual(harness.output.rate, 2)
+    assertLead(harness, rendered: 0.8, decoded: 6)
+
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate)
+    harness.settle()
+    XCTAssertTrue(harness.engine.status().airPlay)
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+
+    harness.engine.routeChanged(airPlay: false, sampleRate: rate)
+    harness.settle()
+    XCTAssertFalse(harness.engine.status().airPlay)
+    XCTAssertEqual(harness.output.rate, 2)
+    XCTAssertEqual(harness.engine.status().positionMs, position)
+  }
+
   func testEditsFlushAheadOnlyOnAirPlay() throws {
     for airPlay in [false, true] {
       let harness = try start(airPlay: airPlay)

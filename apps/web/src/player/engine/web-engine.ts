@@ -181,6 +181,15 @@ export class WebPlayerEngine implements BrowserEngine {
     this.applyGain(this.current)
   }
 
+  setRate(rate: number): void {
+    for (const { audio } of [this.current, this.spare]) {
+      audio.defaultPlaybackRate = rate
+      audio.playbackRate = rate
+    }
+    this.cancelHandoff()
+    this.scheduleHandoff()
+  }
+
   stop(): void {
     this.generation += 1
     this.cancelHandoff()
@@ -261,6 +270,7 @@ export class WebPlayerEngine implements BrowserEngine {
   private createVoice(): Voice {
     const audio = this.options.createAudio?.() ?? new Audio()
     audio.preload = 'auto'
+    audio.preservesPitch = true
     // A cross-origin stream must pass CORS to be heard through Web Audio; failing loudly beats silence.
     audio.crossOrigin = 'anonymous'
     const voice: Voice = { audio, gain: null, entry: null }

@@ -66,6 +66,8 @@ export type SessionClientSnapshot = {
   canUndo: boolean
   /** The server takes `setSleepTimer` (the `sleepTimer` capability). False until a hello has said so. */
   canSetSleepTimer: boolean
+  /** The server and local output can change playback speed for this session. */
+  canSetRate: boolean
   /** The server takes `session:jam` (the `jam` capability): listening together. False until a hello has said so. */
   canJam: boolean
   /**
@@ -319,6 +321,9 @@ export class SessionClient {
   /** What this device last reported since the last hello, so a report goes out only when it changes. */
   private sentSignal: string | null = null
   private serverSleeps = false
+  private serverRates = false
+  private airPlay = false
+  private engineRate: number | null = null
   private serverJams = false
   /** Moves the gain along a sleep timer's fade; see `followFade`. */
   private fadeTimer: unknown = null
@@ -396,6 +401,7 @@ export class SessionClient {
     this.transport = options.transport
     this.device = options.device
     this.player = options.player
+    this.airPlay = this.player?.engine.getStatus().airPlay ?? false
     this.now = options.now ?? (() => Date.now())
     this.driftThresholdMs = options.driftThresholdMs ?? 1000
     this.reportIntervalMs = options.reportIntervalMs ?? 10_000
@@ -408,7 +414,7 @@ export class SessionClient {
     const { state, queue } = splitSession(this.local)
     this.snapshot = {
       session: state, queue, devices: this.devices, connection: this.connection, isActiveDevice: this.isActive(),
-      detached: this.detached, canDetach: this.canDetach(), canSetSleepTimer: false, canUndo: false, canJam: false, outage: null, away: null, signal: null,
+      detached: this.detached, canDetach: this.canDetach(), canSetSleepTimer: false, canSetRate: false, canUndo: false, canJam: false, outage: null, away: null, signal: null,
     }
   }
 
@@ -489,6 +495,7 @@ export class SessionClient {
   dispatch(command: SessionCommand): string | null {
     const parsed = SessionCommand.parse(command)
     if ('playHere' in parsed && parsed.playHere && !this.serverPlaysHere) return null
+    if (parsed.type === 'setRate' && (!this.serverRates || (parsed.rate !== 1 && this.airPlay))) return null
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
     if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
@@ -762,6 +769,8 @@ export class SessionClient {
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
     this.serverSleeps = reply.capabilities?.includes('sleepTimer') ?? false
+    this.serverRates = reply.capabilities?.includes('rate') ?? false
+    if (!this.serverRates) this.pending = this.pending.filter(({ command }) => command.type !== 'setRate')
     this.serverJams = reply.capabilities?.includes('jam') ?? false
   }
 
@@ -1027,8 +1036,16 @@ export class SessionClient {
   private recompute(seek = false): void {
     const previous = this.local
     this.local = this.rebase()
+    // Keep the session clock at the speed an AirPlay or fixed-speed output actually plays.
+    const resetRate = this.serverRates && this.local.rate !== 1 && this.isActive() && !followsJam(this.local)
+      && (this.airPlay || !this.player?.engine.setRate)
+    if (resetRate) {
+      this.enqueue({ type: 'setRate', rate: 1 }, this.newCommandId())
+      this.local = this.rebase()
+    }
     this.publish()
     this.syncEngine(previous, seek)
+    if (resetRate) this.flush()
   }
 
   // Store
@@ -1042,6 +1059,8 @@ export class SessionClient {
     const canDetach = this.canDetach()
     // A jam's edits are undone by its host alone, so a member is not offered undo.
     const canUndo = this.serverUndoes && !followsJam(this.local)
+    const canSetRate = this.serverRates && !this.airPlay && !followsJam(this.local)
+      && (!this.player || Boolean(this.player.engine.setRate) || !isActiveDevice)
     const outage = this.outage()
     const away = this.away(previous.away)
     const signal = this.signal(previous.signal)
@@ -1050,11 +1069,11 @@ export class SessionClient {
       session === previous.session && queueHalf === previous.queue && this.devices === previous.devices
       && this.connection === previous.connection && isActiveDevice === previous.isActiveDevice
       && this.detached === previous.detached && canDetach === previous.canDetach && this.serverSleeps === previous.canSetSleepTimer && canUndo === previous.canUndo
-      && this.serverJams === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
+      && canSetRate === previous.canSetRate && this.serverJams === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
     ) return
     this.snapshot = {
       session, queue: queueHalf, devices: this.devices, connection: this.connection, isActiveDevice, detached: this.detached, canDetach,
-      canSetSleepTimer: this.serverSleeps, canUndo, canJam: this.serverJams, outage, away, signal,
+      canSetSleepTimer: this.serverSleeps, canSetRate, canUndo, canJam: this.serverJams, outage, away, signal,
     }
     for (const listener of [...this.listeners]) listener()
   }
@@ -1176,6 +1195,7 @@ export class SessionClient {
     this.takeover = null
 
     const status = engine.getStatus()
+    this.applyRate()
     if (status.entryId !== current.id) {
       // As for an engine error below: only play or a seek tries a refused entry again.
       const retry = this.refusedEntryId !== current.id || forceSeek || (session.playing && !previous.playing)
@@ -1199,6 +1219,13 @@ export class SessionClient {
     if (!session.playing && running) engine.pause()
     this.applyGain(current)
     this.preloadNext()
+  }
+
+  private applyRate(): void {
+    const rate = this.airPlay ? 1 : this.local.rate
+    if (!this.player?.engine.setRate || rate === this.engineRate) return
+    this.engineRate = rate
+    this.player.engine.setRate(rate)
   }
 
   private stopEngine(): void {
@@ -1455,6 +1482,11 @@ export class SessionClient {
         if (this.local.current?.id === event.entryId) this.descriptors.delete(descriptorKey(this.local.current))
         return
       case 'status': {
+        const airPlay = event.status.airPlay ?? false
+        if (airPlay !== this.airPlay) {
+          this.airPlay = airPlay
+          this.recompute()
+        }
         const finishedLoading = this.engineState === 'loading' && event.status.state !== 'loading'
         this.engineState = event.status.state
         this.report(event.status, false)
