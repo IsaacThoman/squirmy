@@ -1,7 +1,16 @@
 import type { EngineEvent, EngineLoad, EnginePreload, EngineStatus, PlayerEngine } from '@squirmy/client-core';
 import type { PlaybackTiming } from '@squirmy/contracts';
 import type { NativeEqualizer, NativeItem, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
+import type { NowPlayingItem, RemoteCommand } from '../../../modules/now-playing';
 import { playbackErrorMessage } from './state';
+
+/** Android's Media3 player owns position and play state for its MediaSession. */
+export type AndroidNowPlaying = {
+  setNowPlayingItem(entryId: string, item: NowPlayingItem): Promise<void>;
+  setNowPlayingFavorite(entryId: string, available: boolean, active: boolean, label: string): Promise<void>;
+  clearNowPlaying(): Promise<void>;
+  addListener(event: 'onRemoteCommand', callback: (command: RemoteCommand) => void): { remove(): void };
+};
 
 export type NativeEngineOptions = {
   native: SquirmyAudio;
@@ -16,11 +25,9 @@ export type NativeEngineOptions = {
 };
 
 /**
- * `PlayerEngine` on the native engine (`modules/audio-engine`), which decodes the streams
- * itself and plays them on one sample clock, so consecutive tracks are gapless. Everything
- * that times audio is native: the preload starts where the loaded entry ends and `ended` is
- * emitted from the feed loop, and the audio session's interruptions and route changes are
- * handled there too and arrive here only as what to tell the session.
+ * `PlayerEngine` on the native engine (`modules/audio-engine`). Native playback owns the
+ * clock, decoder queue, signal processing, and system audio focus. It reports transitions
+ * and interruptions so the client can keep Squirmy's shared session in sync.
  *
  * Gain is linear and may boost: a true-peak limiter at the end of the engine's chain keeps
  * what it turns up under -1 dBTP, so normalization is not held back to a song's peak.
@@ -36,10 +43,15 @@ export class NativeEngine implements PlayerEngine {
   private readonly native: SquirmyAudio;
   private readonly listeners = new Set<(event: EngineEvent) => void>();
   private readonly subscriptions: { remove(): void }[];
+  readonly androidNowPlaying?: AndroidNowPlaying;
 
   constructor(private readonly options: NativeEngineOptions) {
     this.native = options.native;
     const native = this.native;
+    const mediaSession = native as SquirmyAudio & Partial<AndroidNowPlaying>;
+    if (mediaSession.setNowPlayingItem && mediaSession.setNowPlayingFavorite && mediaSession.clearNowPlaying) {
+      this.androidNowPlaying = mediaSession as SquirmyAudio & AndroidNowPlaying;
+    }
     if (native.setFade) this.setFade = level => native.setFade!(Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1);
     this.subscriptions = [
       // Each one as it happened, so the client sees every state, but none for an entry that is

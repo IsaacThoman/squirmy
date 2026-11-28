@@ -1,0 +1,521 @@
+package com.squirmy.audio
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.SilenceMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+@UnstableApi
+internal class AndroidAudioEngine private constructor(private val context: Context) {
+  companion object {
+    private var instance: AndroidAudioEngine? = null
+    fun get(context: Context): AndroidAudioEngine =
+      instance ?: AndroidAudioEngine(context.applicationContext).also { instance = it }
+  }
+
+  val listeners = mutableSetOf<AudioEventSink>()
+  private val main = Handler(Looper.getMainLooper())
+  private val cache = PlaybackCache(context, ::emit)
+  private val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+  private val gains = ConcurrentHashMap<String, TrackGain>()
+  private var tag = 0L
+  private var curve: EqualizerCurve? = null
+  private var fadeSeconds = 0.0
+  private var smart = false
+  private var sleepLevel = 1f
+  private var held = false
+  private var heldEntryId: String? = null
+  var heldMetadata: MediaMetadata? = null
+    private set
+  private var current: PlaybackSource? = null
+  private var next: PlaybackSource? = null
+  private var wasReady = false
+  private var focusInterrupted = false
+  private var tickScheduled = false
+  private var lastStatus: Map<String, Any?>? = null
+  private var deck = Deck(true)
+  val player: ExoPlayer get() = deck.player
+  private var standby: Deck? = null
+  private var fade: Fade? = null
+  private var missedFade = false
+  private var previousRemoved = false
+  private var deliveredEnd = false
+  private var serviceRequested = false
+  var service: SquirmyMediaService? = null
+    set(value) {
+      field = value
+      if (value == null) serviceRequested = false
+    }
+
+  var favorite: Favorite? = null
+    private set
+
+  data class Favorite(val entryId: String, val active: Boolean, val label: String)
+  private data class Fade(val start: Long, val duration: Long)
+
+  private inner class Deck(focus: Boolean) {
+    val dsp = PlaybackDsp().apply { this.curve = this@AndroidAudioEngine.curve }
+    val player = ExoPlayer.Builder(context, PlaybackRenderers(context, dsp, gains).setEnableDecoderFallback(true))
+      .setTrackSelector(DefaultTrackSelector(context).apply {
+        parameters = buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+      })
+      .setAudioAttributes(attributes, focus)
+      .setHandleAudioBecomingNoisy(focus)
+      .setWakeMode(C.WAKE_MODE_NETWORK)
+      .build()
+
+    init {
+      player.addListener(object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+          if (this@Deck !== deck) return
+          if (player.playbackState == Player.STATE_READY && current != null) wasReady = true
+          if (player.playbackState == Player.STATE_ENDED) endCurrent()
+          updateStatus()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+          if (this@Deck !== deck || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+          val promoted = next ?: return
+          if (mediaItem?.mediaId == promoted.item.entryId) {
+            cancelOverlap()
+            promote(promoted)
+          }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+          if (this@Deck !== deck) {
+            main.post {
+              if (standby === this@Deck) {
+                missedFade = true
+                cancelOverlap()
+              }
+            }
+            return
+          }
+          current?.let { emit("error", mapOf("entryId" to it.item.entryId, "message" to error.errorCodeName)) }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+          if (this@Deck !== deck || playWhenReady) return
+          if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            cancelOverlap()
+            shownEntryId()?.let { emit("interrupted", mapOf("entryId" to it)) }
+          }
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+          if (this@Deck !== deck) return
+          val entry = current ?: return
+          if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+            // ExoPlayer keeps playWhenReady set and regains focus itself. JS's mirrored
+            // pause must leave this request in place so Android can signal the resume.
+            focusInterrupted = true
+            cancelOverlap()
+            emit("interrupted", mapOf("entryId" to entry.item.entryId))
+          } else if (focusInterrupted) {
+            focusInterrupted = false
+            if (player.playWhenReady && reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+              emit("resumed", mapOf("entryId" to entry.item.entryId))
+            }
+          }
+        }
+      })
+    }
+  }
+
+  fun load(item: AudioItem) {
+    cancelOverlap()
+    player.stop()
+    gains.clear()
+    current = source(item)
+    next = null
+    heldEntryId = null
+    heldMetadata = null
+    previousRemoved = false
+    missedFade = false
+    wasReady = false
+    deliveredEnd = false
+    focusInterrupted = false
+    favorite = null
+    service?.refreshFavorite()
+    updateCache()
+    ensureService()
+    player.repeatMode = Player.REPEAT_MODE_OFF
+    player.setMediaSource(requireNotNull(current).create(), item.startMs.toLong().coerceAtLeast(0))
+    player.playWhenReady = item.autoplay
+    player.volume = sleepLevel
+    player.prepare()
+    service?.refreshLibrary()
+    updateStatus()
+  }
+
+  fun preload(item: AudioItem?) {
+    if (current == null || item?.entryId == current?.item?.entryId) return
+    cancelOverlap()
+    missedFade = false
+    removePrevious()
+    if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+    next = item?.let(::source)
+    updateCache()
+    next?.let { player.addMediaSource(it.create()) }
+    service?.refreshLibrary()
+  }
+
+  fun play() {
+    if (current == null && !held) return
+    ensureService()
+    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+    if (player.playbackState == Player.STATE_ENDED) seek(0)
+    player.play()
+  }
+
+  fun pause() {
+    if (!focusInterrupted) player.pause()
+    standby?.player?.pause()
+  }
+
+  fun seek(positionMs: Long) {
+    if (current == null) return
+    cancelOverlap()
+    missedFade = false
+    val bound = player.duration.takeIf { it >= 0 } ?: Long.MAX_VALUE
+    if (positionMs < bound && player.playbackState == Player.STATE_ENDED) deliveredEnd = false
+    player.seekTo(positionMs.coerceIn(0, bound))
+    updateStatus(force = true)
+  }
+
+  fun setGain(gain: Double) {
+    if (gain.isFinite()) current?.gain?.level = gain.coerceIn(0.0, 32.0)
+  }
+
+  fun setEqualizer(curve: EqualizerCurve?) {
+    this.curve = curve?.let {
+      EqualizerCurve(it.bandsDb.take(10).map { db -> if (db.isFinite()) db else 0.0 },
+        if (it.preampDb.isFinite()) it.preampDb else 0.0)
+    }
+    deck.dsp.curve = this.curve
+    standby?.dsp?.curve = this.curve
+  }
+
+  fun setCrossfade(seconds: Double) {
+    fadeSeconds = if (seconds.isFinite()) seconds.coerceIn(0.0, 12.0) else 0.0
+    if (fade == null) cancelOverlap()
+  }
+
+  fun setSmartTransitions(smart: Boolean) {
+    this.smart = smart
+    if (fade == null) cancelOverlap()
+  }
+
+  fun setFade(level: Double) {
+    sleepLevel = if (level.isFinite()) level.coerceIn(0.0, 1.0).toFloat() else 1f
+    val overlap = fade
+    if (overlap == null) player.volume = sleepLevel
+    else setMix(fadeProgress(overlap))
+  }
+
+  fun stop() {
+    cancelOverlap()
+    current = null
+    next = null
+    gains.clear()
+    focusInterrupted = false
+    player.stop()
+    player.clearMediaItems()
+    updateCache()
+    if (held) startSilence()
+    service?.refreshLibrary()
+    updateStatus()
+  }
+
+  fun hold(hold: Boolean) {
+    if (held == hold) return
+    held = hold
+    if (current != null) return
+    if (hold) startSilence()
+    else {
+      heldEntryId = null
+      heldMetadata = null
+      player.stop()
+      player.clearMediaItems()
+      service?.refreshLibrary()
+    }
+  }
+
+  private fun startSilence() {
+    ensureService()
+    player.repeatMode = Player.REPEAT_MODE_ONE
+    player.setMediaSource(SilenceMediaSource.Factory().setDurationUs(30_000_000).createMediaSource())
+    player.prepare()
+    player.play()
+  }
+
+  fun status(): Map<String, Any?> {
+    val id = current?.item?.entryId
+    val state = when {
+      id == null -> "idle"
+      player.playerError != null -> "error"
+      player.playbackState == Player.STATE_ENDED -> "ended"
+      player.playbackState == Player.STATE_IDLE -> "loading"
+      player.playbackState == Player.STATE_BUFFERING -> if (wasReady) "buffering" else "loading"
+      player.isPlaying -> "playing"
+      else -> "paused"
+    }
+    return mapOf("entryId" to id, "state" to state,
+      "positionMs" to if (id == null) 0L else player.currentPosition.coerceAtLeast(0),
+      "playing" to (id != null && player.playWhenReady && !focusInterrupted))
+  }
+
+  fun setMetadata(entryId: String, item: NowPlayingItem) {
+    val playing = current
+    if (playing?.item?.entryId != entryId && (playing != null || !held)) return
+    val metadata = MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).setAlbumTitle(item.album)
+      .setArtworkUri(item.artworkUrl?.let(Uri::parse)).setDurationMs(item.durationMs.toLong().takeIf { it > 0 })
+      .setIsBrowsable(false).setIsPlayable(true).build()
+    if (playing != null) {
+      playing.mediaItem = playing.mediaItem.buildUpon().setMediaMetadata(metadata).build()
+      player.replaceMediaItem(player.currentMediaItemIndex, playing.mediaItem)
+    } else {
+      heldEntryId = entryId
+      heldMetadata = metadata
+      service?.refreshPlayer()
+    }
+    service?.refreshLibrary()
+  }
+
+  fun setFavorite(entryId: String, available: Boolean, active: Boolean, label: String) {
+    if (entryId != shownEntryId()) return
+    favorite = if (available) Favorite(entryId, active, label) else null
+    service?.refreshFavorite()
+  }
+
+  fun clearMetadata() {
+    favorite = null
+    heldEntryId = null
+    heldMetadata = null
+    service?.refreshPlayer()
+    service?.refreshFavorite()
+    service?.refreshLibrary()
+  }
+
+  fun shownEntryId(): String? = current?.item?.entryId ?: heldEntryId
+
+  fun browseItems(): List<MediaItem> {
+    val playing = current ?: return emptyList()
+    // Browser results contain IDs and metadata only. Signed playback URLs stay in the engine.
+    val result = mutableListOf(MediaItem.Builder().setMediaId(playing.item.entryId)
+      .setMediaMetadata(playing.mediaItem.mediaMetadata.buildUpon()
+        .setTitle(playing.mediaItem.mediaMetadata.title ?: "Now Playing")
+        .setIsBrowsable(false).setIsPlayable(true).build()).build())
+    next?.let {
+      result.add(MediaItem.Builder().setMediaId(it.item.entryId)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle("Next in queue")
+          .setIsBrowsable(false).setIsPlayable(true).build()).build())
+    }
+    return result
+  }
+
+  fun remote(command: String, positionMs: Long? = null) {
+    if (shownEntryId() == null) return
+    val payload = mutableMapOf<String, Any?>("command" to command)
+    if (positionMs != null) payload["positionMs"] = positionMs
+    emit("onRemoteCommand", payload)
+  }
+
+  fun prefetch(key: String, url: String) = cache.prefetch(key, url)
+  fun cancelPrefetch(key: String) = cache.cancel(key)
+
+  private fun source(item: AudioItem): PlaybackSource {
+    val id = (++tag).toString()
+    return PlaybackSource(item, id, cache).also { gains[id] = it.gain }
+  }
+
+  private fun updateCache() {
+    val sources = listOfNotNull(current, next)
+    gains.entries.removeAll { gain -> sources.none { it.gain === gain.value } }
+    cache.setActive(sources.map { it.item })
+  }
+
+  private fun ensureService() {
+    if (serviceRequested || service != null) return
+    try {
+      context.startService(Intent(context, SquirmyMediaService::class.java))
+      serviceRequested = true
+    } catch (error: IllegalStateException) {
+      emit("log", mapOf("message" to "Android could not start the media service: ${error.javaClass.simpleName}"))
+    }
+  }
+
+  private fun emit(event: String, payload: Map<String, Any?>) {
+    for (listener in listeners.toList()) listener(event, payload)
+  }
+
+  private fun endCurrent() {
+    val entry = current ?: return
+    if (deliveredEnd) return
+    deliveredEnd = true
+    emit("ended", mapOf("entryId" to entry.item.entryId))
+  }
+
+  private fun promote(promoted: PlaybackSource) {
+    val ended = current
+    current = promoted
+    next = null
+    wasReady = player.playbackState == Player.STATE_READY
+    deliveredEnd = false
+    missedFade = false
+    favorite = null
+    previousRemoved = player.currentMediaItemIndex == 0
+    updateCache()
+    service?.refreshFavorite()
+    service?.refreshLibrary()
+    ended?.let { emit("ended", mapOf("entryId" to it.item.entryId)) }
+    updateStatus()
+    // Do not mutate ExoPlayer's playlist from inside its transition callback.
+    main.post { if (current === promoted) removePrevious() }
+  }
+
+  private fun removePrevious() {
+    if (!previousRemoved && player.currentMediaItemIndex > 0) {
+      player.removeMediaItems(0, player.currentMediaItemIndex)
+      previousRemoved = true
+    }
+  }
+
+  private fun updateStatus(force: Boolean = false) {
+    val state = status()
+    if (force || state["entryId"] != lastStatus?.get("entryId") || state["state"] != lastStatus?.get("state") ||
+      state["playing"] != lastStatus?.get("playing")) {
+      emit("status", state)
+    }
+    lastStatus = state
+    scheduleTick()
+  }
+
+  private fun scheduleTick() {
+    if (!tickScheduled && current != null && player.playWhenReady &&
+      player.playbackState != Player.STATE_ENDED && player.playerError == null) {
+      tickScheduled = true
+      main.postDelayed(tick, if (standby != null) 20L else 200L)
+    }
+  }
+
+  private val tick = Runnable {
+    tickScheduled = false
+    if (current != null && player.playWhenReady && player.playbackState != Player.STATE_ENDED &&
+      player.playerError == null) advanceOverlap()
+    scheduleTick()
+  }
+
+  private data class Plan(val start: Long, val end: Long, val incomingStart: Long)
+
+  private fun transitionPlan(outgoing: PlaybackSource, incoming: PlaybackSource): Plan? {
+    val length = player.duration.takeIf { it > 0 }
+      ?: outgoing.mediaItem.mediaMetadata.durationMs ?: return null
+    val timing = outgoing.item.timing
+    val upcoming = incoming.item.timing
+    val incomingLength = incoming.item.gapless?.takeIf { it.sampleRate > 0 }
+      ?.let { (it.frames * 1000.0 / it.sampleRate).toLong() }
+      ?: standby?.player?.duration?.takeIf { it > 0 }
+    val incomingHalf = incomingLength?.div(2) ?: Long.MAX_VALUE
+    fun within(value: Double?, low: Long, high: Long): Long? =
+      value?.takeIf { it.isFinite() && it >= low && it <= high }?.toLong()
+    val end = within(timing?.audibleEndMs, length / 2, length) ?: length
+    val start = within(upcoming?.audibleStartMs, 0, incomingHalf) ?: 0L
+    var span = minOf((fadeSeconds * 1000).toLong(), length / 2, incomingHalf)
+    if (smart) {
+      val outro = within(timing?.outroStartMs, length / 2, end)?.let { end - it }
+      val intro = within(upcoming?.introEndMs, start, incomingHalf)?.let { it - start }
+      if (outro != null || intro != null) span = minOf(span, maxOf(1000, outro ?: 0, intro ?: 0))
+    }
+    return if (span > 0) Plan(end - span, end, start) else null
+  }
+
+  private fun advanceOverlap() {
+    val outgoing = current ?: return
+    val incoming = next ?: return
+    if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
+    val plan = transitionPlan(outgoing, incoming) ?: return
+    val position = player.currentPosition
+    val active = fade
+    val prepared = standby
+    if (active != null && prepared != null) {
+      if (!player.isPlaying) {
+        prepared.player.pause()
+        return
+      }
+      if (prepared.player.playbackState != Player.STATE_READY) {
+        missedFade = true
+        cancelOverlap()
+        return
+      }
+      val progress = fadeProgress(active)
+      setMix(progress)
+      if (!prepared.player.playWhenReady) prepared.player.play()
+      // Leave one timer interval before ExoPlayer would advance its fallback playlist.
+      if (active.duration * (1.0 - progress) <= 25) finishOverlap(prepared, incoming)
+    } else if (prepared != null && player.isPlaying && position >= plan.start) {
+      val remaining = plan.end - position
+      if (remaining < 200) {
+        missedFade = true
+        cancelOverlap()
+      } else if (prepared.player.playbackState == Player.STATE_READY) {
+        fade = Fade(position, remaining)
+        prepared.player.play()
+      }
+    } else if (prepared == null && position >= plan.start - 5000 && position < plan.end - 200) {
+      standby = Deck(false).also {
+        it.player.volume = 0f
+        it.player.setMediaSource(incoming.create(), plan.incomingStart)
+        it.player.prepare()
+      }
+    }
+  }
+
+  private fun fadeProgress(overlap: Fade): Double =
+    ((player.currentPosition - overlap.start).toDouble() / overlap.duration).coerceIn(0.0, 1.0)
+
+  private fun setMix(progress: Double) {
+    val angle = progress * PI / 2
+    player.volume = (cos(angle) * sleepLevel).toFloat()
+    standby?.player?.volume = (sin(angle) * sleepLevel).toFloat()
+  }
+
+  private fun finishOverlap(prepared: Deck, incoming: PlaybackSource) {
+    val outgoing = deck
+    deck = prepared
+    standby = null
+    fade = null
+    service?.refreshPlayer()
+    outgoing.player.release()
+    player.setAudioAttributes(attributes, true)
+    player.setHandleAudioBecomingNoisy(true)
+    player.volume = sleepLevel
+    promote(incoming)
+  }
+
+  private fun cancelOverlap() {
+    val old = standby
+    standby = null
+    fade = null
+    old?.player?.release()
+    player.volume = sleepLevel
+  }
+}
