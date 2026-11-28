@@ -11,6 +11,7 @@ import { Cover } from '@/components/music/Cover'
 import { SaveHeart } from '@/components/music/LibrarySave'
 import { Dialog } from '@/components/ui/dialog'
 import { IconButton } from '@/components/ui/icon-button'
+import type { MenuEntry } from '@/components/ui/menu'
 import { AMBIENT_WASH } from '@/lib/ambient'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
@@ -24,7 +25,7 @@ import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
 import { QueueContent } from './Queue'
 import { SleepTimerButton } from './SleepTimer'
-import { PlaybackSpeed } from './PlaybackSpeed'
+import { playbackSpeedMenuEntries } from './PlaybackSpeed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { QualityBadge, TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
@@ -182,7 +183,11 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const player = usePlayer()
   const { state, controls } = player
   const [info, setInfo] = useState(false)
-  const infoEntries = [{ kind: 'separator' as const }, { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) }]
+  const menuEntries: MenuEntry[] = [
+    { kind: 'separator' },
+    ...playbackSpeedMenuEntries(player),
+    { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
+  ]
   const library = useLibrary()
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
@@ -260,14 +265,13 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   </div>)}
                   {/* Named after the song, as in the player bar: never the page's own heart. */}
                   {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
-                  {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={infoEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
+                  {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
                 </div>
                 <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} center={<QualityBadge signal={state.signal} onOpen={() => setInfo(true)} />} />
                 <div className="mt-1 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">
                   <div className="order-2 flex gap-8 md:order-1 md:w-40 md:gap-1 short-landscape:order-2! short-landscape:w-auto! short-landscape:gap-8!">
                     <IconButton label={pane === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} aria-controls="now-playing-lyrics" pressed={pane === 'lyrics'} onClick={() => toggle('lyrics')} className="max-md:size-11 pointer-coarse:size-11"><MessageSquareQuote /></IconButton>
                     <IconButton label={pane === 'queue' ? 'Hide queue' : 'Show queue'} aria-controls="now-playing-queue" pressed={pane === 'queue'} onClick={() => toggle('queue')} className="max-md:size-11 pointer-coarse:size-11"><ListMusic /></IconButton>
-                    <PlaybackSpeed player={player} />
                     <SleepTimerButton player={player} className="max-md:size-11 pointer-coarse:size-11" />
                   </div>
                   <div className="order-1 md:order-2 short-landscape:order-1!"><TransportButtons player={player} large disabled={!item || hostControls(player.state)} /></div>
