@@ -82,7 +82,7 @@ protocol AudioOutput: AnyObject {
   var sampleRate: Double { get set }
   /// The frame being heard now.
   func currentFrame() -> Double
-  /// 0 or 1. Its clock runs only at 1.
+  /// 0 while stopped, otherwise the playback rate.
   var rate: Float { get }
   /// Sets the clock to `frame` and the rate, at once.
   func setRate(_ rate: Float, at frame: Int64)
@@ -133,6 +133,7 @@ final class RendererOutput: AudioOutput {
   private func attach() {
     // The engine gates AirPlay starts itself so it can bound the wait.
     synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+    renderer.audioTimePitchAlgorithm = .spectral
     synchronizer.addRenderer(renderer)
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     let center = NotificationCenter.default

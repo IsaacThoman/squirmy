@@ -18,6 +18,8 @@ export type NativePlayer = {
   readonly duration: number;
   volume: number;
   muted: boolean;
+  shouldCorrectPitch?: boolean;
+  setPlaybackRate?(rate: number, quality: 'high'): void;
   play(): void;
   pause(): void;
   seekTo(seconds: number, toleranceMillisBefore?: number, toleranceMillisAfter?: number): Promise<void>;
@@ -69,6 +71,7 @@ export type ExpoAudioEngineOptions = {
   log?: (message: string) => void;
   /** Where the sound goes now (`AirPlay “Kitchen”`), for the log. */
   describeOutput?: () => string | null;
+  isAirPlay?: () => boolean;
 };
 
 type Slot = {
@@ -114,6 +117,8 @@ export class ExpoAudioEngine implements PlayerEngine {
   private current: Slot | null = null;
   private next: Slot | null = null;
   private state: EngineState = 'idle';
+  private rate = 1;
+  private airPlay: boolean;
   private wantsPlay = false;
   private playCalledAt = -Infinity;
   /** The position a seek in flight will land on, reported until it does. */
@@ -130,6 +135,7 @@ export class ExpoAudioEngine implements PlayerEngine {
 
   constructor(private readonly options: ExpoAudioEngineOptions) {
     this.now = options.now ?? Date.now;
+    this.airPlay = options.isAirPlay?.() ?? false;
   }
 
   load(request: EngineLoad): void {
@@ -265,8 +271,29 @@ export class ExpoAudioEngine implements PlayerEngine {
     return this.running;
   }
 
+  setRate(rate: number): void {
+    this.rate = rate;
+    this.applyRate(this.current?.player);
+    this.applyRate(this.next?.player);
+  }
+
+  routeChanged(): void {
+    const airPlay = this.options.isAirPlay?.() ?? false;
+    if (airPlay === this.airPlay) return;
+    this.airPlay = airPlay;
+    this.setRate(this.rate);
+    this.emit({ type: 'status', status: this.getStatus() });
+  }
+
   getStatus(): EngineStatus {
-    return { entryId: this.current?.entryId ?? null, state: this.state, positionMs: this.position() };
+    return { entryId: this.current?.entryId ?? null, state: this.state, positionMs: this.position(),
+      ...(this.options.isAirPlay ? { airPlay: this.airPlay } : {}) };
+  }
+
+  private applyRate(player: NativePlayer | undefined): void {
+    if (!player?.setPlaybackRate) return;
+    player.shouldCorrectPitch = true;
+    player.setPlaybackRate(this.airPlay ? 1 : this.rate, 'high');
   }
 
   subscribe(listener: (event: EngineEvent) => void): () => void {
@@ -285,6 +312,7 @@ export class ExpoAudioEngine implements PlayerEngine {
 
   private createSlot(entryId: string, url: string, gain: number): Slot {
     const player = this.options.createPlayer(url);
+    this.applyRate(player);
     const slot: Slot = {
       entryId, url, gain, player, startMs: 0, seeking: false, ready: false, started: false, askedAt: null, restarts: 0, restartedAt: 0, control: 'new', finished: false, failed: false, lastTime: 0, movedAt: -Infinity,
       subscription: { remove: () => undefined },

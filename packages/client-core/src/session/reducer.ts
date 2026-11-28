@@ -54,6 +54,7 @@ export function createInitialSession(): Session {
     playing: false,
     positionMs: 0,
     anchorAt: 0,
+    rate: 1,
     stalled: false,
     activeDeviceId: null,
     shuffle: false,
@@ -77,7 +78,7 @@ export function splitSession(session: Session): { state: SessionState; queue: Se
 
 /** Joins the wire halves back into a session. */
 export function joinSession(state: SessionState, queue: SessionQueue): Session {
-  return { ...state, ...queue }
+  return { ...state, ...queue, rate: state.rate ?? 1 }
 }
 
 /**
@@ -96,10 +97,10 @@ export function queueChanged(previous: Session, next: Session): boolean {
  * Position of the current entry at server time `now`, in milliseconds. Advances only
  * while `playing && !stalled`, and is capped at the entry's duration when it is known.
  */
-export function positionAt(session: Pick<SessionState, 'current' | 'playing' | 'stalled' | 'positionMs' | 'anchorAt'>, now: number): number {
+export function positionAt(session: Pick<SessionState, 'current' | 'playing' | 'stalled' | 'positionMs' | 'anchorAt'> & Partial<Pick<SessionState, 'rate'>>, now: number): number {
   if (!session.current) return 0
   const elapsed = session.playing && !session.stalled ? Math.max(0, now - session.anchorAt) : 0
-  return capPosition(session.current, session.positionMs + elapsed)
+  return capPosition(session.current, session.positionMs + elapsed * (session.rate ?? 1))
 }
 
 /** A random seed for `setShuffle` and `playTracks`. */
@@ -158,6 +159,8 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
     case 'seek':
       if (!s.current || s.current.state === 'preparing') return s
       return { ...s, positionMs: capPosition(s.current, command.positionMs), anchorAt: now }
+    case 'setRate':
+      return command.rate === s.rate ? s : { ...(s.playing ? reanchor(s, now) : s), rate: command.rate }
     case 'setShuffle':
       if (command.value === s.shuffle) return s
       return command.value ? shuffleOn(s, command.seed) : shuffleOff(s, context)

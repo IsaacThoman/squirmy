@@ -207,6 +207,7 @@ export class MseEngine implements BrowserEngine {
     this.canBoost = this.limiter
     this.types = options.types ?? mseTypesFor(type => MediaSource.isTypeSupported(type))
     this.audio = options.createAudio?.() ?? new Audio()
+    this.audio.preservesPitch = true
     this.audio.preload = 'auto'
     this.listen()
   }
@@ -326,6 +327,16 @@ export class MseEngine implements BrowserEngine {
     if (!this.current) return
     this.current.gain = gain
     this.applyGain()
+  }
+
+  setRate(rate: number): void {
+    this.audio.defaultPlaybackRate = rate
+    this.audio.playbackRate = rate
+    if (this.state === 'playing') {
+      this.clearBoundaryTimer()
+      this.applyGain()
+      this.check()
+    }
   }
 
   stop(): void {

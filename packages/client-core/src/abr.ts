@@ -131,6 +131,7 @@ export function adaptivePlayback(engine: PlayerEngine, abr: AdaptiveBitrate, now
     seek: positionMs => engine.seek(positionMs),
     setGain: gain => engine.setGain(gain),
     setFade: engine.setFade && (level => engine.setFade!(level)),
+    setRate: engine.setRate && (rate => engine.setRate!(rate)),
     stop: () => {
       current = next = null
       engine.stop()

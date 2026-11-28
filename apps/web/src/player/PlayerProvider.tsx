@@ -340,6 +340,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         dispatch({ type: 'setRepeat', value: repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off' })
       },
       setAutoplay: value => dispatch({ type: 'setAutoplay', value }),
+      setRate: rate => dispatch({ type: 'setRate', rate }),
       setSleepTimer: timer => dispatch({ type: 'setSleepTimer', timer }),
       playTracks: (tracks, startIndex = 0, context, options = {}) => {
         // A song by name stays put if it cannot be had; a list played whole moves on past it.
@@ -515,6 +516,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     radioPending,
     outage: snapshot.outage,
     signal: snapshot.signal,
+    rate: session.rate,
+    canSetRate: snapshot.canSetRate,
     sleepTimer: session.sleepTimer,
     canSetSleepTimer: snapshot.canSetSleepTimer,
     serverNow,
@@ -679,6 +682,7 @@ function useMediaSession(client: SessionClient, engine: BrowserEngine, controls:
       playing: audible === 'playing',
       positionMs: clock.get(),
       durationMs: session.current?.durationMs ?? 0,
+      playbackRate: session.rate,
     })
   }, [clock, metadata, session, audible])
 }

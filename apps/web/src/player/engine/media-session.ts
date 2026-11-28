@@ -16,6 +16,7 @@ export type MediaSessionSnapshot = {
   playing: boolean
   positionMs: number
   durationMs: number
+  playbackRate?: number
 }
 
 const SEEK_STEP_SECONDS = 10
@@ -26,14 +27,14 @@ export function mediaArtwork(url: (size: ArtSize) => string): MediaImage[] {
 }
 
 /** The Media Session position state in seconds, or null while the duration is unknown. */
-export function positionState(positionMs: number, durationMs: number): MediaPositionState | null {
+export function positionState(positionMs: number, durationMs: number, playbackRate = 1): MediaPositionState | null {
   if (!(durationMs > 0)) return null
-  return { duration: durationMs / 1000, position: Math.min(Math.max(positionMs, 0), durationMs) / 1000, playbackRate: 1 }
+  return { duration: durationMs / 1000, position: Math.min(Math.max(positionMs, 0), durationMs) / 1000, playbackRate }
 }
 
 /** Where playback is `elapsedMs` after `snapshot` was taken. */
 export function estimatePosition(snapshot: MediaSessionSnapshot, elapsedMs: number): number {
-  return snapshot.playing ? Math.min(snapshot.positionMs + elapsedMs, snapshot.durationMs) : snapshot.positionMs
+  return snapshot.playing ? Math.min(snapshot.positionMs + elapsedMs * (snapshot.playbackRate ?? 1), snapshot.durationMs) : snapshot.positionMs
 }
 
 /**
@@ -73,7 +74,7 @@ export class MediaSessionAdapter {
       session.metadata = snapshot.track ? new MediaMetadata(snapshot.track) : null
     }
     session.playbackState = snapshot.track ? (snapshot.playing ? 'playing' : 'paused') : 'none'
-    const state = positionState(snapshot.positionMs, snapshot.durationMs)
+    const state = positionState(snapshot.positionMs, snapshot.durationMs, snapshot.playbackRate)
     try {
       session.setPositionState?.(state ?? undefined)
     } catch {

@@ -101,6 +101,20 @@ describe('CrossfadeEngine', () => {
     expect(second().loaded).toBeNull()
   })
 
+  it('starts at the configured wall-clock lead at 2× and changes both decks', () => {
+    engine.setCrossfade(4)
+    playing(DURATION - 12_000)
+    engine.setRate(2)
+    expect(first().calls).toContainEqual(['setRate', 2])
+    expect(second().calls).toContainEqual(['setRate', 2])
+    vi.advanceTimersByTime(1800)
+    expect(second().getStatus().state).toBe('paused')
+    vi.advanceTimersByTime(100)
+    expect(second().getStatus().state).toBe('playing')
+    const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+    expect(out?.[3]).toBe(4)
+  })
+
   it('never crossfades into the next song of the album playing', () => {
     engine.setCrossfade(4)
     playing(0, { continuesAlbum: true })

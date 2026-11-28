@@ -16,7 +16,7 @@ import type { EntityChanges } from './realtime.js'
  * further down. Everything else in this file applies to either kind of session.
  *
  * Position is never streamed. While `playing && !stalled`, the position at server time
- * `t` is `positionMs + (t - anchorAt)`, capped at the current entry's duration when that
+ * `t` is `positionMs + (t - anchorAt) * rate`, capped at the current entry's duration when that
  * is known (non-zero). Use `positionAt` from client-core rather than computing it.
  *
  * Entry ids are derived from the id of the command that created the entry
@@ -229,6 +229,8 @@ export const SessionState = z.object({
   positionMs: z.number().nonnegative(),
   /** Server epoch milliseconds at which `positionMs` was true. */
   anchorAt: z.number(),
+  /** Track milliseconds per wall-clock millisecond. Older snapshots play at 1×. */
+  rate: z.number().min(0.5).max(2).default(1),
   /** The active device is buffering, or the current entry is preparing. Time does not advance. */
   stalled: z.boolean(),
   activeDeviceId: z.string().nullable(),
@@ -434,6 +436,7 @@ export const SessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('next') }),
   z.object({ type: z.literal('previous'), restart: z.boolean().optional() }),
   z.object({ type: z.literal('seek'), positionMs: z.number().nonnegative() }),
+  z.object({ type: z.literal('setRate'), rate: z.number().min(0.5).max(2) }),
   z.object({ type: z.literal('setShuffle'), value: z.boolean(), seed: z.number().int() }),
   z.object({ type: z.literal('setRepeat'), value: RepeatMode }),
   z.object({ type: z.literal('setAutoplay'), value: z.boolean() }),
@@ -736,8 +739,9 @@ export type SessionHello = z.infer<typeof SessionHello>
  * that accept it, and `session:sync` (see "Queue diffs"). `undo`: the `undo` command
  * (see "Undo"). `jam`: `session:jam`, `SessionState.jam` and the rest of "Listen together".
  * `play-here`: the play commands can select the sending device atomically.
+ * `rate`: the `setRate` command and `SessionState.rate`.
  */
-export const SessionCapability = z.enum(['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here'])
+export const SessionCapability = z.enum(['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here', 'rate'])
 export type SessionCapability = z.infer<typeof SessionCapability>
 
 export const SessionHelloAck = z.object({
