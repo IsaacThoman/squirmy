@@ -1,7 +1,24 @@
 import type { SleepTimerChoice } from '@squirmy/client-core';
 import type { PlaylistSummary, SleepTimerRequest } from '@squirmy/contracts';
+import { trackActionKey, type TrackAction, type TrackActionOptions } from '../library/trackActionList';
 import type { RowAction } from '../library/BrowseControls';
 import type { MenuAction } from '../../modules/tv-menu';
+
+/** The TV uses the shared commands, including both radios, with its own navigation and menus. */
+const phoneOnly = new Set<TrackAction['id']>(['download', 'retryDownload', 'removeDownload', 'credits']);
+
+export function tvTrackActions(actions: readonly TrackAction[], { album, artist }: TrackActionOptions): TrackAction[] {
+  return actions.filter(action => !phoneOnly.has(action.id)
+    && !(action.page?.page === 'album' && action.page.id === album)
+    && !(action.page?.page === 'artist' && action.page.id === artist));
+}
+
+export function trackMenuEntry(action: TrackAction): MenuAction {
+  return {
+    id: trackActionKey(action), title: action.title, subtitle: action.subtitle, image: action.icon, destructive: action.destructive,
+    checked: action.checked, children: action.children?.map(trackMenuEntry),
+  };
+}
 
 const playlistPrefix = 'playlist:';
 
