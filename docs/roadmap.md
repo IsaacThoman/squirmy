@@ -146,6 +146,8 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M4. Normalization with boost and a true-peak limiter, with a target setting
 - [x] M5. Equalizer, with presets on the phone and the TV and a custom curve on the phone
 - [x] M6. Crossfade, never within an album played in order
+- [x] Android native Media3 engine, streaming cache, EQ, crossfade and system playback controls ([audio engine](./audio-engine.md#android-engine))
+- [ ] Android Auto validation, full library browsing and playback resumption
 - [ ] M7. Playback speed, with the rate in the session
 - [x] M8. AirPlay 2 buffering (receiver verification pending)
 - [ ] M9. The native engine by default, and `expo-audio` removed
