@@ -411,8 +411,8 @@ export const LyricLine = z.object({
   text: z.string(),
   /** Each word's time, when the lyrics have them (Enhanced LRC or TTML word timing). */
   words: z.array(LyricWord).optional(),
-  /** A translation or romanization the lyrics give for the line. */
   translation: z.string().optional(),
+  romanized: z.string().optional(),
 })
 export type LyricLine = z.infer<typeof LyricLine>
 
@@ -424,6 +424,9 @@ export const Lyrics = z.object({
    */
   synced: z.string().nullable(),
   plain: z.string().nullable(),
+  /** Alternate lyrics as timestamped LRC. */
+  translation: z.string().nullish(),
+  romanized: z.string().nullish(),
   instrumental: z.boolean(),
   source: z.string(),
   /**

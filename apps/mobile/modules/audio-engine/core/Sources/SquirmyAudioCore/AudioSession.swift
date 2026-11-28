@@ -34,8 +34,6 @@ final class AudioSessionController: EngineSession {
         configured = true
       }
       try session.setActive(true)
-      // The hardware's rate can change as the session becomes active.
-      report()
       return true
     } catch {
       log("couldn’t activate the audio session: \(error.localizedDescription)")
@@ -98,10 +96,15 @@ final class AudioSessionController: EngineSession {
   }
 
   /// The route's kind and rate, which set how far ahead the engine renders and at what rate.
-  private func report() {
+  var route: (airPlay: Bool, sampleRate: Double) {
     let session = AVAudioSession.sharedInstance()
     let airPlay = session.currentRoute.outputs.contains { $0.portType == .airPlay }
-    engine?.routeChanged(airPlay: airPlay, sampleRate: session.sampleRate)
+    return (airPlay, session.sampleRate)
+  }
+
+  private func report() {
+    let route = route
+    engine?.routeChanged(airPlay: route.airPlay, sampleRate: route.sampleRate)
   }
 }
 #endif

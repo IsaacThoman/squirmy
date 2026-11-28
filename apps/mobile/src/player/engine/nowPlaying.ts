@@ -1,6 +1,7 @@
 import type { EngineStatus, PlayerEngine } from '@squirmy/client-core';
 import NowPlaying, { type NowPlayingItem } from '../../../modules/now-playing';
 import { noFavorite, sameFavorite, type FavoriteState } from './favorite';
+import { NativeEngine } from './NativeEngine';
 
 export type { NowPlayingItem };
 
@@ -27,8 +28,7 @@ export type RemoteControls = {
  * elapsed time and play state from every status. Returns `refresh`, for when an entry's
  * metadata arrives later, `refreshFavorite`, for when its heart changes, `hold`, which shows
  * an entry that is not loaded yet (the server is fetching it) as buffering at its start, and
- * `disconnect`, which clears the lock screen. Does nothing where there is no native module
- * (Android, web).
+ * `disconnect`, which clears the lock screen. Android's MediaSession reads the player clock.
  */
 export function connectNowPlaying(
   engine: PlayerEngine,
@@ -36,7 +36,9 @@ export function connectNowPlaying(
   controls: RemoteControls,
 ): { refresh: () => void; refreshFavorite: () => void; hold: (entryId: string | null) => void; disconnect: () => void } {
   const native = NowPlaying;
-  if (!native) return { refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
+  const mediaSession = engine instanceof NativeEngine ? engine.androidNowPlaying : undefined;
+  const remoteSource = mediaSession ?? native;
+  if (!remoteSource) return { refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
   let shown: string | null = null;
   let held: string | null = null;
   // What the star shows, so a heart change sends only what changed.
@@ -46,10 +48,14 @@ export function connectNowPlaying(
     const next = shown && controls.favoriteFor ? controls.favoriteFor(shown) : noFavorite;
     if (sameFavorite(next, favorite)) return;
     favorite = next;
-    void native.setFavorite(next.available, next.active, next.label);
+    if (mediaSession && shown) void mediaSession.setNowPlayingFavorite(shown, next.available, next.active, next.label);
+    else void native?.setFavorite(next.available, next.active, next.label);
   };
   const hide = () => {
-    if (shown) void native.clear();
+    if (shown) {
+      if (mediaSession) void mediaSession.clearNowPlaying();
+      else void native?.clear();
+    }
     shown = null;
     // Clearing hides the star too.
     favorite = noFavorite;
@@ -61,15 +67,18 @@ export function connectNowPlaying(
     if (force || status.entryId !== shown) {
       const item = itemFor(status.entryId);
       if (!item) return;
+      if (mediaSession) {
+        if (shown !== status.entryId) favorite = noFavorite;
+        void mediaSession.setNowPlayingItem(status.entryId, item);
+      } else void native?.setItem(item);
       shown = status.entryId;
-      void native.setItem(item);
       showFavorite();
     }
     // While buffering the clock stands still, so the lock screen should not run ahead.
-    void native.setPlayback(status.state === 'playing', status.positionMs);
+    if (!mediaSession) void native?.setPlayback(status.state === 'playing', status.positionMs);
   };
 
-  const commands = native.addListener('onRemoteCommand', remote => {
+  const commands = remoteSource.addListener('onRemoteCommand', remote => {
     switch (remote.command) {
       case 'play': return controls.onPlay();
       case 'pause': return controls.onPause();

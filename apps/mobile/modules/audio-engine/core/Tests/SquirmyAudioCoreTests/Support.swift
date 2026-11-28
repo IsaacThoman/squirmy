@@ -294,6 +294,12 @@ final class FakeOutput: AudioOutput {
   private(set) var starved = 0
   var failure: Error?
   private(set) var rebuilt = 0
+  private(set) var fullFlushes = 0
+  private(set) var partialFlushes: [Int64] = []
+  var acceptsPartialFlush = true
+  var defersPartialFlush = false
+  private var pendingFlush: (() -> Void)?
+  var hasSufficientMediaDataForReliablePlaybackStart = true
 
   init(sampleRate: Double) { self.sampleRate = sampleRate }
 
@@ -311,7 +317,30 @@ final class FakeOutput: AudioOutput {
     queued.append((frame, Array(samples)))
   }
 
-  func flush() { queued.removeAll() }
+  func flush() {
+    fullFlushes += 1
+    queued.removeAll()
+  }
+
+  func flush(from frame: Int64, completion: @escaping (Bool) -> Void) {
+    partialFlushes.append(frame)
+    let perform = { [weak self] in
+      guard let self else { return }
+      if self.acceptsPartialFlush { self.queued.removeAll { $0.frame >= frame } }
+      completion(self.acceptsPartialFlush)
+    }
+    if defersPartialFlush {
+      pendingFlush = perform
+    } else {
+      perform()
+    }
+  }
+
+  func completePartialFlush() {
+    let complete = pendingFlush
+    pendingFlush = nil
+    complete?()
+  }
   var isReadyForMoreMediaData: Bool { true }
   func rebuild() {
     rebuilt += 1
@@ -433,12 +462,13 @@ final class Harness {
   var onEvent: ((EngineEvent) -> Void)?
 
   /// `sources` replaces the fixture files of `factory`, such as a `StreamStore` on a fake server.
-  init(rate: Double = Fixtures.rate, fadeIn: Double = 0, sources: SourceFactory? = nil) {
+  init(rate: Double = Fixtures.rate, fadeIn: Double = 0, sources: SourceFactory? = nil,
+       now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
     output = FakeOutput(sampleRate: rate)
     var config = EngineConfig()
     config.manualTicks = true
     config.fadeIn = fadeIn
-    engine = Engine(output: output, factory: sources ?? factory, config: config)
+    engine = Engine(output: output, factory: sources ?? factory, config: config, now: now)
     engine.listener = { [weak self] event in
       guard let self else { return }
       self.onEvent?(event)

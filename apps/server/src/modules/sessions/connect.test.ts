@@ -121,7 +121,7 @@ describe('sessions end to end', () => {
     await eventually(() => expect(target.client.getSnapshot().connection).toBe('offline'))
   }
 
-  const playAlbum = (): SessionCommand => ({
+  const playAlbum = (): Extract<SessionCommand, { type: 'playTracks' }> => ({
     type: 'playTracks',
     tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
     seed: 1,
@@ -141,6 +141,28 @@ describe('sessions end to end', () => {
       }
     })
   }
+
+  it('changes speed from a remote and keeps the position through transfer', async () => {
+    const a = await device('device-rate-local')
+    const b = await device('device-rate-remote')
+    a.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(a).state).toBe('playing'))
+
+    time += 4000
+    expect(b.client.getSnapshot().canSetRate).toBe(true)
+    b.client.dispatch({ type: 'setRate', rate: 2 })
+    await settled()
+    expect((await getSnapshot(userId)).state).toMatchObject({ rate: 2, positionMs: 4000, anchorAt: time })
+    time += 3000
+    expect(engineState(a).positionMs).toBe(10_000)
+
+    b.client.dispatch({ type: 'transfer', deviceId: b.id })
+    await settled()
+    await eventually(() => expect(engineState(b)).toMatchObject({ state: 'playing', positionMs: 10_000 }))
+    time += 4000
+    expect(engineState(b).positionMs).toBe(18_000)
+  })
 
   it('plays an album on one device while another follows and controls it', async () => {
     const a = await device('device-a-e2e1')
@@ -191,6 +213,41 @@ describe('sessions end to end', () => {
     await eventually(() => expect(engineState(b)).toEqual({ entryId: second, state: 'playing', positionMs: 15_000 }))
     expect(b.client.getSnapshot().isActiveDevice).toBe(true)
     await eventually(() => expect(a.client.getSnapshot().devices.find((item) => item.isActive)?.id).toBe('device-b-e2e1'))
+  })
+
+  it('starts selections on their sending device and leaves remote playback alone on an unsolicited Play', async () => {
+    const speaker = await device('carplay-speaker')
+    const phone = await device('carplay-phone')
+    expect(phone.client.supportsPlayHere()).toBe(true)
+    speaker.client.dispatch(playAlbum())
+    await settled()
+    const earlier = current(speaker)!
+
+    const resume = await phone.socket.emitWithAck('session:command', {
+      commandId: newId(), command: { type: 'play', playHere: true },
+    })
+    expect(resume.ok).toBe(true)
+    expect((await getSnapshot(userId)).state).toMatchObject({ activeDeviceId: speaker.id, playing: true, current: earlier })
+    expect(engineState(phone).state).toBe('idle')
+
+    phone.client.dispatch({ ...playAlbum(), startIndex: 1, playHere: true })
+    await settled()
+    expect((await getSnapshot(userId)).state).toMatchObject({
+      activeDeviceId: phone.id, playing: true, current: { trackId: album.tracks[1]!.recordingId },
+    })
+    await eventually(() => expect(engineState(phone).state).toBe('playing'))
+    expect(engineState(speaker).state).toBe('idle')
+
+    const third = phone.client.getSnapshot().queue.queue[0]!
+    speaker.client.dispatch({ type: 'playQueueEntry', entryId: third.id, playHere: true })
+    await settled()
+    expect((await getSnapshot(userId)).state).toMatchObject({ activeDeviceId: speaker.id, playing: true, current: { id: third.id } })
+
+    speaker.client.dispatch({ type: 'pause' })
+    await settled()
+    phone.client.dispatch({ type: 'play', playHere: true })
+    await settled()
+    expect((await getSnapshot(userId)).state).toMatchObject({ activeDeviceId: phone.id, playing: true, current: { id: third.id } })
   })
 
   it('lets a device advance while offline and applies its commands when it returns', async () => {

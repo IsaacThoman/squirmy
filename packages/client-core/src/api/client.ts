@@ -1,4 +1,5 @@
 import {
+  ActivityResponse,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -148,6 +149,8 @@ import {
   PlaylistSummary,
   type RegisterRequest,
   RadioResponse,
+  type RadioPreset,
+  RadioPresets,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -551,6 +554,7 @@ export function createApiClient(options: ApiClientOptions) {
     },
     userdata: {
       settings: () => get('/me/settings', UserSettings),
+      activity: () => get('/me/activity', ActivityResponse),
       updateSettings: (body: UpdateUserSettings) => send('PATCH', '/me/settings', UserSettings, body),
       /**
        * The heart: saves to your library (the only way in). For a requester the server also
@@ -641,6 +645,8 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
+      presets: () => get('/radio/presets', RadioPresets),
+      preset: (preset: RadioPreset) => send('POST', '/radio/preset', RadioResponse, preset),
       track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
       artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
       /** A mix made for the user, from Home's Made for you. */

@@ -113,6 +113,7 @@ export const apiRoutes = {
   'streaming.playback': 'GET /tracks/:id/playback',
 
   'userdata.settings': 'GET /me/settings',
+  'userdata.activity': 'GET /me/activity',
   'userdata.updateSettings': 'PATCH /me/settings',
   'userdata.rate': 'PUT /me/ratings/:type/:id',
   'userdata.like': 'PUT /me/likes/:type/:id',
@@ -174,6 +175,8 @@ export const apiRoutes = {
   'scrobble.startLastFm': 'POST /me/scrobbling/lastfm/start',
   'scrobble.disconnectLastFm': 'DELETE /me/scrobbling/lastfm',
 
+  'radio.presets': 'GET /radio/presets',
+  'radio.preset': 'POST /radio/preset',
   'radio.track': 'POST /radio/track/:id',
   'radio.artist': 'POST /radio/artist/:id',
   'radio.mix': 'GET /mixes/:id',

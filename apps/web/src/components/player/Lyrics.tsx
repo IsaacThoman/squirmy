@@ -1,7 +1,9 @@
+import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics, LyricWord } from '@squirmy/contracts'
 import { MessageSquareQuote } from 'lucide-react'
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
+import { Button } from '@/components/ui/button'
 import { LoadError } from '@/components/ui/query-state'
 import { activeLine, lineLook, resumeFollowMs, syncedLines, wordProgress } from '@/lib/lyrics'
 import { scrollBehavior } from '@/lib/motion'
@@ -64,6 +66,8 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
   const status = given ?? player?.state.lyricsStatus ?? (lyrics ? 'ready' : 'none')
   const onRetry = givenRetry ?? player?.state.retryLyrics
   const lines = useMemo(() => syncedLines(lyrics), [lyrics])
+  const alternates = useMemo(() => availableLyricAlternates(lines), [lines])
+  const [shown, setShown] = useState({ translation: true, romanized: false })
   const active = usePosition(position => activeLine(lines, position))
   const container = useRef<HTMLDivElement>(null)
   // The line the keyboard is on while it is in the list; out of it, Tab comes back to the line playing.
@@ -85,7 +89,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
     // While the keyboard moves through the lines, or a reader scrolls, the list stays where they put it.
     if (browsing) return
     container.current?.querySelector<HTMLElement>('[data-active]')?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
-  }, [active, browsing])
+  }, [active, browsing, shown])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = cursor ?? tabStop
@@ -117,48 +121,55 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
   }
 
   return (
-    // The room above the first line and below the last is a share of the pane's own height, never of
-    // the screen's: as padding, more than the pane could hold made it taller than its place, and the
-    // lines ran on over the song's title and the controls under it on a phone.
-    <div ref={container} onWheel={onReaderScroll} onTouchMove={onReaderScroll} className="scrollbar-none h-full overflow-y-auto px-1 before:block before:h-2/5 after:block after:h-2/5 [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]">
-      {lines.length
-        ? (
-          <div
-            role="listbox"
-            aria-label="Lyrics"
-            onKeyDown={onKeyDown}
-            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCursor(null) }}
-          >
-            {lines.map((line, index) => {
-              const look = lineLook(index - active, browsing)
-              return <div
-                key={`${line.startMs}-${index}`}
-                ref={element => { lineRefs.current[index] = element }}
-                role="option"
-                tabIndex={index === tabStop ? 0 : -1}
-                aria-selected={index === active}
-                data-active={index === active || undefined}
-                onFocus={() => setCursor(index)}
-                onClick={() => {
-                  onSeek(line.startMs)
-                  // A click seeks and leaves the lyrics following the music.
-                  setCursor(null)
-                }}
-                style={{ '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties}
-                className={cn(
-                  'block max-w-xl cursor-pointer rounded-md py-2 text-left text-2xl font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) transition-[opacity,filter] duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring lg:text-3xl lg:leading-snug',
-                  // Only a blurred line gets a filter: a filter of nothing still costs a layer to draw.
-                  look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]',
-                )}
-              >
-                {index === active && line.words?.length ? <SungWords words={line.words} /> : line.text || '♪'}
-                {line.translation && <span className="mt-1 block text-lg font-medium leading-snug tracking-normal text-muted-foreground lg:text-xl">{line.translation}</span>}
-              </div>
-            })}
-          </div>
-        )
-        : <p className="max-w-xl whitespace-pre-line text-xl font-medium leading-relaxed">{lyrics.plain}</p>}
-      <p className="mt-8 text-xs text-muted-foreground">Lyrics from {lyrics.source}</p>
+    <div className="flex h-full min-h-0 flex-col">
+      {alternates.length > 0 && <div className="flex flex-wrap gap-2 px-1">
+        {alternates.map(({ field, label }) => <Button key={field} size="sm" variant={shown[field] ? 'secondary' : 'ghost'}
+          aria-pressed={shown[field]} onClick={() => setShown(current => ({ ...current, [field]: !current[field] }))}>
+          {label}
+        </Button>)}
+      </div>}
+      {/* The room above the first line and below the last is a share of the pane's own height, never of
+          the screen's, so it stays within the space between the title and the controls. */}
+      <div ref={container} onWheel={onReaderScroll} onTouchMove={onReaderScroll} className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block before:h-2/5 after:block after:h-2/5 [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]">
+        {lines.length
+          ? (
+            <div
+              role="listbox"
+              aria-label="Lyrics"
+              onKeyDown={onKeyDown}
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCursor(null) }}
+            >
+              {lines.map((line, index) => {
+                const look = lineLook(index - active, browsing)
+                return <div
+                  key={`${line.startMs}-${index}`}
+                  ref={element => { lineRefs.current[index] = element }}
+                  role="option"
+                  tabIndex={index === tabStop ? 0 : -1}
+                  aria-selected={index === active}
+                  data-active={index === active || undefined}
+                  onFocus={() => setCursor(index)}
+                  onClick={() => {
+                    onSeek(line.startMs)
+                    // A click seeks and leaves the lyrics following the music.
+                    setCursor(null)
+                  }}
+                  style={{ '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties}
+                  className={cn(
+                    'block max-w-xl cursor-pointer rounded-md py-2 text-left text-2xl font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) transition-[opacity,filter] duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring lg:text-3xl lg:leading-snug',
+                    // Only a blurred line gets a filter: a filter of nothing still costs a layer to draw.
+                    look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]',
+                  )}
+                >
+                  {index === active && line.words?.length ? <SungWords words={line.words} /> : line.text || '♪'}
+                  {shownLyricAlternates(line, shown).map((text, alternate) => <span key={alternate} className="mt-1 block text-lg font-medium leading-snug tracking-normal text-muted-foreground lg:text-xl">{text}</span>)}
+                </div>
+              })}
+            </div>
+          )
+          : <p className="max-w-xl whitespace-pre-line text-xl font-medium leading-relaxed">{lyrics.plain}</p>}
+        <p className="mt-8 text-xs text-muted-foreground">Lyrics from {lyrics.source}</p>
+      </div>
     </div>
   )
 }

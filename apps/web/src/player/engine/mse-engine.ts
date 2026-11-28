@@ -1,3 +1,4 @@
+import { offlineAudioBlob } from '@/offline/playback'
 import type { EngineEvent, EngineLoad, EngineMedia, EnginePreload, EngineState, EngineStatus } from '@squirmy/client-core'
 import type { PlaybackQuery, StreamIntent, StreamProfile } from '@squirmy/contracts'
 import { mseTypesFor } from '@/lib/codecs'
@@ -85,6 +86,7 @@ const UNSUPPORTED_MESSAGE = 'The browser cannot play this stream'
  * nothing is trimmed, and the entry ends where its data does.
  */
 type Item = {
+  blob: Blob | undefined
   entryId: string
   url: string
   gain: number
@@ -205,6 +207,7 @@ export class MseEngine implements BrowserEngine {
     this.canBoost = this.limiter
     this.types = options.types ?? mseTypesFor(type => MediaSource.isTypeSupported(type))
     this.audio = options.createAudio?.() ?? new Audio()
+    this.audio.preservesPitch = true
     this.audio.preload = 'auto'
     this.listen()
   }
@@ -326,6 +329,16 @@ export class MseEngine implements BrowserEngine {
     this.applyGain()
   }
 
+  setRate(rate: number): void {
+    this.audio.defaultPlaybackRate = rate
+    this.audio.playbackRate = rate
+    if (this.state === 'playing') {
+      this.clearBoundaryTimer()
+      this.applyGain()
+      this.check()
+    }
+  }
+
   stop(): void {
     this.generation += 1
     this.clearBoundaryTimer()
@@ -371,6 +384,10 @@ export class MseEngine implements BrowserEngine {
 
   setEqualizer(gains: EqGains | null): void {
     this.output.setEqualizer(gains)
+  }
+
+  tapAnalyser() {
+    return this.output.chain?.tapAnalyser()
   }
 
   setOutputDevice(sinkId: string): Promise<void> {
@@ -425,6 +442,7 @@ export class MseEngine implements BrowserEngine {
     return {
       entryId: request.entryId,
       url: request.url,
+      blob: offlineAudioBlob(request.url),
       gain: request.gain,
       media,
       type: media ? this.typeOf(media) : null,
@@ -504,7 +522,7 @@ export class MseEngine implements BrowserEngine {
 
   private startFill(item: Item, fromMs: number, intent: StreamIntent): Fill {
     const profile = item.media?.profile
-    const seekable = profile !== undefined && SEEKABLE.has(profile) && this.rateOf(item) !== null
+    const seekable = !item.blob && profile !== undefined && SEEKABLE.has(profile) && this.rateOf(item) !== null
     // A stream that starts at the very end would have nothing in it; the server refuses one past it.
     const from = fromMs > 0 && seekable ? Math.min(fromMs, Math.max(0, item.durationMs - END_START_MS)) : fromMs
     const fill: Fill = {
@@ -519,8 +537,9 @@ export class MseEngine implements BrowserEngine {
   private async download(item: Item, fill: Fill, fromStart: boolean, intent: StreamIntent): Promise<void> {
     const { signal } = fill.controller
     try {
-      const url = streamUrl(item.url, intent, fromStart ? fill.fromMs : null)
-      const response = await (this.options.fetch ?? fetch)(url, { signal })
+      const response = item.blob
+        ? new Response(item.blob)
+        : await (this.options.fetch ?? fetch)(streamUrl(item.url, intent, fromStart ? fill.fromMs : null), { signal })
       // A refusal (gone, expired, not allowed) is the stream's own; anything else is the download.
       if (!response.ok || !response.body) throw new StreamError(mediaErrorMessage(response.status >= 400 && response.status < 500 ? 4 : 2)!)
       const header = response.headers.get('x-squirmy-start-frame')

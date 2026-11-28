@@ -5,6 +5,7 @@ import { playlistQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { playlistMenuEntries } from '@/components/music/album-menu'
 import { isPlayable } from '@/lib/catalog'
+import { useDownloadMenu } from '@/offline/use-download-menu'
 import { useLibrary } from './library-context'
 import { useViewer } from './on-demand-context'
 import { usePlayerControls } from './player-context'
@@ -27,7 +28,8 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
     const loaded = await queryClient.fetchQuery(playlistQuery(api, playlist.id))
     return then(loaded.items.map(item => item.track))
   }
-  const entries = playlistMenuEntries({
+  const download = useDownloadMenu({ kind: 'playlist', summary: playlist }, () => withTracks(tracks => tracks), playlist.trackCount > 0)
+  const entries = [...playlistMenuEntries({
     empty: playlist.trackCount === 0,
     onPlay: onPlay ?? (() => void playPlaylist(playlist)),
     // Nothing that plays: nothing is queued, and the entry closes without saying it was.
@@ -45,6 +47,6 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
     }),
     onOpen: () => void navigate(`/playlist/${playlist.id}`),
     onShare: library.sharingEnabled && (playlist.isPublic || !playlist.collaboratorRole) ? () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) : undefined,
-  })
+  }), ...download]
   return { entries }
 }

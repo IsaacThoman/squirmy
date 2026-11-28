@@ -11,22 +11,23 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, StyleSheet } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { runningEngine } from '../player/engine';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
-import { crossfadeNote, crossfadeOptions } from '../player/engine/crossfade';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
-import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
+import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from '../player/engine/setting';
 import { SheetFormHeader, SheetPickerRow } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { useColors } from '../theme';
+import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, nativeQualityNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, nativeQualityNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
-  shareNowPlayingNote, targetOptions, useSettingsScreen,
+  shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
 
 const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })];
@@ -43,9 +44,12 @@ export function SettingsScreen() {
   const [equalizer, setEqualizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
+  // Beside a crossfade that is on, which they shape.
+  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,
-    engineChoice ? engineNote : null,
+    smartAvailable ? smartTransitionsNote : null, engineChoice ? engineNote : null,
   ].filter(Boolean).join('\n\n');
 
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
@@ -66,13 +70,19 @@ export function SettingsScreen() {
             {equalizerAvailable && <SheetPickerRow label="Equalizer" value={equalizer.preset} options={equalizerOptions}
               onChange={preset => setEqualizer({ ...equalizer, preset })} />}
             {crossfadeAvailable && <SheetPickerRow label="Crossfade" value={crossfade} options={crossfadeOptions} onChange={setCrossfade} />}
+            {smartAvailable && <Toggle isOn={smartTransitions} onIsOnChange={setSmartTransitions} modifiers={[tint(colors.accent)]}>
+              <Text modifiers={[font({ textStyle: 'body' })]}>{smartTransitionsLabel}</Text>
+            </Toggle>}
             {engineChoice && <SheetPickerRow label="Engine" value={engine} options={engineOptions} onChange={setEngine} />}
           </Section>
           {equalizerAvailable && equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
-          <Section title="Streaming Quality" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{runningEngine() === 'native' ? nativeQualityNote : qualityNote}</Text>}>
+          <Section title="Streaming Quality" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{runningEngine() === 'native' ? nativeQualityNote : qualityNote}{' '}{adaptiveQualityNote}</Text>}>
             <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
             <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
               onChange={qualityCellular => update({ qualityCellular })} />
+            <Toggle isOn={settings.adaptiveQuality ?? true} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={[tint(colors.accent)]}>
+              <Text modifiers={[font({ textStyle: 'body' })]}>{adaptiveQualityLabel}</Text>
+            </Toggle>
             {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
           </Section>
           <Section title="Library" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{serverMusicNote}</Text>}>
@@ -94,8 +104,14 @@ export function SettingsScreen() {
         </> : screen.settingsFailure
           ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
           : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+        <PasskeysSection />
         <StorageSection />
-        {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareNowPlayingNote}</Text>}>
+        {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareActivityNote}</Text>}>
+          <Toggle isOn={settings.shareActivity ?? false} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
+            <Text modifiers={[font({ textStyle: 'body' })]}>{shareActivityLabel}</Text>
+          </Toggle>
+        </Section>}
+        {settings && <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareNowPlayingNote}</Text>}>
           <Toggle isOn={settings.shareNowPlaying ?? false} onIsOnChange={screen.setShareNowPlaying} modifiers={[tint(colors.accent)]}>
             <Text modifiers={[font({ textStyle: 'body' })]}>{shareNowPlayingLabel}</Text>
           </Toggle>

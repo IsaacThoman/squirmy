@@ -1,17 +1,20 @@
 import {
-  followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
+import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useCurrentUser } from '@/auth/session'
 import { apiArtUrl } from '@/lib/artwork'
-import { isPlayable } from '@/lib/catalog'
+import { explicitBlocked, isPlayable } from '@/lib/catalog'
 import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
+import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
+import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
+import { OfflinePlayback } from '@/offline/playback'
 import { useRealtime } from '@/realtime/realtime-context'
 import { useEngine } from './engine/engine-context'
 import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
@@ -78,12 +81,12 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
 }
 
 /**
- * The session client of this tab. Playback is resolved with the user's streaming quality,
- * which `setQuality` keeps current, and the streams the page's engine plays.
+ * The session client of this tab. Downloads play from their blobs, and server streams
+ * resolve at the current adaptive quality.
  */
-function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox) {
-  let quality: StreamQuality = 'original'
-  const client = new SessionClient({
+function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined) {
+  const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
+  const client: SessionClient = new SessionClient({
     transport: createSocketTransport(socket),
     device,
     onJamEvent: event => {
@@ -102,20 +105,30 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
       key: NOTICE_STATUS,
     }, STATUS_ERROR_MS),
     player: {
-      engine,
+      engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
       baseUrl: '',
       canBoost: engine.canBoost,
       limiter: engine.limiter,
-      resolvePlayback: entry => api.streaming.playback(entry.trackId, { albumId: entry.albumId ?? undefined, quality, ...engine.playbackQuery() }),
+      resolvePlayback: entry => offline.resolve(entry, () =>
+        api.streaming.playback(entry.trackId, { albumId: entry.albumId ?? undefined, quality: abr.quality, ...engine.playbackQuery() })),
       // A failure that may pass is retried by the client. A track the server refused to stream
       // (gone, or not allowed) is told once and skipped, as one the browser cannot play.
       onLoadError: (entry, error, willRetry) => {
         if (willRetry || client.getSnapshot().session.current?.id !== entry.id) return
-        failCurrent(client, status, picked, entry.id, store.get(entry.trackId, entry.albumId)?.title, undefined, error)
+        failCurrent(client, status, picked, entry.id, store.get(entry.trackId, entry.albumId)?.title, error instanceof ApiError && error.code === 'offline_missing' ? error.message : undefined, error)
       },
     },
   })
-  return { client, setQuality: (next: StreamQuality) => { quality = next } }
+  return {
+    client,
+    setQuality: (target: StreamQuality, enabled: boolean) => {
+      if (abr.configure(target, enabled)) client.forgetPlayback()
+    },
+    resetQuality: () => {
+      abr.reset()
+      client.forgetPlayback()
+    },
+  }
 }
 
 function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[] {
@@ -144,16 +157,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const tab = use(claimTabDevice())
   const settings = useUserSettings().data
   const viewer = useCurrentUser()
+  const offline = useOffline()
+  const downloads = useOfflineDownloads()?.store
+  const downloadIndex = useDownloadIndex()
+  const [offlinePlayback] = useState(() => new OfflinePlayback(downloads))
+  useEffect(() => { offlinePlayback.setExplicitAllowed(viewer.allowsExplicit !== false) }, [offlinePlayback, viewer.allowsExplicit])
   // The page's own engine; the dev page's instrumented replacement is not the session's.
   const [engine] = useState(() => {
     if (!pageEngine || !socket) throw new Error('PlayerProvider needs an engine and the realtime socket')
     return pageEngine
   })
-  const [store] = useState(() => new TrackStore(request => api.catalog.trackSummaries(request)))
+  const [store] = useState(() => new TrackStore(request => {
+    if (navigator.onLine) return api.catalog.trackSummaries(request)
+    const index = downloads?.getIndex() ?? emptyDownloads
+    return Promise.resolve({ tracks: request.tracks.flatMap(({ id, albumId }) => downloadedTrack(index, id, albumId)?.track ?? []) })
+  }))
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
   const [invites] = useState(() => new InviteBox())
-  const [{ client, setQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites))
+  const [{ client, setQuality, resetQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback, settings))
   const jamInvite = useSyncExternalStore(invites.subscribe, invites.get)
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
@@ -169,18 +191,44 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     client.start()
-    return () => client.dispose()
-  }, [client])
+    return () => {
+      client.dispose()
+      offlinePlayback.dispose()
+    }
+  }, [client, offlinePlayback])
+  const pastDownloads = useRef<DownloadIndex>(emptyDownloads)
+  useEffect(() => {
+    const previous = pastDownloads.current.tracks
+    const next = downloadIndex.tracks
+    pastDownloads.current = downloadIndex
+    const changed = new Set<string>()
+    for (const [key, track] of Object.entries(previous)) {
+      if (track.cacheKey !== next[key]?.cacheKey) changed.add(track.track.id)
+    }
+    for (const [key, track] of Object.entries(next)) {
+      if (track.cacheKey !== previous[key]?.cacheKey) changed.add(track.track.id)
+    }
+    for (const id of changed) client.forgetPlayback(id)
+  }, [client, downloadIndex])
+  useEffect(() => {
+    if (offline) client.forgetPlayback()
+  }, [client, offline])
   useEffect(() => () => status.dispose(), [status])
   const statusLine = useSyncExternalStore(status.subscribe, status.get)
   useEffect(() => store.subscribe(summariesArrived), [store])
 
   useEffect(() => {
     if (!settings) return
-    setQuality(settings.qualityWifi)
     client.setNormalization(settings.normalization)
     client.setNormalizationTarget(settings.normalizationTarget ?? -18)
-  }, [client, setQuality, settings])
+  }, [client, settings])
+  const qualityWifi = settings?.qualityWifi ?? 'original'
+  const adaptiveQuality = settings?.adaptiveQuality ?? true
+  useEffect(() => setQuality(qualityWifi, adaptiveQuality), [setQuality, qualityWifi, adaptiveQuality])
+  useEffect(() => {
+    window.addEventListener('online', resetQuality)
+    return () => window.removeEventListener('online', resetQuality)
+  }, [resetQuality])
 
   const { session, queue } = snapshot
   useEffect(() => {
@@ -193,34 +241,42 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => clock.setRunning(false), [clock])
 
   const current = session.current
-  const stored = current ? store.get(current.trackId, current.albumId) : undefined
+  const local = current ? downloadedTrack(downloadIndex, current.trackId, current.albumId) : undefined
+  const stored = current ? store.get(current.trackId, current.albumId) ?? local?.track : undefined
   // The current track's own query, so its heart follows likes from anywhere.
   const fresh = useQuery({
     queryKey: [...queryKeys.track(current?.trackId ?? ''), current?.albumId ?? null],
     queryFn: () => api.catalog.track(current!.trackId, { albumId: current!.albumId ?? undefined }),
-    enabled: Boolean(current),
+    enabled: Boolean(current) && !offline,
   })
   const track = current && (fresh.data?.id === current.trackId ? fresh.data : stored)
   const lyrics = useQuery({
     queryKey: queryKeys.lyrics(track?.id ?? ''),
     queryFn: () => api.catalog.lyrics(track!.id),
-    enabled: Boolean(track?.hasLyrics),
+    enabled: Boolean(track?.hasLyrics) && !offline,
     staleTime: Infinity,
   })
 
 
   // The player says a radio is starting, and why one did not; a second press while one starts does nothing.
   const radio = useMutation({
-    mutationFn: (seed: RadioSeed) => (seed.type === 'artist' ? api.radio.artist(seed.id) : seed.type === 'sonic' ? api.radio.sonic(seed.id) : api.radio.track(seed.id)),
+    mutationFn: (seed: RadioSeed) => {
+      switch (seed.type) {
+        case 'preset': return api.radio.preset(seed.preset)
+        case 'artist': return api.radio.artist(seed.id)
+        case 'sonic': return api.radio.sonic(seed.id)
+        case 'track': return api.radio.track(seed.id)
+      }
+    },
     onMutate: () => status.show({ message: 'Starting radio…', tone: 'busy', key: RADIO_STATUS }),
     onSuccess: ({ tracks, context }) => {
       status.clear(RADIO_STATUS)
       picked.set(null)
       client.dispatch({ type: 'playTracks', tracks, startIndex: 0, shuffle: false, seed: randomSeed(), context, startedFrom: 'collection' })
     },
-    onError: (_error, seed) => status.show({
-      message: seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
-      detail: 'Try again.',
+    onError: (error, seed) => status.show({
+      message: seed.type === 'preset' ? 'Couldn’t start this radio preset' : seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
+      detail: seed.type === 'preset' && error instanceof Error ? error.message : 'Try again.',
       tone: 'error',
       key: RADIO_STATUS,
     }, STATUS_ERROR_MS),
@@ -239,7 +295,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const dispatch = (command: SessionCommand) => client.dispatch(command)
     const latest = () => client.getSnapshot()
     const shown = (entries: readonly QueueEntry[]) => entries.filter(entry => store.get(entry.trackId, entry.albumId))
-    const playable = (track: TrackSummary) => isPlayable(track, viewer)
+    const playable = (track: TrackSummary) => navigator.onLine
+      ? isPlayable(track, viewer)
+      : !explicitBlocked(track, viewer) && !!downloadedTrack(downloads?.getIndex() ?? emptyDownloads, track.id, track.album?.id)
     const titleOf = (entry: QueueEntry | undefined) => entry && store.get(entry.trackId, entry.albumId)?.title
     /** Sends a queue edit and, where the server can take it back, says so on the status line with Undo. */
     const undoable = (command: SessionCommand, message: string, undo = (commandId: string) => void dispatch({ type: 'undo', commandId })) => {
@@ -282,6 +340,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         dispatch({ type: 'setRepeat', value: repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off' })
       },
       setAutoplay: value => dispatch({ type: 'setAutoplay', value }),
+      setRate: rate => dispatch({ type: 'setRate', rate }),
       setSleepTimer: timer => dispatch({ type: 'setSleepTimer', timer }),
       playTracks: (tracks, startIndex = 0, context, options = {}) => {
         // A song by name stays put if it cannot be had; a list played whole moves on past it.
@@ -292,6 +351,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // The requested track, or the first playable one after it.
         const start = Math.max(0, candidates.findIndex(candidate => candidate.index >= startIndex))
         const { session } = latest()
+        if (!navigator.onLine && session.activeDeviceId && session.activeDeviceId !== tab.device.id && !followsJam(session)) {
+          dispatch({ type: 'transfer', deviceId: tab.device.id, play: false })
+        }
         if (followsJam(session)) {
           // In someone's jam only the host picks what plays; a member's pick joins the queue instead.
           if (session.jam?.queuePolicy !== 'everyone') {
@@ -413,7 +475,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       forgetPlayback: trackId => client.forgetPlayback(trackId),
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
-  }, [client, engine, listening, clock, store, tab, startRadio, viewer, picked, status, invites])
+  }, [client, engine, listening, clock, store, tab, startRadio, viewer, picked, status, invites, downloads])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket!)
@@ -443,10 +505,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     thisDeviceId,
     activeDeviceId: session.activeDeviceId,
     away: snapshot.away,
-    lyrics: lyrics.data ?? null,
+    lyrics: lyrics.data ?? local?.lyrics ?? null,
     // "No lyrics" only once the server said so: before the answer, or after a failure, they may
     // exist. A retry after a failure shows as loading again.
-    lyricsStatus: !track?.hasLyrics ? 'none' : lyrics.data ? 'ready' : lyrics.error && !lyrics.isFetching ? 'failed' : 'loading',
+    lyricsStatus: !track?.hasLyrics ? 'none' : lyrics.data || local?.lyrics ? 'ready' : offline ? 'none' : lyrics.error && !lyrics.isFetching ? 'failed' : 'loading',
     retryLyrics: () => void lyrics.refetch(),
     detached: snapshot.detached,
     canDetach: snapshot.canDetach,
@@ -454,6 +516,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     radioPending,
     outage: snapshot.outage,
     signal: snapshot.signal,
+    rate: session.rate,
+    canSetRate: snapshot.canSetRate,
     sleepTimer: session.sleepTimer,
     canSetSleepTimer: snapshot.canSetSleepTimer,
     serverNow,
@@ -618,6 +682,7 @@ function useMediaSession(client: SessionClient, engine: BrowserEngine, controls:
       playing: audible === 'playing',
       positionMs: clock.get(),
       durationMs: session.current?.durationMs ?? 0,
+      playbackRate: session.rate,
     })
   }, [clock, metadata, session, audible])
 }

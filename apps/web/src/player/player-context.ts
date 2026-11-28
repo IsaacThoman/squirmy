@@ -1,5 +1,5 @@
 import { type AwayDevice, deviceLabel, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
-import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
+import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RadioPreset, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
 import type { PlayerStatus } from './status'
@@ -56,6 +56,8 @@ export type PlayerState = {
   /** What the playing device plays, as it plays it (client-core's `SessionClientSnapshot.signal`). Left out by fixtures. */
   signal?: SignalPath | null
   /** The session's sleep timer, while one is set: it stops whichever device plays. */
+  rate?: number
+  canSetRate?: boolean
   sleepTimer?: SleepTimer
   /** The server takes a sleep timer, so the player offers one. */
   canSetSleepTimer?: boolean
@@ -79,7 +81,7 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  */
 export type PlayOptions = { shuffle?: boolean; collection?: boolean }
 /** `sonic`: a radio of songs that sound like the track (`POST /radio/sonic/:id`). */
-export type RadioSeed = { type: 'track' | 'artist' | 'sonic'; id: string }
+export type RadioSeed = { type: 'track' | 'artist' | 'sonic'; id: string } | { type: 'preset'; id: string; preset: RadioPreset }
 
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {
@@ -93,6 +95,7 @@ export type PlayerControls = {
   cycleRepeat: () => void
   setAutoplay: (value: boolean) => void
   /** Sets the session's sleep timer, or turns it off with null. */
+  setRate?: (rate: number) => void
   setSleepTimer: (timer: SleepTimerRequest | null) => void
   /** Replaces the queue with the playable `tracks`, starting at `startIndex` (or shuffled). */
   playTracks: (tracks: TrackSummary[], startIndex?: number, context?: PlaybackContext, options?: PlayOptions) => void

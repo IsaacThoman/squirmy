@@ -3,20 +3,20 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { closeSheet } from '../closeSheet';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
-import { crossfadeNote, crossfadeOptions } from '../player/engine/crossfade';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
-import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
+import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { SheetFrame, SheetRow, SheetRows } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { createThemedStyles, useColors } from '../theme';
 import {
-  explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
-  shareNowPlayingNote, targetOptions, useSettingsScreen,
+  shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
 
 export function SettingsScreen() {
@@ -29,6 +29,8 @@ export function SettingsScreen() {
   const [equalizer, setEqualizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
+  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   return <ScrollView keyboardShouldPersistTaps="handled">
     <SheetFrame title="Settings" onClose={() => closeSheet(router)}>
       {settings ? <>
@@ -61,6 +63,12 @@ export function SettingsScreen() {
               selected={crossfade === option.value} onPress={() => setCrossfade(option.value)} />)}
           </SheetRows>
           <Text style={styles.note}>{crossfadeNote}</Text>
+          {smartAvailable && <>
+            <SheetRows>
+              <SheetRow title={smartTransitionsLabel} icon="waveform.path" selected={smartTransitions} onPress={() => setSmartTransitions(!smartTransitions)} />
+            </SheetRows>
+            <Text style={styles.note}>{smartTransitionsNote}</Text>
+          </>}
         </>}
         <Text style={styles.heading}>Wi-Fi quality</Text>
         <SheetRows>
@@ -73,6 +81,11 @@ export function SettingsScreen() {
             selected={settings.qualityCellular === option.value} onPress={() => update({ qualityCellular: option.value })} />)}
         </SheetRows>
         <Text style={styles.note}>{qualityNote}</Text>
+        <SheetRows>
+          <SheetRow title={adaptiveQualityLabel} icon="waveform.path" selected={settings.adaptiveQuality ?? true}
+            onPress={() => update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
+        </SheetRows>
+        <Text style={styles.note}>{adaptiveQualityNote}</Text>
         {screen.errors.playback && <Text style={[styles.note, styles.error]}>{screen.errors.playback}</Text>}
         <Text style={styles.heading}>Library</Text>
         <SheetRows>
@@ -99,6 +112,11 @@ export function SettingsScreen() {
       <StorageSection />
       {settings && <>
         <Text style={styles.heading}>Privacy</Text>
+        <SheetRows>
+          <SheetRow title={shareActivityLabel} icon="headphones" selected={settings.shareActivity ?? false}
+            onPress={() => screen.setShareActivity(!settings.shareActivity)} />
+        </SheetRows>
+        <Text style={styles.note}>{shareActivityNote}</Text>
         <SheetRows>
           <SheetRow title={shareNowPlayingLabel} icon="eye" selected={settings.shareNowPlaying ?? false}
             onPress={() => screen.setShareNowPlaying(!settings.shareNowPlaying)} />

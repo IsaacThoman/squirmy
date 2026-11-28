@@ -8,17 +8,19 @@ import { displayAddress } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { serviceNames } from '../account/scrobbling';
 import {
-  explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   qualityOptions, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
 import { loadFailure } from '../data/errors';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
-import { crossfadeNote, crossfadeOptions } from '../player/engine/crossfade';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerNote, equalizerOptions, tvEqualizerOptions } from '../player/engine/equalizer';
-import { useCrossfadeSetting, useEqualizerSetting } from '../player/engine/output';
+import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from '../player/engine/setting';
+import { useStreamingCache } from '../streamingCache/context';
+import { limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
@@ -29,6 +31,8 @@ import {
 } from './settingsModel';
 import { colors, tv, type } from './theme';
 import { TabRoot } from './Sidebar';
+
+const streamingCacheNote = 'Keeps recently played songs and upcoming songs on this Apple TV. The limit is shared by all profiles. Apple TV may reclaim this space.';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
 const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or in the web app. Once connected, what you play on Apple TV is sent too.';
@@ -112,6 +116,8 @@ function Section({ title, footer, error, children }: { title?: string; footer?: 
 export function TvSettingsScreen() {
   const router = useRouter();
   const { state, unsaved, signOut, addAccount, switchTo } = useAccount();
+  const storage = useStorageSection();
+  const cache = useStreamingCache();
   const profiles = useAccountStorage().filter(profile => !profile.account.current);
   const screen = useSettingsScreen();
   const [note, setNote] = useState<string | null>(null);
@@ -121,6 +127,8 @@ export function TvSettingsScreen() {
   const [equalizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
+  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const { settings } = screen;
@@ -166,10 +174,14 @@ export function TvSettingsScreen() {
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
+        <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality ?? true)} note={adaptiveQualityNote} onNote={setNote}
+          onPress={() => screen.update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
         {equalizerAvailable && <Row title="Equalizer" value={optionLabel(equalizerOptions, equalizer.preset)} chevron
           note={equalizerNote} onNote={setNote} onPress={() => open('equalizer')} />}
         {crossfadeAvailable && <Row title="Crossfade" value={optionLabel(crossfadeOptions, crossfade)} chevron
           note={crossfadeNote} onNote={setNote} onPress={() => open('crossfade')} />}
+        {smartAvailable && <Row title={smartTransitionsLabel} value={onOff(smartTransitions)} note={smartTransitionsNote} onNote={setNote}
+          onPress={() => setSmartTransitions(!smartTransitions)} />}
         {/* Two values, so selecting the row switches between them, as a switch's row does. */}
         {showsEngineSetting() && <Row title="Engine" value={optionLabel(engineOptions, engine)} note={engineNote} onNote={setNote}
           onPress={() => setEngine(engine === 'native' ? 'classic' : 'native')} />}
@@ -187,6 +199,15 @@ export function TvSettingsScreen() {
           note={screen.settingsFailure.description} onNote={setNote} onPress={screen.settingsFailure.retry ?? undefined} />
         : <View style={styles.loading}><ActivityIndicator color={colors.secondary} /></View>}
     </Section>}
+
+    <Section title="Storage">
+      <Row title="Streaming Cache" value={optionLabel(limitOptions, storage.limitBytes)} chevron onNote={setNote}
+        note={streamingCacheNote} onPress={() => router.push('/settings/cache')} />
+      <Row title="Used by This Profile" value={storage.used} onNote={setNote} note="Space used by this profile’s cached songs." />
+      <Row title="Clear Streaming Cache" onNote={setNote} note="Clear cached songs for this profile."
+        onPress={storage.empty ? undefined : () => confirm('Clear streaming cache?',
+          'Cached songs for this profile will be removed from this Apple TV.', 'Clear Cache', () => cache?.clear())} />
+    </Section>
 
     <Scrobbling screen={screen} onNote={setNote} />
 
@@ -245,6 +266,7 @@ export function TvSettingsChoiceScreen() {
   const update = useUpdateSettings();
   const [error, setError] = useState<string | null>(null);
   const boosts = useNormalizationBoosts();
+  if (choice === 'cache') return <TvCacheLimitScreen />;
   if (isDeviceChoice(choice)) return <TvDeviceChoiceScreen choice={choice} />;
   if (!isChoice(choice)) return <PageState message="There’s no such setting." />;
   if (!settings.data) return settings.isError ? <PageState message={loadFailure(settings.error).description} onRetry={() => void settings.refetch()} /> : <PageState loading />;
@@ -263,6 +285,18 @@ export function TvSettingsChoiceScreen() {
     <Section error={error}>
       {spec.options.map(option => <Row key={option.value} title={option.label} checked={option.value === current}
         hasTVPreferredFocus={option.value === current} onNote={() => undefined} onPress={() => choose(option.value)} />)}
+    </Section>
+  </SettingsLayout>;
+}
+
+function TvCacheLimitScreen() {
+  const router = useRouter();
+  const storage = useStorageSection();
+  return <SettingsLayout title="Streaming Cache" note={streamingCacheNote}>
+    <Section>
+      {limitOptions.map(option => <Row key={option.value} title={option.label} checked={option.value === storage.limitBytes}
+        hasTVPreferredFocus={option.value === storage.limitBytes} onNote={() => undefined}
+        onPress={() => { storage.setLimit(option.value); router.back(); }} />)}
     </Section>
   </SettingsLayout>;
 }

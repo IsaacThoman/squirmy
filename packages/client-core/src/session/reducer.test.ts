@@ -12,6 +12,7 @@ import {
   type Session,
   splitSession,
 } from './reducer.js'
+import { sleepRemainingMs } from './sleep.js'
 
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const album = track(999)
@@ -32,6 +33,48 @@ function playing(count = 5, extra: Partial<Extract<AnySessionCommand, { type: 'p
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 const trackNumbers = (entries: QueueEntry[]) => entries.map(entry => Number(entry.trackId.slice(-12)))
 const currentTrack = (session: Session) => session.current && Number(session.current.trackId.slice(-12))
+
+describe('playback speed', () => {
+  it('defaults older session state to normal speed', () => {
+    const { rate, ...state } = splitSession(playing()).state
+    expect(rate).toBe(1)
+    expect(SessionState.parse(state).rate).toBe(1)
+  })
+
+  it('anchors the old position before applying a new rate', () => {
+    const slow = run(playing(), { type: 'setRate', rate: 0.5 }, 10_000)
+    expect(positionAt(slow, 14_000)).toBe(12_000)
+    const fast = run(slow, { type: 'setRate', rate: 2 }, 14_000)
+    expect(fast).toMatchObject({ positionMs: 12_000, anchorAt: 14_000, rate: 2 })
+    expect(positionAt(fast, 18_000)).toBe(20_000)
+    expect(positionAt(fast, 200_000)).toBe(200_000)
+    expect(run(fast, { type: 'setRate', rate: 2.1 }, 18_000)).toBe(fast)
+  })
+
+  it('scales only the sleep timers that follow the music', () => {
+    let session = run(playing(2), { type: 'setRate', rate: 2 }, 0)
+    session = run(session, { type: 'setSleepTimer', timer: { kind: 'track' } }, 0)
+    expect(sleepRemainingMs(session, 5000)).toBe(95_000)
+    session = run(session, { type: 'setSleepTimer', timer: { kind: 'queue' } }, 5000)
+    expect(sleepRemainingMs(session, 5000)).toBe(195_000)
+    session = run(session, { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } }, 5000)
+    expect(sleepRemainingMs(session, 6000)).toBe(299_000)
+  })
+
+  it('keeps the rate through pause, seek, sync and a track boundary', () => {
+    const fast = run(playing(2), { type: 'setRate', rate: 2 }, 0)
+    const paused = run(fast, { type: 'pause' }, 3000)
+    expect(positionAt(paused, 4000)).toBe(6000)
+    const sought = run(paused, { type: 'seek', positionMs: 15_000 }, 5000)
+    const resumed = run(sought, { type: 'play' }, 6000)
+    expect(positionAt(resumed, 7000)).toBe(17_000)
+    const synced = run(resumed, { type: 'syncPosition', entryId: fast.current!.id, positionMs: 18_000, stalled: true }, 7000)
+    expect(positionAt(synced, 7500)).toBe(18_000)
+    const next = run(resumed, { type: 'trackEnded', entryId: fast.current!.id }, 99_000)
+    expect(next).toMatchObject({ rate: 2, positionMs: 0, anchorAt: 99_000 })
+    expect(positionAt(next, 100_000)).toBe(2000)
+  })
+})
 
 describe('reduceSession', () => {
   it('returns the same object for invalid and unknown commands', () => {

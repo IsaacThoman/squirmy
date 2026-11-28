@@ -1,3 +1,6 @@
+import { DownloadedBadge } from '@/offline/DownloadedBadge'
+import { useAudioSettings } from '@/player/audio-settings'
+import { AudioVisualizer, VisualizerToggle } from './AudioVisualizer'
 import { contextLabel } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, MonitorSpeaker } from 'lucide-react'
@@ -8,6 +11,7 @@ import { Cover } from '@/components/music/Cover'
 import { SaveHeart } from '@/components/music/LibrarySave'
 import { Dialog } from '@/components/ui/dialog'
 import { IconButton } from '@/components/ui/icon-button'
+import type { MenuEntry } from '@/components/ui/menu'
 import { AMBIENT_WASH } from '@/lib/ambient'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
@@ -21,6 +25,7 @@ import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
 import { QueueContent } from './Queue'
 import { SleepTimerButton } from './SleepTimer'
+import { playbackSpeedMenuEntries } from './playback-speed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
 import { QualityBadge, TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
@@ -78,6 +83,7 @@ function useLeanBack(open: boolean) {
 
 /** Mount details on first use, then keep their scroll positions when switching panes. */
 function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; pane: NowPlayingPane; artwork: Artwork | null; onClose: () => void }) {
+  const { visualizer } = useAudioSettings()
   const [visited, setVisited] = useState(() => new Set([pane]))
   if (!visited.has(pane)) setVisited(new Set([...visited, pane]))
   return (
@@ -88,6 +94,11 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
           ? <SongContextMenu track={player.state.current.track} onNavigate={onClose}><div><Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" /></div></SongContextMenu>
           : <Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />}
       </div>
+      {visualizer && pane === 'art' && player.state.current && (
+        <div className="pointer-events-none absolute inset-x-6 bottom-4 mx-auto max-w-md rounded-xl border border-white/10 bg-background/75 px-3 backdrop-blur-md">
+          <AudioVisualizer mode="spectrum" tint={artwork?.color} playing={player.state.playing && !player.state.waiting && !playingElsewhere(player.state)} className="h-[clamp(2.5rem,10vh,5rem)]" />
+        </div>
+      )}
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={pane !== 'lyrics'} aria-hidden={pane !== 'lyrics'} className="now-playing-pane now-playing-lyrics overflow-clip">
           {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} />}
@@ -172,7 +183,11 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const player = usePlayer()
   const { state, controls } = player
   const [info, setInfo] = useState(false)
-  const infoEntries = [{ kind: 'separator' as const }, { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) }]
+  const menuEntries: MenuEntry[] = [
+    { kind: 'separator' },
+    ...playbackSpeedMenuEntries(player),
+    { label: 'Track info', icon: <Info />, onSelect: () => setInfo(true) },
+  ]
   const library = useLibrary()
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
@@ -212,6 +227,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                 )}
               </div>
               <div className="flex items-center gap-1">
+                <VisualizerToggle className="text-foreground max-md:size-11 pointer-coarse:size-11" />
                 <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
                 <DevicesPopover
                   side="bottom"
@@ -233,7 +249,10 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                     <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
                   </div>
                   {song(<div className="min-w-0 flex-1">
-                    <h2 className="truncate text-2xl font-semibold tracking-tight">{item?.track.title ?? 'Nothing playing'}</h2>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h2 className="truncate text-2xl font-semibold tracking-tight">{item?.track.title ?? 'Nothing playing'}</h2>
+                      {item && <DownloadedBadge track={item.track} />}
+                    </div>
                     {item && (
                       // A line of words, cut short; the song's menu goes to each artist too (`data-inline-links`).
                       <p data-inline-links className="truncate text-base text-muted-foreground">
@@ -246,7 +265,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   </div>)}
                   {/* Named after the song, as in the player bar: never the page's own heart. */}
                   {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
-                  {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={infoEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
+                  {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
                 </div>
                 <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} center={<QualityBadge signal={state.signal} onOpen={() => setInfo(true)} />} />
                 <div className="mt-1 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">

@@ -16,7 +16,7 @@ This page replaces the playback and streaming core on every client. Today's engi
 | Web | One `<audio>` element fed through Media Source Extensions with FLAC or AAC in fragmented MP4, so consecutive tracks share one timeline (sample-exact in Chromium, measured), routed through Web Audio for gain, EQ and a limiter. A second element only during a crossfade. Today's engine stays as the fallback. | Two elements handed over with `setTimeout`; Web Audio decode-ahead; WebCodecs |
 | Normalization | Boost allowed everywhere, a true-peak limiter after it, a selectable target, and an estimated gain for tracks not yet measured. | Attenuation only on iOS; a `1/peak` clamp on the web |
 | Connect | Queue changes go out as small diffs against a queue version, with the full queue as a checkpoint; clients that do not ask for diffs get the full queue as today. Queue edits can be undone. | The full queue on every track end |
-| Android | Media3 ExoPlayer behind the same JavaScript interface, later. | |
+| Android | Media3 ExoPlayer behind the same JavaScript interface. | Native by default where the module is installed. |
 
 ## What is wrong today
 
@@ -140,10 +140,11 @@ Trade-off accepted: on the buffered path the receiver reportedly gets AAC, not l
 - **One process-wide engine** (`SquirmyAudioEngine.shared`), created natively on first use and owned by no view or JavaScript object. It outlives a JavaScript reload and is the same object whichever scene drives it, which is what CarPlay needs (see [CarPlay](#carplay)).
 - **Queues.** A decode queue (serial, user-initiated QoS) owns the decoders and may block on the byte cache. A feed queue (serial, user-interactive QoS) owns the timeline, DSP and renderer and never blocks on input/output: it only takes from the per-item PCM rings. Events go to JavaScript on the main queue. Nothing of ours runs on a real-time audio thread, because the renderer pulls from its own buffer.
 - **Engine rate.** The timeline runs at the output's sample rate (`AVAudioSession.sampleRate`, 48 kHz on current iPhones), so the system does not resample again. Each item is converted with `AVAudioConverter` at mastering quality when its rate differs. When the route changes the rate (`OutputConfigurationDidChange`), the engine re-renders from the playhead at the new rate. Channels: mono plays on both sides; more than two channels are downmixed to stereo (spatial and multichannel output on tvOS can come later through `allowedAudioSpatializationFormats`).
-- **Lead.** The feed loop (a 20 ms timer on the feed queue, enqueuing while `isReadyForMoreMediaData`) keeps 0.4 s rendered ahead on local, wired, USB and Bluetooth routes, and 10 s on AirPlay. Rendering is cheap (estimated at tens of milliseconds of CPU for 10 s of stereo through a 10-band EQ and an oversampled limiter), so the AirPlay lead costs memory (10 s is under 4 MB) more than CPU; M8 measures it. The decoders keep 3 s (local) or 12 s (AirPlay) of PCM decoded beyond the lead.
+- **Lead.** The feed loop (a 20 ms timer on the feed queue, enqueuing while `isReadyForMoreMediaData`) keeps 0.4 s rendered ahead on local, wired, USB and Bluetooth routes, and 10 s on AirPlay. The decoders keep 3 s (local) or 12 s (AirPlay) of PCM decoded beyond the lead.
 - **Underruns.** The renderer's clock does not stop when it runs dry, so the engine stops it: when the lead falls under 60 ms with the next PCM not decoded (the network stalled), the synchronizer's rate goes to 0 at the current time and the state is `buffering`; at 1 s decoded ahead, or the item fully downloaded, it resumes at the same time.
-- **Changing what is already queued.** Locally, nothing needs flushing: new settings are heard after at most the 0.4 s lead. On AirPlay, a queue edit that changes the next item, an EQ change and a crossfade setting change call `flush(fromSourceTime: playhead + 1.5 s)` and re-render from there; if it is refused, `flush()` and re-render from the playhead (a short gap, acceptable for an edit). Seeks always `flush()` and re-render.
-- **Automatic flushes** (`WasFlushedAutomatically`, after route changes and rate changes): re-render from the flush time out of a history ring of decoded PCM (2 s locally, 12 s on AirPlay), so the decoders do not have to seek back.
+- **Changing what is already queued.** Local queue and settings edits take effect after the committed lead of at most 0.4 s. On AirPlay, a queue edit that changes the next item, an EQ change, or a crossfade or Smart transitions setting change requests `flush(fromSourceTime: playhead + 1.5 s)`. The renderer discards by buffer start timestamp. Rendering resumes at the first discarded buffer, and a crossfade that starts within the retained prefix can finish under its existing settings. A refusal uses `flush()` and re-renders from the playhead. Seeks always use `flush()` and re-render.
+- **Automatic flushes** (`WasFlushedAutomatically`, after route changes and rate changes): restore the decoded PCM sent to the renderer from the reported flush time, keeping 2 s behind the playhead locally and 12 s on AirPlay. The timeline history includes the DSP output so a recovery preserves each sample, even through a gain ramp or a crossfade. The item decoders seek only when the requested PCM has aged out. A renderer output configuration notification restores the queue from the playhead. If the output sample rate changed, decoding resumes at the new rate.
+- **AirPlay startup.** With PCM queued, the engine waits for `hasSufficientMediaDataForReliablePlaybackStart` before starting the clock. After 3 s it starts with the available media. Local playback starts as soon as PCM is available.
 
 ### Gapless
 
@@ -163,8 +164,9 @@ A song chosen on another device, or one the user skips to, is not gapless by def
 - **Never inside an album.** When the next entry is the next track of the same album in album order (the session's context is that album and shuffle is off, the same test `gainFor` uses for album gain, and the entry was not slotted in with Play next), the transition is gapless whatever the setting. `SessionClient` says so on the preload (`EnginePreload.albumRun`). Repeat all wrapping from an album's last track to its first counts as in order, so it is gapless too.
 - **Shape:** equal power (sine and cosine) over the whole duration, both items at their own normalization gain; measured constant within 0.0002 dB over a 4 s fade of two tones. The mix always goes through the limiter, since two songs can sum over the ceiling where neither does alone. A user skip uses the 5/10 ms de-click fades instead.
 - **Length.** At most half of either entry, so a short song is not all fade. The loaded entry's end has to be known when its fade begins, so while a crossfade is set its decoder runs the fade's length further ahead. A preload that arrives late, or is not decoded in time, gets what is left of the outgoing entry (gapless under 0.1 s).
+- **Placed by the songs' timing.** The playback descriptor's optional `timing` (the file's `audibleStartMs`, `audibleEndMs`, `introEndMs`, `outroStartMs`, `bpm` and `beatOffsetMs` from [sonic analysis](./server/sonic-analysis.md#how-crossfades-use-it); null for a file not analysed) reaches the engine as `EngineMedia.timing`, and `crossfadePlan` (`packages/client-core/src/transition.ts`) places the fade: it ends where the outgoing song falls silent, which then stops (`Crossfade.fromEnd`: its trailing silence is never queued), and the incoming one starts at its `audibleStartMs`. With **Smart transitions** (`setSmartTransitions`, a device setting beside the crossfade, off by default) the fade lasts the longer of the outgoing outro (`outroStartMs` to the silence) and the incoming intro (`audibleStartMs` to `introEndMs`), at least 1 s and at most the setting. Timing outside the song's half nearest the edge is ignored. The Swift `TransitionPlan` is the same rules with the same test cases. None of it applies to `albumRun`, or with crossfade off: gapless playback keeps every sample. Since the incoming entry can start past 0, `SessionClient` follows an `ended` whose new entry the engine reports 250 ms or more in with a `seek` to it, so the session neither seeks it back nor anchors other devices at 0. Beats are not matched yet.
 - **Engine contract.** `ended` for the outgoing entry is emitted when the incoming entry's first sample plays, which with crossfade is up to the fade length before the outgoing one ends, and `getStatus()` from then on reports the incoming entry. Its documentation in `packages/client-core/src/engine.ts` says so; `SessionClient` handles `ended` as before. The outgoing entry's listened time is short by the fade, which the session's play accounting already tolerates (a play counts as complete after half the track).
-- **Skips, seeks and edits.** A load (a skip) or a seek during a fade drops the outgoing entry. Seeking back before a fade crossfades again when it comes; seeking into the last seconds starts a shorter one at once. A preload replaced before its fade is heard is crossfaded into instead. An automatic flush inside a fade renders it again from there, both entries where they were (tested bit for bit).
+- **Skips, seeks and edits.** A load (a skip) or a seek during a fade drops the outgoing entry. Seeking back before a fade crossfades again when it comes; seeking into the last seconds starts a shorter one at once. A preload replaced before its fade is heard is crossfaded into instead. An automatic flush inside a fade restores both entries where they were (tested bit for bit).
 - **Sleep timer.** The timer's fade has to turn both entries down, but `setGain` reaches only the loaded one. An engine with `setFade` (the native one) gets the fade on its own and applies it over everything it plays, ramped over 250 ms; `SessionClient` then leaves it out of the gains. End of song and end of queue preload nothing, so they never crossfade into what would follow.
 - On AirPlay the fade is rendered like everything else, into the one stream: two players cannot both be heard there.
 
@@ -187,9 +189,9 @@ A song chosen on another device, or one the user skips to, is not gapless by def
 
 ### Speed
 
-- 0.5× to 2×, per device, off (1×) by default. The synchronizer's rate does it, with `audioTimePitchAlgorithm = .spectral` so the pitch stays (all three algorithms worked at 1.5×; spectral is the one meant for music). A rate change makes the renderer flush itself, which the engine handles like any automatic flush.
-- Today the session's position is computed as anchor plus elapsed time, which assumes 1×. The session gains an optional `rate` (default 1) that the position arithmetic multiplies by, so other devices show the right position; older clients ignore it and are corrected by `syncPosition` as now.
-- Whether AirPlay receivers honour a rate other than 1 is not documented; the speed control is hidden while the route is AirPlay until it is verified on a receiver.
+- Now Playing offers 0.5× to 2×, with 1× as the default. The rate belongs to the playback session and follows the queue and device transfers. The native Apple engine sets the synchronizer rate and uses `audioTimePitchAlgorithm = .spectral` to preserve pitch. Its existing automatic flush recovery handles renderer flushes on rate changes. The web uses pitch-preserving `playbackRate`, Media3 uses `PlaybackParameters`, and the classic engine uses Expo Audio’s high-quality pitch correction.
+- Position advances by elapsed wall time multiplied by `rate`. Changing speed anchors the position at the previous rate before advancing at the new one. Snapshots without `rate` default to 1. Older clients can reconcile their positions with `syncPosition` updates. End-of-song and end-of-queue countdowns convert remaining media time to wall time. Timed sleep timers use their original wall-clock deadline.
+- The Apple engines play at 1× on AirPlay and hide the control while routed there. The active device resets its session to 1× when it switches to AirPlay or a fixed-speed engine. AirPlay receiver support for other rates awaits hardware verification.
 
 ### Bytes, the streaming cache and downloads
 
@@ -221,7 +223,7 @@ Draft pull request #233 starts React Native without a phone window when the car 
 
 ### tvOS
 
-The same module, built for tvOS 17. Routes are mostly HDMI and the TV's own AirPlay; EQ and speed are hidden until the TV has settings for them.
+The same module, built for tvOS 17. Routes are mostly HDMI and the TV's own AirPlay. Speed is in Now Playing’s song menu and is hidden while routed to AirPlay.
 
 ### JavaScript interface
 
@@ -239,6 +241,7 @@ type NativeItem = {
   gapless: Gapless | null        // from the descriptor; FileDecoder reads the file's own instead
   decoder: 'file' | 'stream'     // 'stream' for server transcodes
   albumRun: boolean      // the next item continues this one's album: never crossfade into it
+  timing: { audibleStartMs, audibleEndMs, introEndMs, outroStartMs } | null   // crossfadePlan's input
 }
 interface SquirmyAudio {
   load(item: NativeItem & { autoplay: boolean }): void
@@ -247,6 +250,7 @@ interface SquirmyAudio {
   getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock
   setEqualizer(curve: { bandsDb: number[]; preampDb: number } | null): void   // the device's setting, from followOutputSettings
   setCrossfade(seconds: number): void            // 0 for none; the device's setting
+  setSmartTransitions(on: boolean): void         // crossfades follow the outro and intro; the device's setting
   setFade(level: number): void                   // the sleep timer's fade, over everything that plays
   probeCodecs(): string[]                          // e.g. ['flac','alac','aac','mp3','wav','aiff','opus']
   prefetch(cacheKey: string, url: string): void; cancelPrefetch(cacheKey: string): void
@@ -261,8 +265,8 @@ interface SquirmyAudio {
 
 ### Rollout
 
-- `createPlayerEngine` picks the engine from a device setting, `playbackEngine: 'classic' | 'native'`, shown in Settings → Playback in development and TestFlight builds. `native` falls back to `ExpoAudioEngine` when the module is missing (an old build, Android) or fails to start, and says so in the log.
-- Default `classic` until the engine has the [Implementation plan](#implementation-plan)'s first three iOS pull requests and has been verified on a device with AirPlay and CarPlay; then `native` in TestFlight for a release; then `native` everywhere. `ExpoAudioEngine`, `silence.m4a` and the `expo-audio` dependency are removed one release after that.
+- Apple builds pick the engine from the device's `playbackEngine: 'classic' | 'native'` setting, shown in Settings → Playback in development and TestFlight builds. Android starts with Media3. Both use `ExpoAudioEngine` when the selected native module is missing or fails to start.
+- Apple builds with the native module default to `native` unless the listener selected `classic` on that device. Development and TestFlight builds keep the Classic choice for one TestFlight release to verify the rollout, including on AirPlay and CarPlay. After that cycle, M9's second step removes the choice, `ExpoAudioEngine`, `silence.m4a`, `holdBackgroundTime` and `expo-audio`.
 
 ### Testing
 
@@ -270,16 +274,16 @@ interface SquirmyAudio {
 - Fixtures are generated by a script from `apps/server/src/test/audio.ts`'s tone generator: a continuous quiet tone cut into two halves at a frame that is no codec's multiple, in every delivery format. Tests decode both halves and check the boundary to the sample, as in [Measurements](#measurements).
 - The JavaScript side is tested as today, with `FakeEngine` for `SessionClient` and a fake native module for `NativeEngine`, reusing `ExpoAudioEngine.test.ts`'s cases where they still apply.
 
-## Android shape
+## Android engine
 
-Not in Phase 1; the shape keeps the JavaScript interface the same.
+The Kotlin Expo module implements the native playback interface with Media3. A single ExoPlayer queues the active entry and its preload, letting Media3 use each format's gapless metadata. Squirmy's fragmented AAC and Opus profiles also use the descriptor to supply packet padding, and AAC priming, to the PCM sink. The server uses the codec list reported by the device. ALAC originals require a device decoder for ALAC; the server can deliver FLAC where ALAC is unavailable.
 
-- **Media3 ExoPlayer** in the same Expo module (`android/`), one player with a playlist of the current and next item. ExoPlayer is gapless for MP3 (LAME tag), MP4 (`iTunSMPB` and single-edit edit lists), Opus (pre-skip) and FLAC, and server transcodes carry the descriptor's numbers for anything it misses.
-- **DSP** as `AudioProcessor`s in `DefaultAudioSink` (gain, EQ, limiter) ahead of the built-in `SonicAudioProcessor` for speed. Processors need 16-bit PCM output (float output disables them).
-- **Crossfade** is not built into Media3 ([androidx/media#2](https://github.com/androidx/media/issues/2)): two players with volume ramps behind one `ForwardingPlayer`, only for transitions that crossfade.
-- **Cache:** one `SimpleCache` with an LRU evictor for streaming and another with `NoOpCacheEvictor` for downloads, read through `CacheDataSource`, so streaming caches in one pass.
-- **System integration:** `MediaLibraryService` for the notification, the lock screen and Android Auto.
-- **Codecs:** the platform decodes Opus (Android 5+) and FLAC (Android 8.1+); ALAC needs FFmpeg, so Android leaves `alac` out of `codecs` and gets FLAC.
+- **Signal processing.** The PCM sink applies linear ReplayGain with boost, a ten-band EQ with the Apple engine's center frequencies and response targets, and a linked-channel lookahead limiter that estimates true peaks at four times the sample rate and targets −1 dBTP. Media3 keeps this path on 16-bit PCM. The limiter runs independently on each source during an overlap.
+- **Transitions.** Eligible crossfades use two players with equal-power volume curves. With Smart transitions, the engine uses the analysed intro and outro. Album continuations keep the regular playlist transition. A late preload falls back to the playlist.
+- **Cache.** Playback and prefetch share a size-bounded `SimpleCache` through `CacheDataSource`. The same byte ranges serve both readers. When all ranges of a keyed stream are present, the engine hands the JavaScript cache a complete file for its account-aware storage and download flow. Downloads read their local files directly.
+- **System controls.** `SquirmyMediaService` publishes live Media3 playback in the notification shade, on the lock screen, and to Bluetooth controls. Transport and favorite actions go through the same session callbacks as the app. Media3 manages audio focus and pauses when an audio output disappears.
+- **Server connection.** Android accepts HTTP server addresses entered in Connect, including self-hosted servers on the local network.
+- **Android Auto.** The service exposes the live queue's current and preloaded entries to a media browser. Launch Squirmy and start a session on the phone to browse this queue. Browsing the full server library and restoring playback after the app process exits are follow-up work. Vehicle and Desktop Head Unit validation is pending.
 
 ## Server streaming
 
@@ -403,10 +407,17 @@ The same split chirp, played in Playwright's Chromium 159 (headless shell) throu
 - **Output device.** `AudioContext.setSinkId` (Chrome and Edge 110+). Firefox and Safari have `setSinkId` only on media elements, which does nothing once the element plays into Web Audio, so the device picker is hidden there. As built, Chromium names its outputs (`enumerateDevices`) only to a page that may use the microphone, so Settings asks once, stops the microphone at once, and lists them; `selectAudioOutput` is used instead where a browser has it. The choice and the equalizer are kept per browser (localStorage), and a device that is gone leaves the system's default playing until it is back.
 - **Crossfade.** A second element and `MediaSource` for the incoming track, its own gain node into the same EQ, both gains on equal-power curves on the `AudioContext` clock. Starting the incoming element is accurate to tens of milliseconds, which a fade hides.
 - **Crossfade as built (W4).** `CrossfadeEngine` (`apps/web/src/player/engine/crossfade-engine.ts`) is the page's engine: two of the browser's engines (`MseEngine` in Chromium, `WebPlayerEngine` elsewhere) on one `AudioContext`, each into a fade gain of its own in front of the one `OutputChain`, so the mix is equalized and limited once. With crossfade off, or when the preload `continuesAlbum` (a field `SessionClient` now sets on `EnginePreload`, from the album-gain test), the preload goes to the active engine, gapless as before. Otherwise it is loaded paused on the other engine; when the active entry is the fade's length (and 150 ms) from its end the other engine plays, and from its `playing` both fade gains follow 256-point cosine and sine curves (`setValueCurveAtTime`) over the setting, at most half of either song, each entry at its own gain. `ended` for the outgoing entry goes out then, as the contract sentence in `engine.ts` says. A pause, seek, load or stop mid-fade ends it over 10 ms; a skip to the preloaded entry starts it where it is already loaded; a preload that fails there falls back to the active engine's gapless change. The setting (Off, 2 to 12 s) is kept per browser.
+- **Crossfade by timing.** `CrossfadeEngine` follows `crossfadePlan` too: the standby engine loads the incoming entry paused at its `incomingStartMs` (a skip to it seeks back to where it is asked), the fade starts the plan's length (and 150 ms) before the outgoing entry's `outgoingEndMs`, and the outgoing engine stops once its fade is over, before its trailing silence. `scripts/e2e-engine.mjs` records both in Chromium: with timing that says the first tone falls silent at 7 s of 8, the 4 s fade ends there and the second tone starts at 1.5 s; with Smart transitions and a 2 s outro, the fade takes 2 s.
 - **Measured (W4)**, recorded from the graph in Playwright's Chromium 159 by `scripts/e2e-engine.mjs`: two tones at the same level (880 Hz, then 330 Hz) crossfaded over 4 s keep their power within 0.01 dB from before the fade to after it, on both engines; both tones are heard (each over -40 dB of its level) for 4.00 s, ending with the first; `ended` arrives with the incoming entry already reporting `playing` at 0 ms; and the halves of the split tone with crossfade on and `continuesAlbum` meet at 0 samples, none wrong.
 - **Speed:** `playbackRate`, with `preservesPitch` (the default).
 - **Fallback.** Without MSE (or `ManagedMediaSource` on iOS, which needs `disableRemotePlayback`, so no AirPlay from Safari), or without a supported codec, `WebPlayerEngine` stays, with its gain changes ramped. As built, `createBrowserEngine` (`engine/choose.ts`) picks `MseEngine` in Chromium only (client hints, or the user agent on plain HTTP, where there are none), from the measurements above.
 - **Content-Security-Policy.** The element gets its `MediaSource` through a `blob:` URL, which `media-src 'self'` refuses (measured), so the server allows `media-src 'self' blob:`.
+
+## Adaptive streaming quality
+
+Web and mobile start at the account's streaming quality for the network. Two mid-song buffering events within 45 seconds lower the quality of subsequent stream resolutions one tier, from Original to High to Data Saver. Each step down starts a 45-second cooldown. Three consecutive server-streamed songs that finish without a stall restore one tier, up to the configured quality. Downloads and cached files play locally and leave the controller alone. The current stream keeps playing when the quality changes, and upcoming streams resolve again at the new tier.
+
+Adaptive quality is on by default and can be turned off in Settings. The preference follows the account. Each player keeps its own short-term playback history and resets it after a quality setting change, when the browser comes back online, or when mobile switches to Wi-Fi.
 
 ## Connect queue transport
 
@@ -498,9 +509,13 @@ Each item is one pull request against `dev`, small enough for one agent. **Deps*
 
 **M7. `feat(sessions): playback speed`** — `rate` in the session state and position arithmetic (contracts, reducer, server), the engine's rate and pitch algorithm, the control (hidden on AirPlay). Deps: M1. Acceptance: reducer tests for position at 0.5× and 2×; an old client's optimistic state is corrected by `syncPosition`.
 
+Implemented on web, iOS, tvOS and Android. Gapless boundaries use media time and crossfade scheduling converts between media time and wall time.
+
 **M8. `feat(mobile): AirPlay 2 buffering`** — the 10 s lead on AirPlay, flushing ahead for edits and settings, recovery from automatic flushes and output configuration changes, start once `hasSufficientMediaDataForReliablePlaybackStart`. Deps: M1. Verify: play to one and to two AirPlay 2 speakers (multi-room from Control Center); skip, edit the queue and change EQ while playing there; walk out of Wi-Fi range briefly; switch between the phone speaker and AirPlay mid-song.
 
-**M9. `feat(mobile): make the native engine the default`** — after M1 to M3 and M8 have been on TestFlight for a release: default `native`, then remove `ExpoAudioEngine`, `silence.m4a`, `holdBackgroundTime` and `expo-audio`. Deps: M1, M2, M3, M8.
+Implemented. `AirPlayTests` measures rendered leads of 0.4 s and 10 s on the fake output. The tests check decode-ahead within one decoder block, sample-exact recovery inside both history windows, decoder seeks outside those windows, and a 3 s preroll timeout. At 48 kHz, stereo float PCM uses about 3.84 MB for 10 s and 4.61 MB for 12 s, before buffer and DSP state overhead. Receiver latency, CPU use and the speaker checks above remain to be measured on hardware.
+
+**M9. Native engine by default.** Step 1 defaults to the native module on Apple builds that include it and keeps Classic available in development and TestFlight for one release. Step 2 removes the fallback and its dependency after that release is verified. Dependencies are M1, M2, M3 and M8.
 
 ### Web
 
@@ -518,7 +533,7 @@ Each item is one pull request against `dev`, small enough for one agent. **Deps*
 S1 ─────────────────────────────────────────────┐
 S2 ──► S3 ──┬──► M3 ──┐                          │
             └──► W2 ──► W3 ──► W4                │
-M1 ──┬──► M2 ────────┼──► M9 (after a TestFlight release)
+M1 ──┬──► M2 ────────┼──► M9 (Classic removal after a TestFlight release)
      ├──► M4 ──► M5, M6
      ├──► M7
      └──► M8 ────────┘

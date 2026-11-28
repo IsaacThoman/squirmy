@@ -1,5 +1,6 @@
 import type { PlayerEngine } from '@squirmy/client-core'
 import type { PlaybackQuery } from '@squirmy/contracts'
+import type { AnalyserTap } from './output'
 import type { EqGains } from './equalizer'
 
 /** What the page needs of its audio engine on top of the client-core contract. */
@@ -25,6 +26,10 @@ export interface BrowserEngine extends PlayerEngine {
   setOutputDevice(sinkId: string): Promise<void>
   /** Crossfades between songs over `seconds` (0 is off), where the engine can (`CrossfadeEngine`). */
   setCrossfade?(seconds: number): void
+  /** Fits each crossfade to the songs' outro and intro, where the engine can (`CrossfadeEngine`). */
+  setSmartTransitions?(on: boolean): void
+  /** Taps the final local audio output while a visualizer is mounted. */
+  tapAnalyser?(): AnalyserTap | undefined
   /** Stops playback and releases the elements and the audio context. */
   dispose(): void
 }

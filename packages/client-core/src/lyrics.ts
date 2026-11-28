@@ -1,3 +1,5 @@
+import type { Lyrics } from '@squirmy/contracts'
+
 /** A word of a line, as Enhanced LRC times it: from `startMs` until `endMs`, in milliseconds into the song. */
 export type TimedWord = { startMs: number; endMs: number; text: string }
 
@@ -7,7 +9,7 @@ export type TimedWord = { startMs: number; endMs: number; text: string }
  * included. `translation` is a second line given the same time, as LRC files carry a translation
  * or a romanization.
  */
-export type TimedLyric = { startMs: number; text: string; words?: TimedWord[]; translation?: string }
+export type TimedLyric = { startMs: number; text: string; words?: TimedWord[]; translation?: string; romanized?: string }
 type SourceLyric = Omit<TimedLyric, 'words'> & { words?: (Omit<TimedWord, 'endMs'> & { endMs?: number })[] }
 
 const stamp = /\[(\d+):(\d+(?:[.:]\d+)?)\]/g
@@ -83,7 +85,7 @@ export function parseLrc(lrc: string, options?: { inferWordEnds: false }): Sourc
     const text = timed ? timed.text.trim() : body.trim()
     for (const [, minutes, seconds] of times) {
       const at = ms(minutes!, seconds!)
-      const line: TimedLyric = { text, startMs: shift(at) }
+      const line: TimedLyric = { text, startMs: Math.round(at) }
       // Word stamps are the first time's; the line's other times move them along with it.
       if (timed) line.words = timed.words.map(word => ({ ...word, startMs: shift(word.startMs + at - first), endMs: shift(word.endMs + at - first) }))
       lines.push(line)
@@ -93,12 +95,16 @@ export function parseLrc(lrc: string, options?: { inferWordEnds: false }): Sourc
   const merged: TimedLyric[] = []
   for (const line of lines) {
     const before = merged.at(-1)
-    if (before && before.startMs === line.startMs && before.text && line.text && before.translation === undefined && before.text !== line.text) {
-      before.translation = line.text
-      continue
+    if (before?.startMs === line.startMs && before.text && line.text) {
+      if (before.text === line.text || before.translation === line.text) continue
+      if (before.translation === undefined) {
+        before.translation = line.text
+        continue
+      }
     }
     merged.push(line)
   }
+  for (const line of merged) line.startMs = shift(line.startMs)
   if (options?.inferWordEnds === false) {
     return merged.map((line) => ({
       ...line,
@@ -115,6 +121,40 @@ export function parseLrc(lrc: string, options?: { inferWordEnds: false }): Sourc
     }
   }
   return merged
+}
+
+export const lyricAlternates = [
+  { field: 'translation', label: 'Translation' },
+  { field: 'romanized', label: 'Romanization' },
+] as const
+export type LyricAlternate = (typeof lyricAlternates)[number]['field']
+type AlternateLine = Partial<Record<LyricAlternate, string>>
+
+export function availableLyricAlternates(lines: readonly AlternateLine[]) {
+  return lyricAlternates.filter(({ field }) => lines.some(line => Boolean(line[field])))
+}
+
+export function shownLyricAlternates(line: AlternateLine, shown: Record<LyricAlternate, boolean>): string[] {
+  return lyricAlternates.flatMap(({ field }) => shown[field] && line[field] ? [line[field]] : [])
+}
+
+/** Align independently timed LRC sidecars with the original lines, including their offsets. */
+export function withLyricAlternates(lines: TimedLyric[], lyrics: Pick<Lyrics, LyricAlternate>): TimedLyric[] {
+  const { translation, romanized } = lyrics
+  if (!translation && !romanized) return lines
+  const byTime = (lrc: string | null | undefined) => new Map((lrc ? parseLrc(lrc) : []).map(line => [line.startMs, line.text]))
+  const translated = byTime(translation)
+  const roman = byTime(romanized)
+  return lines.map(line => {
+    if (!line.text) return line
+    const translatedText = translated.get(line.startMs)
+    const romanText = roman.get(line.startMs)
+    return {
+      ...line,
+      ...(translatedText ? { translation: translatedText } : {}),
+      ...(romanText ? { romanized: romanText } : {}),
+    }
+  })
 }
 
 /**
