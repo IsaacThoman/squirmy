@@ -14,7 +14,7 @@ import { SheetFrame, SheetRow, SheetRows } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { createThemedStyles, useColors } from '../theme';
 import {
-  explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
   shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
@@ -81,6 +81,11 @@ export function SettingsScreen() {
             selected={settings.qualityCellular === option.value} onPress={() => update({ qualityCellular: option.value })} />)}
         </SheetRows>
         <Text style={styles.note}>{qualityNote}</Text>
+        <SheetRows>
+          <SheetRow title={adaptiveQualityLabel} icon="waveform.path" selected={settings.adaptiveQuality ?? true}
+            onPress={() => update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
+        </SheetRows>
+        <Text style={styles.note}>{adaptiveQualityNote}</Text>
         {screen.errors.playback && <Text style={[styles.note, styles.error]}>{screen.errors.playback}</Text>}
         <Text style={styles.heading}>Library</Text>
         <SheetRows>
