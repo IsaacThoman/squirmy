@@ -43,6 +43,7 @@ export type NativeStatus = {
   positionMs: number;
   /** Asked to play and not paused since, which includes loading and buffering to play. */
   playing: boolean;
+  airPlay?: boolean;
 };
 
 export type SquirmyAudio = {
@@ -52,6 +53,7 @@ export type SquirmyAudio = {
   pause(): void;
   seek(positionMs: number): void;
   setGain(gain: number): void;
+  setRate?(rate: number): void;
   stop(): void;
   /** While true and nothing is loaded, plays silence so iOS keeps the app running. */
   holdAudioSession(hold: boolean): void;

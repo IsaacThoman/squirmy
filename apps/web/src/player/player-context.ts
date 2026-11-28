@@ -56,6 +56,8 @@ export type PlayerState = {
   /** What the playing device plays, as it plays it (client-core's `SessionClientSnapshot.signal`). Left out by fixtures. */
   signal?: SignalPath | null
   /** The session's sleep timer, while one is set: it stops whichever device plays. */
+  rate?: number
+  canSetRate?: boolean
   sleepTimer?: SleepTimer
   /** The server takes a sleep timer, so the player offers one. */
   canSetSleepTimer?: boolean
@@ -93,6 +95,7 @@ export type PlayerControls = {
   cycleRepeat: () => void
   setAutoplay: (value: boolean) => void
   /** Sets the session's sleep timer, or turns it off with null. */
+  setRate?: (rate: number) => void
   setSleepTimer: (timer: SleepTimerRequest | null) => void
   /** Replaces the queue with the playable `tracks`, starting at `startIndex` (or shuffled). */
   playTracks: (tracks: TrackSummary[], startIndex?: number, context?: PlaybackContext, options?: PlayOptions) => void

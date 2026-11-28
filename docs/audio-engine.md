@@ -189,9 +189,9 @@ A song chosen on another device, or one the user skips to, is not gapless by def
 
 ### Speed
 
-- 0.5× to 2×, per device, off (1×) by default. The synchronizer's rate does it, with `audioTimePitchAlgorithm = .spectral` so the pitch stays (all three algorithms worked at 1.5×; spectral is the one meant for music). A rate change makes the renderer flush itself, which the engine handles like any automatic flush.
-- Today the session's position is computed as anchor plus elapsed time, which assumes 1×. The session gains an optional `rate` (default 1) that the position arithmetic multiplies by, so other devices show the right position; older clients ignore it and are corrected by `syncPosition` as now.
-- Whether AirPlay receivers honour a rate other than 1 is not documented; the speed control is hidden while the route is AirPlay until it is verified on a receiver.
+- Now Playing offers 0.5× to 2×, with 1× as the default. The rate belongs to the playback session and follows the queue and device transfers. The native Apple engine sets the synchronizer rate and uses `audioTimePitchAlgorithm = .spectral` to preserve pitch. Its existing automatic flush recovery handles renderer flushes on rate changes. The web uses pitch-preserving `playbackRate`, Media3 uses `PlaybackParameters`, and the classic engine uses Expo Audio’s high-quality pitch correction.
+- Position advances by elapsed wall time multiplied by `rate`. Changing speed anchors the position at the previous rate before advancing at the new one. Snapshots without `rate` default to 1. Older clients can reconcile their positions with `syncPosition` updates. End-of-song and end-of-queue countdowns convert remaining media time to wall time. Timed sleep timers use their original wall-clock deadline.
+- The Apple engines play at 1× on AirPlay and hide the control while routed there. The active device resets its session to 1× when it switches to AirPlay or a fixed-speed engine. AirPlay receiver support for other rates awaits hardware verification.
 
 ### Bytes, the streaming cache and downloads
 
@@ -223,7 +223,7 @@ Draft pull request #233 starts React Native without a phone window when the car 
 
 ### tvOS
 
-The same module, built for tvOS 17. Routes are mostly HDMI and the TV's own AirPlay; EQ and speed are hidden until the TV has settings for them.
+The same module, built for tvOS 17. Routes are mostly HDMI and the TV's own AirPlay. Speed is in Now Playing’s song menu and is hidden while routed to AirPlay.
 
 ### JavaScript interface
 
@@ -508,6 +508,8 @@ Each item is one pull request against `dev`, small enough for one agent. **Deps*
 **M6. `feat(mobile): crossfade`** — the timeline's mixing, the album-run rule, the engine contract sentence, the setting. Deps: M4. Acceptance: two tones crossfaded over 4 s have constant power within 0.5 dB through the fade; consecutive album tracks are gapless with crossfade on; `ended` arrives when the incoming item starts. Done: `CrossfadeTests` (power, the curves' timing, `ended`, album runs, skips, seeks, replaced and late preloads, the sleep timer's fade, rendering again); the sleep timer's fade goes through `PlayerEngine.setFade` so it reaches both entries of a crossfade.
 
 **M7. `feat(sessions): playback speed`** — `rate` in the session state and position arithmetic (contracts, reducer, server), the engine's rate and pitch algorithm, the control (hidden on AirPlay). Deps: M1. Acceptance: reducer tests for position at 0.5× and 2×; an old client's optimistic state is corrected by `syncPosition`.
+
+Implemented on web, iOS, tvOS and Android. Gapless boundaries use media time and crossfade scheduling converts between media time and wall time.
 
 **M8. `feat(mobile): AirPlay 2 buffering`** — the 10 s lead on AirPlay, flushing ahead for edits and settings, recovery from automatic flushes and output configuration changes, start once `hasSufficientMediaDataForReliablePlaybackStart`. Deps: M1. Verify: play to one and to two AirPlay 2 speakers (multi-room from Control Center); skip, edit the queue and change EQ while playing there; walk out of Wi-Fi range briefly; switch between the phone speaker and AirPlay mid-song.
 

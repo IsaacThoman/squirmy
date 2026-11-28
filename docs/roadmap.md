@@ -153,7 +153,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M6. Crossfade, never within an album played in order
 - [x] Android native Media3 engine, streaming cache, EQ, crossfade and system playback controls ([audio engine](./audio-engine.md#android-engine))
 - [ ] Android Auto validation, full library browsing and playback resumption
-- [ ] M7. Playback speed, with the rate in the session
+- [x] M7. Playback speed, with the rate in the session
 - [x] M8. AirPlay 2 buffering (receiver verification pending)
 - [x] M9 step 1. The native engine by default on Apple builds with the native module, with Classic available in development and TestFlight for one release
 - [ ] M9 step 2. Verify the TestFlight rollout and remove Classic and `expo-audio`
