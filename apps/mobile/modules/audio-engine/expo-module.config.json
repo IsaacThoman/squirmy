@@ -1,11 +1,17 @@
 {
   "platforms": [
-    "apple"
+    "apple",
+    "android"
   ],
   "apple": {
     "modules": [
       "AudioEngineModule"
     ],
     "podspecPath": "SquirmyAudioEngine.podspec"
+  },
+  "android": {
+    "modules": [
+      "com.squirmy.audio.AudioEngineModule"
+    ]
   }
 }

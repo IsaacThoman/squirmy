@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Platform } from 'react-native';
 import NativeAudio from '../../../modules/audio-engine';
 import { accountItem } from '../../data/accountStorage';
 
@@ -8,9 +9,9 @@ export type PlaybackEngineKind = 'classic' | 'native';
 /** Kept on this device only: the engine belongs to the build and the device, not the account. */
 const engineItem = accountItem<PlaybackEngineKind>('playbackEngine', 'device');
 
-/** The engine this device plays with, `classic` unless the native one was chosen. */
+/** Android uses Media3. On Apple builds the classic engine is the default. */
 export function storedEngine(): PlaybackEngineKind {
-  return engineItem.read() === 'native' ? 'native' : 'classic';
+  return Platform.OS === 'android' || engineItem.read() === 'native' ? 'native' : 'classic';
 }
 
 export const engineOptions: readonly { value: PlaybackEngineKind; label: string }[] = [
@@ -22,7 +23,7 @@ export const engineNote = 'Native is Squirmy’s own audio engine, which plays o
 
 /** Development and TestFlight builds that have the native engine offer the choice. */
 export function showsEngineSetting(): boolean {
-  return NativeAudio !== null && (__DEV__ || NativeAudio.isTestFlight === true);
+  return Platform.OS !== 'android' && NativeAudio !== null && (__DEV__ || NativeAudio.isTestFlight === true);
 }
 
 /** Settings' engine choice: what is stored, which takes effect at the next launch. */
