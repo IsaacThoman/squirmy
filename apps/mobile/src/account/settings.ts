@@ -92,6 +92,9 @@ export const shareActivityNote = 'Share what you’re listening to with others o
 export const shareNowPlayingLabel = 'Share what I’m listening to with other users on this server';
 export const shareNowPlayingNote = 'Lets other users see your current song in Subsonic apps.';
 
+export const adaptiveQualityLabel = 'Adaptive quality';
+export const adaptiveQualityNote = 'Lowers streaming quality after repeated buffering and raises it again when playback is stable.';
+
 export const qualityNote = 'Original streams the file as it is when this device can play it. High is AAC at 256 kbps. Data Saver uses the least data.';
 /** With the native engine, which gets Opus where the device decodes it. */
 export const nativeQualityNote = 'Original streams the file as it is when this device can play it. High is Opus at 192 kbps, or AAC at 256 kbps where Opus can’t play. Data Saver uses the least data.';
