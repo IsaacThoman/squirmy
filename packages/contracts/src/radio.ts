@@ -10,3 +10,24 @@ import { PlaybackContext, QueueSeed } from './session.js'
  */
 export const RadioResponse = z.object({ context: PlaybackContext, tracks: z.array(QueueSeed).min(1) })
 export type RadioResponse = z.infer<typeof RadioResponse>
+
+export const radioMoods = {
+  chill: 'Chill',
+  focus: 'Focus',
+  energetic: 'Energetic',
+  late_night: 'Late night',
+  upbeat: 'Upbeat',
+} as const
+const RadioDecade = z.number().int().min(1000).max(9990).multipleOf(10)
+
+/** `POST /api/v1/radio/preset`. Decades are represented by their first year. */
+export const RadioPreset = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('mood'), mood: z.enum(Object.keys(radioMoods) as (keyof typeof radioMoods)[]) }),
+  z.object({ type: z.literal('decade'), decade: RadioDecade }),
+  z.object({ type: z.literal('deep-cuts') }),
+])
+export type RadioPreset = z.infer<typeof RadioPreset>
+
+/** `GET /api/v1/radio/presets`. Decades with playable tracks on this server. */
+export const RadioPresets = z.object({ decades: z.array(RadioDecade) })
+export type RadioPresets = z.infer<typeof RadioPresets>

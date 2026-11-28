@@ -1,3 +1,4 @@
+import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTrackLyrics } from './useTrackLyrics';
@@ -36,6 +37,8 @@ export default function LyricsPage({ selected }: LyricsProps) {
   const { track, actions } = usePlaybackState();
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = lyricLines(lyrics.data);
+  const alternates = availableLyricAlternates(lines);
+  const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
   const position = usePosition(visible && synced);
   const active = synced ? Math.max(0, activeLine(lines, position)) : -1;
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -44,7 +47,7 @@ export default function LyricsPage({ selected }: LyricsProps) {
   // Whether the active line has been laid out. Lines lay out after the page appears, and while
   // paused the active line never changes, so without this the page would open on the first
   // lines with the current one somewhere below.
-  const [placed, setPlaced] = useState(false);
+  const [placed, setPlaced] = useState(0);
   // Scrolling by hand stops the page following the song, so a reader can look ahead or back;
   // "Back to current line" resumes it, and so does scrolling back to the sung line, tapping a
   // line or leaving the page. No timer pulls a reader back while they read.
@@ -70,6 +73,14 @@ export default function LyricsPage({ selected }: LyricsProps) {
 
   return (
     <View style={styles.lyricPage}>
+      {alternates.length > 0 && <View style={styles.alternates}>
+        {alternates.map(({ field, label }) => <Pressable key={field} accessibilityRole="togglebutton"
+          accessibilityState={{ checked: shownAlternates[field] }}
+          onPress={() => { selectionFeedback(); setShownAlternates(current => ({ ...current, [field]: !current[field] })); }}
+          style={[styles.alternate, shownAlternates[field] && { backgroundColor: colors.overlay }]}>
+          <Text style={{ color: shownAlternates[field] ? colors.text : colors.muted, fontWeight: '600' }}>{label}</Text>
+        </Pressable>)}
+      </View>}
       {lines.length ? (
         <ScrollView
           ref={scroll}
@@ -94,12 +105,12 @@ export default function LyricsPage({ selected }: LyricsProps) {
             <View key={index} onLayout={(event) => {
               const { y, height } = event.nativeEvent.layout;
               lineCenters.current[index] = y + height / 2;
-              if (index === active) setPlaced(true);
+              if (index === active) setPlaced(count => count + 1);
             }}>
               {synced && index === active && line.words?.length
-                ? <SungLyricButton line={line.text} words={line.words} translation={line.translation} active
+                ? <SungLyricButton line={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')} active
                   onPress={() => { selectionFeedback(); setFollowing(true); actions.seek(line.startMs!); }} />
-                : <LyricButton line={line.text} translation={line.translation} active={!synced || index === active}
+                : <LyricButton line={line.text} translation={shownLyricAlternates(line, shownAlternates).join('\n')} active={!synced || index === active}
                   onPress={line.startMs === null ? undefined : () => { selectionFeedback(); setFollowing(true); actions.seek(line.startMs!); }} />}
             </View>
           ))}
@@ -118,6 +129,8 @@ export default function LyricsPage({ selected }: LyricsProps) {
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   lyricPage: { flex: 1, paddingHorizontal: 25 },
+  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 4 },
+  alternate: { justifyContent: 'center', borderRadius: 20, minHeight: 44, paddingHorizontal: 12 },
   // Floats over the lyrics' bottom edge, clear of the lines' own touches, 44 pt tall.
   backToLine: { position: 'absolute', bottom: 12, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44,
     paddingHorizontal: 18, borderRadius: 22, backgroundColor: colors.sheet, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke },

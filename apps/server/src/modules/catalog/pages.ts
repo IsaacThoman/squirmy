@@ -504,7 +504,7 @@ export async function storedTrackLyrics(id: string): Promise<Omit<Lyrics, 'lines
   const recordingId = await resolveOrThrow('recordings', id, 'track')
   await ensureLyrics(recordingId)
   const [row] = await db.execute<Lyrics>(sql`
-    select recording_id as "trackId", synced, plain, instrumental, source from lyrics
+    select recording_id as "trackId", synced, plain, translation, romanized, instrumental, source from lyrics
     where recording_id = ${recordingId} and (synced is not null or plain is not null or instrumental)`)
   if (!row) throw notFound('No lyrics for this track', 'lyrics_not_found')
   return row

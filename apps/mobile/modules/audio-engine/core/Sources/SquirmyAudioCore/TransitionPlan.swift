@@ -7,6 +7,8 @@ struct ItemTiming: Equatable {
   var audibleEndMs: Double?
   var introEndMs: Double?
   var outroStartMs: Double?
+  var bpm: Double?
+  var beatOffsetMs: Double?
 }
 
 /**
@@ -41,9 +43,37 @@ struct TransitionPlan: Equatable {
     guard smart else { return plain }
     let outroStart = within(outgoing?.outroStartMs, outgoingMs / 2, end)
     let introEnd = within(incoming?.introEndMs, start, inLength / 2)
-    if outroStart == nil && introEnd == nil { return plain }
     let span = max(outroStart.map { end - $0 } ?? 0, introEnd.map { $0 - start } ?? 0)
-    return TransitionPlan(fadeMs: min(fade, max(smartShortestMs, span)), outgoingEndMs: end, incomingStartMs: start)
+    let duration = outroStart == nil && introEnd == nil ? fade : min(fade, max(smartShortestMs, span))
+    let matched = beatMatchedFade(outgoing, incoming, outgoingMs, inLength, end, start, duration)
+    return TransitionPlan(fadeMs: matched, outgoingEndMs: end, incomingStartMs: start)
+  }
+
+  /// Place the first incoming beat in the fade on the nearest outgoing beat.
+  private static func beatMatchedFade(
+    _ out: ItemTiming?, _ into: ItemTiming?, _ outLength: Double, _ inLength: Double,
+    _ end: Double, _ start: Double, _ fade: Double
+  ) -> Double {
+    let inEnd = within(into?.audibleEndMs, inLength / 2, inLength) ?? inLength
+    guard fade > 0, let outBpm = out?.bpm, outBpm.isFinite, outBpm > 0,
+          let inBpm = into?.bpm, inBpm.isFinite, inBpm > 0,
+          let outBeat = within(out?.beatOffsetMs, 0, end),
+          let inBeat = within(into?.beatOffsetMs, 0, inEnd) else { return fade }
+    let ratio = inBpm / outBpm
+    let normalized = ratio / pow(2, floor(log2(ratio) + 0.5))
+    guard abs(normalized - 1) <= 0.06 + Double.ulpOfOne else { return fade }
+    let outPeriod = 60_000 / outBpm
+    let inPeriod = 60_000 / inBpm
+    let outStart = within(out?.audibleStartMs, 0, outLength / 2) ?? 0
+    let maxFade = min(outLength / 2, inLength / 2, end - outStart, inEnd - start)
+    let boundedFade = min(fade, maxFade)
+    let incomingBeat = inBeat + max(0, ceil((start - inBeat) / inPeriod)) * inPeriod
+    let delay = incomingBeat - start
+    let nearest = outBeat + floor((end - boundedFade + delay - outBeat) / outPeriod + 0.5) * outPeriod
+    let matchedStart = nearest - delay
+    let matchedFade = end - matchedStart
+    guard nearest >= outBeat, matchedFade > delay, matchedFade <= maxFade else { return boundedFade }
+    return matchedFade
   }
 
   /// Where the incoming item starts: it depends on its own timing alone.

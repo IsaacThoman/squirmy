@@ -245,16 +245,23 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // The player says a radio is starting, and why one did not; a second press while one starts does nothing.
   const radio = useMutation({
-    mutationFn: (seed: RadioSeed) => (seed.type === 'artist' ? api.radio.artist(seed.id) : seed.type === 'sonic' ? api.radio.sonic(seed.id) : api.radio.track(seed.id)),
+    mutationFn: (seed: RadioSeed) => {
+      switch (seed.type) {
+        case 'preset': return api.radio.preset(seed.preset)
+        case 'artist': return api.radio.artist(seed.id)
+        case 'sonic': return api.radio.sonic(seed.id)
+        case 'track': return api.radio.track(seed.id)
+      }
+    },
     onMutate: () => status.show({ message: 'Starting radio…', tone: 'busy', key: RADIO_STATUS }),
     onSuccess: ({ tracks, context }) => {
       status.clear(RADIO_STATUS)
       picked.set(null)
       client.dispatch({ type: 'playTracks', tracks, startIndex: 0, shuffle: false, seed: randomSeed(), context, startedFrom: 'collection' })
     },
-    onError: (_error, seed) => status.show({
-      message: seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
-      detail: 'Try again.',
+    onError: (error, seed) => status.show({
+      message: seed.type === 'preset' ? 'Couldn’t start this radio preset' : seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
+      detail: seed.type === 'preset' && error instanceof Error ? error.message : 'Try again.',
       tone: 'error',
       key: RADIO_STATUS,
     }, STATUS_ERROR_MS),

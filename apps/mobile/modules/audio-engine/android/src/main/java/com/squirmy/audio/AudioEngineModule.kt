@@ -12,6 +12,8 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 internal class Timing : Record {
+  @Field val bpm: Double? = null
+  @Field val beatOffsetMs: Double? = null
   @Field val audibleStartMs: Double? = null
   @Field val audibleEndMs: Double? = null
   @Field val introEndMs: Double? = null

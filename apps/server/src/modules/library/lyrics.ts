@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { parseLrc, stripWordStamps } from '@squirmy/client-core'
+import { parseLrc, stripWordStamps, withLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics as ServedLyrics } from '@squirmy/contracts'
 import { parseFile, type ILyricsTag } from 'music-metadata'
 import { db } from '../../database/client.js'
 import { lyrics } from '../../database/schema.js'
 
-export type Lyrics = { synced: string | null; plain: string | null }
+export type Lyrics = { synced: string | null; plain: string | null; translation?: string; romanized?: string }
 
 const timestamp = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g
 const timedLine = /^\s*(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+/
@@ -25,6 +25,9 @@ export function parseLyricsText(text: string): Lyrics | null {
   const timed = lines.filter((line) => timedLine.test(line)).length
   if (timed === 0 || timed < lines.length / 2) return { synced: null, plain: normalized }
   // Enhanced LRC's word stamps (`<mm:ss.xx>`) go from the plain text too.
+  const parsed = parseLrc(normalized)
+  const translations = parsed.flatMap(line => line.translation ? [millisecondTime(line.startMs) + line.translation] : [])
+  if (translations.length) return { synced: normalized, plain: parsed.map(line => line.text).join('\n').trim() || null, translation: translations.join('\n') }
   const plain = lines.map((line) => line.replace(timestamp, '').replace(wordStamp, '').replace(/\s{2,}/g, ' ').trim()).join('\n').trim()
   return { synced: normalized, plain: plain || null }
 }
@@ -36,11 +39,15 @@ const clock = (ms: number) => {
   return `${String(minutes).padStart(2, '0')}:${seconds.toFixed(2).padStart(5, '0')}`
 }
 const lrcTime = (ms: number) => `[${clock(ms)}]`
+const millisecondTime = (ms: number) => `[${String(Math.floor(ms / 60_000)).padStart(2, '0')}:${(ms % 60_000 / 1000).toFixed(3).padStart(6, '0')}]`
 const wordTime = (ms: number) => `<${clock(ms)}>`
 
 const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 const decode = (text: string) => text.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
-  if (name[0] === '#') return String.fromCodePoint(name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1)))
+  if (name[0] === '#') {
+    const point = name[1]?.toLowerCase() === 'x' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1))
+    return point <= 0x10ffff ? String.fromCodePoint(point) : whole
+  }
   return entities[name.toLowerCase()] ?? whole
 })
 const attribute = (attributes: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attributes)?.slice(1).find((value) => value !== undefined)
@@ -49,32 +56,33 @@ const attribute = (attributes: string, name: string) => new RegExp(`(?:^|\\s)${n
 function ttmlTime(value: string | undefined): number | null {
   if (!value) return null
   const unit = /^([\d.]+)(h|m|s|ms)$/.exec(value.trim())
-  if (unit) return Number(unit[1]) * { h: 3_600_000, m: 60_000, s: 1000, ms: 1 }[unit[2] as 'h' | 'm' | 's' | 'ms']
+  if (unit) {
+    const ms = Number(unit[1]) * { h: 3_600_000, m: 60_000, s: 1000, ms: 1 }[unit[2] as 'h' | 'm' | 's' | 'ms']
+    return Number.isFinite(ms) ? ms : null
+  }
   const parts = value.trim().split(':').map(Number)
-  if (!parts.length || parts.length > 3 || parts.some((part) => !Number.isFinite(part))) return null
+  if (!parts.length || parts.length > 3 || parts.some((part) => !Number.isFinite(part) || part < 0)) return null
   return parts.reduce((total, part) => total * 60 + part, 0) * 1000
 }
 
-/**
- * TTML lyrics (as Apple Music's are written, with a `<span begin end>` per word or only a
- * `<p begin>` per line) as Enhanced LRC, the one form lyrics are kept in. Background vocals
- * (`ttm:role="x-bg"`) are left out; a translation, in the line (`x-translation`) or in the head's
- * `<translations>` by line key, becomes a second line at the same time. Null when nothing is timed.
- */
-export function ttmlToLrc(xml: string): string | null {
+/** Convert TTML word timing to Enhanced LRC, keeping translations and romanizations separate. */
+function ttmlLines(xml: string) {
   const translations = new Map<string, string>()
   for (const [, key, text] of xml.matchAll(/<text\b[^>]*?\bfor\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)<\/text>/g)) {
     translations.set(key!, decode(text!.replace(/<[^>]+>/g, '')).trim())
   }
-  const out: string[] = []
+  const out: { original?: string; translation?: string; romanized?: string }[] = []
   for (const [, attributes, body] of xml.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/g)) {
     const begin = ttmlTime(attribute(attributes!, 'begin'))
     if (begin === null) continue
+    const role = attribute(attributes!, 'ttm:role')
+    if (role === 'x-bg') continue
     // Each piece of text belongs to the innermost span around it; `roles` says which spans to leave out.
     const stack: { begin: number | null; end: number | null; role: string | undefined }[] = []
     const words: { startMs: number; endMs: number | null; text: string }[] = []
     let line = ''
     let translation = ''
+    let romanized = ''
     for (const [, closing, tag, tagAttributes, text] of body!.matchAll(/<(\/?)(span|br)\b([^>]*?)\/?>|([^<]+)/g)) {
       if (tag === 'br') { line += ' '; continue }
       if (tag) {
@@ -85,22 +93,42 @@ export function ttmlToLrc(xml: string): string | null {
       const piece = decode(text!).replace(/\s+/g, ' ')
       const roles = stack.map((span) => span.role)
       if (roles.includes('x-bg')) continue
-      if (roles.includes('x-translation') || roles.includes('x-roman')) { translation += piece; continue }
+      if (roles.includes('x-translation') || role === 'x-translation') { translation += piece; continue }
+      if (roles.includes('x-roman') || role === 'x-roman') { romanized += piece; continue }
       line += piece
       const timed = stack.findLast((span) => span.begin !== null)
       if (timed && piece.trim()) words.push({ startMs: timed.begin!, endMs: timed.end, text: piece })
       else if (words.length) words.at(-1)!.text += piece
     }
     const text = line.replace(/\s+/g, ' ').trim()
-    if (words.length) {
-      const last = words.at(-1)!
-      out.push(lrcTime(begin) + words.map((word) => `${wordTime(word.startMs)}${word.text}`).join('').trimEnd() + (last.endMs === null ? '' : wordTime(last.endMs)))
-    } else out.push(lrcTime(begin) + text)
+    const stamp = lrcTime(begin)
+    const last = words.at(-1)
     const key = attribute(attributes!, 'itunes:key')
-    const second = translation.replace(/\s+/g, ' ').trim() || (key ? translations.get(key) : undefined)
-    if (second && second !== text) out.push(lrcTime(begin) + second)
+    const second = translation.trim() || (key ? translations.get(key) : undefined)
+    const roman = romanized.trim()
+    out.push({
+      original: role === 'x-translation' || role === 'x-roman' ? undefined : stamp + (
+        last ? words.map(word => `${wordTime(word.startMs)}${word.text}`).join('').trimEnd() + (last.endMs === null ? '' : wordTime(last.endMs)) : text
+      ),
+      translation: second && second !== text ? stamp + second : undefined,
+      romanized: roman && roman !== text ? stamp + roman : undefined,
+    })
   }
-  return out.length ? out.join('\n') : null
+  return out
+}
+
+export function ttmlToLrc(xml: string): string | null {
+  return ttmlLines(xml).flatMap(line => [line.original, line.translation, line.romanized].filter(Boolean)).join('\n') || null
+}
+
+function parseTtml(xml: string): Lyrics | null {
+  const lines = ttmlLines(xml)
+  const original = parseLyricsText(lines.flatMap(line => line.original ?? []).join('\n'))
+  if (!original) return null
+  const translation = lines.flatMap(line => line.translation ?? []).join('\n')
+  const romanized = lines.flatMap(line => line.romanized ?? []).join('\n')
+  const translated = [translation, original.translation].filter(Boolean).join('\n')
+  return { ...original, ...(translated ? { translation: translated } : {}), ...(romanized ? { romanized } : {}) }
 }
 
 // music-metadata's TimestampFormat: 2 is milliseconds; MPEG frame counts are not usable.
@@ -125,23 +153,30 @@ export function lyricsFromTags(tags: readonly ILyricsTag[] | undefined): Lyrics 
  */
 export async function readFileLyrics(file: string, embedded: boolean): Promise<(Lyrics & { source: 'sidecar' | 'embedded' }) | null> {
   const stem = file.slice(0, file.length - path.extname(file).length)
-  const sidecarText = await readFile(`${stem}.lrc`, 'utf8').catch(() => readFile(`${stem}.LRC`, 'utf8')).catch(() => null)
-  let sidecar = sidecarText === null ? null : parseLyricsText(sidecarText.replace(/^﻿/, ''))
-  if (!sidecar?.synced) {
-    const ttml = await readFile(`${stem}.ttml`, 'utf8').catch(() => readFile(`${stem}.TTML`, 'utf8')).catch(() => null)
-    const timed = ttml === null ? null : ttmlToLrc(ttml)
-    if (timed) sidecar = parseLyricsText(timed)
+  const read = (suffix: string) => readFile(stem + suffix, 'utf8').catch(() => readFile(stem + suffix.toUpperCase(), 'utf8')).catch(() => null)
+  const [primary, translation, romanized] = await Promise.all([read('.lrc'), read('.trans.lrc'), read('.rom.lrc')])
+  const parse = (text: string | null) => text === null ? null : parseLyricsText(text.replace(/^\uFEFF/, ''))
+  let sidecar = parse(primary)
+  const translatedLrc = parse(translation)?.synced
+  const romanizedLrc = parse(romanized)?.synced
+  const alternates = {
+    ...(translatedLrc ? { translation: translatedLrc } : {}),
+    ...(romanizedLrc ? { romanized: romanizedLrc } : {}),
   }
-  if (sidecar?.synced || !embedded) return sidecar && { ...sidecar, source: 'sidecar' }
+  if (!sidecar?.synced) {
+    const ttml = await read('.ttml')
+    if (ttml !== null) sidecar = parseTtml(ttml) ?? sidecar
+  }
+  if (sidecar?.synced || !embedded) return sidecar && { ...sidecar, ...alternates, source: 'sidecar' }
   const metadata = await parseFile(file, { skipCovers: true }).catch(() => null)
   const fromTags = lyricsFromTags(metadata?.common.lyrics)
-  if (fromTags && (!sidecar || fromTags.synced)) return { ...fromTags, source: 'embedded' }
-  return sidecar && { ...sidecar, source: 'sidecar' }
+  if (fromTags && (!sidecar || fromTags.synced)) return { ...fromTags, ...alternates, source: 'embedded' }
+  return sidecar && { ...sidecar, ...alternates, source: 'sidecar' }
 }
 
 /** Stores a recording's lyrics from its file. Local lyrics replace anything fetched online. */
 export async function storeLyrics(recordingId: string, found: Lyrics & { source: string }) {
-  const values = { synced: found.synced, plain: found.plain, source: found.source, instrumental: false, fetchedAt: new Date() }
+  const values = { synced: found.synced, plain: found.plain, translation: found.translation ?? null, romanized: found.romanized ?? null, source: found.source, instrumental: false, fetchedAt: new Date() }
   await db.insert(lyrics).values({ recordingId, ...values }).onConflictDoUpdate({ target: lyrics.recordingId, set: values })
 }
 
@@ -151,6 +186,13 @@ export async function storeLyrics(recordingId: string, found: Lyrics & { source:
  * shows the words without them, and `lines` carries the words' times and the translations.
  */
 export function servedLyrics(row: Omit<ServedLyrics, 'lines'>): ServedLyrics {
-  if (!row.synced) return { ...row, plain: row.plain && stripWordStamps(row.plain) }
-  return { ...row, synced: stripWordStamps(row.synced), plain: row.plain && stripWordStamps(row.plain), lines: parseLrc(row.synced) }
+  const { translation, romanized, ...original } = row
+  const answer = {
+    ...original,
+    plain: original.plain && stripWordStamps(original.plain),
+    ...(translation ? { translation: stripWordStamps(translation) } : {}),
+    ...(romanized ? { romanized: stripWordStamps(romanized) } : {}),
+  }
+  if (!row.synced) return answer
+  return { ...answer, synced: stripWordStamps(row.synced), lines: withLyricAlternates(parseLrc(row.synced), answer) }
 }

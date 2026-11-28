@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { crossfadePlan, SMART_SHORTEST_MS } from './transition.js'
 
-const timing = (overrides: Partial<{ audibleStartMs: number; audibleEndMs: number; introEndMs: number; outroStartMs: number }>) => ({
+const timing = (overrides: Partial<{ audibleStartMs: number; audibleEndMs: number; introEndMs: number; outroStartMs: number; bpm: number; beatOffsetMs: number }>) => ({
   bpm: null, beatOffsetMs: null, audibleStartMs: null, audibleEndMs: null, introEndMs: null, outroStartMs: null, ...overrides,
 })
 
@@ -51,5 +51,39 @@ describe('crossfade plan', () => {
     expect(crossfadePlan(hardEnd, hardStart, smart)).toEqual({ fadeMs: SMART_SHORTEST_MS, outgoingEndMs: 199_900, incomingStartMs: 100 })
     // Never longer than the length set, even when that is shorter than the shortest.
     expect(crossfadePlan(hardEnd, hardStart, { seconds: 0.5, smart: true }).fadeMs).toBe(500)
+  })
+})
+
+describe('beat-matched crossfades', () => {
+  const outgoing = { durationMs: 200_000, timing: timing({ bpm: 120, beatOffsetMs: 50, audibleEndMs: 199_000 }) }
+  const cases = [
+    { bpm: 120, offset: 200, expected: 6150 },
+    { bpm: 60, offset: 200, expected: 6150 },
+    { bpm: 240, offset: 200, expected: 6150 },
+    { bpm: 127.2, offset: 200, expected: 6150 },
+    { bpm: 127.3, offset: 200, expected: 6000 },
+    { bpm: 120, offset: 0, expected: 5950 },
+    { bpm: 120, offset: -1, expected: 6000 },
+    { bpm: 0, offset: 200, expected: 6000 },
+  ]
+  it.each(cases)('plans $expected ms at $bpm BPM with a $offset ms offset', ({ bpm, offset, expected }) => {
+    const incoming = { durationMs: 180_000, timing: timing({ bpm, beatOffsetMs: offset }) }
+    expect(crossfadePlan(outgoing, incoming, { seconds: 6, smart: true })).toEqual({
+      fadeMs: expected, outgoingEndMs: 199_000, incomingStartMs: 0,
+      ...(expected !== 6000 ? { beatMatched: true } : {}),
+    })
+  })
+
+  it('keeps the downbeat after leading silence and honors fade, track and audible bounds', () => {
+    const incoming = { durationMs: 180_000, timing: timing({ bpm: 120, beatOffsetMs: 200, audibleStartMs: 100 }) }
+    expect(crossfadePlan(outgoing, incoming, { seconds: 6, smart: true })).toEqual({
+      fadeMs: 6050, outgoingEndMs: 199_000, incomingStartMs: 100, beatMatched: true,
+    })
+    expect(crossfadePlan(outgoing, { ...incoming, durationMs: 12_000 }, { seconds: 6, smart: true }).fadeMs).toBe(6000)
+    expect(crossfadePlan(outgoing, { ...incoming, durationMs: 12_000, timing: timing({
+      bpm: 120, beatOffsetMs: 200, audibleStartMs: 100, audibleEndMs: 6000,
+    }) }, { seconds: 6, smart: true }).fadeMs).toBe(5900)
+    expect(crossfadePlan(outgoing, incoming, { seconds: 0, smart: true }).fadeMs).toBe(0)
+    expect(crossfadePlan(outgoing, incoming, { seconds: 6, smart: false }).fadeMs).toBe(6000)
   })
 })

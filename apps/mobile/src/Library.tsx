@@ -1,5 +1,7 @@
 import { albumPresentation, canFetch, librarySave, searchContext, searchFilters, searchItemKey, type SearchFilter, type SearchItem } from '@squirmy/client-core';
-import { type AlbumSummary, type HomeSection, type LibraryItem, type TrackSummary } from '@squirmy/contracts';
+import { radioMoods, type AlbumSummary, type HomeSection, type LibraryItem, type RadioPreset, type TrackSummary } from '@squirmy/contracts';
+import { useQuery } from '@tanstack/react-query';
+import { useMenuSheet } from './MenuSheet';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -112,6 +114,56 @@ function useTabRetap(onRetap: () => void) {
   }), [navigation, tabs]);
 }
 
+function RadioPresetsButton() {
+  const api = useSignedInApi();
+  const colors = useColors();
+  const { offline } = useRealtime();
+  const { state } = useAccount();
+  const { data } = useQuery({
+    queryKey: ['radio-presets', state.status === 'signedIn' ? state.user.id : null],
+    queryFn: () => api!.radio.presets(),
+    enabled: Boolean(api) && !offline,
+    retry: false,
+  });
+  const actions = usePlaybackActions();
+  const menu = useMenuSheet();
+  const busy = useRef(false);
+  const [starting, setStarting] = useState(false);
+  const feedback = useBriefFailures<string>();
+  if (!api || offline || !data) return null;
+  const choice = (title: string, preset: RadioPreset) => ({
+    title,
+    onPress: () => {
+      if (busy.current) return;
+      busy.current = true;
+      setStarting(true);
+      feedback.drop('radio');
+      void api.radio.preset(preset).then(actions.playRadio).catch((error: unknown) => {
+        feedback.fail('radio', error instanceof Error ? error.message : radioFailure);
+      }).finally(() => {
+        busy.current = false;
+        setStarting(false);
+      });
+    },
+  });
+  const open = () => {
+    if (busy.current) return;
+    tapFeedback();
+    menu.open('Radio presets', [
+      ...(Object.keys(radioMoods) as (keyof typeof radioMoods)[]).map(mood => choice(radioMoods[mood], { type: 'mood', mood })),
+      ...data.decades.map(decade => choice(`${decade}s`, { type: 'decade', decade })),
+      choice('Deep cuts', { type: 'deep-cuts' }),
+    ]);
+  };
+  const label = starting ? 'Starting radio…' : 'Radio presets';
+  const failure = feedback.failures.get('radio');
+  return <View style={{ alignItems: 'flex-start' }}>
+    <BrowseButton label={label} title={label} icon="dot.radiowaves.left.and.right" onPress={open} />
+    {failure && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, marginBottom: 8 }}>{failure}</Text>}
+    {menu.sheet}
+  </View>;
+}
+
 export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAccount, bottomInset = 155 }: BrowseProps) {
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
@@ -139,6 +191,7 @@ export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAcc
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </View>
       <OfflineBadge style={styles.homeOffline} />
+      <View style={styles.radioPresets}><RadioPresetsButton /></View>
       {!home.data && <QueryState query={home} what="your music" />}
       {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
         action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
@@ -575,7 +628,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
               description={filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.'} />
               : notice === 'catalogNote' && <RetryNote message="Couldn’t search the catalog. Only music on your server is listed."
                 retrying={Boolean(list.retrying)} onRetry={retry} />}
-  </> : undefined;
+  </> : <RadioPresetsButton />;
   const footer = active ? (end === 'moreFailed' ? <RetryNote message="More results didn’t load." retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
@@ -625,6 +678,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 12 },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   homeSection: { marginTop: 26 },
+  radioPresets: { marginHorizontal: gutter },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },

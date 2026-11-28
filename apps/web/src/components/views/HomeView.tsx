@@ -16,6 +16,7 @@ import { useTrackActions } from '@/player/use-track-actions'
 export type ScanProgress = { processed: number; total: number }
 
 type HomeViewProps = {
+  radioPresets?: React.ReactNode
   /** Undefined while loading. */
   sections: HomeSection[] | undefined
   /** Nothing played, added or liked yet: no section has anything in it. */
@@ -39,12 +40,13 @@ type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPl
  * Home sections, in the order the server sends them, each drawn by its kind alone. A kind this
  * app does not know (from a newer server) is left out.
  */
-export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, ...handlers }: HomeViewProps) {
+export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, radioPresets, ...handlers }: HomeViewProps) {
   const { onPlayAlbum, onPlayPlaylist } = handlers
   return (
     <>
       <PageHeader title="Listen now" />
       <Page className="flex flex-col gap-8">
+        {radioPresets}
         {!sections && (
           <div role="status" aria-label="Loading" className="flex flex-col gap-8">
             <RailSkeleton />
