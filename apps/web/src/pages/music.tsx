@@ -99,33 +99,27 @@ function useScanProgress(): ScanProgress | null {
   return scans.length ? { processed: scans.reduce((sum, scan) => sum + scan.processed, 0), total: scans.reduce((sum, scan) => sum + scan.total, 0) } : null
 }
 
-function RadioPresetsMenu() {
-  const api = useApi()
-  const user = useCurrentUser()
+function RadioPresetsMenu({ decades }: { decades: number[] }) {
   const controls = usePlayerControls()
   const pending = useContext(RadioPendingContext)
-  const { data } = useQuery({ queryKey: ['radio-presets', user.id], queryFn: () => api.radio.presets(), retry: false })
-  if (!data) return null
   const item = (label: string, preset: RadioPreset): MenuEntry => ({
     label,
     onSelect: () => controls.startRadio({ type: 'preset', id: label, preset }),
   })
   return (
-    <div className="self-start">
-      <DropdownMenu align="start" trigger={<Button size="sm" variant="outline" disabled={Boolean(pending)}>
-        <Radio />{pending?.type === 'preset' ? 'Starting radio…' : 'Radio presets'}
-      </Button>} entries={[
-        { kind: 'label', label: 'Mood' },
-        ...(Object.keys(radioMoods) as (keyof typeof radioMoods)[]).map(mood => item(radioMoods[mood], { type: 'mood', mood })),
-        ...(data.decades.length ? [
-          { kind: 'separator' } as const,
-          { kind: 'label', label: 'Decade' } as const,
-          ...data.decades.map(decade => item(`${decade}s`, { type: 'decade', decade })),
-        ] : []),
-        { kind: 'separator' },
-        item('Deep cuts', { type: 'deep-cuts' }),
-      ]} />
-    </div>
+    <DropdownMenu align="end" trigger={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={Boolean(pending)}>
+      <Radio />{pending?.type === 'preset' ? 'Starting radio…' : 'Radio presets'}
+    </Button>} entries={[
+      { kind: 'label', label: 'Mood' },
+      ...(Object.keys(radioMoods) as (keyof typeof radioMoods)[]).map(mood => item(radioMoods[mood], { type: 'mood', mood })),
+      ...(decades.length ? [
+        { kind: 'separator' } as const,
+        { kind: 'label', label: 'Decade' } as const,
+        ...decades.map(decade => item(`${decade}s`, { type: 'decade', decade })),
+      ] : []),
+      { kind: 'separator' },
+      item('Deep cuts', { type: 'deep-cuts' }),
+    ]} />
   )
 }
 
@@ -136,13 +130,15 @@ export function HomePage() {
   const liked = useLikedTracks()
   const playLiked = () => void playLoaded(liked, 5000, tracks => controls.playTracks(tracks, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true }))
   const user = useCurrentUser()
+  const api = useApi()
   const home = useHome()
+  const presets = useQuery({ queryKey: ['radio-presets', user.id], queryFn: () => api.radio.presets(), retry: false })
   const scan = useScanProgress()
   // A failed refetch keeps the last answer on screen; only a first answer that failed replaces the page.
   if (home.error && !home.data) return <ErrorPage error={home.error} retrying={home.isFetching} onRetry={() => void home.refetch()} />
   return (
     <HomeView
-      radioPresets={<RadioPresetsMenu />}
+      radioPresets={presets.data && <RadioPresetsMenu decades={presets.data.decades} />}
       sections={home.data?.sections}
       empty={Boolean(home.data) && home.data!.sections.every(isEmptySection)}
       canAddMusic={user.role === 'admin'}
@@ -506,7 +502,6 @@ export function SearchPage() {
 
   return (
     <SearchView
-      radioPresets={term ? undefined : <RadioPresetsMenu />}
       query={typed}
       onQueryChange={q => {
         setTyped(q)

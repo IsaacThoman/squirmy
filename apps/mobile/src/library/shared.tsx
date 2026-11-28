@@ -2,7 +2,7 @@ import { albumPresentation, type Viewer } from '@squirmy/client-core';
 import type { AlbumSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, type ReactNode } from 'react';
 import {
   ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
@@ -156,13 +156,20 @@ export function CollectionRail({ items, size: baseSize = 131 }: { items: readonl
  * The heading of a section of a page: a rail, a song list, About. `detail` follows the title
  * ("10 songs · 49 min"); `onPress` adds "See all". At large text sizes they wrap under it.
  */
-export function SectionTitle({ title, detail, onPress, style }: { title: string; detail?: string; onPress?: () => void; style?: StyleProp<ViewStyle> }) {
+export function SectionTitle({ title, detail, onPress, action, style }: {
+  title: string;
+  detail?: string;
+  onPress?: () => void;
+  action?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
   const styles = useStyles();
   // A native button has no text baseline to line up with, so a row with one is centred instead.
-  return <View style={[styles.sectionTitle, !onPress && styles.sectionTitleText, style]}>
+  return <View style={[styles.sectionTitle, !onPress && !action && styles.sectionTitleText, style]}>
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>
     {detail && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.sectionDetail}>{detail}</Text>}
     {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title="See all" icon="chevron.right" onPress={onPress} />}
+    {action}
   </View>;
 }
 

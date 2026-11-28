@@ -49,7 +49,7 @@ On an Apple Silicon Mac a four-minute song takes about 0.6 seconds: 0.4 seconds 
 - **Songs that sound like this.** In the web app, a song's menu starts a radio that leans on sound much more than on artist and genre. A song that is not analysed yet gets an ordinary radio, and its analysis is queued at once.
 - Songs the server would fetch through a [provider](./acquisition.md) have no file to analyse. In ordinary radio they count as average, so analysis never favours songs you own. In a "sounds like this" radio they rank below songs known to sound alike.
 
-**Radio presets** on Home and Search pick songs by mood, decade or listening history. Mood stations use mood tags, energy, danceability and tempo, with some weight for your taste. Decade stations use album release years from the server collection and favor songs you like or have not heard recently. **Deep cuts** looks for songs you played at most once in the last 30 days and favors saved artists and less popular songs. Presets use the same artist and album variety rules and explicit-content settings as other radios.
+**Radio presets** in Home’s **Made for you** section pick songs by mood, decade or listening history. Mood stations use mood tags, energy, danceability and tempo, with some weight for your taste. Decade stations use album release years from the server collection and favor songs you like or have not heard recently. **Deep cuts** looks for songs you played at most once in the last 30 days and favors saved artists and less popular songs. Presets use the same artist and album variety rules and explicit-content settings as other radios.
 
 ## How mixes use it
 

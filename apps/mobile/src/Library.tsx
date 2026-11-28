@@ -78,7 +78,10 @@ function sectionSize(section: HomeSection) {
 
 const homeSongLimit = 5;
 
-function HomeRail({ section, link, onOpen, onTrackMenu }: { section: HomeSection } & Pick<BrowseProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
+function HomeRail({ section, link, onOpen, onTrackMenu, radioDecades }: {
+  section: HomeSection;
+  radioDecades?: number[];
+} & Pick<BrowseProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const styles = useStyles();
   const actions = usePlaybackActions();
   // A song row shows its first five; the rest are a page away, since Play plays them all.
@@ -87,12 +90,12 @@ function HomeRail({ section, link, onOpen, onTrackMenu }: { section: HomeSection
     : section.id === 'recently-added' ? () => { tapFeedback(); onOpen(serverMusicHref('home')); }
       : section.kind === 'tracks' && section.tracks.length > homeSongLimit ? () => onOpen(link('songs', `home~${section.id}`)) : undefined;
   return <View style={styles.homeSection}>
-    <SectionTitle title={section.title} onPress={seeAll} />
+    {radioDecades ? <RadioPresetsHeader title={section.title} decades={radioDecades} /> : <SectionTitle title={section.title} onPress={seeAll} />}
     {section.kind === 'albums' && <CollectionRail items={section.albums.map(album => albumCollection(album, link))}
       size={section.id === 'recently-added' ? 146 : 131} />}
     {section.kind === 'artists' && <CollectionRail items={section.artists.map(artist => artistCollection(artist, link))} size={110} />}
     {section.kind === 'playlists' && <CollectionRail items={section.playlists.map(playlist => playlistCollection(playlist, link))} />}
-    {section.kind === 'items' && <CollectionRail items={section.items.flatMap(item => homeItemCollection(item, link) ?? [])} />}
+    {section.kind === 'items' && section.items.length > 0 && <CollectionRail items={section.items.flatMap(item => homeItemCollection(item, link) ?? [])} />}
     {section.kind === 'tracks' && <View style={styles.trackList}>
       <SongList tracks={section.tracks.slice(0, homeSongLimit)} onTrackMenu={track => onTrackMenu(track)}
         onPlay={start => actions.playTracks(section.tracks, { start, context: { type: 'other', id: section.id, title: section.title } })} />
@@ -114,23 +117,15 @@ function useTabRetap(onRetap: () => void) {
   }), [navigation, tabs]);
 }
 
-function RadioPresetsButton() {
+function RadioPresetsHeader({ title, decades }: { title: string; decades: number[] }) {
   const api = useSignedInApi();
-  const colors = useColors();
-  const { offline } = useRealtime();
-  const { state } = useAccount();
-  const { data } = useQuery({
-    queryKey: ['radio-presets', state.status === 'signedIn' ? state.user.id : null],
-    queryFn: () => api!.radio.presets(),
-    enabled: Boolean(api) && !offline,
-    retry: false,
-  });
+  const styles = useStyles();
   const actions = usePlaybackActions();
   const menu = useMenuSheet();
   const busy = useRef(false);
   const [starting, setStarting] = useState(false);
   const feedback = useBriefFailures<string>();
-  if (!api || offline || !data) return null;
+  if (!api) return <SectionTitle title={title} />;
   const choice = (title: string, preset: RadioPreset) => ({
     title,
     onPress: () => {
@@ -151,17 +146,17 @@ function RadioPresetsButton() {
     tapFeedback();
     menu.open('Radio presets', [
       ...(Object.keys(radioMoods) as (keyof typeof radioMoods)[]).map(mood => choice(radioMoods[mood], { type: 'mood', mood })),
-      ...data.decades.map(decade => choice(`${decade}s`, { type: 'decade', decade })),
+      ...decades.map(decade => choice(`${decade}s`, { type: 'decade', decade })),
       choice('Deep cuts', { type: 'deep-cuts' }),
     ]);
   };
   const label = starting ? 'Starting radio…' : 'Radio presets';
   const failure = feedback.failures.get('radio');
-  return <View style={{ alignItems: 'flex-start' }}>
-    <BrowseButton label={label} title={label} icon="dot.radiowaves.left.and.right" onPress={open} />
-    {failure && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted, marginBottom: 8 }}>{failure}</Text>}
+  return <>
+    <SectionTitle title={title} action={<BrowseButton label={label} title={label} icon="dot.radiowaves.left.and.right" onPress={open} />} />
+    {failure && <Text accessibilityLiveRegion="polite" style={styles.radioFailure}>{failure}</Text>}
     {menu.sheet}
-  </View>;
+  </>;
 }
 
 export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAccount, bottomInset = 155 }: BrowseProps) {
@@ -169,10 +164,24 @@ export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAcc
   const { top } = useSafeAreaInsets();
   const contentGap = 12;
   const { state } = useAccount();
+  const api = useSignedInApi();
+  const { offline } = useRealtime();
   const home = useHome();
+  const { data: presets } = useQuery({
+    queryKey: ['radio-presets', state.status === 'signedIn' ? state.user.id : null],
+    queryFn: () => api!.radio.presets(),
+    enabled: Boolean(api) && !offline,
+    retry: false,
+  });
   const wantlist = useWantlistEnabled();
   // A Home saved before the wantlist was switched off, or from an older server, may still have it.
   const sections = (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist'));
+  const radioDecades = api && !offline ? presets?.decades : undefined;
+  const hasMusic = sections.length > 0;
+  if (home.data && radioDecades && !sections.some(section => section.id === 'made-for-you')) {
+    sections.splice(sections.findIndex(section => section.id === 'jump-back-in') + 1, 0,
+      { kind: 'items', id: 'made-for-you', title: 'Made for you', items: [] });
+  }
   const viewer = useViewer();
   const router = useRouter();
   const scan = useScanProgress();
@@ -191,11 +200,11 @@ export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAcc
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </View>
       <OfflineBadge style={styles.homeOffline} />
-      <View style={styles.radioPresets}><RadioPresetsButton /></View>
       {!home.data && <QueryState query={home} what="your music" />}
-      {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
+      {home.data && !hasMusic && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
         action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
-      {sections.map(section => <HomeRail key={section.id} section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} />)}
+      {sections.map(section => <HomeRail key={section.id} section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu}
+        radioDecades={section.id === 'made-for-you' ? radioDecades : undefined} />)}
     </Animated.ScrollView>
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
   </View>;
@@ -628,7 +637,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
               description={filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.'} />
               : notice === 'catalogNote' && <RetryNote message="Couldn’t search the catalog. Only music on your server is listed."
                 retrying={Boolean(list.retrying)} onRetry={retry} />}
-  </> : <RadioPresetsButton />;
+  </> : undefined;
   const footer = active ? (end === 'moreFailed' ? <RetryNote message="More results didn’t load." retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
@@ -678,7 +687,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 12 },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   homeSection: { marginTop: 26 },
-  radioPresets: { marginHorizontal: gutter },
+  radioFailure: { color: colors.muted, marginHorizontal: gutter, marginBottom: 8 },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },

@@ -50,6 +50,21 @@ describe('personal home', () => {
     expect(fake.api.radio.mix).toHaveBeenCalledWith(mixes[0]!.id)
   })
 
+  it.each([
+    ['with daily mixes', personalHome],
+    ['before daily mixes are ready', home],
+  ] as const)('offers radio presets in Made for you %s', async (_case, response) => {
+    const fake = renderHome(response)
+    const rail = await screen.findByRole('region', { name: 'Made for you' })
+    const trigger = await screen.findByRole('button', { name: 'Radio presets' })
+    expect(rail).toContainElement(trigger)
+    await userEvent.click(trigger)
+    expect(await screen.findByRole('menuitem', { name: 'Chill' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '1990s' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Deep cuts' }))
+    await waitFor(() => expect(fake.api.radio.preset).toHaveBeenCalledWith({ type: 'deep-cuts' }))
+  })
+
   it('starts a radio again from its card', async () => {
     const fake = renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Jump back in' })
