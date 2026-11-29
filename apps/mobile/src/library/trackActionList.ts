@@ -1,4 +1,4 @@
-import { isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
+import { isArtistBlocked, isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
@@ -23,11 +23,13 @@ export type TrackAction = {
   checked?: boolean;
   /** The stars a Rate action gives, 0 for none. */
   rating?: number;
+  /** The artist targeted by Block / Unblock artist. */
+  artistRef?: { id: string; name: string };
 };
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'sonicRadio' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'playlist' | 'radio' | 'sonicRadio' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
   | 'credits';
 
 export type TrackActionOptions = {
@@ -81,8 +83,9 @@ export const radioStartingNotice: PlaybackNotice = { message: 'Starting radio…
 const failed = (what: string) => ({ title: `${what}. Try again`, icon: 'exclamationmark.circle' });
 
 /** A key for an action in a list: a track has one "Go to" action per artist, and Rating one Rate per number of stars. */
-export function trackActionKey(action: Pick<TrackAction, 'id' | 'page' | 'rating'>): string {
+export function trackActionKey(action: Pick<TrackAction, 'id' | 'page' | 'rating' | 'artistRef'>): string {
   if (action.rating !== undefined) return `${action.id}:${action.rating}`;
+  if (action.artistRef) return `${action.id}:${action.artistRef.id}`;
   return action.page ? `${action.id}:${action.page.id}` : action.id;
 }
 
@@ -148,6 +151,7 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       ? { id: 'unwant', ...wantFailure === undefined ? { title: 'Remove from wantlist', icon: 'star.slash' } : failed('Couldn’t remove from wantlist') }
       : { id: 'want', ...wantFailure === undefined ? { title: 'Add to wantlist', icon: 'star' } : failed('Couldn’t add to wantlist') }),
     ...trackLinks(track, album, artist),
+    ...(online ? blockArtistActions(track, viewer, artist) : []),
     // Who wrote, produced and played on it, each opening their page.
     Boolean(track.credits?.length) && { id: 'credits', title: 'Credits', icon: 'person.2', sheet: true,
       href: { pathname: '/track-credits', params: { id: track.id, albumId: track.album?.id ?? '' } } },
@@ -177,4 +181,19 @@ export function trackLinks(track: TrackSummary, album?: string, here?: string): 
     });
   }
   return links;
+}
+
+/** Block / Unblock artist entries for credited artists on a track (excluding `here`, whose page has its own controls). */
+function blockArtistActions(track: TrackSummary, viewer: Viewer | null | undefined, here?: string): TrackAction[] {
+  const candidates = track.artists.filter(artist => artist.id !== here);
+  const many = candidates.length > 1;
+  return candidates.map(artist => {
+    const blocked = isArtistBlocked(artist.id, viewer);
+    return {
+      id: blocked ? 'unblockArtist' : 'blockArtist',
+      title: blocked ? (many ? `Unblock ${artist.name}` : 'Unblock artist') : (many ? `Block ${artist.name}` : 'Block artist'),
+      icon: 'nosign',
+      artistRef: { id: artist.id, name: artist.name },
+    };
+  });
 }

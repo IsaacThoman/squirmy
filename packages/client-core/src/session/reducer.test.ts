@@ -766,6 +766,7 @@ describe('reduceSession under random commands', () => {
     const someSeeds = () => Array.from({ length: 1 + int(6) }, () => seed(1 + int(12), {
       state: random() < 0.2 ? 'preparing' : 'ready',
       durationMs: random() < 0.1 ? 0 : 1000 + int(300_000),
+      ...(random() < 0.15 ? { blocked: true } : {}),
     }))
     const entryIds = [...session.queue, ...session.autoplayQueue, ...(session.current ? [session.current] : [])].map(entry => entry.id)
     const anEntry = () => (entryIds.length && random() < 0.9 ? pick(entryIds) : 'missing')
@@ -790,6 +791,7 @@ describe('reduceSession under random commands', () => {
       () => ({ type: 'setVolume', deviceId: device(), value: random() }),
       () => ({ type: 'trackEnded', entryId: anEntry() }),
       () => ({ type: 'setEntryState', trackId: track(1 + int(12)), state: pick(['ready', 'preparing', 'failed'] as const) }),
+      () => ({ type: 'setBlockedTracks', trackIds: [track(1 + int(12))], blocked: random() < 0.5 }),
       () => ({ type: 'setAutoplayQueue', tracks: random() < 0.2 ? [] : someSeeds() }),
       () => ({ type: 'deviceLost', deviceId: device() }),
       () => ({ type: 'syncPosition', entryId: anEntry(), positionMs: int(400_000), stalled: random() < 0.3 }),
@@ -817,7 +819,7 @@ describe('reduceSession under random commands', () => {
     }
     if (session.current?.state === 'preparing' && (!session.stalled || session.positionMs !== 0)) problems.push('preparing but not stalled at 0')
     if (session.current && session.current.durationMs > 0 && session.positionMs > session.current.durationMs) problems.push('position past the end')
-    if (session.playing && (!session.current || session.current.state === 'failed')) problems.push('playing nothing')
+    if (session.playing && (!session.current || session.current.state === 'failed' || session.current.blocked)) problems.push('playing nothing')
     if (session.playing && session.activeDeviceId === null) problems.push('playing without an active device')
     if (session.history.length > HISTORY_LIMIT) problems.push('history too long')
     if (session.playedInCycle.length > CYCLE_LIMIT) problems.push('cycle too long')
@@ -852,6 +854,45 @@ describe('reduceSession under random commands', () => {
       return session
     }
     expect(play()).toEqual(play())
+  })
+
+  it('skips blocked entries in queue and autoplay, refuses jumping to them, and skips current when blocked', () => {
+    const start = reduceSession(createInitialSession(), {
+      command: {
+        type: 'playTracks',
+        tracks: [seed(1, { blocked: true }), seed(2), seed(3, { blocked: true }), seed(4)],
+        seed: 1,
+      },
+      now: 1000,
+      commandId: 'c1',
+      deviceId: 'web',
+    })
+    expect(start.current?.trackId).toBe(track(2))
+    expect(start.queue.map(entry => ({ trackId: entry.trackId, blocked: entry.blocked }))).toEqual([
+      { trackId: track(3), blocked: true },
+      { trackId: track(4), blocked: undefined },
+    ])
+    // Cannot jump directly to a blocked entry.
+    expect(reduceSession(start, { command: { type: 'playQueueEntry', entryId: start.queue[0]!.id }, now: 2000, commandId: 'c2' })).toBe(start)
+    // Advancing skips the blocked entry and lands on track 4.
+    const next = reduceSession(start, { command: { type: 'next' }, now: 3000, commandId: 'c3' })
+    expect(next.current?.trackId).toBe(track(4))
+    // Autoplay keeps blocked songs in autoplayQueue and skips them when advancing.
+    const withAutoplay = reduceSession(next, {
+      command: { type: 'setAutoplayQueue', tracks: [seed(5, { blocked: true }), seed(6)] },
+      now: 4000,
+      commandId: 'c4',
+    })
+    expect(withAutoplay.autoplayQueue[0]?.blocked).toBe(true)
+    const afterAutoplay = reduceSession(withAutoplay, { command: { type: 'trackEnded', entryId: withAutoplay.current!.id }, now: 5000, commandId: 'c5', deviceId: 'web' })
+    expect(afterAutoplay.current?.trackId).toBe(track(6))
+    // Blocking the currently playing track advances past it (or pauses when nothing playable remains).
+    const blockedCurrent = reduceSession(withAutoplay, { command: { type: 'setBlockedTracks', trackIds: [track(4)], blocked: true }, now: 6000, commandId: 'c6' })
+    expect(blockedCurrent.current?.trackId).toBe(track(6))
+    expect(blockedCurrent.playing).toBe(true)
+    // Unblocking restores entries in place.
+    const unblocked = reduceSession(start, { command: { type: 'setBlockedTracks', trackIds: [track(3)], blocked: false }, now: 7000, commandId: 'c7' })
+    expect(unblocked.queue[0]?.blocked).toBeUndefined()
   })
 
   it('shuffle then un-shuffle restores collection order from any queue', () => {

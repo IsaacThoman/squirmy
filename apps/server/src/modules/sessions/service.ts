@@ -17,6 +17,7 @@ import { conflict, forbidden, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { publish, type RealtimeServer } from '../../realtime/index.js'
 import { requestRecording } from '../acquisition/coverage.js'
+import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { emitPlaybackWebhook } from '../integrations/playback.js'
 import { rememberDevice } from '../auth/service.js'
 import { suggestAutoplay } from '../radio/suggest.js'
@@ -129,7 +130,8 @@ async function recheck(record: SessionRecord): Promise<void> {
   // A member's session takes everything from the host's, which does this work itself.
   if (following(record)) return refollow(record)
   await refreshEntries(record, entriesOf(record.session))
-  const preparing = [...new Set(entriesOf(record.session).filter(entry => entry.state === 'preparing').map(entry => entry.trackId))]
+  await syncRecordBlocked(record)
+  const preparing = [...new Set(entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked).map(entry => entry.trackId))]
   const tracks = await lookupTracks(preparing)
   for (const trackId of preparing) {
     const availability = tracks.get(trackId)?.availability ?? 'none'
@@ -414,7 +416,7 @@ function toPrepare(session: Session): Wanted[] {
   return [
     ...(current ? [{ entry: current, origin: 'play' as const }] : []),
     ...upcoming.map(entry => ({ entry, origin: 'prefetch' as const })),
-  ].filter(({ entry }) => entry.state === 'preparing')
+  ].filter(({ entry }) => entry.state === 'preparing' && !entry.blocked)
 }
 
 /**
@@ -604,7 +606,7 @@ function refillAutoplay(record: SessionRecord): void {
       const latest = recordOf(record.key)
       // Only the latest ask's answer is used: one for a queue played over since would follow the new one.
       if (stopping || !tracks.length || latest !== record || latest.autoplayAskedFor !== current.id || latest.session.current?.id !== current.id
-        || !latest.session.autoplay || latest.session.autoplayQueue.length) return
+        || !latest.session.autoplay || latest.session.autoplayQueue.some(entry => entry.state !== 'failed' && !entry.blocked)) return
       applyServer(latest, { type: 'setAutoplayQueue', tracks })
     })))
 }
@@ -1041,18 +1043,22 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
     case 'setVolume':
       return await isKnownDevice(userId, command.deviceId) ? command : 'unknown_device'
     case 'playTracks': {
-      const trusted = await trustSeeds(userId, command.tracks)
+      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: true })
       const { indexes } = trusted
       const seeds = addedBy(session, trusted.seeds, userId)
-      if (!seeds.length) return 'nothing_playable'
+      if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       if (command.startIndex === undefined) return { ...command, tracks: seeds }
-      // A start track that was dropped gives way to the next playable one, else the first.
-      const startIndex = Math.max(0, indexes.findIndex(index => index >= command.startIndex!))
+      if (command.startedFrom === 'song') {
+        const pickedAt = indexes.indexOf(command.startIndex)
+        if (pickedAt < 0 || seeds[pickedAt]?.blocked) return 'nothing_playable'
+      }
+      // A start track that was dropped or blocked gives way to the next playable one, else the first.
+      const startIndex = Math.max(0, indexes.findIndex((index, at) => index >= command.startIndex! && !seeds[at]?.blocked))
       return { ...command, tracks: seeds, startIndex }
     }
     case 'enqueue': {
-      const seeds = addedBy(session, (await trustSeeds(userId, command.tracks)).seeds, userId)
-      if (!seeds.length) return 'nothing_playable'
+      const seeds = addedBy(session, (await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1 })).seeds, userId)
+      if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       // Checked here as well as in the reducer, which would only ignore it, so the client can say why.
       return session.queue.length + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
     }
@@ -1605,6 +1611,33 @@ export async function markRecordingRestored(recordingId: string): Promise<void> 
       record.deferred.set(recordingId, record.session.current?.id ?? null)
       applyServer(record, { type: 'setEntryState', trackId: recordingId, state: 'preparing' })
     })))
+}
+
+/** Updates `blocked` on every entry of `record` to match `userId`'s current blocked artists. */
+async function syncRecordBlocked(record: SessionRecord): Promise<void> {
+  if (following(record)) return
+  const entries = entriesOf(record.session)
+  if (!entries.length) return
+  const blocked = await blockedRecordingsFor(record.userId, entries.map(entry => entry.trackId))
+  const toBlock = [...new Set(entries.filter(entry => !entry.blocked && blocked.has(entry.trackId)).map(entry => entry.trackId))]
+  const toUnblock = [...new Set(entries.filter(entry => entry.blocked && !blocked.has(entry.trackId)).map(entry => entry.trackId))]
+  if (toBlock.length) applyServer(record, { type: 'setBlockedTracks', trackIds: toBlock, blocked: true })
+  if (toUnblock.length) applyServer(record, { type: 'setBlockedTracks', trackIds: toUnblock, blocked: false })
+}
+
+/**
+ * Re-evaluates blocked artists on every loaded session of `userId`: newly blocked tracks are
+ * marked blocked (and skipped if current); unblocked ones light back up in place.
+ */
+export async function syncBlockedArtists(userId: string): Promise<void> {
+  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  if (!keys.length) return
+  await serial(userId, async () => {
+    for (const key of keys) {
+      const record = recordOf(key)
+      if (record) await syncRecordBlocked(record)
+    }
+  })
 }
 
 function holds(record: SessionRecord, recordingId: string): boolean {

@@ -70,6 +70,10 @@ describe('listening together', () => {
       message: '“Curse” isn’t playing for you',
       detail: 'Explicit content is off for you. You’ll hear the next song with everyone.',
     })
+    expect(sitOutNotice('Blocked', new ApiError(403, 'artist_blocked', 'You have blocked this artist'))).toEqual({
+      message: '“Blocked” isn’t playing for you',
+      detail: 'You blocked this artist. You’ll hear the next song with everyone.',
+    })
     expect(sitOutNotice(undefined, new ApiError(404, 'not_found', 'Not found'))).toEqual({
       message: 'This song isn’t playing for you',
       detail: 'It can’t play here. You’ll hear the next song with everyone.',

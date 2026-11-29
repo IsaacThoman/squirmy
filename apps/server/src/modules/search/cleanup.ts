@@ -25,7 +25,7 @@ function unreferenced(type: 'recording' | 'album' | 'artist', table: string, ali
     and not exists (select 1 from ratings where entity_type = ${type} and entity_id = ${id})
     and not exists (select 1 from session_ids s where s.id = ${id})
     and not exists (select 1 from ${sql.identifier(table)} merged where merged.merged_into_id = ${id})`
-  if (type === 'artist') return userData
+  if (type === 'artist') return sql`${userData} and not exists (select 1 from blocked_artists where artist_id = ${id})`
   const column = sql.raw(`${type}_id`)
   // A job still running would lose its target and could not check its delivery.
   const fetching = type === 'recording'

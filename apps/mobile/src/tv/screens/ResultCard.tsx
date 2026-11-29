@@ -74,10 +74,11 @@ export const ResultCard = memo(function ResultCard({
  * A song as a card. Choosing it runs `onPress` (play it, or for a song that does not play, open
  * its album); holding the click opens the song's menu.
  */
-export const SongCard = memo(function SongCard({ track, subtitle, width, compact, onPress }: {
-  track: TrackSummary; subtitle?: string; width: number; compact?: boolean; onPress: () => void;
+export const SongCard = memo(function SongCard({ track, subtitle, width, compact, forceDim = false, onPress }: {
+  track: TrackSummary; subtitle?: string; width: number; compact?: boolean; forceDim?: boolean; onPress: () => void;
 }) {
-  const playable = useCanPlay(track);
+  const canPlay = useCanPlay(track);
+  const playable = !forceDim && canPlay;
   const current = useCurrentTrackState(track.id);
   const menu = useTrackMenu(track);
   return <ResultCard artwork={track.album?.artwork} title={track.title} subtitle={subtitle ?? `Song · ${track.artistCredit}`}

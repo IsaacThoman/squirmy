@@ -64,15 +64,15 @@ export function useTrackActionRunner(inSheet = false) {
   const { close } = usePlayerTransition();
   const api = useSignedInApi();
   const actions = usePlaybackActions();
-  const { setLiked, setWanted } = useLibraryActions();
+  const { setLiked, setWanted, setArtistBlocked } = useLibraryActions();
   const manager = useDownloadManager();
   const serverUrl = useServerUrl();
   const setRating = useSetRating();
-  const live = useRef({ api, actions, setLiked, setWanted, manager, close, serverUrl, setRating });
-  live.current = { api, actions, setLiked, setWanted, manager, close, serverUrl, setRating };
+  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating });
+  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating };
 
   const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist }: TrackActionOptions = {}) => {
-    const { api, actions, setLiked, setWanted, manager, serverUrl, setRating } = live.current;
+    const { api, actions, setLiked, setWanted, setArtistBlocked, manager, serverUrl, setRating } = live.current;
     switch (action.id) {
       case 'play': return actions.playNow(track);
       case 'resume': return actions.play();
@@ -106,6 +106,10 @@ export function useTrackActionRunner(inSheet = false) {
       case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }) : undefined;
       case 'want': return setWanted('track', track.id, true, track.title);
       case 'unwant': return setWanted('track', track.id, false, track.title);
+      case 'blockArtist':
+        return action.artistRef ? void setArtistBlocked(action.artistRef.id, true, action.artistRef.name) : undefined;
+      case 'unblockArtist':
+        return action.artistRef ? void setArtistBlocked(action.artistRef.id, false, action.artistRef.name) : undefined;
       case 'remove': return playlist?.onRemove?.(playlist.itemId);
       default: return undefined;
     }

@@ -1,4 +1,4 @@
-import { albumPresentation, type Viewer } from '@squirmy/client-core';
+import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
 import type { AlbumSummary, StationSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -99,7 +99,8 @@ export function collectionDim(item: Collection, { viewer, offline, kept }: {
   viewer: Viewer | null | undefined; offline: boolean; kept: { albums: ReadonlySet<string>; artists: ReadonlySet<string>; playlists: ReadonlySet<string> };
 }): boolean {
   if (item.dim) return true;
-  if (item.kind === 'album' && item.availability && albumPresentation({ availability: item.availability }, viewer) === 'dimmed') return true;
+  if (item.kind === 'artist' && isArtistBlocked(item.key, viewer)) return true;
+  if (item.kind === 'album' && albumPresentation({ availability: item.availability ?? 'full', artists: item.artists }, viewer) === 'dimmed') return true;
   if (!offline) return false;
   return item.kind === 'album' ? !kept.albums.has(item.key)
     : item.kind === 'artist' ? !kept.artists.has(item.key)

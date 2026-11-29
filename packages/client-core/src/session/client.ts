@@ -1191,7 +1191,7 @@ export class SessionClient {
     const session = this.local
     const current = session.current
     this.followFade(this.isActive() && session.playing && session.sleepTimer !== undefined)
-    if (!this.isActive() || !current || current.state !== 'ready') return this.stopEngine()
+    if (!this.isActive() || !current || current.state !== 'ready' || current.blocked) return this.stopEngine()
     this.takeover = null
 
     const status = engine.getStatus()
@@ -1325,7 +1325,7 @@ export class SessionClient {
       commandId: this.endCommandId(current.id),
       deviceId: this.device.id,
     })
-    const next = predicted.playing && predicted.current && predicted.current.id !== current.id && predicted.current.state === 'ready'
+    const next = predicted.playing && predicted.current && predicted.current.id !== current.id && predicted.current.state === 'ready' && !predicted.current.blocked
       ? predicted.current
       : null
     if ((next?.id ?? null) === this.preloadTarget) return

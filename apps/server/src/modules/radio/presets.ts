@@ -5,6 +5,7 @@ import { AppError } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
 import { recordingOwned } from '../catalog/availability.js'
+import { blockedRecordingsFor, recordingByBlockedArtist } from '../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { sonicPoints, type SonicPoint } from '../sonic/index.js'
@@ -48,6 +49,7 @@ export async function radioPresets(userId: string): Promise<RadioPresets> {
     join recordings r on r.id = f.recording_id and r.merged_into_id is null
     where a.merged_into_id is null and a.year between 1000 and 9999
       ${allowedRecordings(allowed)}
+      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by decade desc`)
   return { decades: rows.map(row => row.decade) }
 }
@@ -138,7 +140,7 @@ async function candidates(userId: string, preset: RadioPreset): Promise<PresetTr
   return withCoverage(rows)
 }
 
-function rankPreset(rows: PresetTrack[], preset: RadioPresetRequest, points: Map<string, SonicPoint>, random: () => number) {
+function rankPreset(rows: PresetTrack[], preset: RadioPresetRequest, points: Map<string, SonicPoint>, random: () => number, blocked: ReadonlySet<string> = new Set()) {
   return rows.flatMap(row => {
     const affinity = row.affinity * 0.2 + Math.min(0.5, Math.log1p(row.artistPlays) / 8)
     const freshness = Math.log1p(row.recentPlays)
@@ -149,8 +151,8 @@ function rankPreset(rows: PresetTrack[], preset: RadioPresetRequest, points: Map
       preference += 5 * fit
     }
     if (preset.type === 'deep-cuts') preference -= 3 * row.popularity + 4 * row.recentPlays
-    // Give the illustrated opener first pick. It has already passed the same filters as the rest.
-    return [{ ...row, score: row.id === preset.startTrackId ? Infinity : preference + random() * 0.4 }]
+    // Give the illustrated opener first pick unless its artist is now blocked.
+    return [{ ...row, score: row.id === preset.startTrackId && !blocked.has(row.id) ? Infinity : preference + random() * 0.4 }]
   })
 }
 
@@ -160,8 +162,8 @@ function presetContext(preset: RadioPreset) {
   return { type: 'radio' as const, id: `preset:${id}`, title }
 }
 
-/** A single opener per decade, without building and ranking a separate radio for each one. */
-async function decadeOpeners(allowed: boolean) {
+/** A single opener per decade, without building and ranking a separate radio for each one. Excludes blocked artists so their covers never appear on station cards. */
+async function decadeOpeners(userId: string, allowed: boolean) {
   return db.execute<{ decade: number; id: string; albumId: string }>(sql`
     select distinct on (decade) (a.year / 10) * 10 as decade, r.id, f.album_id as "albumId"
     from media_files f
@@ -169,12 +171,13 @@ async function decadeOpeners(allowed: boolean) {
     join recordings r on r.id = f.recording_id and r.merged_into_id is null
     where f.missing_since is null and a.year between 1000 and 9999
       ${allowedRecordings(allowed)}
+      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by decade desc, uuid_hash_extended(r.id, (now() at time zone 'UTC')::date - date '2000-01-01'),
       r.id, f.added_at, f.id`)
 }
 
-/** Look up only recordings that could have a mood, once for all five stations. */
-async function moodCandidates(allowed: boolean, requester: boolean): Promise<MoodCandidate[]> {
+/** Look up only recordings that could have a mood, once for all five stations. Excludes blocked artists from station artwork. */
+async function moodCandidates(userId: string, allowed: boolean, requester: boolean): Promise<MoodCandidate[]> {
   const rows = await db.execute<MoodCandidate>(sql`
     with signals as (
       select recording_id from sonic_hints where deezer_bpm is not null
@@ -194,6 +197,7 @@ async function moodCandidates(allowed: boolean, requester: boolean): Promise<Moo
     select r.id, p.album_id as "albumId", r.primary_artist_id as "primaryArtistId", p.owned
     from pool p join recordings r on r.id = p.recording_id and r.merged_into_id is null
     where true ${allowedRecordings(allowed)}
+      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by r.id`)
   return withCoverage(rows)
 }
@@ -205,19 +209,22 @@ async function deepCutsOpener(userId: string, allowed: boolean, requester: boole
     from media_files f join recordings r on r.id = f.recording_id and r.merged_into_id is null
     left join recent on recent.recording_id = r.id
     where f.missing_since is null and coalesce(recent.plays, 0) <= 1 ${allowedRecordings(allowed)}
+      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by coalesce(recent.plays, 0), coalesce(r.popularity, 0.5), r.id, f.album_id is null, f.added_at, f.id
     limit 1`)
   if (owned || !requester) return owned
   // A streaming-only user may have qualifying tracks from their saved artists or songs.
   const rows = await candidates(userId, deepCuts)
+  const blocked = await blockedRecordingsFor(userId, rows.map(row => row.id))
+  const unblocked = rows.filter(row => !blocked.has(row.id))
   const points = new Map<string, SonicPoint>()
-  return pickPresetTracks(rankPreset(rows, deepCuts, points, () => 0), points, 1)[0]
+  return pickPresetTracks(rankPreset(unblocked, deepCuts, points, () => 0), points, 1)[0]
 }
 
 /** Home only picks the opener and resolves its cover. The rest of the queue is made on demand. */
 export async function listStations(userId: string, allowed: boolean, requester: boolean, evening: boolean): Promise<StationSummary[]> {
   const order: Mood[] = evening ? ['chill', 'late_night', 'focus', 'upbeat', 'energetic'] : ['focus', 'upbeat', 'energetic', 'chill', 'late_night']
-  const [rows, deep, decades] = await Promise.all([moodCandidates(allowed, requester), deepCutsOpener(userId, allowed, requester), decadeOpeners(allowed)])
+  const [rows, deep, decades] = await Promise.all([moodCandidates(userId, allowed, requester), deepCutsOpener(userId, allowed, requester), decadeOpeners(userId, allowed)])
   const points = await sonicPoints(rows.map(row => row.id))
   const openers: (Opener & { preset: RadioPreset })[] = order.flatMap(mood => {
     const ranked = rows.flatMap(row => {
@@ -238,10 +245,17 @@ export async function listStations(userId: string, allowed: boolean, requester: 
 
 export async function presetRadio(userId: string, preset: RadioPresetRequest, random = Math.random): Promise<RadioResponse> {
   const rows = await candidates(userId, preset)
-  const points = preset.type === 'mood' ? await sonicPoints(rows.map(row => row.id)) : new Map<string, SonicPoint>()
-  const tracks = pickPresetTracks(rankPreset(rows, preset, points, random), points, RADIO_LENGTH).map(row => ({
-    trackId: row.id, albumId: row.albumId, durationMs: row.durationMs, state: row.owned ? 'ready' as const : 'preparing' as const,
+  const [points, blocked] = await Promise.all([
+    preset.type === 'mood' ? sonicPoints(rows.map(row => row.id)) : Promise.resolve(new Map<string, SonicPoint>()),
+    blockedRecordingsFor(userId, rows.map(row => row.id)),
+  ])
+  const tracks = pickPresetTracks(rankPreset(rows, preset, points, random, blocked), points, RADIO_LENGTH, { blocked, requirePlayableFirst: true }).map(row => ({
+    trackId: row.id,
+    albumId: row.albumId,
+    durationMs: row.durationMs,
+    state: row.owned ? 'ready' as const : 'preparing' as const,
+    ...(blocked.has(row.id) ? { blocked: true } : {}),
   }))
-  if (!tracks.length) throw new AppError(409, 'nothing_playable', 'There are no playable songs for this radio preset')
+  if (!tracks.some(track => !track.blocked)) throw new AppError(409, 'nothing_playable', 'There are no playable songs for this radio preset')
   return { context: presetContext(preset), tracks }
 }

@@ -1,8 +1,10 @@
+import { isArtistBlocked } from '@squirmy/client-core';
 import { useCallback, useMemo } from 'react';
 import { ActivityIndicator, StyleSheet, Text } from 'react-native';
 import { isArtistSectionKey, releaseGroups } from '../../data/artists';
 import { loadFailure } from '../../data/errors';
 import { useArtist, useArtistReleases } from '../../data/queries';
+import { useAvailability } from '../../downloads/DownloadsProvider';
 import { pageHref } from '../../library/links';
 import { Button } from '../Button';
 import { useNavigate } from '../routes';
@@ -18,13 +20,18 @@ import { releaseTile } from './releaseTile';
 export function ReleasesPage({ id }: { id: string }) {
   const [artistId, key] = splitId(id);
   const artist = useArtist(artistId);
+  const { viewer } = useAvailability();
+  const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const { tab } = useNavigate();
   const link = useCallback((page: Parameters<typeof pageHref>[1], to: string) => pageHref(tab, page, to), [tab]);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
   const paged = isArtistSectionKey(key) && Boolean(artist.data?.sections);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
-  const items = useMemo(() => albums.map(album => releaseTile(album, key, link, artistId)), [albums, artistId, key, link]);
+  const items = useMemo(() => albums.map(album => {
+    const tile = releaseTile(album, key, link, artistId);
+    return blocked ? { ...tile, dim: true } : tile;
+  }), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData || (paged && !releases.data);
   const failed = (artist.isError && !artist.data) ? artist : paged && releases.isError && !releases.data ? releases : null;
   const state = failed

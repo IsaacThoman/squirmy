@@ -21,7 +21,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
-import { albumNote, albumPresentation, albumTypeLabel, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
+import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
 import { formatReleaseDate, formatTotalDuration, plural } from '@/lib/format'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
@@ -112,7 +112,7 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
             liked={album.liked}
             onLike={toggleSaved}
             wanted={wanted}
-            onWant={library.wantlistEnabled && dimmed ? want : undefined}
+            onWant={library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? want : undefined}
           >
             <DropdownMenu
               align="start"
@@ -128,8 +128,10 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
                   songsKnown: tracks.length > 0,
                   liked: album.liked,
                   onToggleSaved: toggleSaved,
-                  want: library.wantlistEnabled && dimmed ? { wanted, onToggle: want } : undefined,
+                  want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
                   onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
+                  blockedArtistIds: viewer?.blockedArtistIds,
+                  onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
                 ...download,

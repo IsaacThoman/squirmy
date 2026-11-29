@@ -65,6 +65,11 @@ export const ArtistSummary = z.object({
    * Search results carry it; other answers leave it out, as their pages read `ArtistDetail.liked`.
    */
   liked: z.boolean().optional(),
+  /**
+   * True when the viewer blocked this artist (`PUT /me/blocked-artists/:id`): their songs
+   * show grayed out, refuse to play, and are skipped. Optional so older servers still parse.
+   */
+  blocked: z.boolean().optional(),
 })
 export type ArtistSummary = z.infer<typeof ArtistSummary>
 

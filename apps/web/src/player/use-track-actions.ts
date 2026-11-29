@@ -1,7 +1,7 @@
 import type { AlbumSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts'
 import type { TrackAction } from '@/components/music/TrackList'
 import type { BatchAction, TrackBatch } from '@/components/music/track-selection'
-import { albumPresentation } from '@/lib/catalog'
+import { albumPresentation, artistBlocked } from '@/lib/catalog'
 import { useLibrary } from './library-context'
 import { useViewer } from './on-demand-context'
 import { usePlayerControls } from './player-context'
@@ -45,6 +45,11 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       options.onMove?.(index, action === 'move-up' ? index - 1 : index + 1)
     } else if (action.startsWith('rate:')) {
       return library.setRating(track, Number(action.slice('rate:'.length)))
+    } else if (action.startsWith('block-artist:') || action.startsWith('unblock-artist:')) {
+      const blocked = action.startsWith('block-artist:')
+      const artistId = action.slice(blocked ? 'block-artist:'.length : 'unblock-artist:'.length)
+      const artist = track.artists.find(candidate => candidate.id === artistId)
+      return library.setArtistBlocked({ id: artistId, name: artist?.name ?? track.artistCredit }, blocked)
     } else {
       const playlistId = action.slice('add-to:'.length)
       const playlist = library.playlists.find(candidate => candidate.id === playlistId)
@@ -95,7 +100,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
 export function useAlbumWants() {
   const library = useLibrary()
   const viewer = useViewer()
-  return (album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
+  return (album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || artistBlocked(album, viewer) || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
     wanted: library.isWanted(album.id),
     // The bookmark shows the change, and says so beside itself when the server refuses it.
     onWant: (wanted: boolean) => void library.setWanted({ type: 'album', album }, wanted),
