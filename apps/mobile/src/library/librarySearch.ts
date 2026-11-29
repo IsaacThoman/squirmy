@@ -10,8 +10,7 @@ export function inLibraryOnly(results: SearchResults): SearchResults {
   return {
     ...results,
     artists: results.artists.filter(artist => artist.inLibrary),
-    // An older server does not say; then every song it found is kept.
-    tracks: results.tracks.filter(track => track.inLibrary !== false),
+    tracks: results.tracks.filter(track => track.inLibrary),
   };
 }
 

@@ -36,7 +36,7 @@ const kindOrder: AlbumSummary['type'][] = ['album', 'ep', 'live', 'compilation',
  */
 export function relatedAlbums(
   album: Pick<AlbumSummary, 'id' | 'title'> & { versions?: readonly AlbumSummary[] },
-  artist: Pick<ArtistDetail, 'mbid' | 'albums'> | undefined,
+  artist: Pick<ArtistDetail, 'mbid' | 'sections'> | undefined,
   limit = 12,
 ): { versions: AlbumSummary[]; more: AlbumSummary[] } {
   const named = (album.versions ?? []).filter(other => other.id !== album.id)
@@ -44,7 +44,7 @@ export function relatedAlbums(
   const key = albumTitleKey(album.title)
   const keys = new Set([key, ...named.map(other => albumTitleKey(other.title))])
   const seen = new Set([album.id, ...named.map(other => other.id)])
-  const others = artist.albums.filter(other => !seen.has(other.id))
+  const others = ledReleases(artist).filter(other => !seen.has(other.id))
   const versions = [...named, ...others.filter(other => albumTitleKey(other.title) === key)]
   const plainest = new Map<string, { other: AlbumSummary; index: number }>()
   others.forEach((other, index) => {
@@ -58,4 +58,13 @@ export function relatedAlbums(
     .slice(0, limit)
     .map(({ other }) => other)
   return { versions, more }
+}
+
+/** The releases an artist page shows that the artist leads (every section but `appears_on`), newest first. */
+function ledReleases(artist: Pick<ArtistDetail, 'sections'>): AlbumSummary[] {
+  const releases = artist.sections.filter(section => section.key !== 'appears_on').flatMap(section => section.items)
+  return releases
+    .map((release, index) => ({ release, index }))
+    .sort((a, b) => (b.release.year ?? -Infinity) - (a.release.year ?? -Infinity) || a.index - b.index)
+    .map(({ release }) => release)
 }

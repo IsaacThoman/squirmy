@@ -14,7 +14,7 @@ import { completedPlay, listened } from './sql.js'
 import { albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const RAIL = 20
-// Recently played and Jump back in look at this many latest plays, which bounds the work for heavy listeners.
+// Jump back in looks at this many latest plays, which bounds the work for heavy listeners.
 const RECENT_PLAYS = 500
 /** Cards in Jump back in, and how many places are read to fill them past ones that are gone. */
 const JUMP_BACK_IN = 12
@@ -29,63 +29,9 @@ const MIN_DAYPART_PLAYS = 10
 const MIN_ARTIST_PLAYS = 3
 
 /**
- * The Home screen. `GET /home` answers the personal layout to apps that ask for it
- * (`layout: 'personal'`) and the earlier one, `classicHome`, to app builds from before it.
- */
-export async function home(userId: string, query: HomeQuery = {}): Promise<HomeResponse> {
-  const showStations = query.stations === 'true'
-  return query.layout === 'personal' ? personalHome(userId, query.tz, showStations) : classicHome(userId, showStations)
-}
-
-/**
- * The Home of app builds before the personal one, in this order (product decision 30: for
- * someone who streams, what they played is the front page). Section ids are stable; a
- * section without content is left out.
- *
- * - `recently-played`: albums of the user's latest plays.
- * - `most-played`: the user's tracks with the most completed plays over the last 90 days,
- *   without explicit ones for a user who has explicit content off.
- * - `playlists`: the user's own playlists, recently updated first.
- * - `recently-added`: the server's albums (its collection), the newest collection file
- *   first, whatever is in the user's library: Home is where the server's music is found,
- *   and its See all is `/collection/albums`. Music fetched for playing never enters it. It
- *   was the user's library albums while the collection was in every library.
- * - `new-releases`: recent albums by the user's own artists that their library lacks,
- *   newest first (`newReleaseAlbumIds`).
- * - `wantlist`: albums on the user's wantlist, newest first. Only while the wantlist is on.
- */
-async function classicHome(userId: string, showStations: boolean): Promise<HomeResponse> {
-  const { wantlistEnabled } = await getServerSettings()
-  if (wantlistEnabled) await refreshWants(userId)
-  const [recentlyAdded, recentlyPlayed, mostPlayed, playlists, wanted, newReleases, stations] = await Promise.all([
-    listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
-    db.execute<{ id: string }>(sql`
-      select recent.album_id as id from (
-        select album_id, started_at from plays p where user_id = ${userId} and ${listened('p')} order by started_at desc limit ${RECENT_PLAYS}
-      ) recent
-      where recent.album_id is not null
-      group by recent.album_id order by max(recent.started_at) desc limit ${RAIL}`).then((rows) => albumSummaries(rows.map((row) => row.id))),
-    mostPlayedTracks(userId),
-    listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
-    wantlistEnabled ? wantedAlbumIds(userId, RAIL).then(albumSummaries) : [],
-    newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
-    showStations ? Promise.all([explicitAllowed(userId), isRequester(userId)]).then(([allowed, requester]) => listStations(userId, allowed, requester, false)) : [],
-  ])
-  const sections: HomeSection[] = [
-    { kind: 'albums', id: 'recently-played', title: 'Recently played', albums: recentlyPlayed },
-    { kind: 'tracks', id: 'most-played', title: 'Most played', tracks: mostPlayed },
-    stationsSection(stations),
-    { kind: 'playlists', id: 'playlists', title: 'Your playlists', playlists: playlists.items },
-    { kind: 'albums', id: 'recently-added', title: 'New on this server', albums: recentlyAdded.items },
-    { kind: 'albums', id: 'new-releases', title: 'New releases', albums: newReleases },
-    { kind: 'albums', id: 'wantlist', title: 'Wantlist', albums: wanted },
-  ]
-  return { sections: sections.filter(hasItems) }
-}
-
-/**
- * The personal Home, made of the user's own listening and the server's music; nothing on it
- * is chosen by anyone else. Section ids are stable; a section without content is left out.
+ * The Home screen (`GET /home`), made of the user's own listening and the server's music;
+ * nothing on it is chosen by anyone else. Section ids are stable; a section without content
+ * is left out.
  *
  * - `jump-back-in` (items): the albums, playlists, artists, Liked Songs, mixes and radios the
  *   user last played from, newest first, each once (`jumpBackIn`).
@@ -97,8 +43,15 @@ async function classicHome(userId: string, showStations: boolean): Promise<HomeR
  * - `rediscover` (tracks): songs the user played a lot six to 24 months ago and not lately
  *   (without explicit ones for a user who has explicit content off, as Most played).
  * - `stations`: playable radio presets, in mood, Deep cuts and decade order.
- * - `most-played`: as in the classic Home.
- * - `playlists`, `new-releases`, `recently-added`, `wantlist`: as in the classic Home.
+ * - `most-played`: the user's tracks with the most completed plays over the last 90 days,
+ *   without explicit ones for a user who has explicit content off.
+ * - `playlists`: the user's own playlists, recently updated first.
+ * - `new-releases`: recent albums by the user's own artists that their library lacks,
+ *   newest first (`newReleaseAlbumIds`).
+ * - `recently-added`: the server's albums (its collection), the newest collection file
+ *   first, whatever is in the user's library: Home is where the server's music is found,
+ *   and its See all is `/collection/albums`. Music fetched for playing never enters it.
+ * - `wantlist`: albums on the user's wantlist, newest first. Only while the wantlist is on.
  *
  * Mixes, Because you listened to, Your top artists, Rediscover and the time-of-day profile
  * are made ahead of time, once a day (home-picks.ts); reading Home queues that run when it is
@@ -106,14 +59,14 @@ async function classicHome(userId: string, showStations: boolean): Promise<HomeR
  * how well they fit this part of the day, by when the user plays their artists (`daypartFit`),
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
-async function personalHome(userId: string, tz: string | undefined, showStations: boolean): Promise<HomeResponse> {
+export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
   const { wantlistEnabled } = await getServerSettings()
   if (wantlistEnabled) await refreshWants(userId)
   const [picks, mixes, requester, allowsExplicit] = await Promise.all([homePicksOf(userId), listMixes(userId), isRequester(userId), explicitAllowed(userId)])
   const playable = (track: TrackSummary) =>
     (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
   const hour = tz ? localHour(tz, new Date()) : null
-  const stationsReady = showStations ? listStations(userId, allowsExplicit, requester, hour !== null && (hour >= 17 || hour < 5)) : Promise.resolve([])
+  const stationsReady = listStations(userId, allowsExplicit, requester, hour !== null && (hour >= 17 || hour < 5))
   const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart, stations] = await Promise.all([
     jumpBackIn(userId, stationsReady),
     picks ? artistSummaries(picks.becauseArtistIds, userId) : [],

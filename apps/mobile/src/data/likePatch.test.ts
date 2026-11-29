@@ -4,7 +4,7 @@ import { findTrack, patchEntity, remembersToDrop, withLikedTrack } from './likeP
 
 const track = (id: string, liked = false) => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1000, album: null, disc: null, position: null,
-  availability: 'server', liked, explicit: null, hasLyrics: false,
+  availability: 'server', liked, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 }) as TrackSummary;
 const list = (...pages: TrackSummary[][]) => ({ pages: pages.map(items => ({ items, nextCursor: null })), pageParams: pages.map(() => undefined) });
 
@@ -56,7 +56,7 @@ describe('remembersToDrop', () => {
     // Kid A was saved here, then removed on the web: the patch from the server replaces the remembered heart.
     expect(remembersToDrop([{ entity: 'album', id: 'kid-a', fields: { liked: false, library: null } }], idle)).toEqual(['album:kid-a']);
     // An album's save patches its songs' membership, not their hearts.
-    expect(remembersToDrop([{ entity: 'track', id: 't', fields: { inLibrary: true, library: 'album' } }], idle)).toEqual([]);
+    expect(remembersToDrop([{ entity: 'track', id: 't', fields: { inLibrary: true } }], idle)).toEqual([]);
   });
 
   it('keeps what a change still on its way from here says', () => {

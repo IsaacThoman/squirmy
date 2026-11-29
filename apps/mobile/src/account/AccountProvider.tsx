@@ -224,7 +224,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       signIn: async (username, password) => {
         let response;
         try {
-          response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice(server?.supportsTvDevices) });
+          response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
         } catch (error) {
           const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? TwoFactorChallenge.safeParse(error.details).data : undefined;
           if (challenge) return { twoFactor: challenge.challenge };
@@ -238,7 +238,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         const { challenge, options } = await api.auth.passkeyLoginOptions();
         const credential = await getPasskey(server.url, options);
         if (!credential) return false;
-        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice(server.supportsTvDevices) });
+        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice() });
         rememberUsername(server.url, response.user.username);
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
@@ -255,18 +255,18 @@ export function AccountProvider({ children }: PropsWithChildren) {
         const answer = ssoRedirectResult(result.url);
         if (!answer) return;
         if ('error' in answer) throw new SsoError(answer.error);
-        const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice(server?.supportsTvDevices) });
+        const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice() });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       signInWithCode: async (challenge, code) => {
-        const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice(server?.supportsTvDevices) });
+        const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice() });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       register: async (inviteCode, username, password) => {
         const response = await api!.auth.register({
-          inviteCode: inviteCode.trim() || undefined, username: username.trim(), password, device: await clientDevice(server?.supportsTvDevices),
+          inviteCode: inviteCode.trim() || undefined, username: username.trim(), password, device: await clientDevice(),
         });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });

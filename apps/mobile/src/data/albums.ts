@@ -63,5 +63,8 @@ export function findCached<T>(cached: readonly unknown[], matches: (value: objec
 
 /** An album page to show while the real one loads: the summary, with no songs yet. */
 export function albumPlaceholder(album: AlbumSummary): AlbumDetail {
-  return { ...album, releaseDate: null, genres: [], description: null, label: null, durationMs: 0, discs: [], liked: false, wanted: false };
+  return {
+    ...album, releaseDate: null, genres: [], description: null, label: null, durationMs: 0, discs: [], liked: false, wanted: false,
+    library: null, versions: [], ownedVersions: [], versionId: null,
+  };
 }

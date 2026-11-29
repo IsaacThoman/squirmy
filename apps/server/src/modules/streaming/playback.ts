@@ -92,7 +92,7 @@ export async function buildPlaybackDescriptor(userId: string, recordingId: strin
       bitDepth: file.bitDepth,
       channels: file.channels,
       bytes: file.size,
-      ...(versionId ? { versionId } : {}),
+      versionId,
     },
   }
   const frames = isFragmented(profile) ? await fragmentedSourceFrames(file) : file.decodedFrames

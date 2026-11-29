@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { applyChanges } from './changes';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const row = (n: number) => ({ id: id(n), title: `Song ${n}`, availability: 'on_demand', liked: false, inLibrary: false, library: null });
+const row = (n: number) => ({ id: id(n), title: `Song ${n}`, availability: 'on_demand', liked: false, inLibrary: false });
 
 describe('applyChanges', () => {
   it('patches rows in place without fetching or reordering, keeping when the data was loaded', () => {
@@ -15,13 +15,13 @@ describe('applyChanges', () => {
     const fetch = vi.spyOn(client, 'invalidateQueries');
     const changes: EntityChange[] = [
       { kind: 'availability', tracks: [{ id: id(2), availability: 'none' }], albums: [] },
-      { kind: 'patch', entity: 'track', id: id(3), fields: { liked: true, inLibrary: true, library: 'saved' } },
+      { kind: 'patch', entity: 'track', id: id(3), fields: { liked: true, inLibrary: true } },
     ];
     applyChanges(client, planChanges(changes), { own: false });
     const data = client.getQueryData<{ tracks: ReturnType<typeof row>[] }>(search)!;
     expect(data.tracks.map(track => track.id)).toEqual([id(1), id(2), id(3)]);
     expect(data.tracks[1]).toMatchObject({ availability: 'none' });
-    expect(data.tracks[2]).toMatchObject({ liked: true, inLibrary: true, library: 'saved' });
+    expect(data.tracks[2]).toMatchObject({ liked: true, inLibrary: true });
     expect(client.getQueryState(search)!.dataUpdatedAt).toBe(1000);
     expect(fetch).not.toHaveBeenCalled();
   });

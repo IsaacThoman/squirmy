@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream'
 import {
-  AddPlaylistItemsRequest, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryEntityType, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
+  AddPlaylistItemsRequest, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
   RatingRequest, ReplayQuery, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
   type AlbumSummary, type ArtistPage, type ArtistSummary, type HistoryPage, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
@@ -32,7 +32,6 @@ import { listWants, unwantEntity, wantEntity } from './wants.js'
 const IdParams = z.object({ id: Id })
 const LikeParams = z.object({ type: LikeEntityType, id: Id })
 const LikeTypeParams = z.object({ type: LikeEntityType })
-const LibraryParams = z.object({ type: LibraryEntityType, id: Id })
 const WantParams = z.object({ type: WantEntityType, id: Id })
 const PinParams = z.object({ kind: LibraryPinKind, id: Id })
 const CollaboratorParams = z.object({ id: Id, userId: Id })
@@ -69,19 +68,6 @@ export async function userdataRoutes(app: FastifyInstance) {
   app.put('/me/ratings/:type/:id', async (request): Promise<Ok> => {
     const { type, id } = LikeParams.parse(request.params)
     await setRating(requireUser(request).id, type, id, RatingRequest.parse(request.body).rating)
-    return { ok: true }
-  })
-
-  // Deprecated aliases of the heart, for app builds from before it was the one library
-  // control: "Add to library" there now writes the same save. Remove after a release.
-  app.put('/me/library/:type/:id', async (request): Promise<Ok> => {
-    const { type, id } = LibraryParams.parse(request.params)
-    await likeEntity(requireUser(request).id, type, id)
-    return { ok: true }
-  })
-  app.delete('/me/library/:type/:id', async (request): Promise<Ok> => {
-    const { type, id } = LibraryParams.parse(request.params)
-    await unlikeEntity(requireUser(request).id, type, id)
     return { ok: true }
   })
 

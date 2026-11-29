@@ -135,9 +135,9 @@ export class TrackStore {
     for (const [key] of batch) this.inFlight.add(key)
     try {
       const { tracks, requestedIds } = await this.fetchSummaries({ tracks: batch.map(([, wanted]) => wanted) })
-      // A merged track comes back under the id it was merged into; `requestedIds` (newer
-      // servers) names the id each summary answers, so it is filed under the one we hold.
-      const answers = tracks.map((track, index) => ({ track, asked: requestedIds?.[index] ?? track.id }))
+      // A merged track comes back under the id it was merged into; `requestedIds` names the
+      // id each summary answers, so it is filed under the one we hold.
+      const answers = tracks.map((track, index) => ({ track, asked: requestedIds[index]! }))
       for (const [key, wanted] of batch) {
         // The server may present a track in a different album than asked; fall back to any.
         const found = answers.find(({ track, asked }) => asked === wanted.id && (track.album?.id ?? null) === wanted.albumId)?.track

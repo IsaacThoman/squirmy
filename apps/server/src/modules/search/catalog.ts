@@ -96,7 +96,7 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
     tracks: [...own.tracks, ...libraryPage.tracks],
   }, { userId, popularity: stored.popularity, owned: [...page.artists, ...page.albums, ...page.tracks] })
   const ownIds = new Set([...own.artists, ...own.albums, ...own.tracks].map((item) => item.id))
-  // `top` names an item of this answer's own lists, as older clients expect.
+  // `top` names an item of this answer's own lists: a client looks it up there.
   const answer: SearchResults = { ...own, provider: provider.name, top: topOf(list.filter((item) => ownIds.has(item.id))), ranked: ranked(list) }
   // A catalog result's page fetches its detail when opened, which can take seconds, and a
   // stub album is gray until its track list arrives. Start on what the user is likely to
