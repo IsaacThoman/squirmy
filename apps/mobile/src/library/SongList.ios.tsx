@@ -33,7 +33,7 @@ import { PlayingBars } from '../native/PlayingBars';
 export type { SongListProps } from './SongList';
 
 /** How far before a row's trailing edge a short list's separator ends. */
-const separatorEnd = 4;
+const separatorEnd = 0;
 /** The height of a row at the usual text sizes, and the least it gets; larger text makes it taller. */
 const rowHeight = 56;
 /**
@@ -224,7 +224,7 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes
       listRowSeparatorTint(colors.stroke, 'bottom'),
     ]}>
       <HStack spacing={0} modifiers={[
-        padding({ leading: 5, trailing: 0 }), rowFrame,
+        padding({ leading: 10, trailing: 0 }), rowFrame,
         // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
         ...(inset ? [alignmentGuide('listRowSeparatorTrailing', width - inset * 2 - separatorEnd)] : []),
       ]}>
