@@ -17,6 +17,7 @@ import { matches } from './library/shared';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
+import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
 import NowPlaying, { SystemVolumeSlider } from '../modules/now-playing';
 import {
@@ -126,9 +127,10 @@ export function DeviceSheet() {
  * Only while this phone plays; another device's sound is its own business. iOS only.
  */
 function RouteRow() {
+  const route = useAudioRoute();
   if (!NowPlaying?.showRoutePicker) return null;
   return <SheetRows>
-    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle="Choose where this iPhone’s sound plays"
+    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : 'Choose where this iPhone’s sound plays'}
       onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker?.(); }} />
   </SheetRows>;
 }

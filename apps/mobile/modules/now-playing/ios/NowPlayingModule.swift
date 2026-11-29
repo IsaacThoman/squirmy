@@ -158,6 +158,11 @@ public class NowPlayingModule: Module {
       AVAudioSession.sharedInstance().currentRoute.outputs.map { ["type": $0.portType.rawValue, "name": $0.portName] }
     }
 
+    // Whether this system has an SF Symbol: newer ones, such as `airpods.gen4`, draw nothing on an older iOS.
+    Function("hasSymbol") { (name: String) -> Bool in
+      UIImage(systemName: name) != nil
+    }
+
     AsyncFunction("clear") {
       self.clear()
     }.runOnQueue(.main)
