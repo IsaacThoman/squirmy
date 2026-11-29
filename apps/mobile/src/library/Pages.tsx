@@ -96,7 +96,7 @@ type DetailProps = {
   /**
    * The cover whose colours fill the page behind everything (`ArtworkBackdrop`), still as it
    * scrolls; the page's text takes the artwork palette. Without it the page is the app's
-   * background under the collection's tint.
+   * background under the collection's tint. Not with `songs`, a native list it cannot go in.
    */
   backdrop?: Artwork | null;
   /** Lines under the facts, such as the quality and the song count. With them the title block sits beside the cover. */
@@ -110,7 +110,7 @@ type DetailProps = {
  */
 function DetailPage(props: DetailProps) {
   // The backdrop's palette reaches everything on the page, the floating buttons included.
-  return props.backdrop !== undefined
+  return props.backdrop !== undefined && !props.songs
     ? <ArtworkSurface><DetailPageContent {...props} /></ArtworkSurface>
     : <DetailPageContent {...props} />;
 }
@@ -122,7 +122,8 @@ function DetailPageContent({
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
   const { width, height, fontScale } = useWindowDimensions();
-  const onArtwork = backdrop !== undefined;
+  // The backdrop is drawn inside the page's scroll view; a long list of songs is a native list it cannot go in.
+  const onArtwork = backdrop !== undefined && !songs;
   const backdropColors = useBackdrop(backdrop);
   // The screen's edges fade into the backdrop at the top and under the tab bar, not into black.
   useClaimEdgeColor(onArtwork ? backdropColors.bottom : null);
@@ -167,7 +168,8 @@ function DetailPageContent({
     {children}
   </>;
 
-  return <View style={[styles.page, onArtwork && styles.artworkPage]}>
+  // Under the backdrop, its colour: should the backdrop trail a fast scroll by a frame, the edge it leaves shows the same colour.
+  return <View style={[styles.page, onArtwork && { backgroundColor: backdropColors.color }]}>
     {/* The native stack finds its content scroll view through the first child. */}
     {songs ? (
       <LongSongList songs={songs.props} header={header} footer={songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
@@ -1027,7 +1029,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   header: { alignItems: 'center', paddingHorizontal: gutter },
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
-  artworkPage: { backgroundColor: 'transparent' },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0 },
   besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },

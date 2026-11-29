@@ -500,9 +500,12 @@ function NowPlaying() {
             </View>
           </Animated.View>
         </Animated.View>
-        {variants.map(variant => (
-          <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
-        ))}
+        {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
+        <ArtworkSurface on={false}>
+          {variants.map(variant => (
+            <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+          ))}
+        </ArtworkSurface>
         <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize }, artworkStyle]}>
           {artworkImage
             ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"

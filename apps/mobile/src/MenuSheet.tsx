@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { createThemedStyles, radii, useColors } from './theme';
+import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
 import { Icon } from './ui';
 
 /** One entry of a menu. `icon` is an SF Symbol name; `destructive` draws it in red; `subtitle` goes under the title. */
@@ -19,7 +19,8 @@ export function useMenuSheet(): { open: (title: string, choices: readonly MenuCh
   const [menu, setMenu] = useState<Menu | null>(null);
   return {
     open: (title, choices, message) => setMenu({ title, message, choices }),
-    sheet: menu && <MenuSheet {...menu} onClose={() => setMenu(null)} />,
+    // A sheet of its own, in the app's colours even when opened from over a cover's backdrop.
+    sheet: menu && <ArtworkSurface on={false}><MenuSheet {...menu} onClose={() => setMenu(null)} /></ArtworkSurface>,
   };
 }
 
