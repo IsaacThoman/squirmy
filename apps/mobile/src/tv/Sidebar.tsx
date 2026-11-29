@@ -218,20 +218,24 @@ function Clock() {
   return <Text style={styles.clock}>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</Text>;
 }
 
+/** The panel's tabs are pills; the panel is rounded to match them, the inset further out (Liquid Glass's concentric corners). */
+const itemHeight = 74;
+const itemsInset = 13;
+
 const styles = StyleSheet.create({
   root: { flex: 1 },
   upGuide: { position: 'absolute', top: 114, left: 0, width: 1920, height: 20 },
   pillLayer: { position: 'absolute', top: 60, left: 37, zIndex: 1 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 52, paddingHorizontal: 22, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.10)' },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
-  panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-  blurFallback: { backgroundColor: 'rgba(40,36,52,0.55)' },
-  items: { paddingHorizontal: 13, paddingTop: 23, paddingBottom: 26, gap: 2 },
+  panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: itemHeight / 2 + itemsInset, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+  blurFallback: { backgroundColor: 'rgba(36,36,38,0.55)' },
+  items: { paddingHorizontal: itemsInset, paddingTop: 23, paddingBottom: 26, gap: 2 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 76, paddingHorizontal: 12, marginBottom: 14 },
   avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },
   name: { flex: 1, fontSize: 25, fontWeight: '500', color: colors.text },
   clock: { fontSize: 22, color: colors.secondary },
-  item: { flexDirection: 'row', alignItems: 'center', height: 74, borderRadius: 37, paddingHorizontal: 24, gap: 16 },
+  item: { flexDirection: 'row', alignItems: 'center', height: itemHeight, borderRadius: itemHeight / 2, paddingHorizontal: 24, gap: 16 },
   itemCurrent: { backgroundColor: 'rgba(255,255,255,0.15)' },
   itemFocused: { backgroundColor: colors.focused },
   itemIcon: { width: 30, alignItems: 'center' },
