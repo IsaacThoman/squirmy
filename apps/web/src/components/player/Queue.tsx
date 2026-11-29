@@ -340,15 +340,15 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
     <>
       {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
       <div className={cn('relative size-9 shrink-0 transition-opacity', faded && 'opacity-60 group-hover/queue:opacity-100 group-focus-within/queue:opacity-100')}>
-        <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={failed} className="size-9 rounded-[5px]" />
+        <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={failed} className="size-9 rounded-cover-sm" />
         {current && (
-          <div className="absolute inset-0 flex items-center justify-center rounded-[5px] bg-black/50">
+          <div className="absolute inset-0 flex items-center justify-center rounded-cover-sm bg-black/50">
             {loading ? <Spinner label="Loading" className="size-4 text-white" /> : <Equalizer playing={playing} className="h-3 text-white" />}
           </div>
         )}
       </div>
       <span className="min-w-0 flex-1 text-left">
-        <span title={track.title} className={cn('block truncate text-sm font-medium', failed && 'text-muted-foreground')}>{track.title}</span>
+        <span title={track.title} className={cn('block truncate text-sm', failed && 'text-muted-foreground')}>{track.title}</span>
         <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
           {addedBy && <span title={`Added by ${addedBy}`} className="flex shrink-0"><MemberAvatar name={addedBy} className="size-4 text-[8px]" /><span className="sr-only">Added by {addedBy}, </span></span>}
           <span className="truncate">{failed ? failedText : track.artistCredit}</span>
