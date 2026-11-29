@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { audioRoute } from './audioRoute';
 
 const every = () => true;
-const route = (type: string, name: string, hasSymbol: ((name: string) => boolean) | undefined = every) =>
+const route = (type: string, name: string, hasSymbol: (name: string) => boolean = every) =>
   audioRoute([{ type, name }], hasSymbol)?.icon;
 
 describe('audioRoute', () => {
@@ -60,7 +60,7 @@ describe('audioRoute', () => {
     expect(route('BluetoothA2DPOutput', 'AirPods 4', old)).toBe('airpods');
     expect(route('AirPlay', 'Kitchen', old)).toBe('airplayaudio');
     expect(route('BluetoothA2DPOutput', 'Beats Studio Buds', old)).toBe('headphones');
-    // An app built before the symbol check: only the symbol every supported iOS has.
-    expect(audioRoute([{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }])?.icon).toBe('airpodspro');
+    // A system with none of a list's newer symbols: the one every supported iOS has.
+    expect(route('BluetoothA2DPOutput', 'Isa’s AirPods Pro', () => false)).toBe('airpodspro');
   });
 });

@@ -35,12 +35,10 @@ export type NativeEngineOptions = {
 export class NativeEngine implements PlayerEngine {
   readonly canBoost = true;
   readonly limiter = true;
-  /**
-   * The sleep timer's fade, over both entries of a crossfade: where the build has it, the
-   * client hands it here and leaves it out of the gains.
-   */
-  readonly setRate?: (rate: number) => void;
-  readonly setFade?: (level: number) => void;
+  /** It has the equalizer. */
+  readonly equalizer = true;
+  /** It crossfades, and its crossfades can follow the songs' outro and intro. */
+  readonly crossfade = true;
   private readonly native: SquirmyAudio;
   private readonly listeners = new Set<(event: EngineEvent) => void>();
   private readonly subscriptions: { remove(): void }[];
@@ -53,8 +51,6 @@ export class NativeEngine implements PlayerEngine {
     if (mediaSession.setNowPlayingItem && mediaSession.setNowPlayingFavorite && mediaSession.clearNowPlaying) {
       this.androidNowPlaying = mediaSession as SquirmyAudio & AndroidNowPlaying;
     }
-    if (native.setRate) this.setRate = rate => native.setRate!(rate);
-    if (native.setFade) this.setFade = level => native.setFade!(Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1);
     this.subscriptions = [
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
@@ -95,6 +91,18 @@ export class NativeEngine implements PlayerEngine {
     this.native.setGain(Number.isFinite(gain) ? Math.max(0, gain) : 1);
   }
 
+  setRate(rate: number): void {
+    this.native.setRate(rate);
+  }
+
+  /**
+   * The sleep timer's fade, over both entries of a crossfade: the client hands it here and
+   * leaves it out of the gains.
+   */
+  setFade(level: number): void {
+    this.native.setFade(Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1);
+  }
+
   stop(): void {
     this.native.stop();
   }
@@ -124,34 +132,19 @@ export class NativeEngine implements PlayerEngine {
     return playing && (state === 'loading' || state === 'buffering');
   }
 
-  /** The build's engine has the equalizer (`setEqualizer`). */
-  get equalizer(): boolean {
-    return typeof this.native.setEqualizer === 'function';
-  }
-
   /** The device's equalizer curve, or null for none. Heard after the engine's lead, without a click. */
   setEqualizer(curve: NativeEqualizer | null): void {
-    this.native.setEqualizer?.(curve);
-  }
-
-  /** The build's engine crossfades (`setCrossfade`). */
-  get crossfade(): boolean {
-    return typeof this.native.setCrossfade === 'function';
+    this.native.setEqualizer(curve);
   }
 
   /** How long the next entry overlaps the loaded one's end, in seconds; 0 for none. */
   setCrossfade(seconds: number): void {
-    this.native.setCrossfade?.(seconds);
-  }
-
-  /** The build's engine fits crossfades to the songs (`setSmartTransitions`). */
-  get smartTransitions(): boolean {
-    return typeof this.native.setSmartTransitions === 'function';
+    this.native.setCrossfade(seconds);
   }
 
   /** Crossfades follow the songs' outro and intro, from the next one on. */
   setSmartTransitions(on: boolean): void {
-    this.native.setSmartTransitions?.(on);
+    this.native.setSmartTransitions(on);
   }
 
   /** Stops listening to the native engine, which carries on as the process's one engine. */

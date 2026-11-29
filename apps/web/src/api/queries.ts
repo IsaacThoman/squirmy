@@ -241,16 +241,6 @@ export function useUploads(scope: UploadsScope) {
   })
 }
 
-/** One album's uploaded songs, loaded when the album is opened on the page. */
-export function useUploadFiles(scope: UploadsScope, albumId: string, uploader: UploaderFilter | undefined, enabled: boolean) {
-  const api = useApi()
-  return useQuery({
-    queryKey: [...uploadsKey(scope), 'album', albumId, uploader ?? null],
-    queryFn: () => (scope.admin ? api.uploads.adminAlbum(albumId, uploader ? { uploader } : {}) : api.uploads.album(albumId)),
-    enabled,
-  })
-}
-
 /** The most matches the Library's own search lists; past it, the page asks for more letters. */
 export const LIBRARY_MATCH_LIMIT = 50
 /** The server's library search ignores shorter queries, so the Library filters what it has instead. */

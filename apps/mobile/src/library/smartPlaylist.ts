@@ -91,5 +91,3 @@ export function useSmartPlaylistEditor(playlist: PlaylistDetail | undefined, onS
     },
   };
 }
-
-export type SmartPlaylistEditor = ReturnType<typeof useSmartPlaylistEditor>;
