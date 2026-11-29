@@ -34,7 +34,7 @@
       }
     },
     "android": {
-      "package": "com.isaacthoman.music",
+      "package": "com.isaacthoman.squirmy",
       "adaptiveIcon": { "foregroundImage": "./assets/adaptive-icon.png", "backgroundColor": "#9d99d6" }
     }
   }
