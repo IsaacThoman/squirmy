@@ -117,6 +117,7 @@ function moveHandler(playlist: SongListProps['playlist']) {
  * to reorder them ran SwiftUI out of memory.
  */
 export function LongSongList({ songs, header, footer, onEndReached, scrollOffset, bottomInset, inset }: LongSongListProps) {
+  const { width } = useWindowDimensions();
   const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = songs;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(songs, usePlaybackActions().toggleIfCurrent);
@@ -146,14 +147,15 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
       <List modifiers={[listStyle('plain'), scrollContentBackground('hidden'), scrollIndicators('hidden'), ...(geometry ? [geometry] : []),
         ...(measuresRows ? [] : [dynamicTypeSize({ max: 'xxLarge' })]), environment({ key: 'editMode', value: editing ? 'active' : 'inactive' })]}>
         <VStack modifiers={[...plainRow, frame({ maxWidth: Infinity })]}>
-          <RNHostView matchContents={{ vertical: true }}><View collapsable={false}>{header}</View></RNHostView>
+          {/* As wide as the list: hosted in SwiftUI, React Native content is otherwise as wide as it wants, and a long title never wraps. */}
+          <RNHostView matchContents={{ vertical: true }}><View collapsable={false} style={{ width }}>{header}</View></RNHostView>
         </VStack>
         <List.ForEach data={rows} keyExtractor={songRowKey} estimatedItemSize={rowHeight}
           onMove={playlist && tracks.length > 1 ? moveHandler(playlist) : undefined}>
           {renderRow}
         </List.ForEach>
         <VStack modifiers={[...plainRow, frame({ maxWidth: Infinity, minHeight: bottomInset, alignment: 'top' }), onAppear(loadMore)]}>
-          {footer ? <RNHostView matchContents={{ vertical: true }}><View collapsable={false}>{footer}</View></RNHostView> : <Spacer />}
+          {footer ? <RNHostView matchContents={{ vertical: true }}><View collapsable={false} style={{ width }}>{footer}</View></RNHostView> : <Spacer />}
         </VStack>
       </List>
     </Host>

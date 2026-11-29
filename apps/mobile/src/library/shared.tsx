@@ -1,11 +1,12 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
-import type { AlbumSummary, StationSummary } from '@squirmy/contracts';
+import type { AlbumSummary, Artwork, StationSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo } from 'react';
 import {
   ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
+import { gradientThumbhash } from '../backdrop';
 import { loadFailure } from '../data/errors';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
@@ -70,6 +71,25 @@ const gradients = {
   mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
   radio: { colors: ['#7A5A5E', '#563A3D', '#382325'], icon: 'dot.radiowaves.left.and.right' },
 } as const;
+
+const specialBackdrops = new Map<keyof typeof gradients, Artwork>();
+
+/**
+ * The artwork whose colours fill a collection's page behind it (`ArtworkBackdrop`): its cover,
+ * the first cover of its mosaic, or, for a built-in list with no cover, its tile's gradient.
+ */
+export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks' | 'special'>): Artwork | null {
+  const cover = item.artwork ?? mosaicCovers(item.artworks ?? [])[0];
+  if (cover) return cover;
+  if (!item.special) return null;
+  let made = specialBackdrops.get(item.special);
+  if (!made) {
+    const { colors } = gradients[item.special];
+    made = { id: `special-${item.special}`, color: colors[1], thumbhash: gradientThumbhash(colors) };
+    specialBackdrops.set(item.special, made);
+  }
+  return made;
+}
 
 export function CollectionCover({ item, size, radius = radii.tile }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
   const styles = useStyles();
