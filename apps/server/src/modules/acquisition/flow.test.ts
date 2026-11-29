@@ -885,6 +885,8 @@ describe('acquisition end to end', () => {
       expect(head.rawPayload.length).toBe(0)
       expect(decision.transcodeDecision.sourceStream.codec).toBe('flac')
       await settle(track)
+      expect(await jobsFor(next)).toHaveLength(0)
+      expect((await client.raw('stream', { id })).statusCode).toBe(200)
       await settle(next)
       expect(await jobsFor(track)).toHaveLength(1)
       expect((await jobsFor(next))[0]?.origin).toBe('prefetch')
