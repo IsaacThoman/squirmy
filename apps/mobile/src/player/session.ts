@@ -4,6 +4,7 @@ import type {
   UserSettings,
 } from '@squirmy/contracts';
 import { unavailableReason } from '../downloads/model';
+import type { AudioRoute } from './audioRoute';
 
 /** The SF Symbol for a kind of device. */
 export function deviceIcon(kind: DeviceInfo['kind']): string {
@@ -43,7 +44,12 @@ export type DeviceRow = {
  */
 export function deviceRows(
   devices: readonly DeviceInfo[], thisDevice: DeviceInfo,
-  { activeDeviceId, playing, away = null, onTv = false }: Pick<SessionState, 'activeDeviceId' | 'playing'> & { away?: AwayDevice | null; onTv?: boolean }, now = Date.now(),
+  { activeDeviceId, playing, away = null, onTv = false, route = null }: Pick<SessionState, 'activeDeviceId' | 'playing'> & {
+    away?: AwayDevice | null;
+    onTv?: boolean;
+    /** Where this device's own sound goes (AirPods, a car), when not its speaker: its row takes the output's icon. */
+    route?: Pick<AudioRoute, 'icon' | 'name'> | null;
+  }, now = Date.now(),
 ): DeviceRow[] {
   const listed = listedDevices(devices, thisDevice.id);
   const others = listed.filter(device => device.id !== thisDevice.id && device.canPlay);
@@ -63,8 +69,11 @@ export function deviceRows(
       id: device.id,
       name: reconnecting && !waiting?.device ? 'Playing device' : label.name,
       // The active device keeps the session while paused, so its row says which it is, as the web app's device menu does.
-      subtitle: reconnecting ? 'Reconnecting…' : active ? playing ? 'Playing' : 'Paused' : isThisDevice ? 'This device' : [kindName(device.kind), idleHint(device.lastSeenAt, now), label.hint].filter(Boolean).join(' · '),
-      icon: isThisDevice && onTv ? 'appletv.fill' : deviceIcon(device.kind),
+      subtitle: reconnecting ? 'Reconnecting…' : [
+        active ? playing ? 'Playing' : 'Paused' : isThisDevice ? 'This device' : kindName(device.kind),
+        ...isThisDevice ? [route?.name] : [active ? null : idleHint(device.lastSeenAt, now), active ? null : label.hint],
+      ].filter(Boolean).join(' · '),
+      icon: isThisDevice ? route?.icon ?? (onTv ? 'appletv.fill' : deviceIcon(device.kind)) : deviceIcon(device.kind),
       active,
       canPlay: device.canPlay,
       isThisDevice,
