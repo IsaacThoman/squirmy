@@ -34,6 +34,7 @@ import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
+import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
@@ -687,13 +688,14 @@ export function usePlaybackState() {
   const { canPlay, viewer } = useAvailability();
   const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
   const device = runtime?.device;
+  const route = useAudioRoute();
   const rows = useMemo(() => {
     const self: DeviceInfo = {
       id: device?.id ?? '', name: device?.name ?? (Platform.isTV ? 'Apple TV' : 'iPhone'),
       kind: device?.kind ?? (Platform.isTV ? 'other' : 'ios'), canPlay: true, isActive: false,
     };
-    return deviceRows(devices, self, { activeDeviceId: session.activeDeviceId, playing: session.playing, away, onTv: Platform.isTV });
-  }, [away, device, devices, session.activeDeviceId, session.playing]);
+    return deviceRows(devices, self, { activeDeviceId: session.activeDeviceId, playing: session.playing, away, onTv: Platform.isTV, route: Platform.isTV ? null : route });
+  }, [away, device, devices, route, session.activeDeviceId, session.playing]);
   const output = outputDevice(rows);
   return {
     session,
