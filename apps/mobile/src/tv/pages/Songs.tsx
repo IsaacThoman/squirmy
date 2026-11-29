@@ -1,9 +1,10 @@
 import { songCountLabel } from '@squirmy/client-core';
-import type { HomeSection, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement } from 'react';
 import { loadFailure } from '../../data/errors';
-import { useArtist, useHome, useMix } from '../../data/queries';
+import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { similarSongsSeed } from '../../library/similarSongs';
 import { usePlaybackActions } from '../../playback';
 import { SystemButton } from '../Button';
 import { PageState } from '../Page';
@@ -14,13 +15,22 @@ import { artSize, TrackListPage } from './TrackListPage';
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
 export function SongsPage({ id }: { id: string }) {
   const [source, ref] = splitId(id);
-  if (source === 'mix') return <MixSongs mixId={ref} />;
+  if (source === 'mix') return <SavedMixSongs mixId={ref} />;
+  const seed = similarSongsSeed(source, ref);
+  if (seed) return <SimilarMixSongs seed={seed} />;
   return source === 'home' ? <HomeSongs sectionId={ref} /> : <TopSongs artistId={ref} />;
 }
 
+function SavedMixSongs({ mixId }: { mixId: string }) {
+  return <MixSongs mix={useMix(mixId)} />;
+}
+
+function SimilarMixSongs({ seed }: { seed: MixSeed }) {
+  return <MixSongs mix={useSimilarMix(seed)} />;
+}
+
 /** A mix made for the user, read-only. */
-function MixSongs({ mixId }: { mixId: string }) {
-  const mix = useMix(mixId);
+function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
   const loaded = mix.data;
   const context = useMemo((): PlaybackContext | null => (loaded ? { type: 'mix', id: loaded.id, title: loaded.name } : null), [loaded]);
   if (!loaded || !context) {

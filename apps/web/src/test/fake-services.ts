@@ -10,7 +10,7 @@ import { vi } from 'vitest'
 import type { Services } from '@/api/services'
 import {
   albumDetail, allTracks, artistDetail, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
-  searchFixtures, searchPage, wantlist,
+  searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
 import { accountSecurity, appPasswords, authSessions, currentUser, invites, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
 
@@ -404,8 +404,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
         tracks: libraryTracks.slice(0, 3).map(item => ({ trackId: item.id, durationMs: item.durationMs })),
       })),
       mix: vi.fn(async (id: string) => found(mixDetail(id))),
+      trackMix: vi.fn(async (id: string) => found(similarMixDetail('track', id))),
+      albumMix: vi.fn(async (id: string) => found(similarMixDetail('album', id))),
       track: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `track:${id}`, title: null }, tracks: [{ trackId: id, durationMs: 1000 }] })),
-      sonic: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `sonic:${id}`, title: null }, tracks: [{ trackId: id, durationMs: 1000 }] })),
       artist: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `artist:${id}`, title: null }, tracks: libraryTracks.slice(0, 3).map(item => ({ trackId: item.id, durationMs: item.durationMs })) })),
     },
     acquisition: {

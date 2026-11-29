@@ -1134,6 +1134,29 @@ export const mixes = pgTable('mixes', {
 }, (t) => [uniqueIndex('mixes_user_position').on(t.userId, t.position)])
 
 /**
+ * A user's Similar songs mixes (radio/similar-mixes.ts), one row per song or album they
+ * opened one from: made on the first open of a (UTC) day and kept, so the id stays while the
+ * songs change. Apart from `mixes`, whose slots `saveMixes` drops each morning. `seed_id` is
+ * a recording (`track`) or an album, as it was resolved when the row was first made; reads
+ * follow merges. `artist_ids` are the list's leading artists, the seed's first; `tracks` as
+ * in `mixes`. `opened_at` is the last open: `radio.similar-mixes-prune` deletes rows not
+ * opened in 30 days.
+ */
+export const similarMixes = pgTable('similar_mixes', {
+  id: id(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  seedType: text('seed_type').$type<'track' | 'album'>().notNull(),
+  seedId: uuid('seed_id').notNull(),
+  artistIds: uuid('artist_ids').array().notNull(),
+  tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
+  generatedAt: at('generated_at').notNull().defaultNow(),
+  openedAt: at('opened_at').notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('similar_mixes_user_seed').on(t.userId, t.seedType, t.seedId),
+  index('similar_mixes_opened_at').on(t.openedAt),
+])
+
+/**
  * Home's rails made ahead of time for a user, once a day with their mixes, by the catalog's
  * `catalog.home-picks` job (catalog/home-picks.ts): Because you listened to (an artist the
  * user plays, and similar artists with music on the server), Your top artists, Rediscover

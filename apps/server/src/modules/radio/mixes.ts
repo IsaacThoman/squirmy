@@ -21,26 +21,29 @@
  * Mixes are made once a day (catalog's `catalog.home-picks` job) and stored, so a mix stays
  * the same all day; random choices are seeded by the user, the day and the slot. A mix is a
  * slot: "Mix 1" keeps its id while its songs change.
+ *
+ * Similar songs mixes (similar-mixes.ts) are mixes too, made from one song or album when the
+ * user opens one; `mixSummaries` and `mixDetail` read both kinds. What the two share is in
+ * mix-shared.ts.
  */
 import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { mixes } from '../../database/schema.js'
+import { mixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
-import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { completedPlay, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
-import { servable, trackSummaries } from '../catalog/summaries.js'
-import { sonicPoints, type SonicPoint } from '../sonic/index.js'
-import { isRequester, suggest, weights } from './ranking.js'
+import { trackSummaries } from '../catalog/summaries.js'
+import { sonicPoints } from '../sonic/index.js'
+import { addGenre, cosine, genreKey, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, summaries, type MixTrack } from './mix-shared.js'
+import { isRequester, playable, suggest } from './ranking.js'
 import { similarArtists } from './similar.js'
-import { artistSoundAffinity, pairKey, seedSound, soundRank, transitionCost, type SeedSound } from './sonic.js'
+import { openedSimilarMix } from './similar-mixes.js'
+import { artistSoundAffinity, pairKey, seedSound } from './sonic.js'
 
 /** Most mixes a user has. */
 export const MIX_LIMIT = 6
-/** Songs in a mix. */
-export const MIX_LENGTH = 50
 /** How far back a user's listening shapes their mixes. */
 const LISTENING_DAYS = 90
 /** Half-life-ish of a play's weight: a play this many days old counts a third as much. */
@@ -79,31 +82,7 @@ type Signals = {
   sound: Map<string, number> | null
 }
 
-export type MadeMix = { label: string; artistIds: string[]; tracks: { id: string; albumId: string | null; durationMs: number }[] }
-
-const genreKey = (genre: string) => genre.trim().toLowerCase()
-
-/** Adds a genre and its words ("indie folk": "indie", "folk") to an artist's genres. */
-function addGenre(genres: Map<string, number>, genre: string, weight: number) {
-  const key = genreKey(genre)
-  genres.set(key, Math.max(genres.get(key) ?? 0, weight))
-  for (const word of key.split(/[\s/-]+/).filter((one) => one.length > 2 && one !== 'and')) {
-    genres.set(`~${word}`, Math.max(genres.get(`~${word}`) ?? 0, weight * 0.75))
-  }
-}
-
-/** A seeded generator (mulberry32) from a text, so one user's mixes of one day repeat exactly. */
-export function seededRandom(text: string): () => number {
-  let state = 0
-  for (let index = 0; index < text.length; index++) state = (Math.imul(state, 31) + text.charCodeAt(index)) >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
+export type MadeMix = { label: string; artistIds: string[]; tracks: MixTrack[] }
 
 /** A genre as a mix's name shows it: "indie folk" is "Indie Folk", "r&b" is "R&B". */
 export function genreLabel(genre: string): string {
@@ -112,14 +91,6 @@ export function genreLabel(genre: string): string {
     if (/^[a-z]&[a-z]$/.test(word) || word === 'edm' || word === 'uk' || word === 'us') return word.toUpperCase()
     return word.charAt(0).toUpperCase() + word.slice(1)
   }).join('')
-}
-
-/** "A", "A and B", "A, B and C", "A, B, C and more". */
-export function artistLine(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? ''
-  if (names.length === 2) return `${names[0]} and ${names[1]}`
-  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`
-  return `${names.slice(0, 3).join(', ')} and more`
 }
 
 /** The user's most played artists of the last `LISTENING_DAYS`, best first, with their genres. */
@@ -193,14 +164,6 @@ async function similarPairs(artists: ListenedArtist[]): Promise<Map<string, numb
   return pairs
 }
 
-function cosine(a: Map<string, number>, b: Map<string, number>): number {
-  let dot = 0
-  for (const [genre, weight] of a) dot += weight * (b.get(genre) ?? 0)
-  if (dot === 0) return 0
-  const norm = (vector: Map<string, number>) => Math.sqrt([...vector.values()].reduce((sum, weight) => sum + weight * weight, 0))
-  return dot / (norm(a) * norm(b))
-}
-
 /**
  * How well two artists go together in one mix, 0..1: a noisy-or of the signals, so any one
  * strong signal is enough. Shared genres, similar-artist data, or being played in the same
@@ -235,36 +198,11 @@ export function cluster(artists: ListenedArtist[], signals: Signals): ListenedAr
   return clusters
 }
 
-/** Least genre similarity of a suggestion to its mix, when the suggestion's genres are known. */
-const ON_TOPIC = 0.15
-/** When they are not: the most of the library that may sound nearer the mix's favourites than it does. */
-const SOUND_ON_TOPIC = 0.5
-
-/**
- * Leaves out suggestions whose genres are known and have nothing to do with the mix's.
- * Radio's ranking pads a batch with unrelated songs when the related ones run out (a radio
- * would rather keep playing); a mix is better a few songs shorter than off its theme. Songs
- * by the mix's artists stay. So do songs whose genres nothing says (those come from the
- * similar-artist and radio pools, related by other means), unless they are analysed and sound
- * farther from the mix's favourites than most of the library does.
- */
-async function onTopic(tracks: TrackSummary[], members: ListenedArtist[], sound: SeedSound): Promise<TrackSummary[]> {
+/** A cluster's topic for `onTopic`: its artists, and their genres added up. */
+function topicOf(members: ListenedArtist[]) {
   const theme = new Map<string, number>()
   for (const member of members) for (const [genre, weight] of member.genres) theme.set(genre, (theme.get(genre) ?? 0) + weight)
-  const artists = new Set(members.map((member) => member.id))
-  const albumIds = [...new Set(tracks.flatMap((track) => (track.album ? [track.album.id] : [])))]
-  const rows = albumIds.length ? await db.execute<{ id: string; genres: string[] }>(sql`
-    select al.id, coalesce(al.genres, '{}') || coalesce(ar.genres, '{}') as genres
-    from albums al left join artists ar on ar.id = al.primary_artist_id where al.id = any(${uuidArray(albumIds)})`) : []
-  const genresOf = new Map(rows.map((row) => [row.id, row.genres]))
-  return tracks.filter((track) => {
-    if (track.artists.some((artist) => artists.has(artist.id))) return true
-    const genres = track.album ? genresOf.get(track.album.id) ?? [] : []
-    if (genres.length === 0) return (soundRank(sound, track.id) ?? 0) <= SOUND_ON_TOPIC
-    const vector = new Map<string, number>()
-    for (const genre of genres) addGenre(vector, genre, 1)
-    return cosine(vector, theme) >= ON_TOPIC
-  })
+  return { artists: new Set(members.map((member) => member.id)), theme }
 }
 
 /** A mix's name after its slot: its two leading genres, else its first two artists. */
@@ -296,12 +234,6 @@ async function favourites(userId: string, artistIds: string[]): Promise<{ id: st
     group by p.recording_id order by count(*) desc, max(p.started_at) desc limit ${FAVOURITES * 3}`)
 }
 
-/** Whether the user can start the track now, by the queue's rule. */
-// No explicit song for a user who has explicit content off, so their mixes neither start on
-// one nor list one they may not play.
-const playable = (track: TrackSummary, requester: boolean, allowsExplicit: boolean) =>
-  (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
-
 /**
  * Favourites and suggestions in one order: a favourite first, then two suggestions to each
  * favourite while both last, never one artist twice in a row when another order avoids it.
@@ -316,81 +248,6 @@ export function interleave(loved: TrackSummary[], fresh: TrackSummary[], length:
     const last = result.at(-1)
     const at = last ? queue.findIndex((track) => artistOf(track) !== artistOf(last)) : 0
     result.push(queue.splice(Math.max(at, 0), 1)[0]!)
-  }
-  return result
-}
-
-/** What the sequence's transitions cost in all (`transitionCost`). */
-export function sequenceCost(ids: readonly string[], points: ReadonlyMap<string, SonicPoint>): number {
-  let cost = 0
-  for (let index = 1; index < ids.length; index++) cost += transitionCost(points.get(ids[index - 1]!), points.get(ids[index]!), weights)
-  return cost
-}
-
-/** Rounds of swaps `smoothOrder` makes at most: each is one look at every pair, a few thousand for a mix. */
-const SMOOTHING_ROUNDS = 4
-
-/**
- * Orders a mix (as `interleave` made it) so each song flows into the next: lower tempo, key
- * and energy jumps (`transitionCost`). The shape stays: the first song stays first, favourites
- * keep their places in the order and trade them only with each other, as suggestions do, and
- * no artist plays twice in a row more often than in `interleave`'s order. A greedy pass first
- * (at each place, the song of that kind that follows best, ties to the earlier in the mix),
- * then swaps of two songs of one kind while one lowers the total. Deterministic, and with nothing
- * analysed it changes nothing.
- */
-export function smoothOrder(tracks: readonly TrackSummary[], favourites: ReadonlySet<string>, points: ReadonlyMap<string, SonicPoint>): TrackSummary[] {
-  if (tracks.length < 3 || !tracks.some((track) => points.has(track.id))) return [...tracks]
-  const artistOf = (track: TrackSummary) => track.artists[0]?.id ?? track.artistCredit
-  const kindOf = (track: TrackSummary) => favourites.has(track.id)
-  const cost = (from: TrackSummary, to: TrackSummary) => transitionCost(points.get(from.id), points.get(to.id), weights)
-  const greedy = [tracks[0]!]
-  const left = tracks.slice(1)
-  for (let place = 1; place < tracks.length; place++) {
-    const kind = kindOf(tracks[place]!)
-    const previous = greedy.at(-1)!
-    let best = -1
-    for (let index = 0; index < left.length; index++) {
-      const one = left[index]!
-      if (kindOf(one) !== kind) continue
-      if (best < 0) { best = index; continue }
-      const other = left[best]!
-      const sameArtist = (track: TrackSummary) => artistOf(track) === artistOf(previous)
-      if (sameArtist(one) !== sameArtist(other)) {
-        if (!sameArtist(one)) best = index
-        continue
-      }
-      if (cost(previous, one) < cost(previous, other) - 1e-9) best = index
-    }
-    greedy.push(left.splice(best, 1)[0]!)
-  }
-  const repeats = (order: readonly TrackSummary[]) => order.reduce((sum, track, at) => sum + Number(at > 0 && artistOf(track) === artistOf(order[at - 1]!)), 0)
-  // Picking the best next song can leave only one artist's songs for the end: then the swaps start from the mix as it was.
-  const result = repeats(greedy) <= repeats(tracks) ? greedy : [...tracks]
-  // Swaps: the cost around both places before and after, and no new artist repeats.
-  const repeatsAt = (order: TrackSummary[], at: number) =>
-    (at > 0 && artistOf(order[at]!) === artistOf(order[at - 1]!)) || (at + 1 < order.length && artistOf(order[at]!) === artistOf(order[at + 1]!))
-  const around = (order: TrackSummary[], places: number[]) => {
-    const edges = new Set(places.flatMap((at) => [at, at + 1]).filter((edge) => edge > 0 && edge < order.length))
-    let sum = 0
-    for (const edge of edges) sum += cost(order[edge - 1]!, order[edge]!)
-    return sum
-  }
-  for (let round = 0; round < SMOOTHING_ROUNDS; round++) {
-    let improved = false
-    for (let a = 1; a < result.length; a++) {
-      for (let b = a + 1; b < result.length; b++) {
-        if (kindOf(result[a]!) !== kindOf(result[b]!)) continue
-        const before = around(result, [a, b])
-        const repeatedBefore = Number(repeatsAt(result, a)) + Number(repeatsAt(result, b))
-        ;[result[a], result[b]] = [result[b]!, result[a]!]
-        const after = around(result, [a, b])
-        const repeatedAfter = Number(repeatsAt(result, a)) + Number(repeatsAt(result, b))
-        if (after < before - 1e-9 && repeatedAfter <= repeatedBefore) improved = true
-        else [result[a], result[b]] = [result[b]!, result[a]!]
-      }
-    }
-    if (!improved) break
   }
   return result
 }
@@ -425,7 +282,7 @@ export async function makeMixes(userId: string, day: string): Promise<MadeMix[]>
     )
     const suggestions = (await trackSummaries(userId, suggested.map((seed) => ({ id: seed.trackId, albumId: seed.albumId }))))
       .filter((track) => playable(track, requester, allowsExplicit) && !used.has(track.id))
-    const fresh = await onTopic(suggestions, members, await seedSound(loved.map((track) => track.id), new Set(), false))
+    const fresh = await onTopic(suggestions, topicOf(members), await seedSound(loved.map((track) => track.id), new Set(), false))
     const mixed = interleave(loved, fresh, MIX_LENGTH)
     if (mixed.length < MIN_MIX_TRACKS) continue
     const tracks = smoothOrder(mixed, new Set(loved.map((track) => track.id)), await sonicPoints(mixed.map((track) => track.id)))
@@ -455,43 +312,6 @@ export async function saveMixes(userId: string, made: readonly MadeMix[]) {
   })
 }
 
-type MixRow = typeof mixes.$inferSelect
-
-/** Summaries of the stored mixes, in the order of the rows. Blocked artists are kept out of their pictures and descriptions. */
-async function summaries(userId: string, rows: MixRow[]): Promise<MixSummary[]> {
-  if (rows.length === 0) return []
-  const trackIds = [...new Set(rows.flatMap((row) => row.tracks.map((track) => track.id)))]
-  const albumIds = [...new Set(rows.flatMap((row) => row.tracks.flatMap((track) => (track.albumId ? [track.albumId] : []))))]
-  const artistIds = [...new Set(rows.flatMap((row) => row.artistIds))]
-  const [covers, names, blockedArtists, blockedTracks] = await Promise.all([
-    db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
-      select al.id as "albumId", art.id, art.color, art.thumbhash
-      from albums al join assets art on art.id = al.artwork_asset_id and ${servable('art')}
-      where al.id = any(${uuidArray(albumIds)})
-        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}`),
-    db.execute<{ id: string; name: string }>(sql`
-      select requested.id, coalesce(merged.name, a.name) as name from unnest(${uuidArray(artistIds)}) requested(id)
-      join artists a on a.id = requested.id left join artists merged on merged.id = a.merged_into_id`),
-    blockedArtistIds(userId).then((ids) => new Set(ids)),
-    blockedRecordingsFor(userId, trackIds),
-  ])
-  const coverOf = new Map(covers.map(({ albumId, ...artwork }) => [albumId, artwork]))
-  const nameOf = new Map(names.map((row) => [row.id, row.name]))
-  return rows.map((row) => {
-    const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId && !blockedTracks.has(track.id) ? [track.albumId] : [])))]
-      .flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
-    return {
-      id: row.id,
-      name: `Mix ${row.position} · ${row.label}`,
-      description: artistLine(row.artistIds.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? [])),
-      artworks,
-      trackCount: row.tracks.length,
-      durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
-      generatedAt: row.generatedAt.toISOString(),
-    }
-  })
-}
-
 /** The user's mixes, Mix 1 first, with the artists each was made from (most played first). */
 export async function listMixes(userId: string): Promise<{ mix: MixSummary; artistIds: string[] }[]> {
   const rows = await db.select().from(mixes).where(eq(mixes.userId, userId)).orderBy(asc(mixes.position))
@@ -499,25 +319,28 @@ export async function listMixes(userId: string): Promise<{ mix: MixSummary; arti
   return listed.map((mix, index) => ({ mix, artistIds: rows[index]!.artistIds }))
 }
 
-/** Some of the user's mixes, in the order asked; ids that are not theirs are left out. */
+/**
+ * Some of the user's mixes of either kind, in the order asked, as they are stored (a Similar
+ * songs mix made on an earlier day is not made again here); ids that are not theirs are left out.
+ */
 export async function mixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
   if (ids.length === 0) return []
-  const rows = await db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`))
-  const listed = await summaries(userId, rows)
+  const [home, similar] = await Promise.all([
+    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`)),
+    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray([...ids])})`)),
+  ])
+  const listed = await summaries(userId, [...home, ...similar])
   const byId = new Map(listed.map((mix) => [mix.id, mix]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
 
-/** One of the user's mixes with the songs they can play now, in play order. */
+/**
+ * One of the user's mixes with the songs they can play now, in play order. A Similar songs
+ * mix counts as opened, and is made again first when it was made on an earlier day.
+ */
 export async function mixDetail(userId: string, id: string): Promise<MixDetail> {
   const [row] = await db.select().from(mixes).where(and(eq(mixes.id, id), eq(mixes.userId, userId)))
-  if (!row) throw notFound('No such mix')
-  const [[summary], requester, allowsExplicit, tracks] = await Promise.all([summaries(userId, [row]), isRequester(userId), explicitAllowed(userId), trackSummaries(userId, row.tracks)])
-  const playing = tracks.filter((track) => playable(track, requester, allowsExplicit))
-  return {
-    ...summary!,
-    trackCount: playing.length,
-    durationMs: playing.reduce((sum, track) => sum + track.durationMs, 0),
-    tracks: playing,
-  }
+  const found = row ?? await openedSimilarMix(userId, id)
+  if (!found) throw notFound('No such mix')
+  return mixDetailOf(userId, found)
 }

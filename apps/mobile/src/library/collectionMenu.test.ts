@@ -1,34 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
 import { besideArtist, collectionActions, pinTarget } from './collectionMenu';
+import { albumCollection } from './collections';
 import type { Collection } from './shared';
 
-const album: Collection = {
-  key: 'a1', kind: 'album', title: 'Kid A', subtitle: 'Radiohead', href: '/album/a1', availability: 'full',
-  artists: [{ id: 'r1', name: 'Radiohead', href: '/artist/r1' }],
-};
+const album = albumCollection({
+  id: 'a1', mbid: null, title: 'Kid A', artistCredit: 'Radiohead', artwork: null, availability: 'full', type: 'album',
+  year: 2000, trackCount: 10, ownedTrackCount: 10, artists: [{ id: 'r1', name: 'Radiohead' }],
+}, (page, id) => `/${page}/${id}`);
 const online = { offline: false, viewer: null };
 const runners = () => ({ playAlbum: vi.fn(), enqueueAlbum: vi.fn(), addAlbumToPlaylist: vi.fn(), open: vi.fn(), pin: vi.fn() });
-const queueAndPlaylist = ['Play next', 'Add to queue', 'Add to playlist'];
+const albumEntries = ['Play', 'Shuffle', 'Play next', 'Add to queue', 'Similar songs', 'Add to playlist'];
 
 describe('collectionActions', () => {
   it('gives an album its page’s menu but for saving, each entry running what it says', () => {
     const run = runners();
     const actions = collectionActions(album, online, run);
-    expect(actions.map(action => action.title)).toEqual(['Play', 'Shuffle', ...queueAndPlaylist, 'Go to artist']);
+    expect(actions.map(action => action.title)).toEqual([...albumEntries, 'Go to artist']);
     for (const action of actions) action.onPress();
     expect(run.playAlbum.mock.calls).toEqual([['a1', false], ['a1', true]]);
     expect(run.enqueueAlbum.mock.calls).toEqual([[album, 'next'], [album, 'last']]);
     expect(run.addAlbumToPlaylist).toHaveBeenCalledWith('a1');
-    expect(run.open).toHaveBeenCalledWith('/artist/r1');
+    expect(run.open.mock.calls).toEqual([['/songs/similar-album~a1'], ['/artist/r1']]);
   });
 
   it('leaves the page\'s own artist out on an artist\'s page, naming any other', () => {
     expect(collectionActions(besideArtist(album, 'r1'), online, runners()).map(action => action.title))
-      .toEqual(['Play', 'Shuffle', ...queueAndPlaylist]);
+      .toEqual(albumEntries);
     const duet = { ...album, artists: [{ id: 'a', name: 'A', href: '/artist/a' }, { id: 'b', name: 'B', href: '/artist/b' }] };
     const run = runners();
     const actions = collectionActions(besideArtist(duet, 'a'), online, run);
-    expect(actions.map(action => action.title)).toEqual(['Play', 'Shuffle', ...queueAndPlaylist, 'Go to B']);
+    expect(actions.map(action => action.title)).toEqual([...albumEntries, 'Go to B']);
     actions.at(-1)!.onPress();
     expect(run.open).toHaveBeenCalledWith('/artist/b');
     expect(besideArtist(album, 'elsewhere')).toBe(album);
@@ -37,7 +38,7 @@ describe('collectionActions', () => {
   it('names each artist of an album with several', () => {
     const titles = collectionActions({ ...album, artists: [{ id: 'a', name: 'A', href: '/artist/a' }, { id: 'b', name: 'B', href: '/artist/b' }] }, online,
       runners()).map(action => action.title);
-    expect(titles).toEqual(['Play', 'Shuffle', ...queueAndPlaylist, 'Go to A', 'Go to B']);
+    expect(titles).toEqual([...albumEntries, 'Go to A', 'Go to B']);
   });
 
   it('offers no playing or queueing for a gray album, and offline nothing that needs the server', () => {
@@ -46,7 +47,7 @@ describe('collectionActions', () => {
     expect(collectionActions({ ...album, dim: true }, online, run).map(action => action.title)).toEqual(['Add to playlist', 'Go to artist']);
     expect(collectionActions({ ...album, availability: 'on_demand' }, online, run).map(action => action.title)).toEqual(['Add to playlist', 'Go to artist']);
     expect(collectionActions({ ...album, availability: 'on_demand' }, { offline: false, viewer: { role: 'member', canAcquire: true } }, run)
-      .map(action => action.title)).toEqual(['Play', 'Shuffle', ...queueAndPlaylist, 'Go to artist']);
+      .map(action => action.title)).toEqual([...albumEntries, 'Go to artist']);
     expect(collectionActions(album, { offline: true, viewer: null }, run).map(action => action.title)).toEqual(['Go to artist']);
   });
 
@@ -65,7 +66,7 @@ describe('collectionActions', () => {
     expect(actions.map(action => action.title)).toEqual(['Open', 'Pin to top']);
     actions[1]!.onPress();
     expect(run.pin).toHaveBeenCalledWith(liked, true);
-    expect(collectionActions({ ...album, pinned: true }, online, run).map(action => action.title)).toEqual(['Play', 'Shuffle', ...queueAndPlaylist, 'Go to artist', 'Unpin']);
+    expect(collectionActions({ ...album, pinned: true }, online, run).map(action => action.title)).toEqual([...albumEntries, 'Go to artist', 'Unpin']);
     // Not where it is unknown, nor offline.
     expect(collectionActions(album, online, run).map(action => action.title)).not.toContain('Pin to top');
     expect(collectionActions({ ...liked, pinned: true }, { offline: true, viewer: null }, run).map(action => action.title)).toEqual(['Open']);
