@@ -66,6 +66,11 @@ describe('the remote and the playhead', () => {
     expect(elapsedLeft(0, 1000, 100)).toBe(0);
     expect(elapsedLeft(1, 1000, 100)).toBe(900);
   });
+
+  it('stops the elapsed time before the time left, near the end of the song', () => {
+    expect(elapsedLeft(1, 1000, 100, 100)).toBe(800);
+    expect(elapsedLeft(0.5, 1000, 100, 100)).toBe(450);
+  });
 });
 
 describe('containerTitle', () => {

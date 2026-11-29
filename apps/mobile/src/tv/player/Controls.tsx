@@ -60,12 +60,12 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
       <Text style={styles.sleepText}>{sleep.label}</Text>
     </View>}
     {!songOnly && <>
-      <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} prominent={shuffle}
+      <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} selected={shuffle}
         onPress={guard(actions.toggleShuffle)} />
-      <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} prominent={repeat !== 'off'}
+      <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} selected={repeat !== 'off'}
         accessibilityLabel={repeat === 'off' ? 'Repeat, off' : repeat === 'all' ? 'Repeat, all' : 'Repeat, one song'}
         onPress={guard(actions.cycleRepeat)} />
-      <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} prominent={autoplay}
+      <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} selected={autoplay}
         onPress={guard(actions.toggleAutoplay)} />
     </>}
     {/* The filled heart says it is in the library; it stays white, as the system's star does. */}
@@ -92,8 +92,8 @@ type TransportProps = {
 /**
  * The bottom row, as the web's Now Playing lays it out: where the music plays at the left;
  * Previous, Play or Pause and Next in the middle, since Focused has no covers beside the one
- * playing to select; and at the right the layout (filled while it is the carousel) and the Lyrics
- * and Up Next panels (filled while open). The focus engine moves along it by position, so left
+ * playing to select; and at the right the layout (on a lighter platter while it is the carousel)
+ * and the Lyrics and Up Next panels (likewise while open). The focus engine moves along it by position, so left
  * and right go from button to button, and down from the scrubber lands in the middle, on Play.
  */
 export const Transport = memo(function Transport({ playing, panel, onPanel, layout, onLayout, outputIcon, elsewhere, actions, awake }: TransportProps) {
@@ -111,11 +111,11 @@ export const Transport = memo(function Transport({ playing, panel, onPanel, layo
       <SystemButton icon="forward.fill" accessibilityLabel="Next" onPress={guard(actions.next)} />
     </View>
     <View style={[styles.side, styles.end]}>
-      <SystemButton icon="rectangle.split.3x1" accessibilityLabel={`Now Playing view, ${shown}`} prominent={layout === 'carousel'}
+      <SystemButton icon="rectangle.split.3x1" accessibilityLabel={`Now Playing view, ${shown}`} selected={layout === 'carousel'}
         onPress={guard(() => onLayout(otherLayout(layout)))} />
-      <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Lyrics'} prominent={panel === 'lyrics'}
+      <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Lyrics'} selected={panel === 'lyrics'}
         onPress={guard(() => onPanel('lyrics'))} />
-      <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Up next'} prominent={panel === 'queue'}
+      <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Up next'} selected={panel === 'queue'}
         onPress={guard(() => onPanel('queue'))} />
     </View>
   </View>;

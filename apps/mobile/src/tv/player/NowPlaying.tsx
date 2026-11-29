@@ -1,6 +1,6 @@
 import { useIsFocused, useRouter, type Href } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
@@ -50,6 +50,7 @@ function Playing() {
     [autoplay, autoplayQueue, current, history, upNext]);
   const [layout, setLayout] = useNowPlayingLayout();
   const geometry = coverGeometry(layout);
+  const [cover, setCover] = useState<ComponentRef<typeof Pressable> | null>(null);
 
   // The cover moves aside for a panel; the panel fades in beside it.
   const aside = useRef(new Animated.Value(0)).current;
@@ -84,12 +85,15 @@ function Playing() {
       </Animated.Text>
       {layout === 'carousel'
         ? <Carousel slots={slots} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
-        : current && <Single entry={current} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onPlayPause={actions.playPause} />}
+        : current && <Single entry={current} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onPlayPause={actions.playPause}
+          coverRef={setCover} />}
       <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
         <Status remote={elsewhere} where={where} detached={detached} />
         <QualityBadge signal={signal} />
       </Animated.View>
     </Animated.View>
+    {/* Focused's cover is centred, not above the controls at the right: up from them leads to it. */}
+    {layout === 'single' && panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
     {panel !== 'none' && <PanelView key={panel} left={geometry.panelLeft}>
       {panel === 'lyrics' ? <Lyrics track={track} live={focused} /> : <UpNext />}
     </PanelView>}
@@ -202,6 +206,8 @@ const styles = StyleSheet.create({
   statusDetail: { color: ink.muted, fontWeight: '500' },
   panel: { position: 'absolute', top: 40, bottom: 300, right: 180 },
   controls: { position: 'absolute', left: 0, right: 0, top: 803 },
+  // Between the cover's right edge and the screen's, just above the modes row.
+  toCover: { position: 'absolute', left: 1250, right: tv.gutter, top: 780, height: 16 },
   scrubber: { marginTop: 17, marginBottom: 16 },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
   nothingTitle: { ...type.title1 },

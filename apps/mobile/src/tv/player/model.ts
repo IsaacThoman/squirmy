@@ -69,11 +69,12 @@ export function progressOf(positionMs: number, durationMs: number): number {
 
 /**
  * Where the elapsed time sits under the scrubber: centred under the playhead, as the system's
- * music app draws it, but never past either end of the bar. `labelWidth` is the time's width.
+ * music app draws it, but never past the bar's start, nor over the time left at its end, which
+ * is `endWidth` wide. `labelWidth` is the elapsed time's width.
  */
-export function elapsedLeft(progress: number, barWidth: number, labelWidth: number): number {
+export function elapsedLeft(progress: number, barWidth: number, labelWidth: number, endWidth = 0): number {
   const centre = progress * barWidth - labelWidth / 2;
-  return Math.min(Math.max(0, centre), Math.max(0, barWidth - labelWidth));
+  return Math.min(Math.max(0, centre), Math.max(0, barWidth - labelWidth - endWidth));
 }
 
 /**
