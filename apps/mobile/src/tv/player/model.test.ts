@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  canIdle, carouselSlots, containerTitle, elapsedLeft, inkFrom, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
+  canIdle, carouselSlots, containerTitle, coverGeometry, elapsedLeft, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
 } from './model';
 
 const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready' });
@@ -108,15 +108,17 @@ describe('panels and idling', () => {
   });
 });
 
-describe('inkFrom', () => {
-  it('lightens the cover’s colour toward white', () => {
-    expect(inkFrom('#000000', 0.5)).toBe('#808080');
-    expect(inkFrom('#FF0000', 0.75)).toBe('#ffbfbf');
-    expect(inkFrom('#123456', 0)).toBe('#123456');
+describe('coverGeometry', () => {
+  it('centres the cover, larger when it is the only one', () => {
+    expect(coverGeometry('carousel')).toMatchObject({ size: 524, centreLeft: 698 });
+    expect(coverGeometry('single')).toMatchObject({ size: 540, centreLeft: 690 });
   });
 
-  it('has nothing for a cover without a colour', () => {
-    expect(inkFrom(null, 0.5)).toBeNull();
-    expect(inkFrom('red', 0.5)).toBeNull();
+  it('moves the cover aside to the same place in both layouts, with the panel clear of it', () => {
+    for (const layout of ['single', 'carousel'] as const) {
+      const { size, centreLeft, toSide, panelLeft } = coverGeometry(layout);
+      expect(centreLeft + toSide).toBe(148);
+      expect(panelLeft).toBeGreaterThan(148 + size);
+    }
   });
 });

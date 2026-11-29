@@ -25,6 +25,7 @@ import { Icon } from '../ui';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
 import { Backdrop, PageState } from './Page';
+import { layoutNote, layoutOptions, otherLayout, useNowPlayingLayout } from './player/layoutSetting';
 import {
   appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue, tvQualityNote,
   type Choice, type DeviceChoice,
@@ -129,6 +130,7 @@ export function TvSettingsScreen() {
   const [crossfade] = useCrossfadeSetting();
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
+  const [layout, setLayout] = useNowPlayingLayout();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const { settings } = screen;
@@ -142,6 +144,10 @@ export function TvSettingsScreen() {
     ]);
   };
   const open = (choice: Choice | DeviceChoice) => router.push(`/settings/${choice}`);
+  // This Apple TV's own, so it is there whether or not the account's settings have loaded.
+  // Two values: selecting the row switches between them, as Now Playing's button does.
+  const layoutRow = <Row title="Now Playing View" value={optionLabel(layoutOptions, layout)} note={layoutNote} onNote={setNote}
+    onPress={() => setLayout(otherLayout(layout))} />;
 
   return <SettingsLayout title="Settings" note={note} root>
     <Section title="Account" error={unsaved ? unsavedSignIn : null}>
@@ -185,6 +191,7 @@ export function TvSettingsScreen() {
         {/* Two values, so selecting the row switches between them, as a switch's row does. */}
         {showsEngineSetting() && <Row title="Engine" value={optionLabel(engineOptions, engine)} note={engineNote} onNote={setNote}
           onPress={() => setEngine(engine === 'native' ? 'classic' : 'native')} />}
+        {layoutRow}
       </Section>
       <Section title="Library" error={screen.errors.library}>
         <Row title={serverMusicLabel} value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}
@@ -198,6 +205,7 @@ export function TvSettingsScreen() {
         ? <Row title="Couldn’t load your settings" value={screen.settingsFailure.retry ? 'Try again' : undefined}
           note={screen.settingsFailure.description} onNote={setNote} onPress={screen.settingsFailure.retry ?? undefined} />
         : <View style={styles.loading}><ActivityIndicator color={colors.secondary} /></View>}
+      {layoutRow}
     </Section>}
 
     <Section title="Storage">

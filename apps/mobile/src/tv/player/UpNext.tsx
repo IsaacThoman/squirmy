@@ -6,16 +6,18 @@ import { useTrack } from '../../data/library';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
 import { trackDuration } from '../../library/duration';
-import { useCurrentTrackState, usePlaybackActions, usePlaybackState, type PlaybackActions } from '../../playback';
+import { useCurrentTrackState, usePlaybackActions, usePlaybackState, useTrackLoading, type PlaybackActions } from '../../playback';
 import {
   pendingQueueRow, queuedEntryActions, queuedEntryCommand, queueRow, upNextDetail, upNextTitle, type QueuePosition,
 } from '../../player/session';
 import { Icon } from '../../ui';
+import { PlayingBars } from '../PlayingBars';
 import { Artwork } from '../Artwork';
 import { Focusable } from '../Focusable';
 import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
-import { colors, type } from '../theme';
+import { explicitBadge, tvRadii, type } from '../theme';
+import { ink } from './SongWords';
 
 /** The history is long; the TV lists the last of it, as far back as anyone scrolls with a remote. */
 const historyShown = 30;
@@ -68,7 +70,7 @@ export function UpNext() {
 function Heading({ title, detail, icon }: { title: string; detail?: string; icon?: string }) {
   return <View style={styles.heading}>
     <View style={styles.headingLine}>
-      {icon && <Icon name={icon} size={30} color={colors.text} />}
+      {icon && <Icon name={icon} size={30} color={ink.text} />}
       <Text accessibilityRole="header" style={styles.headingTitle}>{title}</Text>
     </View>
     {detail ? <Text style={styles.headingDetail}>{detail}</Text> : null}
@@ -98,6 +100,7 @@ const Row = memo(function Row({ entry, kind, index, total, autoplay = false, act
   const playable = useCanPlay(track);
   const viewer = useViewer();
   const playing = useCurrentTrackState(kind === 'now' ? track?.id : undefined);
+  const loading = useTrackLoading(kind === 'now' ? track?.id : undefined);
   const menu = useTrackMenu(track);
   const row = queueRow(entry, track, { playable, offline, viewer });
   const pending = track ? null : pendingQueueRow(offline);
@@ -144,14 +147,14 @@ const Row = memo(function Row({ entry, kind, index, total, autoplay = false, act
     >
       {({ focused }) => <>
         <View style={[styles.cover, row.unavailable && styles.faded]}>
-          <Artwork artwork={track?.album?.artwork} size={80} radius={8} focusEffect={false} />
+          <Artwork artwork={track?.album?.artwork} size={80} radius={tvRadii.rowCover} focusEffect={false} />
           {playing && <View style={styles.marker}>
-            <Icon name={playing === 'playing' ? 'waveform' : 'pause.fill'} size={30} color={colors.text} />
+            <PlayingBars playing={playing === 'playing' && loading === 'none'} color={ink.text} />
           </View>}
         </View>
         <View style={styles.words}>
           <View style={styles.titleLine}>
-            <Text numberOfLines={1} style={[styles.title, kind === 'now' && !focused && styles.now, (pending || row.unavailable) && styles.quiet]}>{title}</Text>
+            <Text numberOfLines={1} style={[styles.title, (pending || row.unavailable) && styles.quiet]}>{title}</Text>
             {track?.explicit && <Text style={styles.explicit}>E</Text>}
           </View>
           {detail ? <Text numberOfLines={1} style={styles.detail}>{detail}</Text> : null}
@@ -167,21 +170,20 @@ const styles = StyleSheet.create({
   content: { paddingTop: 20, paddingBottom: 60 },
   heading: { paddingHorizontal: 24, paddingTop: 30, paddingBottom: 12, gap: 2 },
   headingLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  headingTitle: { ...type.headline, fontWeight: '700' },
-  headingDetail: { ...type.subhead },
-  more: { ...type.subhead, paddingHorizontal: 24, paddingVertical: 16 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 18 },
+  headingTitle: { ...type.headline, fontWeight: '700', color: ink.text },
+  headingDetail: { ...type.subhead, color: ink.muted },
+  more: { ...type.subhead, color: ink.muted, paddingHorizontal: 24, paddingVertical: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 24, paddingVertical: 12, borderRadius: tvRadii.row },
   focused: { backgroundColor: 'rgba(255,255,255,0.22)' },
   cover: { width: 80, height: 80 },
   faded: { opacity: 0.4 },
-  marker: { ...StyleSheet.absoluteFill, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  marker: { ...StyleSheet.absoluteFill, borderRadius: tvRadii.rowCover, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
   words: { flex: 1, gap: 2 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { ...type.body, fontSize: 31, fontWeight: '600', flexShrink: 1 },
-  now: { color: colors.accent },
-  quiet: { color: colors.tertiary },
-  explicit: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
-  detail: { ...type.subhead, fontSize: 27 },
-  duration: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
-  durationFocused: { color: colors.text },
+  title: { ...type.body, fontSize: 31, fontWeight: '600', color: ink.text, flexShrink: 1 },
+  quiet: { color: ink.quiet },
+  explicit: { ...explicitBadge, backgroundColor: ink.muted, color: ink.onAccent },
+  detail: { ...type.subhead, fontSize: 27, color: ink.muted },
+  duration: { ...type.body, color: ink.muted, fontVariant: ['tabular-nums'] },
+  durationFocused: { color: ink.text },
 });

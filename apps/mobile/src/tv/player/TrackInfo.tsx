@@ -10,7 +10,8 @@ import { usePlaybackState } from '../../playback';
 import { trackInfoNote, trackInfoSections } from '../../player/trackInfo';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
-import { colors, type } from '../theme';
+import { colors, tvRadii, type } from '../theme';
+import { ink } from './SongWords';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 1120;
@@ -80,7 +81,7 @@ export function QualityBadge({ signal }: { signal: SignalPath | null }) {
   const quality = signalQuality(signal);
   if (!quality) return null;
   return <View accessible accessibilityLabel={audioQualityLabel(quality)} style={styles.badge}>
-    <Icon name="waveform" size={20} color={colors.secondary} />
+    <Icon name="waveform" size={20} color={ink.muted} />
     <Text style={styles.badgeText}>{audioQualityLabel(quality)}</Text>
   </View>;
 }
@@ -88,8 +89,9 @@ export function QualityBadge({ signal }: { signal: SignalPath | null }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(40,36,54,0.35)' },
+  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: tvRadii.panel, overflow: 'hidden' },
+  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
+  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
   content: { flex: 1, padding: 44 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
@@ -105,7 +107,7 @@ const styles = StyleSheet.create({
   done: { position: 'absolute', left: 44, bottom: 44 },
   badge: {
     flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingHorizontal: 12, paddingVertical: 4,
-    borderRadius: 8, borderWidth: 2, borderColor: colors.tertiary,
+    borderRadius: tvRadii.badge, borderWidth: 2, borderColor: ink.quiet,
   },
-  badgeText: { ...type.footnote, fontWeight: '700', color: colors.secondary },
+  badgeText: { ...type.footnote, fontWeight: '700', color: ink.muted },
 });

@@ -10,6 +10,11 @@ export type TVArtworkProps = ViewProps & {
   placeholderColor?: ColorValue;
   /** Lift, tilt and shine with the focus of the nearest focusable parent. On by default. */
   focusEffect?: boolean;
+  /**
+   * A new `uri` crossfades from the cover shown to the new one, with no placeholder between
+   * them, for a view that stays put while what it shows changes (Now Playing's cover).
+   */
+  crossfade?: boolean;
 };
 
 let view: ComponentType<TVArtworkProps> | null | undefined;
