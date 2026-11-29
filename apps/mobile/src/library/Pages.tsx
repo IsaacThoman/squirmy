@@ -1,9 +1,9 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { albumNote, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
 } from 'react-native-reanimated';
@@ -59,6 +59,8 @@ import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 
 const albumNavSize = 44;
+/** Space between Similar songs columns. */
+const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
 const listBatch = 14;
 const listWindow = 7;
@@ -302,6 +304,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // A pick the server refused says so on the Versions button and under the buttons for a few
   // seconds, as a radio that didn't start does; the menu opens again to try again.
   const versionFailures = useBriefFailures<true>();
+  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most once a day.
+  const similar = useSimilarMix({ type: 'album', id }, {
+    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+  });
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
@@ -418,7 +424,45 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       <SectionTitle title={`More by ${leadData.name}`} onPress={() => onOpen(link('artist', leadData.id))} />
       <CollectionRail items={related.more.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
     </View>}
+    {similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
+      onTrackMenu={onTrackMenu} />}
   </DetailPage>;
+}
+
+/** Rows of a Similar songs column, and columns shown before See all. */
+const similarRows = 4;
+const similarColumns = 4;
+
+/**
+ * The end of an album page: the first songs of its Similar songs mix in columns of four rows
+ * that page sideways, as Apple Music's You Might Also Like, the next column peeking in. A song
+ * plays the whole mix from there; See all opens the mix. The mix opens on the album's own
+ * best-known song, which the page has just listed, so the columns start after it.
+ */
+function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
+  mix: MixDetail; albumId: string; onOpen: () => void; onTrackMenu: (track: TrackSummary) => void;
+}) {
+  const styles = useStyles();
+  const actions = usePlaybackActions();
+  const { width } = useWindowDimensions();
+  const shown = useMemo(() => mix.tracks.filter(track => track.album?.id !== albumId).slice(0, similarRows * similarColumns), [albumId, mix.tracks]);
+  if (!shown.length) return null;
+  const columns = chunk(shown, similarRows);
+  // One column fills the page but for a glimpse of the next; a single column takes the whole width.
+  const columnWidth = columns.length > 1 ? width - gutter * 2 - 24 : width - (gutter - 4) * 2;
+  const play = (track: TrackSummary) => {
+    tapFeedback();
+    actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context: { type: 'mix', id: mix.id, title: mix.name } });
+  };
+  return <View style={styles.section}>
+    <SectionTitle title="Similar songs" onPress={onOpen} />
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} decelerationRate="fast" snapToInterval={columnWidth + similarGap}
+      contentContainerStyle={styles.similarColumns}>
+      {columns.map((column, index) => <View key={index} style={{ width: columnWidth }}>
+        <SongList tracks={column} noSwipes onPlay={start => play(column[start]!)} onTrackMenu={onTrackMenu} />
+      </View>)}
+    </ScrollView>
+  </View>;
 }
 
 /**
@@ -994,6 +1038,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
   albumTracks: { marginTop: 22, marginHorizontal: gutter - 4 },
+  similarColumns: { paddingHorizontal: gutter - 4, gap: similarGap },
   descriptionBlock: { marginHorizontal: gutter, marginTop: 18 },
   flush: { marginTop: 0 },
   description: { color: colors.muted, fontSize: 14, lineHeight: 21 },

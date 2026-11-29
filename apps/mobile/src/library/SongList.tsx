@@ -52,6 +52,8 @@ export type SongListProps = {
   artist?: string;
   /** Forces every row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string;
+  /** No swipe actions: the list sits in something that scrolls sideways, which a swipe has to move. The menu has the same actions. */
+  noSwipes?: boolean;
 };
 
 const rowHeight = 58;
@@ -59,7 +61,7 @@ const rowHeight = 58;
 export function SongList(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const { run } = useTrackActionRunner();
-  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} />);
+  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
 }
 
 /** The rows of a long list, for a virtualized list to render. */
@@ -116,8 +118,8 @@ function SwipeAction({ translation, icon, danger, onPress }: { translation: Shar
 
 const playNextAction: TrackAction = { id: 'next', title: 'Play next', icon: 'text.badge.plus' };
 
-const SongRow = memo(function SongRow({ item, handlers, run }: {
-  item: SongRowItem; handlers: SongRowHandlers; run: ReturnType<typeof useTrackActionRunner>['run'];
+const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
+  item: SongRowItem; handlers: SongRowHandlers; run: ReturnType<typeof useTrackActionRunner>['run']; noSwipes?: boolean;
 }) {
   const { track, number, index } = item;
   const colors = useColors();
@@ -148,7 +150,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
     friction={1.8}
     overshootRight={false}
     rightThreshold={35}
-    enabled={swipe !== null}
+    enabled={swipe !== null && !noSwipes}
     renderRightActions={(_progress, translation, controls) => swipe && (
       <SwipeAction translation={translation} icon={swipe.icon} danger={swipe.danger} onPress={() => {
         swipe.run();
@@ -193,7 +195,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
       </Pressable>
     </View>
   </ReanimatedSwipeable>;
-}, (a, b) => a.handlers === b.handlers && a.run === b.run && sameRow(a.item, b.item));
+}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && sameRow(a.item, b.item));
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   flex: { flex: 1 },
