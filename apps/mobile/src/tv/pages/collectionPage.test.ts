@@ -1,6 +1,6 @@
 import type { MixDetail, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { albumFacts, similarLimit, similarRows, similarShelf, songCountLine } from './collectionHeader';
+import { albumFacts, similarLimit, similarRows, similarShelf, songCountLine } from './collectionPage';
 
 const track = (id: string, albumId: string | null, durationMs = 60_000) =>
   ({ id, durationMs, album: albumId ? { id: albumId } : null } as TrackSummary);

@@ -4,7 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { usePlaybackActions } from '../../playback';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
 import { Shelf } from '../Shelf';
-import { similarRows, similarShelf } from './collectionHeader';
+import { similarRows, similarShelf } from './collectionPage';
 import { SeeAllTile } from './SeeAllTile';
 
 const cardWidth = 560;
