@@ -8,21 +8,26 @@ import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { TabBarEdge } from './TabBarEdge';
 import { useColors } from './theme';
+import { EdgeColorProvider, useEdgeColor } from './edgeColor';
 
 export function BrowseStack() {
   const colors = useColors();
   const { edgeHeight } = useTabChrome();
   // The edge sits over every page of the tab, not in each one, so it stays put under the
   // bars while pages push and zoom beneath it.
-  return <View style={styles.stack}>
+  return <EdgeColorProvider><View style={styles.stack}>
     <Stack screenOptions={{
       headerShown: false,
       contentStyle: { backgroundColor: colors.background },
       // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
       scrollEdgeEffects: noScrollEdgeEffects,
     }} />
-    <TabBarEdge height={edgeHeight} />
-  </View>;
+    <BrowseEdge height={edgeHeight} />
+  </View></EdgeColorProvider>;
+}
+
+function BrowseEdge({ height }: { height: number }) {
+  return <TabBarEdge height={height} color={useEdgeColor()} />;
 }
 
 function useBrowseProps(tab: Tab) {

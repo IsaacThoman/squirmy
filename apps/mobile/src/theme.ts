@@ -1,7 +1,9 @@
+import { createContext, createElement, useContext, type ReactNode } from 'react';
 import { Platform, useColorScheme } from 'react-native';
+import { artworkText } from './artworkText';
 import { fadedArtOpacity, fadedText } from './faded';
 
-const palettes = {
+const base = {
   dark: {
     background: Platform.OS === 'ios' ? '#000000' : '#111014',
     surface: '#24212B',
@@ -25,10 +27,11 @@ const palettes = {
     albumTint: 0.38,
     fadedTitle: fadedText.dark.title,
     fadedCredit: fadedText.dark.credit,
-    playerGradient: ['#11101B8A', '#181322AF', '#100E18', '#0E0C15'],
     // Swipe actions on song and queue rows: Play next and Add to queue. White glyphs sit on them in both appearances.
     swipeNext: '#8071D4',
     swipeQueue: '#3D826D',
+    // What marks the song playing in a list: the waveform beside its title.
+    nowPlaying: '#CBC1FF',
   },
   light: {
     background: '#FFFFFF',
@@ -51,11 +54,25 @@ const palettes = {
     albumTint: 0.13,
     fadedTitle: fadedText.light.title,
     fadedCredit: fadedText.light.credit,
-    playerGradient: ['#FFF9FFB8', '#FAF5FBE0', '#F8F4FC', '#F7F3FB'],
     swipeNext: '#8071D4',
     swipeQueue: '#3D826D',
+    nowPlaying: '#5B439E',
   },
 } as const;
+
+type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
+
+/** Over a cover's backdrop: the plain palettes with the artwork text colours (`artworkText.ts`). */
+const artwork = {
+  dark: { ...base.dark, ...artworkText.dark },
+  light: { ...base.light, ...artworkText.light },
+} satisfies Record<'dark' | 'light', Palette>;
+
+const palettes: Record<PaletteKey, Palette> = {
+  dark: base.dark, light: base.light, darkArtwork: artwork.dark, lightArtwork: artwork.light,
+};
+type PaletteKey = 'dark' | 'light' | 'darkArtwork' | 'lightArtwork';
+
 
 /**
  * How far a gray (unavailable) tile, or a gray song's artwork, fades, the same everywhere.
@@ -67,13 +84,47 @@ export function useAppearance() {
   return useColorScheme() === 'dark' ? 'dark' : 'light';
 }
 
-export function useColors() {
-  return palettes[useAppearance()];
+const OnArtwork = createContext(false);
+
+/** Marks what it wraps as drawn over a cover's backdrop: `useColors` and themed styles there take the artwork palette. */
+export function ArtworkSurface({ children, on = true }: { children: ReactNode; on?: boolean }) {
+  return createElement(OnArtwork.Provider, { value: on }, children);
 }
 
-export function createThemedStyles<T>(create: (colors: ReturnType<typeof useColors>) => T) {
-  const styles = { light: create(palettes.light), dark: create(palettes.dark) };
+function usePaletteKey(): PaletteKey {
+  const appearance = useAppearance();
+  return useContext(OnArtwork) ? `${appearance}Artwork` : appearance;
+}
+
+export function useColors(): Palette {
+  return palettes[usePaletteKey()];
+}
+
+export function createThemedStyles<T>(create: (colors: Palette) => T) {
+  const styles: Record<PaletteKey, T> = {
+    light: create(palettes.light), dark: create(palettes.dark), lightArtwork: create(palettes.lightArtwork), darkArtwork: create(palettes.darkArtwork),
+  };
   return function useStyles() {
-    return styles[useAppearance()];
+    return styles[usePaletteKey()];
   };
 }
+
+/**
+ * Corner radii, from Apple Music's: artwork is only softly rounded, smaller the smaller it is,
+ * and cards and rows sit a step under the system's grouped lists. Round things (pills,
+ * circles) stay round; their radius is half their height.
+ */
+export const radii = {
+  /** Now Playing's cover. */
+  playerCover: 12,
+  /** A page's cover, centered under the buttons. */
+  heroCover: 12,
+  /** A page's cover beside its title, and grid and rail tiles. */
+  largeCover: 9,
+  tile: 8,
+  /** A song row's cover, and the mini player's. */
+  rowCover: 5,
+  /** Cards, menu rows, fields and the highlighted row. */
+  card: 12,
+  row: 10,
+} as const;
