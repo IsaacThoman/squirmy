@@ -2,7 +2,7 @@ import { albumTypeLabel, artistAvailabilityNote, canFetch, isArtistBlocked, plur
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useSignedInApi } from '../../account/AccountProvider';
 import { releaseGroups } from '../../data/artists';
@@ -18,6 +18,7 @@ import { albumCollection, artistCollection, useCollectionDim, type Collection } 
 import { radioStartingNotice } from '../../library/trackActionList';
 import { usePlaybackActions } from '../../playback';
 import { playbackStatus } from '../../player/usePlaybackStatus';
+import { AboutCard } from '../AboutCard';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -147,7 +148,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         })}
         {artist.similar.length > 0 && <Shelf title="Similar Artists" items={artist.similar.map(similar => artistCollection(similar, link))}
           keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} size={220} />} />}
-        {artist.bio ? <About name={artist.name} bio={artist.bio} /> : null}
+        {artist.bio ? <AboutCard title="About" label={`About ${artist.name}`} text={artist.bio} style={styles.about} /> : null}
         {!top.length && !groups.length && !artist.similar.length && <Text style={styles.note}>
           {artist.detailPending ? 'Still gathering this artist’s music…' : 'The server has no music by this artist yet.'}
         </Text>}
@@ -227,18 +228,6 @@ function LatestCard({ album, collection, onPress }: { album: AlbumSummary; colle
   </Menu>;
 }
 
-/** The biography, a few lines of it; choosing it shows all of it, and again fewer. */
-function About({ name, bio }: { name: string; bio: string }) {
-  const [open, setOpen] = useState(false);
-  return <View style={styles.about}>
-    <Text style={styles.aboutTitle}>About</Text>
-    <Focusable accessibilityLabel={`About ${name}`} accessibilityHint={open ? 'Shows less' : 'Shows the whole biography'} onPress={() => setOpen(!open)}
-      scale={1.02} liftStyle={({ focused }) => [styles.aboutCard, focused && styles.aboutFocused]}>
-      <Text style={styles.bio} numberOfLines={open ? undefined : 4}>{bio}</Text>
-    </Focusable>
-  </View>;
-}
-
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   scroll: { flex: 1, overflow: 'visible' },
@@ -263,10 +252,6 @@ const styles = StyleSheet.create({
   latestTitle: { ...type.headline, fontSize: 34 },
   latestFacts: { ...type.subhead },
   about: { marginHorizontal: tv.gutter, marginBottom: tv.shelfGap },
-  aboutTitle: { ...type.section, marginBottom: 22 },
-  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: tvRadii.card, backgroundColor: colors.platter },
-  aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
-  bio: { ...type.body, color: colors.text, lineHeight: 42 },
   blockedBanner: {
     marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: tvRadii.card,
     backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,
