@@ -5,6 +5,10 @@
  */
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { trackAvailability } from '../catalog/availability.js'
+import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
+import { playableAlbumStats } from './albums.js'
+import { albumCoveredWithoutTracks } from '../acquisition/coverage.js'
 import { sortKeys, isoTime, uuidArray } from '../catalog/sql.js'
 import { sortKey } from '../../lib/text.js'
 import { artistId, coverArtId } from './ids.js'
@@ -56,7 +60,7 @@ const userJoins = (userId: string) => sql`
   left join ratings rating on rating.user_id = ${userId} and rating.entity_type = 'artist' and rating.entity_id = ar.id`
 
 /** Library artists among `ids`, in their order (with the `server` reach, also the server's own). */
-export async function artistRows(userId: string, ids: readonly string[], rootId?: string | null, reach: Reach = 'library'): Promise<ArtistRow[]> {
+export async function artistRows(userId: string, ids: readonly string[], rootId?: string | null, reach: Reach = 'library', includeOnDemand = false): Promise<ArtistRow[]> {
   const unique = [...new Set(ids)]
   if (unique.length === 0) return []
   const rows = await db.execute<ArtistRow & { owned: boolean }>(sql`
@@ -67,7 +71,37 @@ export async function artistRows(userId: string, ids: readonly string[], rootId?
       ${userColumns}
     from artists ar ${userJoins(userId)}
     where ar.id = any(${uuidArray(unique)})`)
-  const byId = new Map(rows.filter((row) => row.albumCount > 0 || row.owned).map((row) => [row.id, row]))
+  const coveredArtists = new Set<string>()
+  if (includeOnDemand) {
+    const requested = uuidArray(unique)
+    const links = await db.execute<{ artist: string; album: string }>(sql`
+      select artist_id as artist, album_id as album from album_artists where artist_id = any(${requested})
+      union select primary_artist_id, id from albums where primary_artist_id = any(${requested}) and merged_into_id is null`)
+    const available = await playableAlbumStats(userId, links.map((link) => link.album))
+    const counts = new Map<string, number>()
+    for (const { artist, album } of links) {
+      if (available.has(album)) counts.set(artist, (counts.get(artist) ?? 0) + 1)
+    }
+    const flexible = await albumCoveredWithoutTracks()
+    const unlisted = uuidArray(rows.filter((row) => !counts.has(row.id)).map((row) => row.id))
+    const tracks = counts.size < rows.length ? await db.execute<{ artist: string; track: string }>(sql`
+      select primary_artist_id as artist, id as track from recordings where primary_artist_id = any(${unlisted})
+      union select artist_id, recording_id from recording_artists where artist_id = any(${unlisted})`) : []
+    const trackIds = [...new Set(tracks.map((row) => row.track))]
+    const [playable, blocked] = await Promise.all([
+      trackAvailability(trackIds),
+      await explicitAllowed(userId) ? new Set<string>() : explicitRecordings(trackIds),
+    ])
+    for (const { artist, track } of tracks) {
+      if (playable.get(track) !== 'none' && !blocked.has(track)) coveredArtists.add(artist)
+    }
+    const known = new Set([...tracks, ...links].map((link) => link.artist))
+    for (const row of rows) {
+      row.albumCount = counts.get(row.id) ?? 0
+      if (flexible && !known.has(row.id)) coveredArtists.add(row.id)
+    }
+  }
+  const byId = new Map(rows.filter((row) => row.albumCount > 0 || (includeOnDemand ? coveredArtists.has(row.id) : row.owned)).map((row) => [row.id, row]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
 

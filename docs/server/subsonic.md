@@ -4,7 +4,7 @@ Squirmy speaks the [OpenSubsonic](https://opensubsonic.netlify.app/) API, so app
 
 The API was tested against py-opensonic, py-sonic, subsonic-api (Node) and the Airsonic Refix web client. Other apps (Symfonium, Amperfy, play:Sub, Substreamer, DSub, Feishin, Supersonic and so on) speak the same API but have not been tried; reports are welcome.
 
-Subsonic apps see **your library only**, and only the parts of it with a file on the server, because these apps sync their lists and expect to play anything in them at once. Your library is what you hearted (starred) and uploaded, plus the server's collection if you turn on **Show all of this server’s music in your library** in the web app's **Settings → Library**:
+By default, Subsonic apps sync **your library**, and only the parts of it with a file on the server, because these apps sync their lists and expect to play anything in them at once. Your library is what you hearted (starred) and uploaded, plus the server's collection if you turn on **Show all of this server’s music in your library** in the web app's **Settings → Library**:
 
 - **Albums**: the albums you added to your library in Squirmy (your uploads included), once at least one of their songs has a file, and with the setting on the server's collection (music scanned from your folders, uploaded or imported). An album you added shows only the songs that have arrived so far.
 - **Songs**: the songs you added and the songs of albums you added, when they have a file, and with the setting on the collection's.
@@ -13,6 +13,14 @@ Subsonic apps see **your library only**, and only the parts of it with a file on
 Music the server fetched only because someone played it is not in anyone's library, so it stays out of albums, artists, search, random songs and genres. Once your server streams through a provider, Subsonic apps therefore show fewer albums than they used to: your library, not everything that was ever played. Add an album to your library in Squirmy's web or phone app to see it in Subsonic apps too. Each person sees their own additions; the collection is shared, and searching with a query finds all of it.
 
 Starred songs and playlists are your own picks, so they show every song with a file on the server, whether or not it is in your library; starred albums and artists show only when they are in it. A song that has a file can always be streamed by its id.
+
+## On-demand search and playback
+
+In **Admin → Providers → Policy**, turn on **On-demand music in Subsonic clients**. It requires an enabled provider and an account allowed to fetch music. An administrator can also use it.
+
+Search the server from your client to find provider music alongside local matches. Open an artist or album to browse, add a song to a playlist, or play it immediately. Folder searches and empty searches used for library sync still list local music. Clients that search only their offline index can discover a song there after you save it and its file arrives.
+
+On first play, download or transcode negotiation, the request waits for delivery. The default wait is 30 seconds, adjustable from 5 to 120. Set your reverse proxy’s response timeout above that wait. A player may give up sooner. Retrying joins the same fetch, and a delivered file supports seeking and byte-range probes. Format and size shown before delivery are estimates. During album playback Squirmy can fetch the following two tracks ahead. Playing a song leaves it in the provider cache. Starring it saves it to your library.
 
 ## Connect an app
 

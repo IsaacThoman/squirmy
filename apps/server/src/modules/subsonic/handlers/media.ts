@@ -8,7 +8,7 @@ import { AppError } from '../../../lib/errors.js'
 import { matchKey } from '../../../lib/text.js'
 import { readOriginal } from '../../artwork/recover.js'
 import { rendition } from '../../artwork/renditions.js'
-import { assertFileAllowed } from '../../catalog/explicit.js'
+import { assertFileAllowed, explicitAllowed } from '../../catalog/explicit.js'
 import { storedTrackLyrics } from '../../catalog/pages.js'
 import { openStream, selectFile } from '../../streaming/index.js'
 import { streamSignal } from '../../streaming/files.js'
@@ -18,6 +18,9 @@ import { notFound, sent, type Context, type Handler, type Payload } from '../pro
 import { xmlText } from '../serialize.js'
 import { hasPresentFile, servableArt } from '../sql.js'
 import { exactLength, liveEncode, liveMime, planStream } from '../transcode.js'
+import { onDemandPolicy, playableFile } from '../on-demand.js'
+import { trackSummaries } from '../../catalog/summaries.js'
+import type { SubsonicUser } from '../auth.js'
 import { resolve } from './browsing.js'
 
 function rangeHeaders(context: Context) {
@@ -28,11 +31,8 @@ function rangeHeaders(context: Context) {
 async function stream(context: Context): Promise<typeof sent> {
   const { params, reply } = context
   const recordingId = await resolve('track', expectId(params.required('id'), 'track').id)
-  const selection = await selectFile(recordingId, { quality: 'original', userId: context.user.id })
-  if (!selection) throw notFound('Song')
-  const { file } = selection
-  // A 403, error 50: a client that saved the id before explicit content was turned off.
-  await assertFileAllowed(context.user.id, file)
+  const file = await playableFile(context, recordingId, true)
+  if (!file) return sent
   const plan = planStream(file, {
     format: params.string('format'),
     maxBitRateKbps: params.int('maxBitRate', 0, { min: 0 }),
@@ -73,10 +73,9 @@ async function stream(context: Context): Promise<typeof sent> {
 async function download(context: Context): Promise<typeof sent> {
   const { params, reply } = context
   const recordingId = await resolve('track', expectId(params.required('id'), 'track').id)
-  const selection = await selectFile(recordingId, { quality: 'original', userId: context.user.id })
-  if (!selection) throw notFound('Song')
-  await assertFileAllowed(context.user.id, selection.file)
-  const response = await openStream(selection.file, 'original', { ...rangeHeaders(context), download: true })
+  const file = await playableFile(context, recordingId, true)
+  if (!file) return sent
+  const response = await openStream(file, 'original', { ...rangeHeaders(context), download: true })
   reply.code(response.status).headers(response.headers)
   await reply.send(response.body ?? undefined)
   return sent
@@ -86,7 +85,7 @@ async function download(context: Context): Promise<typeof sent> {
  * The artwork asset an id leads to. `ca-` ids name an asset; album, artist, song and
  * playlist ids (which older clients send) lead to that entity's picture.
  */
-async function artworkAsset(value: string, viewerId: string): Promise<string | null> {
+async function artworkAsset(value: string, user: SubsonicUser): Promise<string | null> {
   const parsed = expectId(value, 'cover', 'album', 'artist', 'track', 'playlist')
   let query
   switch (parsed.kind) {
@@ -111,11 +110,20 @@ async function artworkAsset(value: string, viewerId: string): Promise<string | n
           select ${servableArt('a.artwork_asset_id')} from playlist_items i join albums a on a.id = i.album_id
           where i.playlist_id = p.id and ${servableArt('a.artwork_asset_id')} is not null order by i.position, i.id limit 1
         )) as id
-        from playlists p where p.id = ${parsed.id} and ${playlistVisibleTo(viewerId)}`
+        from playlists p where p.id = ${parsed.id} and ${playlistVisibleTo(user.id)}`
       break
   }
   const [row] = await db.execute<{ id: string | null }>(query)
-  return row?.id ?? null
+  if (row?.id || parsed.kind !== 'track') return row?.id ?? null
+  return (await catalogTrack(user, parsed.id))?.album?.artwork?.id ?? null
+}
+
+/** Metadata-only lookups never enqueue an audio fetch. */
+async function catalogTrack(user: SubsonicUser, id: string) {
+  if (!await onDemandPolicy(user)) return null
+  const [track] = await trackSummaries(user.id, [{ id }])
+  if (!track || track.availability === 'none' || (track.explicit && !await explicitAllowed(user.id))) return null
+  return track
 }
 
 function acceptsWebp(accept: string | undefined): boolean {
@@ -130,7 +138,7 @@ function acceptsWebp(accept: string | undefined): boolean {
 
 async function getCoverArt({ params, reply, request, user }: Context): Promise<typeof sent> {
   const value = params.required('id').trim()
-  const assetId = await artworkAsset(value, user.id)
+  const assetId = await artworkAsset(value, user)
   if (!assetId) throw notFound('Cover art')
   const size = params.int('size', 0, { min: 0 })
   // A `ca-` id names immutable bytes; other ids may lead to a new picture later. Only an
@@ -196,11 +204,11 @@ async function getLyricsBySongId({ params, user }: Context): Promise<Payload> {
   const recordingId = await resolve('track', expectId(params.required('id'), 'track').id)
   const enhanced = params.bool('enhanced') === true
   const selection = await selectFile(recordingId, { quality: 'original', userId: user.id })
-  if (!selection) throw notFound('Song')
-  await assertFileAllowed(user.id, selection.file)
+  if (selection) await assertFileAllowed(user.id, selection.file)
+  else if (!await catalogTrack(user, recordingId)) throw notFound('Song')
   const [info] = await db.execute<{ title: string; artistCredit: string }>(sql`
     select title, artist_credit as "artistCredit" from recordings r
-    where r.id = ${recordingId} and ${hasPresentFile('recording_id', 'r.id')}`)
+    where r.id = ${recordingId}`)
   if (!info) throw notFound('Song')
   const lyrics = await storedTrackLyrics(recordingId).catch((error: unknown) => {
     if (error instanceof AppError && error.status === 404) return null
