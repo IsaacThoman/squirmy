@@ -306,7 +306,6 @@ Two separate questions, both answered in `modules/catalog/availability.ts`: can 
 - **Track**: the user saved the recording, or a present file (cache included) links it and that file's album is saved by the user, or a collection file links it and the collection counts (`inLibraryRecording`). Songs of a saved album therefore appear as their files arrive.
 - **Artist**: the user saved the artist, or it is credited (`album_artists`) on an album in the user's library. Being featured on a track, or credited on cached music, does not count.
 - Merges move saves (the older row wins a collision), and the library's orphan cleanup and `search.cleanup` keep saved rows.
-- The migration that introduced this turned completed album fetches with a requester into saves (with a track-only provider, seven or more track fetches of one album by one requester within a second, more than playing ever starts at once); other single-track fetches came from pressing play and were not carried over. On a server whose files all came from a provider, every library starts empty. Libraries were the collection plus saves until `libraryIncludesServerMusic` came in; an existing user's library then shrank to their saves unless they turn it on. Saves used to live in a table of their own, `library_items`, beside likes; migration 0018 unioned the two into `likes` (an entity in both keeps the earlier time) and dropped it.
 
 ### Explicit content
 
