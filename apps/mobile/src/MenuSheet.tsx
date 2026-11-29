@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { createThemedStyles, useColors } from './theme';
+import { createThemedStyles, radii, useColors } from './theme';
 import { Icon } from './ui';
 
 /** One entry of a menu. `icon` is an SF Symbol name; `destructive` draws it in red; `subtitle` goes under the title. */
@@ -68,7 +68,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   message: { color: colors.muted, fontSize: 14, paddingHorizontal: 6 },
   list: { flexGrow: 0 },
   rows: { gap: 6 },
-  row: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, borderRadius: 14, backgroundColor: colors.overlay },
+  row: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, borderRadius: radii.card, backgroundColor: colors.overlay },
   rowTitle: { flex: 1, fontSize: 16, fontWeight: '600' },
   rowText: { flex: 1, gap: 2, paddingVertical: 8 },
   rowSubtitle: { color: colors.muted, fontSize: 13 },

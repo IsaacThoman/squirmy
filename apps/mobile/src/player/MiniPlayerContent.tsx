@@ -6,7 +6,7 @@ import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover, Icon } from '../ui';
 import { miniCoverSize, usePlayerTransition } from './transition';
-import { createThemedStyles, useColors } from '../theme';
+import { createThemedStyles, radii, useColors } from '../theme';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
@@ -57,7 +57,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         <Pressable accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
           {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen} style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={8} />
+            <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} />
           )}
           <View style={styles.copy}>
             <SwipeTitles swipe={swipe} current={{ key: current?.id ?? '', title, subtitle }} previous={previous} next={next}
