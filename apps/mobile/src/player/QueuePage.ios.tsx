@@ -26,7 +26,7 @@ import { selectionFeedback } from './design';
 import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type RowWindow } from './queueScroll';
 import { pendingQueueRow, queuedEntryActions, queuedEntryCommand, queueRow, upNextDetail, upNextTitle, type QueuePosition } from './session';
 import { isAccessibilitySize } from '../fontScale';
-import { unavailableOpacity, useColors } from '../theme';
+import { radii, unavailableOpacity, useColors } from '../theme';
 
 /** The page lays out the song playing itself, which the player hands it, so it scrolls with the queue. */
 export const queueShowsNowPlaying = true;
@@ -495,7 +495,7 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
   // A failed or gray song fades its cover, and its text takes colors that stay readable (3:1).
   const label = accessibilityLabel([pending?.title ?? title, detail].filter(Boolean).join(', '));
   const body = <HStack spacing={12} modifiers={[frame({ minHeight: 44 }), padding({ vertical: 4 }), hitShape]}>
-    <ZStack modifiers={failed ? [opacity(unavailableOpacity)] : []}><TrackCover track={track} size={coverSize} radius={5} /></ZStack>
+    <ZStack modifiers={failed ? [opacity(unavailableOpacity)] : []}><TrackCover track={track} size={coverSize} radius={radii.rowCover} /></ZStack>
     <VStack alignment="leading" spacing={2}>
       <Text modifiers={[font({ textStyle: 'body' }), ...lines,
         ...(pending ? [foregroundStyle(colors.muted)] : failed ? [foregroundStyle(colors.fadedTitle)] : [])]}>{pending?.title ?? title}</Text>

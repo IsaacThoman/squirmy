@@ -19,7 +19,7 @@ import { IconButton, TrackActionButtons, TrackActionsMenu, TrackCover, hitShape 
 import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { isAccessibilitySize } from '../fontScale';
-import { spokenDuration, trackDuration } from './duration';
+import { spokenDuration } from './duration';
 import type { SongListProps } from './SongList';
 import { heartButton, heartColor } from './heart';
 import {
@@ -27,14 +27,15 @@ import {
   type SongRowItem,
 } from './rows';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
-import { unavailableOpacity, useColors } from '../theme';
+import { radii, unavailableOpacity, useColors } from '../theme';
+import { PlayingBars } from '../native/PlayingBars';
 
 export type { SongListProps } from './SongList';
 
 /** How far before a row's trailing edge a short list's separator ends. */
-const separatorEnd = 16;
+const separatorEnd = 4;
 /** The height of a row at the usual text sizes, and the least it gets; larger text makes it taller. */
-const rowHeight = 58;
+const rowHeight = 56;
 /**
  * A native list is sized from its rows' real heights, read from its scroll geometry, so rows
  * grow with the reader's text size. That reading needs iOS 18; before it, rows keep one
@@ -55,7 +56,7 @@ const quick = {
 
 type Run = ReturnType<typeof useTrackActionRunner>['run'];
 /** `inset`: the row's distance from each side of the list, which its swipe actions reach past. */
-type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number };
+type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; noSwipes?: boolean };
 /** A row of the list that is not a song: the page's header, the footer. */
 const plainRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
 
@@ -90,7 +91,7 @@ export function SongList(props: SongListProps) {
       <List modifiers={[...listModifiers, ...list.modifiers, environment({ key: 'editMode', value: playlist?.editing ? 'active' : 'inactive' })]}>
         <List.ForEach data={rows} keyExtractor={songRowKey} recycling={false}
           onMove={playlist && tracks.length > 1 ? onMove : undefined}>
-          {({ item }) => <SongRow item={item} run={run} handlers={handlers} />}
+          {({ item }) => <SongRow item={item} run={run} handlers={handlers} noSwipes={props.noSwipes} />}
         </List.ForEach>
       </List>
     </Host>
@@ -181,7 +182,7 @@ const SongListItem = memo(function SongListItem(props: RowProps) {
   </Host>;
 }, sameRowProps);
 
-const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowProps) {
+const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes }: RowProps) {
   const { track, number, playlist, showArtist, album, artist } = item;
   const colors = useColors();
   const liked = useLiked('track', track.id, track.liked);
@@ -204,11 +205,10 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowPro
   // At accessibility sizes titles and credits take more lines, and the length moves under the title.
   const { fontScale, width } = useWindowDimensions();
   const large = isAccessibilitySize(fontScale);
-  // Only an album's track list shows each song's length. Web shows it on every song row, as its rows have the width.
-  const duration = number !== undefined ? trackDuration(track.durationMs) : null;
+  // Rows show no lengths, as Apple Music's don't: an album's header has its total. VoiceOver still says each song's.
   const spoken = number !== undefined ? spokenDuration(track.durationMs) : null;
   const credit = item.kind ? `${item.kind} · ${track.artistCredit}` : track.artistCredit;
-  const secondLine = [showArtist && credit, item.addedByName && `Added by ${item.addedByName}`, large && spoken && duration].filter(Boolean).join(' · ');
+  const secondLine = [showArtist && credit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ');
   const rowFrame = measuresRows ? frame({ minHeight: rowHeight }) : frame({ height: rowHeight });
   const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, album, artist };
   // Described from what the row already reads; nothing runs until an item is chosen.
@@ -224,10 +224,9 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowPro
       listRowSeparatorTint(colors.stroke, 'bottom'),
     ]}>
       <HStack spacing={0} modifiers={[
-        padding({ leading: 5, trailing: 2 }), rowFrame,
+        padding({ leading: 5, trailing: 0 }), rowFrame,
         // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
         ...(inset ? [alignmentGuide('listRowSeparatorTrailing', width - inset * 2 - separatorEnd)] : []),
-        background(current ? colors.selection : 'clear'), clipShape('roundedRectangle', 11),
       ]}>
         <ContextMenu>
           <ContextMenu.Trigger>
@@ -236,61 +235,65 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowPro
                 track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
                 item.opens ? '. Opens its album' : ''}`}`)]}>
               {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}
-              <HStack spacing={10} modifiers={[rowFrame, ...(large ? [padding({ vertical: 8 })] : []), hitShape]}>
+              <HStack spacing={12} modifiers={[rowFrame, ...(large ? [padding({ vertical: 8 })] : []), hitShape]}>
                 {number !== undefined ? (
-                  <HStack modifiers={[frame({ minWidth: 27 }), ...(playable ? [] : [opacity(unavailableOpacity)])]}>
-                    {current && loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint(colors.accent)]} />
-                      : current ? <Image systemName={playing === 'playing' ? 'waveform' : 'pause.fill'} color={colors.accent} size={16} /> : (
-                      <Text modifiers={[foregroundStyle(colors.muted), font({ textStyle: 'footnote' })]}>{String(number)}</Text>
+                  <HStack modifiers={[frame({ minWidth: 26 }), ...(playable ? [] : [opacity(unavailableOpacity)])]}>
+                    {current && loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint(colors.nowPlaying)]} />
+                      : current ? <PlayingBars playing={playing === 'playing'} color={colors.nowPlaying} /> : (
+                      <Text modifiers={[foregroundStyle(colors.muted), font({ textStyle: 'body' }), monospacedDigit()]}>{String(number)}</Text>
                     )}
                   </HStack>
                 ) : (
-                  <ZStack modifiers={playable ? [] : [opacity(unavailableOpacity)]}><TrackCover track={track} /></ZStack>
+                  <ZStack modifiers={playable ? [] : [opacity(unavailableOpacity)]}>
+                    <TrackCover track={track} radius={radii.rowCover} />
+                    {current && <ZStack modifiers={[frame({ width: 42, height: 42 }), background('#00000059'), clipShape('roundedRectangle', radii.rowCover)]}>
+                      {loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint('#FFFFFF')]} />
+                        : <PlayingBars playing={playing === 'playing'} color="#FFFFFF" />}
+                    </ZStack>}
+                  </ZStack>
                 )}
-                <VStack alignment="leading" spacing={3}>
+                {/* The separator starts under the title, as in Apple's lists, not under the number or the cover. */}
+                <VStack alignment="leading" spacing={2} modifiers={[alignmentGuide('listRowSeparatorLeading', 0)]}>
                   <HStack spacing={5} alignment="firstTextBaseline">
-                    <Text modifiers={[foregroundStyle(current ? colors.accent : playable ? colors.text : colors.fadedTitle), font({ textStyle: 'subheadline', weight: 'semibold' }), lineLimit(large ? 4 : 1)]}>{track.title}</Text>
-                    {track.explicit && <Image systemName="e.square.fill" color={playable ? colors.muted : colors.fadedCredit} size={12} modifiers={[accessibilityHidden(true)]} />}
+                    <Text modifiers={[foregroundStyle(playable ? colors.text : colors.fadedTitle), font({ textStyle: 'body' }), lineLimit(large ? 4 : 1)]}>{track.title}</Text>
+                    {track.explicit && <Image systemName="e.square.fill" color={playable ? colors.muted : colors.fadedCredit} size={13} modifiers={[accessibilityHidden(true)]} />}
                   </HStack>
                   {/* On an album page a row by the album's artist has no second line, unless it has something else to say. */}
                   {(secondLine || mark || loading !== 'none') && <HStack spacing={3}>
                     {/* Rows with a cover have no number to swap for the spinner, so it goes before the artist. */}
-                    {number === undefined && loading !== 'none' ? <ProgressView modifiers={[controlSize('mini'), tint(colors.accent)]} />
-                      : mark && <Image systemName={mark as 'arrow.down.circle.fill'} color={colors.muted} size={10} />}
-                    {(secondLine || loading === 'slow') && <Text modifiers={[foregroundStyle(playable ? colors.muted : colors.fadedCredit), font({ textStyle: 'caption' }), lineLimit(large ? 3 : 1)]}>
+                    {mark && <Image systemName={mark as 'arrow.down.circle.fill'} color={colors.muted} size={11} />}
+                    {(secondLine || loading === 'slow') && <Text modifiers={[foregroundStyle(playable ? colors.muted : colors.fadedCredit), font({ textStyle: 'subheadline' }), lineLimit(large ? 3 : 1)]}>
                       {loading === 'slow' ? STILL_LOADING_LABEL : secondLine}
                     </Text>}
                   </HStack>}
                 </VStack>
                 <Spacer minLength={5} />
-                {duration && !large && <Text modifiers={[foregroundStyle(playable ? colors.muted : colors.fadedCredit), font({ textStyle: 'footnote' }),
-                  monospacedDigit(), lineLimit(1), accessibilityHidden(true)]}>{duration}</Text>}
               </HStack>
             </Button>
           </ContextMenu.Trigger>
           <ContextMenu.Items><TrackActionButtons actions={actions} onRun={perform} /></ContextMenu.Items>
         </ContextMenu>
-        <IconButton symbol={heart.icon} size={19} label={heart.label} selected={heart.selected}
+        <IconButton symbol={heart.icon} size={18} width={38} label={heart.label} selected={heart.selected}
           color={heartColor(heart, colors, colors.muted)} onPress={() => perform(liked ? quick.unlike : quick.like)} />
-        <TrackActionsMenu actions={actions} onRun={perform} label={`More options for ${track.title}`} />
+        <TrackActionsMenu actions={actions} onRun={perform} color={colors.text} label={`More options for ${track.title}`} />
       </HStack>
-      {playable && !current && <SwipeActions.Actions edge="leading">
+      {playable && !current && !noSwipes && <SwipeActions.Actions edge="leading">
         <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
           onPress={() => perform(quick.next)} />
       </SwipeActions.Actions>}
-      <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+      {!noSwipes && <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
         {playlist && <Button label="Remove from playlist" systemImage="trash" role="destructive" modifiers={[swipeLabelStyle]}
           onPress={() => handlers.remove(playlist.itemId)} />}
         {playable && !current && <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
           onPress={() => perform(quick.next)} />}
         {playable && <Button label={quick.last.title} systemImage="text.line.last.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#3D826D')]}
           onPress={() => perform(quick.last)} />}
-      </SwipeActions.Actions>
+      </SwipeActions.Actions>}
     </SwipeActions>
   );
 }, sameRowProps);
 
 function sameRowProps(a: RowProps, b: RowProps) {
-  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && sameRow(a.item, b.item);
+  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.noSwipes === b.noSwipes && sameRow(a.item, b.item);
 }
 
