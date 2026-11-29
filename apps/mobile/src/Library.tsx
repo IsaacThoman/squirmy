@@ -38,7 +38,7 @@ import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import { ScrollEdge } from './ScrollEdge';
 import {
-  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches,
+  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches, songListInset,
   homeItemCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
@@ -657,7 +657,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
   stale: { opacity: 0.6 },
-  trackList: { marginHorizontal: gutter - 4 },
+  trackList: { marginHorizontal: songListInset },
   recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   recentTitle: { color: colors.text, fontSize: 20, fontWeight: '700', letterSpacing: -0.4 },
