@@ -1,4 +1,5 @@
 import type { AlbumSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts'
+import { useNavigate } from 'react-router'
 import type { TrackAction } from '@/components/music/TrackList'
 import type { BatchAction, TrackBatch } from '@/components/music/track-selection'
 import { albumPresentation, artistBlocked } from '@/lib/catalog'
@@ -24,6 +25,7 @@ type TrackActionOptions = {
 export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContext, options: TrackActionOptions = {}) {
   const controls = usePlayerControls()
   const library = useLibrary()
+  const navigate = useNavigate()
 
   // The menu entries say what worked, and wait for what the server answers (a save, a playlist) to say why it did not.
   const onAction = (action: TrackAction, track: TrackSummary, index: number): void | Promise<unknown> => {
@@ -35,8 +37,8 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       return library.setWanted({ type: 'track', track }, !library.isWanted(track.id))
     } else if (action === 'radio') {
       controls.startRadio({ type: 'track', id: track.id })
-    } else if (action === 'sonic-radio') {
-      controls.startRadio({ type: 'sonic', id: track.id })
+    } else if (action === 'similar-songs') {
+      void navigate(`/similar/track/${track.id}`)
     } else if (action === 'share') {
       library.share({ kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title })
     } else if (action === 'remove') {

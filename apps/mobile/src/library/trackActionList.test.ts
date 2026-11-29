@@ -13,10 +13,23 @@ const state = (parts: Partial<TrackActionState> = {}): TrackActionState => ({
 const ids = (...args: Parameters<typeof trackActions>) => trackActions(...args).map(action => action.id);
 
 describe('trackActions', () => {
-  it('offers a radio of songs that sound like it beside the usual radio, online only', () => {
-    expect(ids(track(), state())).toContain('sonicRadio');
-    expect(ids(track(), state({ offline: true }))).not.toContain('sonicRadio');
-    expect(trackActions(track(), state()).find(action => action.id === 'sonicRadio')?.title).toBe('Songs that sound like this');
+  it('opens a song’s similar mix beside Start radio even when transport cannot play', () => {
+    const actions = trackActions(track(), state({ playable: false }));
+    const radioAt = actions.findIndex(action => action.id === 'radio');
+    expect(radioAt).toBeGreaterThanOrEqual(0);
+    expect(actions[radioAt + 1]).toEqual({
+      id: 'similarSongs', title: 'Similar songs', icon: 'waveform', page: { page: 'songs', id: 'similar-track~t' },
+    });
+  });
+
+  it('opens similar mixes only online for seeds available to the viewer on the server', () => {
+    const requester = { role: 'member', canAcquire: true } as const;
+    expect(ids(track(), state({ offline: true }))).not.toContain('similarSongs');
+    expect(ids(track({ availability: 'none' }), state({ playable: true }))).not.toContain('similarSongs');
+    expect(ids(track({ availability: 'on_demand' }), state())).not.toContain('similarSongs');
+    expect(ids(track({ availability: 'on_demand' }), state({ viewer: requester }))).toContain('similarSongs');
+    expect(ids(track({ explicit: true }), state({ viewer: { ...requester, allowsExplicit: false } }))).not.toContain('similarSongs');
+    expect(ids(track(), state({ viewer: { ...requester, blockedArtistIds: ['ar'] } }))).not.toContain('similarSongs');
   });
 
   it('offers stars after the heart only to a user who shows ratings', () => {
@@ -33,11 +46,11 @@ describe('trackActions', () => {
   });
 
   it('offers everything for a playable track on the server', () => {
-    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist']);
+    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockArtist']);
   });
 
   it('offers Share after the radio while the server allows links, online only', () => {
-    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'share', 'album', 'artist', 'blockArtist']);
+    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'share', 'album', 'artist', 'blockArtist']);
     // A gray song can be shared too: the page shows it as not available.
     expect(ids(track({ availability: 'none' }), state({ sharing: true, playable: false }))).toContain('share');
     expect(ids(track(), state({ sharing: true, offline: true }))).not.toContain('share');
@@ -62,9 +75,9 @@ describe('trackActions', () => {
   });
 
   it('offers the current track only Play while paused, and never Play next', () => {
-    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist', 'info']);
+    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockArtist', 'info']);
     expect(trackActions(track(), state({ current: 'paused' }))[0]?.title).toBe('Play');
-    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist', 'info']);
+    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockArtist', 'info']);
   });
 
   it('offers Track info for the current track only, as a sheet', () => {

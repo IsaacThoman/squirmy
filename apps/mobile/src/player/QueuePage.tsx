@@ -14,7 +14,7 @@ import { Cover, Icon } from '../ui';
 import { PlayerButton } from './Controls';
 import { selectionFeedback } from './design';
 import { queueRow } from './session';
-import { createThemedStyles, useColors } from '../theme';
+import { createThemedStyles, radii, useColors } from '../theme';
 
 const rowHeight = 62;
 const historyLead = 48;
@@ -422,7 +422,7 @@ function TrackRow({ entry, onPress, handle, onTrackMenu, onPromote, onRemove }: 
         }}
         onPress={() => { if (track && !failed) onPress(track); }}
       >
-        <Cover artwork={track?.album?.artwork} size={42} radius={8} />
+        <Cover artwork={track?.album?.artwork} size={42} radius={radii.rowCover} />
         <View style={styles.trackCopy}>
           <Text numberOfLines={1} style={styles.trackName}>{title}</Text>
           <Text numberOfLines={1} style={styles.trackArtist}>{detail}</Text>

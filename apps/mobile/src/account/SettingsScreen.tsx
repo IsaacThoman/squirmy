@@ -12,7 +12,7 @@ import {
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { SheetFrame, SheetRow, SheetRows } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
-import { createThemedStyles, useColors } from '../theme';
+import { createThemedStyles, radii, useColors } from '../theme';
 import {
   adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
@@ -220,13 +220,13 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   note: { color: colors.muted, fontSize: 13, lineHeight: 19 },
   error: { color: colors.danger, fontWeight: '600' },
   tokenRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  input: { flex: 1, minHeight: 44, borderRadius: 12, paddingHorizontal: 12, backgroundColor: colors.surface, color: colors.text },
-  connect: { minHeight: 44, paddingHorizontal: 14, borderRadius: 12, justifyContent: 'center', backgroundColor: colors.accent },
+  input: { flex: 1, minHeight: 44, borderRadius: radii.row, paddingHorizontal: 12, backgroundColor: colors.surface, color: colors.text },
+  connect: { minHeight: 44, paddingHorizontal: 14, borderRadius: radii.row, justifyContent: 'center', backgroundColor: colors.accent },
   connectText: { color: colors.onAccent, fontWeight: '700' },
   bands: { gap: 6 },
   band: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
   bandLabel: { color: colors.text, fontSize: 15, width: 64, fontVariant: ['tabular-nums'] },
   bandValue: { color: colors.muted, fontSize: 15, flex: 1, textAlign: 'center', fontVariant: ['tabular-nums'] },
-  step: { width: 44, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  step: { width: 44, height: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
   stepText: { color: colors.text, fontSize: 20, fontWeight: '600' },
 }));
