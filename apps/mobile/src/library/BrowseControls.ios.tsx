@@ -4,7 +4,7 @@ import {
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, controlSize, dynamicTypeSize, fixedSize,
+  accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, controlSize, disabled, dynamicTypeSize, fixedSize,
   font, foregroundStyle, frame, lineLimit, menuIndicator, offset, padding, pickerStyle, shadow, truncationMode,
   rotationEffect, submitLabel, tag, textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
@@ -14,7 +14,7 @@ import { isAccessibilitySize } from '../fontScale';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
-  LinkedButtonProps, RowAction, SearchFieldProps,
+  LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
 import { unavailableOpacity, useColors } from '../theme';
@@ -131,7 +131,7 @@ function menuItems(actions: readonly RowAction[]) {
     role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />);
 }
 
-export function CollectionTile(props: CollectionButtonProps) {
+export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
   // As for the grid below: near the screen's edges the host would otherwise take the safe
   // area into its height, and the last rows of a long grid would overlap.
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={{ width: props.size }}>
@@ -145,8 +145,12 @@ export function CollectionGridRow({ items }: CollectionGridRowProps) {
   </View>;
 }
 
-function CollectionTileButton({ href, ...props }: CollectionButtonProps) {
-  return <ZoomLink href={href}><TileButton {...props} /></ZoomLink>;
+function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
+  if ('href' in props && props.href !== undefined) {
+    const { href, ...tile } = props;
+    return <ZoomLink href={href}><TileButton {...tile} zoom /></ZoomLink>;
+  }
+  return <TileButton {...props} />;
 }
 
 /** A collection's subtitle; a pinned one's starts with a pin. */
@@ -156,12 +160,12 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
   return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.accent} />{text}</HStack> : text;
 }
 
-function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
   const colors = useColors();
   const large = isAccessibilitySize(useWindowDimensions().fontScale);
-  const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned }))]} onPress={onPress}>
+  const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={6} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
-      <HostedCover cover={cover} size={size} zoom dim={dim} />
+      <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={2}>
         {/* Up to four lines (five at accessibility sizes), cut in the middle: editions of one
             release differ at the end of the title ("… (Acoustic Version)"), which a cut at the
