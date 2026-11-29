@@ -235,7 +235,7 @@ describe('VolumeControl', () => {
 })
 
 describe('PlayerBar while another device holds the session', () => {
-  const desk = { id: 'desk', name: 'Desk Mac', kind: 'desktop' as const, canPlay: true, isActive: true }
+  const desk = { id: 'desk', name: 'Desk Mac', kind: 'desktop' as const, canPlay: true, isActive: true, isCurrent: false, lastSeenAt: Date.now() }
 
   it.each([true, false])('uses the colored device button for remote playback (playing=%s)', playing => {
     renderWithApp(bar(player('ready', 'entry-remote', song, { playing, activeDeviceId: desk.id, devices: [...devices, desk] })))

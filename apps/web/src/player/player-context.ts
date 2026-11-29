@@ -45,7 +45,7 @@ export type PlayerState = {
   retryLyrics?: () => void
   /** This tab plays on its own: everything above is its own session, not the one the user's other devices share. */
   detached: boolean
-  /** `detach` can work: this tab plays and the server supports it. */
+  /** `detach` can work: this tab plays, and the session has connected. */
   canDetach: boolean
   /** The line under the song: what just happened to playback, or what is on its way. Left out by fixtures. */
   status?: PlayerStatus | null
@@ -59,13 +59,13 @@ export type PlayerState = {
   rate?: number
   canSetRate?: boolean
   sleepTimer?: SleepTimer
-  /** The server takes a sleep timer, so the player offers one. */
+  /** The session has connected, so the player offers a sleep timer. */
   canSetSleepTimer?: boolean
   /** The server's clock, which a sleep timer's end is told in. Left out by fixtures: this browser's. */
   serverNow?: () => number
   /** The jam this session hosts or follows, while it does (see "Listen together" in the session contract). */
   jam?: JamInfo
-  /** The server can listen together, so the player offers it. */
+  /** The session has connected, so the player offers listening together. */
   canJam?: boolean
   /** Someone asked this user to join their jam, until it is answered or dismissed. */
   jamInvite?: JamInvite | null

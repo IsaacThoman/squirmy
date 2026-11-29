@@ -100,6 +100,21 @@ const actionsColumn = 'flex shrink-0 items-center justify-end gap-1 @xs:min-w-28
  */
 const revealed = 'md:pointer-fine:opacity-0 md:pointer-fine:group-hover/row:opacity-100 md:pointer-fine:group-data-[state=open]/row:opacity-100 md:pointer-fine:group-has-[:focus-visible]/row:opacity-100 md:pointer-fine:group-has-[[data-state=open]]/row:opacity-100'
 
+/**
+ * The hairline under a row, as Apple's lists have: it starts under the title, past the number
+ * and the cover, and gives way where a row has a fill (hovered, playing, picked, its menu open)
+ * on that row and the one above it, so it never cuts across a fill's rounded corners.
+ */
+const ruleBase = 'after:pointer-events-none after:absolute after:bottom-0 after:left-(--rule-start) after:right-2 after:h-px after:bg-border/70 last:after:hidden hover:after:opacity-0 data-[state=open]:after:opacity-0 [&[aria-current]]:after:opacity-0 data-selected:after:opacity-0 [&:has(+li:hover)]:after:opacity-0 [&:has(+li[aria-current])]:after:opacity-0 [&:has(+li[data-selected])]:after:opacity-0 [&:has(+li[data-state=open])]:after:opacity-0'
+const rule: Record<TrackListVariant, string> = {
+  // The padding, the number and the gap.
+  album: cn(ruleBase, '[--rule-start:3.25rem]'),
+  // The padding, the number, the cover (smaller in the compact density) and the gaps.
+  playlist: cn(ruleBase, '[--rule-start:6rem] compact:[--rule-start:5.75rem]'),
+  // The padding, the cover and the gap.
+  compact: cn(ruleBase, '[--rule-start:3.25rem] compact:[--rule-start:3rem]'),
+}
+
 /** The heart and the menu button: a finger's 44 px on touch screens, with no gap between them. */
 const rowAction = 'pointer-coarse:size-11'
 
@@ -239,7 +254,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       onClick={play}
       className={cn(
         'peer absolute inset-0 flex items-center justify-center opacity-0 outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100 group-data-[state=open]/row:opacity-100',
-        overArt ? 'rounded-[5px] text-white' : 'rounded-md text-foreground',
+        overArt ? 'rounded-cover-sm text-white' : 'rounded-md text-foreground',
       )}
     >
       {playing ? <Pause className="size-3.5" fill="currentColor" /> : <Play className="size-3.5" fill="currentColor" />}
@@ -256,7 +271,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 
   const title = (
     <div className="flex min-w-0 items-center gap-1.5">
-      <span title={track.title} className={cn('truncate text-sm font-medium', unavailable && 'text-faded-foreground')}>{movementName ?? track.title}</span>
+      <span title={track.title} className={cn('truncate text-sm', unavailable && 'text-faded-foreground')}>{movementName ?? track.title}</span>
       <DownloadedBadge track={track} />
       {track.explicit && <ExplicitBadge />}
       {unavailable && <span className="sr-only">({unavailableText})</span>}
@@ -322,7 +337,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       data-drop={dropSide}
       style={style}
       className={cn(
-        'group/row @container select-none [-webkit-touch-callout:none] rounded-md px-2 transition-colors data-[state=open]:bg-accent/60',
+        'group/row @container relative select-none [-webkit-touch-callout:none] rounded-md px-2 transition-colors data-[state=open]:bg-accent/60',
+        rule[variant],
         'data-[drop=after]:shadow-[inset_0_-2px_0_var(--primary)] data-[drop=before]:shadow-[inset_0_2px_0_var(--primary)]',
         // Gray, but at 3:1 or more in every theme (`color-themes.test.ts`), so the song can still be read.
         unavailable ? 'text-faded-foreground' : 'hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 pointer-coarse:active:bg-accent/60',
@@ -344,9 +360,9 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         {album ? <div className="min-w-0">{title}{showArtists && artists}</div> : (
           <div className="flex min-w-0 items-center gap-3">
             <div className="relative size-8 shrink-0 compact:size-7">
-              <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={unavailable} className="size-8 rounded-[5px] compact:size-7" />
+              <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={unavailable} className="size-8 rounded-cover-sm compact:size-7" />
               {variant === 'compact' && (
-                <div className={cn('absolute inset-0 flex items-center justify-center rounded-[5px] transition-colors', current ? 'bg-black/50' : !unavailable && 'group-hover/row:bg-black/50 group-data-[state=open]/row:bg-black/50 has-[:focus-visible]:bg-black/50')}>
+                <div className={cn('absolute inset-0 flex items-center justify-center rounded-cover-sm transition-colors', current ? 'bg-black/50' : !unavailable && 'group-hover/row:bg-black/50 group-data-[state=open]/row:bg-black/50 has-[:focus-visible]:bg-black/50')}>
                   {playButton(true)}
                   <span className={resting}>{marker(true)}</span>
                 </div>

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AlbumAvailability, TrackAvailability, TrackLibrary } from './catalog.js'
+import { AlbumAvailability, AlbumLibrary, TrackAvailability } from './catalog.js'
 import { Id } from './common.js'
 import { queryKeys } from './session.js'
 
@@ -33,14 +33,14 @@ export type AlbumAvailabilityChange = z.infer<typeof AlbumAvailabilityChange>
 /**
  * Fields that read the same wherever the entity shows, for the viewer the change is sent
  * to. A client sets each one only on cached objects that already carry it, so `library`
- * reaches a `TrackSummary` or an `AlbumDetail` and nothing else.
+ * reaches an `AlbumDetail` and nothing else.
  */
 export const EntityFields = z.object({
   liked: z.boolean(),
   wanted: z.boolean(),
   inLibrary: z.boolean(),
-  /** A track's is a `TrackLibrary`; an album page's is `collection` or `saved`. */
-  library: TrackLibrary.nullable(),
+  /** An album page's (`AlbumDetail.library`). */
+  library: AlbumLibrary.nullable(),
   /** A track's star rating from the viewer (`TrackSummary.rating`), null once removed. */
   rating: z.number().int().min(1).max(5).nullable(),
 }).partial()

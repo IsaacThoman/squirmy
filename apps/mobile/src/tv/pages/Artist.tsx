@@ -1,4 +1,4 @@
-import { albumTypeLabel, artistAvailabilityNote, canFetch, isArtistBlocked, plural } from '@squirmy/client-core';
+import { albumTypeLabel, artistAvailabilityNote, isArtistBlocked, plural } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -82,7 +82,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   }, [actions, blocked, context, top]);
   const playable = !blocked && top.some(canPlay);
   // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
-  const radioOffered = !placeholder && !offline && !blocked && (artist.radio ?? (artist.inLibrary || canFetch(viewer)));
+  const radioOffered = !placeholder && !offline && !blocked && artist.radio;
   const radio = () => {
     if (!api || blocked) return;
     starts.run('radio', () => {
@@ -139,7 +139,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
             const tile = dim(releaseTile(album, group.key, link, artist.id));
             return blocked ? { ...tile, dim: true } : tile;
           });
-          const more = (group.paged ? group.total : group.albums.length) > items.length;
+          const more = group.total > items.length;
           return <Shelf<Collection | null> key={group.key} title={group.title} items={more ? [...items, null] : items}
             keyOf={item => item?.key ?? 'see-all'}
             render={item => item ? <CollectionLockup item={item} menu={menu} />

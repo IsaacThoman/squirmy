@@ -57,18 +57,18 @@ export type SessionClientSnapshot = {
    * device sees or controls, and not the user's shared one.
    */
   detached: boolean
-  /** Detaching is possible: this device can play and the server said it supports it. False until a hello has. */
+  /** Detaching is possible: this device can play. False until the first hello is answered. */
   canDetach: boolean
   /**
-   * The server takes `undo` (see "Undo" in the session contract) for this session. False until
-   * a hello has said so, and while following someone's jam, where only the host undoes.
+   * `undo` (see "Undo" in the session contract) can be offered for this session. False until
+   * the first hello is answered, and while following someone's jam, where only the host undoes.
    */
   canUndo: boolean
-  /** The server takes `setSleepTimer` (the `sleepTimer` capability). False until a hello has said so. */
+  /** A sleep timer can be set. False until the first hello is answered. */
   canSetSleepTimer: boolean
-  /** The server and local output can change playback speed for this session. */
+  /** The local output can change playback speed for this session. False until the first hello is answered. */
   canSetRate: boolean
-  /** The server takes `session:jam` (the `jam` capability): listening together. False until a hello has said so. */
+  /** Listening together (`session:jam`) can be offered. False until the first hello is answered. */
   canJam: boolean
   /**
    * Why the session paused on its failed current entry, when the server said so with
@@ -87,7 +87,7 @@ export type SessionClientSnapshot = {
    * What the active device plays, as it plays it (see "Signal path" in the session contract):
    * this device's own while it plays here, once the current entry is loaded; otherwise the
    * active device's last report, while it is about the current entry. Null when there is
-   * none: nothing loaded yet, or a device or server that does not report.
+   * none: nothing loaded yet, or the active device has not reported.
    */
   signal: SignalPath | null
 }
@@ -116,8 +116,7 @@ export type SessionOutage = { trackId: string | null; kind: 'outage' | 'failures
 export type SessionMoveResult = { ok: true } | { ok: false; error: string }
 
 /**
- * How `jam` ends: the server's answer (see `JamAck`), or this client's `offline`,
- * `unsupported` (see `canJam`) or `timeout`.
+ * How `jam` ends: the server's answer (see `JamAck`), or this client's `offline` or `timeout`.
  */
 export type JamResult = JamAck
 
@@ -286,8 +285,7 @@ type Move = {
  * waiting to be sent are dropped, because they were made for the other session. While
  * detached, everything above applies to the device's own session unchanged.
  *
- * **Queue diffs.** The hello accepts `queueOps`, so a server that can sends most queue
- * changes as operations on the queue held here (see "Queue diffs" in the session contract).
+ * **Queue diffs.** The server sends most queue changes as operations on the queue held here (see "Queue diffs" in the session contract).
  * The client tracks the `queueVersion` it holds; operations for another version or session,
  * or that do not apply, make it ask for the whole session with `session:sync`. Until the
  * answer it applies states with the queue it has, and drops further operations.
@@ -312,24 +310,18 @@ export class SessionClient {
   private server: { version: number; session: Session } | null = null
   /** The server state held is this device's own session. */
   private detached = false
-  private serverDetaches = false
-  private serverUndoes = false
-  /** The server takes and passes on `session:signal`. */
-  private serverSignals = false
+  /** A hello has been answered since `start`. */
+  private greeted = false
   /** The last signal path the server passed on, from whichever device sent it. */
   private remoteSignal: SignalPath | null = null
   /** What this device last reported since the last hello, so a report goes out only when it changes. */
   private sentSignal: string | null = null
-  private serverSleeps = false
-  private serverRates = false
   private airPlay = false
   private engineRate: number | null = null
-  private serverJams = false
   /** Moves the gain along a sleep timer's fade; see `followFade`. */
   private fadeTimer: unknown = null
   /** The fade last given to an engine with `setFade`; null when it has to be given again. */
   private fade: number | null = null
-  private serverPlaysHere = false
   private move: Move | null = null
   private heldQueue: { version: number; queue: SessionQueue } | null = null
   /** The `queueVersion` of the newest queue held (`heldQueue`'s, else the server state's). Null before the first hello. */
@@ -420,8 +412,8 @@ export class SessionClient {
 
   /**
    * Why the server could not fetch a track, as it said (`playback.failed`) just before the
-   * state that marked it failed. Undefined when it did not say (an older server): word that
-   * as an `error`.
+   * state that marked it failed. Undefined when it is not known (the event was missed): word
+   * that as an `error`.
    */
   failureOf(trackId: string): EntryFailure | undefined {
     return this.failures.get(trackId)
@@ -459,10 +451,7 @@ export class SessionClient {
           return
         }
         if (event.type !== 'playback.unavailable') return
-        const reason = event.reason ?? null
-        // Older servers send no kind: a reason meant the provider was failing.
-        const kind = event.kind ?? (reason ? 'outage' : 'failures')
-        this.told = { outage: { trackId: event.trackId, kind, reason }, shown: false }
+        this.told = { outage: { trackId: event.trackId, kind: event.kind, reason: event.reason }, shown: false }
         this.publish()
       }),
     )
@@ -494,8 +483,7 @@ export class SessionClient {
    */
   dispatch(command: SessionCommand): string | null {
     const parsed = SessionCommand.parse(command)
-    if ('playHere' in parsed && parsed.playHere && !this.serverPlaysHere) return null
-    if (parsed.type === 'setRate' && (!this.serverRates || (parsed.rate !== 1 && this.airPlay))) return null
+    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
     if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
@@ -506,11 +494,6 @@ export class SessionClient {
     this.recompute(parsed.type === 'seek')
     this.flush()
     return commandId
-  }
-
-  /** The server understands an atomic play command that claims its sending device. */
-  supportsPlayHere(): boolean {
-    return this.serverPlaysHere
   }
 
   /**
@@ -540,7 +523,6 @@ export class SessionClient {
    */
   jam(request: JamRequest): Promise<JamResult> {
     if (this.connection !== 'online') return Promise.resolve({ ok: false, error: 'offline' })
-    if (!this.serverJams) return Promise.resolve({ ok: false, error: 'unsupported' })
     return new Promise(resolve => {
       this.transport.request('session:jam', request, REQUEST_TIMEOUT_MS, (_error, reply) => resolve(reply ?? { ok: false, error: 'timeout' }))
     })
@@ -689,7 +671,7 @@ export class SessionClient {
     const attempt = ++this.attempt
     this.setConnection('connecting')
     const sentAt = this.now()
-    const hello = { device: this.device, canPlay: Boolean(this.player), detached: this.detached, accepts: ['queueOps'] }
+    const hello = { device: this.device, canPlay: Boolean(this.player), detached: this.detached }
     this.transport.request('session:hello', hello, REQUEST_TIMEOUT_MS, (_error, reply) => {
       if (attempt !== this.attempt) return
       if (reply) return this.onHello(reply, sentAt, attempt)
@@ -757,21 +739,11 @@ export class SessionClient {
     this.outOfSync = false
     this.syncing = false
     this.setDevices(reply.devices)
-    this.detached = snapshot.scope?.type === 'device'
-    this.serverDetaches = reply.capabilities?.includes('detach') ?? false
-    this.serverPlaysHere = reply.capabilities?.includes('play-here') ?? false
-    // A server downgraded while the client was away would ignore playHere. Do not send
-    // those old commands without their output rule.
-    if (!this.serverPlaysHere) this.pending = this.pending.filter(({ command }) => !('playHere' in command && command.playHere))
-    this.serverUndoes = reply.capabilities?.includes('undo') ?? false
-    this.serverSignals = reply.capabilities?.includes('signal') ?? false
+    this.detached = snapshot.scope.type === 'device'
+    this.greeted = true
     this.remoteSignal = reply.signal ?? null
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
-    this.serverSleeps = reply.capabilities?.includes('sleepTimer') ?? false
-    this.serverRates = reply.capabilities?.includes('rate') ?? false
-    if (!this.serverRates) this.pending = this.pending.filter(({ command }) => command.type !== 'setRate')
-    this.serverJams = reply.capabilities?.includes('jam') ?? false
   }
 
   /** A member may send this to the jam they follow; see `memberCommandRoute`, and the jam's queue policy. */
@@ -844,7 +816,7 @@ export class SessionClient {
   }
 
   private canDetach(): boolean {
-    return Boolean(this.player) && this.serverDetaches
+    return Boolean(this.player) && this.greeted
   }
 
   /** A device playback cannot be moved to: the session held here does not include it. */
@@ -937,8 +909,7 @@ export class SessionClient {
   }
 
   /** `scope` is the session held here: a detached device's own counts versions of its own. */
-  private holdsScope(scope: SessionScope | undefined): boolean {
-    if (!scope) return !this.detached
+  private holdsScope(scope: SessionScope): boolean {
     return this.detached ? scope.type === 'device' && scope.deviceId === this.device.id : scope.type === 'shared'
   }
 
@@ -1037,7 +1008,7 @@ export class SessionClient {
     const previous = this.local
     this.local = this.rebase()
     // Keep the session clock at the speed an AirPlay or fixed-speed output actually plays.
-    const resetRate = this.serverRates && this.local.rate !== 1 && this.isActive() && !followsJam(this.local)
+    const resetRate = this.greeted && this.local.rate !== 1 && this.isActive() && !followsJam(this.local)
       && (this.airPlay || !this.player?.engine.setRate)
     if (resetRate) {
       this.enqueue({ type: 'setRate', rate: 1 }, this.newCommandId())
@@ -1058,8 +1029,8 @@ export class SessionClient {
     const isActiveDevice = this.isActive()
     const canDetach = this.canDetach()
     // A jam's edits are undone by its host alone, so a member is not offered undo.
-    const canUndo = this.serverUndoes && !followsJam(this.local)
-    const canSetRate = this.serverRates && !this.airPlay && !followsJam(this.local)
+    const canUndo = this.greeted && !followsJam(this.local)
+    const canSetRate = this.greeted && !this.airPlay && !followsJam(this.local)
       && (!this.player || Boolean(this.player.engine.setRate) || !isActiveDevice)
     const outage = this.outage()
     const away = this.away(previous.away)
@@ -1068,12 +1039,12 @@ export class SessionClient {
     if (
       session === previous.session && queueHalf === previous.queue && this.devices === previous.devices
       && this.connection === previous.connection && isActiveDevice === previous.isActiveDevice
-      && this.detached === previous.detached && canDetach === previous.canDetach && this.serverSleeps === previous.canSetSleepTimer && canUndo === previous.canUndo
-      && canSetRate === previous.canSetRate && this.serverJams === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
+      && this.detached === previous.detached && canDetach === previous.canDetach && this.greeted === previous.canSetSleepTimer && canUndo === previous.canUndo
+      && canSetRate === previous.canSetRate && this.greeted === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
     ) return
     this.snapshot = {
       session, queue: queueHalf, devices: this.devices, connection: this.connection, isActiveDevice, detached: this.detached, canDetach,
-      canSetSleepTimer: this.serverSleeps, canSetRate, canUndo, canJam: this.serverJams, outage, away, signal,
+      canSetSleepTimer: this.greeted, canSetRate, canUndo, canJam: this.greeted, outage, away, signal,
     }
     for (const listener of [...this.listeners]) listener()
   }
@@ -1111,7 +1082,7 @@ export class SessionClient {
    * would be lost. That state's arrival publishes again.
    */
   private sendSignal(signal: SignalPath | null): void {
-    if (!signal || signal.deviceId !== this.device.id || this.connection !== 'online' || !this.serverSignals) return
+    if (!signal || signal.deviceId !== this.device.id || this.connection !== 'online') return
     const held = this.server?.session
     if (held?.current?.id !== signal.entryId || held.activeDeviceId !== this.device.id) return
     const { deviceId: _deviceId, ...report } = signal
