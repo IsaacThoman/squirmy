@@ -114,7 +114,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
       </Animated.View>
       <View style={[styles.playhead, { left: progress * barWidth - 1.5 }, preview !== null && styles.playheadMoving]} />
       <View style={styles.times}>
-        <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth) }]}>{elapsed}</Text>
+        <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth, timeWidth) }]}>{elapsed}</Text>
         <Text style={[styles.time, styles.remaining, focused && styles.timeFocused]}>{duration > 0 ? formatRemaining(shown, duration) : ''}</Text>
       </View>
     </Pressable>

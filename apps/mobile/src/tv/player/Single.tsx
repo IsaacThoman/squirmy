@@ -1,6 +1,6 @@
 import type { QueueEntry } from '@squirmy/contracts';
-import { memo, useEffect, useRef } from 'react';
-import { Animated, StyleSheet, View } from 'react-native';
+import { memo, useEffect, useRef, type ComponentRef, type Ref } from 'react';
+import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { useTrack } from '../../data/library';
 import { Artwork } from '../Artwork';
 import { Focusable } from '../Focusable';
@@ -26,6 +26,8 @@ type Props = {
   /** Whether the remote's press counts, or only wakes the faded controls. */
   awake: () => boolean;
   onPlayPause: () => void;
+  /** The cover's focusable view, for the focus guide that leads up to it from the controls. */
+  coverRef?: Ref<ComponentRef<typeof Pressable>>;
 };
 
 /**
@@ -35,7 +37,7 @@ type Props = {
  * song, so a new song's cover crossfades over the last one's (`crossfade`) instead of
  * flashing its placeholder.
  */
-export const Single = memo(function Single({ entry, aside, settled, panelOpen, awake, onPlayPause }: Props) {
+export const Single = memo(function Single({ entry, aside, settled, panelOpen, awake, onPlayPause, coverRef }: Props) {
   const track = useTrack(entry.trackId, entry.albumId);
   const menu = useTrackMenu(track);
   const shift = useRef(new Animated.Value(0)).current;
@@ -51,6 +53,7 @@ export const Single = memo(function Single({ entry, aside, settled, panelOpen, a
   }]}>
     <Menu actions={menu.actions} onAction={menu.onAction} title={title}>
       <Focusable
+        ref={coverRef}
         accessibilityLabel={['Now playing', title, track?.artistCredit].filter(Boolean).join(', ')}
         accessibilityHint="Plays or pauses"
         focusable={!panelOpen}
