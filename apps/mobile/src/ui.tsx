@@ -34,6 +34,13 @@ const material: Record<string, AndroidSymbol> = {
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
   'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download',
   'airplay.audio': 'cast_connected', 'appletv': 'tv', 'appletv.fill': 'tv',
+  // Where this phone's own sound goes (player/audioRoute).
+  'airpods': 'earbuds', 'airpods.gen3': 'earbuds', 'airpods.gen4': 'earbuds', 'airpods.pro': 'earbuds', 'airpodspro': 'earbuds',
+  'airpods.max': 'headphones', 'airpodsmax': 'headphones', 'earpods': 'headset', 'beats.headphones': 'headphones',
+  'beats.earphones': 'earbuds', 'beats.fitpro': 'earbuds', 'beats.powerbeats': 'earbuds', 'beats.powerbeats.pro': 'earbuds',
+  'beats.powerbeats.pro.2': 'earbuds', 'beats.solobuds': 'earbuds', 'beats.studiobuds': 'earbuds', 'beats.studiobuds.plus': 'earbuds',
+  'beats.pill': 'speaker', 'homepod.fill': 'speaker', 'homepodmini.fill': 'speaker', 'car.fill': 'directions_car',
+  'hearingdevice.ear': 'hearing', 'ear': 'hearing', 'tv': 'tv', 'display': 'desktop_mac', 'desktopcomputer': 'desktop_mac', 'airplayaudio': 'cast_connected',
   'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
   'arrow.uturn.backward': 'undo', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle_outline',
