@@ -90,10 +90,10 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   </>;
 }
 
-type TileActionProps = LinkedButtonProps<CollectionButtonProps> & { busy?: boolean; disabled?: boolean };
+export type TileActionProps = LinkedButtonProps<CollectionButtonProps> & { busy?: boolean; disabled?: boolean };
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
-  if ('href' in props) {
+  if ('href' in props && props.href !== undefined) {
     const { href, ...tile } = props;
     return <ZoomLink href={href}><TileButton {...tile} /></ZoomLink>;
   }

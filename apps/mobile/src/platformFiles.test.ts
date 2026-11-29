@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 
 // Metro resolves `./Foo` to `Foo.ios.tsx` on iOS and never reads `Foo.tsx` there, while
 // TypeScript only ever sees `Foo.tsx`. A value the shared file exports and the platform file
-// does not passes the typecheck and is undefined on the device. Types are erased, so only
-// values need to match.
+// does not — or a component whose platform override takes narrower props — passes the
+// typecheck and fails at runtime on the device.
 
 // The mobile app has no Node types; TypeScript's own file system calls stand in for `node:fs`.
 const root = decodeURIComponent(new URL('.', import.meta.url).pathname);
+const mobileRoot = decodeURIComponent(new URL('..', import.meta.url).pathname);
 const platform = /\.(ios|android|native|web)\.tsx?$/;
 
 function bindingNames(name: ts.BindingName, names: Set<string>) {
@@ -48,6 +49,40 @@ const pairs = ts.sys.readDirectory(root, ['.ts', '.tsx']).filter(path => platfor
   return { path, shared };
 });
 
+function loadChecker() {
+  const configPath = `${mobileRoot}tsconfig.json`;
+  const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(config, ts.sys, mobileRoot);
+  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  return { program, checker: program.getTypeChecker() };
+}
+
+function acceptsSignature(
+  checker: ts.TypeChecker,
+  sharedSig: ts.Signature,
+  sharedFile: ts.SourceFile,
+  platformSig: ts.Signature,
+  platformFile: ts.SourceFile,
+): boolean {
+  const sharedParams = sharedSig.getParameters();
+  const platformParams = platformSig.getParameters();
+  for (let i = 0; i < platformParams.length; i++) {
+    const platformParam = platformParams[i]!;
+    const sharedParam = sharedParams[i];
+    if (!sharedParam) {
+      const decl = platformParam.valueDeclaration;
+      if (!decl || !ts.isParameter(decl) || (!decl.questionToken && !decl.initializer && !decl.dotDotDotToken)) return false;
+      continue;
+    }
+    const sharedType = checker.getTypeOfSymbolAtLocation(sharedParam, sharedFile);
+    const platformType = checker.getTypeOfSymbolAtLocation(platformParam, platformFile);
+    if (!checker.isTypeAssignableTo(sharedType, platformType)) return false;
+  }
+  return true;
+}
+
+const { program, checker } = loadChecker();
+
 describe('platform files', () => {
   it('finds some', () => {
     expect(pairs.length).toBeGreaterThan(0);
@@ -57,5 +92,35 @@ describe('platform files', () => {
     if (!shared) return;
     const own = valueExports(path);
     expect([...valueExports(shared)].filter(name => !own.has(name))).toEqual([]);
+  });
+
+  it.each(pairs.map(pair => [pair.path.slice(root.length), pair] as const))('%s accepts every call signature its shared file does', (_, { path, shared }) => {
+    if (!shared) return;
+    const platformFile = program.getSourceFile(path);
+    const sharedFile = program.getSourceFile(shared);
+    expect(platformFile).toBeDefined();
+    expect(sharedFile).toBeDefined();
+    const platformModule = checker.getSymbolAtLocation(platformFile!);
+    const sharedModule = checker.getSymbolAtLocation(sharedFile!);
+    if (!platformModule || !sharedModule) return;
+    const platformExports = new Map(checker.getExportsOfModule(platformModule).map(sym => [sym.name, sym]));
+    const mismatches: string[] = [];
+    for (const sym of checker.getExportsOfModule(sharedModule)) {
+      const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+      if (!(target.flags & ts.SymbolFlags.Value)) continue;
+      const platformSym = platformExports.get(sym.name);
+      if (!platformSym) continue;
+      const sharedType = checker.getTypeOfSymbolAtLocation(sym, sharedFile!);
+      const sharedSigs = sharedType.getCallSignatures();
+      if (!sharedSigs.length) continue;
+      const platformType = checker.getTypeOfSymbolAtLocation(platformSym, platformFile!);
+      if (checker.isTypeAssignableTo(platformType, sharedType)) continue;
+      const platformSigs = platformType.getCallSignatures();
+      const compatible = sharedSigs.every(sSig => platformSigs.some(pSig => acceptsSignature(checker, sSig, sharedFile!, pSig, platformFile!)));
+      if (!compatible) {
+        mismatches.push(`${sym.name}: platform ${checker.typeToString(platformType)} does not accept shared ${checker.typeToString(sharedType)}`);
+      }
+    }
+    expect(mismatches).toEqual([]);
   });
 });
