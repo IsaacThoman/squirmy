@@ -1,4 +1,4 @@
-import { type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { ARTIST_BLOCKED_LABEL, artistBlocked, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -133,29 +133,46 @@ export function isPlayable(track: Pick<TrackSummary, 'availability'>): boolean {
 }
 
 /** The seed a track is queued with. On-demand tracks start out preparing. */
-export function seedOf(track: TrackSummary): QueueSeed {
+export function seedOf(track: TrackSummary, blocked = false): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
     state: track.availability === 'on_demand' ? 'preparing' : 'ready',
+    ...(blocked ? { blocked: true } : {}),
   };
 }
 
 /**
  * The playable tracks of a list as seeds, and where `start` (an index into `tracks`)
  * lands among them. A gray start falls through to the next playable track. `playable`
- * decides what counts, e.g. only downloads while offline.
+ * decides what counts, e.g. only downloads while offline. When `keepBlocked` is given,
+ * tracks by a blocked artist that are otherwise playable stay in the list marked
+ * `blocked: true` so they appear grayed out in the queue and are skipped, while `startIndex`
+ * still lands on an unblocked track (or returns empty if none are unblocked).
  */
-export function playableSeeds(tracks: readonly TrackSummary[], start = 0, playable: (track: TrackSummary) => boolean = isPlayable): { seeds: QueueSeed[]; startIndex: number } {
+export function playableSeeds(
+  tracks: readonly TrackSummary[],
+  start = 0,
+  playable: (track: TrackSummary) => boolean = isPlayable,
+  keepBlocked?: (track: TrackSummary) => boolean,
+): { seeds: QueueSeed[]; startIndex: number } {
   const seeds: QueueSeed[] = [];
   let startIndex = -1;
+  let hasUnblocked = false;
   tracks.forEach((track, index) => {
-    if (!playable(track)) return;
-    if (startIndex < 0 && index >= start) startIndex = seeds.length;
-    seeds.push(seedOf(track));
+    const can = playable(track);
+    const blocked = !can && Boolean(keepBlocked?.(track));
+    if (!can && !blocked) return;
+    if (can) {
+      hasUnblocked = true;
+      if (startIndex < 0 && index >= start) startIndex = seeds.length;
+    }
+    seeds.push(seedOf(track, blocked));
   });
-  return { seeds, startIndex: Math.max(0, startIndex) };
+  if (!hasUnblocked) return { seeds: [], startIndex: 0 };
+  if (startIndex < 0) startIndex = Math.max(0, seeds.findIndex(seed => !seed.blocked));
+  return { seeds, startIndex };
 }
 
 const repeatCycle: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };
@@ -176,9 +193,10 @@ function allEntries(session: Entries): QueueEntry[] {
  * one that is not on the phone says "Not downloaded". An entry whose summary has not loaded
  * yet is not grayed, so rows do not flash.
  */
-export function queueRow(entry: Pick<QueueEntry, 'state'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null }) | undefined, {
+export function queueRow(entry: Pick<QueueEntry, 'state' | 'blocked'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }) | undefined, {
   playable, offline, viewer,
 }: { playable: boolean; offline: boolean; viewer: Viewer | null | undefined }): { detail: string; unavailable: boolean } {
+  if (entry.blocked || (track && artistBlocked(track, viewer))) return { detail: ARTIST_BLOCKED_LABEL, unavailable: true };
   if (entry.state === 'failed') return { detail: UNAVAILABLE_LABEL, unavailable: true };
   if (track && !playable) return { detail: unavailableReason(track, offline, viewer), unavailable: true };
   return { detail: track?.artistCredit ?? '', unavailable: false };
@@ -207,7 +225,7 @@ export function nextDownloaded(
   isDownloaded: (trackId: string) => boolean,
 ): QueueEntry | null {
   const candidates = session.autoplay ? [...session.queue, ...session.autoplayQueue] : session.queue;
-  return candidates.find(entry => entry.state === 'ready' && isDownloaded(entry.trackId)) ?? null;
+  return candidates.find(entry => entry.state === 'ready' && !entry.blocked && isDownloaded(entry.trackId)) ?? null;
 }
 
 export { upNextDetail, upNextTitle } from '@squirmy/client-core';

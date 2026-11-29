@@ -19,6 +19,7 @@ import { getAcquisitionPolicy } from '../acquisition/policy.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
 import { sanitizeComponent, sanitizeExtension } from '../organize/template.js'
 import { trackCredits, trackExplicit, trackWorks } from '../catalog/credits.js'
+import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
 import { resolveMerged } from '../catalog/redirects.js'
@@ -199,7 +200,8 @@ export async function songs(userId: string, refs: readonly SongRef[], includeOnD
       select count(*) as count, max(p.started_at) as last from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
     ) stats on true`)
 
-  const allowed = rows.filter((row) => allowsExplicit || row.explicit !== true)
+  const blocked = await blockedRecordingsFor(userId, rows.map((row) => row.id))
+  const allowed = rows.filter((row) => (allowsExplicit || row.explicit !== true) && !blocked.has(row.id))
   const missing = allowed.filter((row) => !row.relPath).map((row) => row.id)
   const virtual = await virtualFormats(missing)
   const visible = allowed.filter((row) => row.relPath || virtual.has(row.id))

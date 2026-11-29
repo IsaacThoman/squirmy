@@ -4,6 +4,7 @@ import { db } from '../../database/client.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/coverage.js'
 import { canonicalRelease, recordingOwned } from '../catalog/availability.js'
+import { isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { trackSummaries } from '../catalog/summaries.js'
@@ -22,11 +23,12 @@ const TRACK_LIST_FETCHES = 2
 const nothingPlayable = () => new AppError(409, 'nothing_playable', 'Nothing by this artist can be played')
 
 async function radioFrom(userId: string, seedId: string, context: RadioResponse['context'], options: SuggestOptions, mode: SuggestRequest['mode'] = 'default'): Promise<RadioResponse> {
-  const [[track], requester, allowsExplicit] = await Promise.all([trackSummaries(userId, [{ id: seedId }]), isRequester(userId), explicitAllowed(userId)])
+  const [[track], requester, allowsExplicit, blocked] = await Promise.all([
+    trackSummaries(userId, [{ id: seedId }]), isRequester(userId), explicitAllowed(userId), recordingBlockedFor(userId, seedId),
+  ])
   // The rule the queue applies: a file plays for everyone, `on_demand` only for a user who
-  // may have tracks fetched, and an explicit song not for a user who has explicit content
-  // off. Anything else would start a radio whose first entry is dropped.
-  if (!track || track.availability === 'none' || (track.availability === 'on_demand' && !requester) || (track.explicit === true && !allowsExplicit)) {
+  // may have tracks fetched, and an explicit or blocked-artist song never starts a radio.
+  if (!track || blocked || track.availability === 'none' || (track.availability === 'on_demand' && !requester) || (track.explicit === true && !allowsExplicit)) {
     throw new AppError(409, 'not_playable', 'This track cannot be played')
   }
   const seed: QueueSeed = {
@@ -114,6 +116,7 @@ async function tracklessCoveredAlbums(artistId: string, limit: number): Promise<
  * list is known. The artist page uses it to offer the radio only when it works.
  */
 export async function canStartArtistRadio(userId: string, artistId: string): Promise<boolean> {
+  if (await isArtistBlockedFor(userId, artistId)) return false
   const requester = await isRequester(userId)
   if ((await playableArtistTracks(userId, artistId, requester, 0)).length > 0) return true
   return requester && (await tracklessCoveredAlbums(artistId, 1)).length > 0
@@ -128,6 +131,7 @@ export async function canStartArtistRadio(userId: string, artistId: string): Pro
 export async function artistRadio(userId: string, artistId: string, options: SuggestOptions = {}): Promise<RadioResponse> {
   const id = await resolveOne('artists', artistId)
   if (!id) throw notFound('No such artist')
+  if (await isArtistBlockedFor(userId, id)) throw nothingPlayable()
   const [[artist], requester] = await Promise.all([
     db.execute<{ name: string }>(sql`select name from artists where id = ${id}`),
     isRequester(userId),

@@ -3,7 +3,7 @@ import {
   AddPlaylistItemsRequest, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryEntityType, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
   RatingRequest, ReplayQuery, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
-  type AlbumSummary, type ArtistSummary, type HistoryPage, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
+  type AlbumSummary, type ArtistPage, type ArtistSummary, type HistoryPage, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type SmartPlaylistPreview, type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
 } from '@squirmy/contracts'
@@ -13,6 +13,7 @@ import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { blockArtist, listBlockedArtists, unblockArtist } from './blocked.js'
 import { exportHistory } from './history-export.js'
 import { listHistoryImports, uploadHistory } from './history-import.js'
 import { getReplay } from './replay.js'
@@ -230,6 +231,17 @@ export async function userdataRoutes(app: FastifyInstance) {
     const { type, id } = WantParams.parse(request.params)
     await requireWantlist()
     await unwantEntity(requireUser(request).id, type, id)
+    return { ok: true }
+  })
+
+  app.get('/me/blocked-artists', async (request): Promise<ArtistPage> =>
+    listBlockedArtists(requireUser(request).id, PageQuery.parse(request.query)))
+  app.put('/me/blocked-artists/:id', async (request): Promise<Ok> => {
+    await blockArtist(requireUser(request).id, IdParams.parse(request.params).id)
+    return { ok: true }
+  })
+  app.delete('/me/blocked-artists/:id', async (request): Promise<Ok> => {
+    await unblockArtist(requireUser(request).id, IdParams.parse(request.params).id)
     return { ok: true }
   })
 

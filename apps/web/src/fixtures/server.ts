@@ -15,6 +15,7 @@ export const currentUser: User = {
   disabled: false,
   explicitRestricted: false,
   allowsExplicit: true,
+  blockedArtistIds: [],
 }
 
 export const users: User[] = [

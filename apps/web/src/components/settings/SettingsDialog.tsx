@@ -1,8 +1,8 @@
 import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
-  type AppPassword, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
+  type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Check, CircleCheck, Download, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { shareLinkDetail } from '@/components/share/share-detail'
@@ -115,6 +115,10 @@ export type SettingsDialogProps = {
   onOpenAdmin?: () => void
   /** Whoever may upload gets a link to Your uploads in the Library section. */
   onOpenUploads?: () => void
+  /** Artists the user has blocked; undefined while loading. */
+  blockedArtists?: ArtistSummary[]
+  onUnblockArtist?: (artist: Pick<ArtistSummary, 'id' | 'name'>) => Promise<unknown>
+  onOpenArtist?: (artistId: string) => void
   /** Said in place of a section's controls when its first read failed. */
   failures?: Partial<Record<'settings' | 'sharing' | 'scrobbling' | 'appPasswords' | 'shareLinks', ReactNode>>
   /** A change the section's controls made that the server refused, said under them. */
@@ -131,7 +135,7 @@ const SAVED_MS = 2500
 /** The user's settings in a dialog: sections down the left, the chosen one on the right. */
 export function SettingsDialog({
   open, onOpenChange, section, onSectionChange, user, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
-  scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, onOpenAdmin, onOpenUploads, failures,
+  scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
   errors, lastFm, passwordChanged,
 }: SettingsDialogProps) {
   // The field shows the new name; "Saved" beside it says it reached the device lists.
@@ -283,6 +287,12 @@ export function SettingsDialog({
                   </>
                 ) : failures?.settings ?? <LoadingRows rows={2} />}
                 <FormError message={errors?.library} />
+                {onUnblockArtist && (
+                  <>
+                    <Separator />
+                    <BlockedArtistsSettings artists={blockedArtists} onUnblock={onUnblockArtist} onOpenArtist={onOpenArtist} />
+                  </>
+                )}
                 {onOpenUploads && (
                   <>
                     <Separator />
@@ -740,5 +750,58 @@ function ListenBrainzDialog({ open, onOpenChange, onConnect, currentUrl }: { ope
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function BlockedArtistsSettings({ artists, onUnblock, onOpenArtist }: {
+  artists: ArtistSummary[] | undefined
+  onUnblock: (artist: Pick<ArtistSummary, 'id' | 'name'>) => Promise<unknown>
+  onOpenArtist?: (artistId: string) => void
+}) {
+  const [pendingId, setPendingId] = useState<string | null>(null)
+  const unblock = async (artist: ArtistSummary) => {
+    setPendingId(artist.id)
+    try {
+      await onUnblock(artist)
+    } finally {
+      setPendingId(current => (current === artist.id ? null : current))
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <h3 className="text-sm font-medium">Blocked artists</h3>
+        <p className="text-xs text-muted-foreground">Songs by blocked artists are grayed out and skipped everywhere, and left out of station and mix artwork.</p>
+      </div>
+      {artists === undefined ? (
+        <LoadingRows rows={2} />
+      ) : artists.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No blocked artists.</p>
+      ) : (
+        <ul className="divide-y rounded-lg border">
+          {artists.map(artist => (
+            <li key={artist.id} className="flex items-center justify-between gap-3 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Ban aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                {onOpenArtist ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenArtist(artist.id)}
+                    className="truncate text-left text-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {artist.name}
+                  </button>
+                ) : (
+                  <span className="truncate text-sm font-medium">{artist.name}</span>
+                )}
+              </div>
+              <Button size="sm" variant="outline" pending={pendingId === artist.id} onClick={() => void unblock(artist)}>
+                Unblock
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }

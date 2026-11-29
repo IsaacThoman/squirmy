@@ -1,7 +1,7 @@
 import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumDetail, type CreatePlaylistRequest, type LikeEntityType, type Page, type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary,
-  type WantEntityType,
+  queryKeys, type AlbumDetail, type ArtistDetail, type CreatePlaylistRequest, type LikeEntityType, type Page, type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary,
+  type User, type WantEntityType,
 } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
@@ -44,6 +44,8 @@ type LibraryValue = {
   playlistFailures: ReadonlyMap<string, string>;
   /** Shows `message` on the playlist's page and announces it; null takes it away, as the next edit does. */
   failPlaylist: (id: string, message: string | null) => void;
+  /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
+  setArtistBlocked: (id: string, blocked: boolean, name?: string) => Promise<void>;
 };
 
 const LibraryContext = createContext<LibraryValue | null>(null);
@@ -246,6 +248,39 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     announce(message);
   }, [dropPlaylistFailure, failPlaylistEdit]);
 
+  const setArtistBlocked = useCallback(async (id: string, blocked: boolean, name?: string) => {
+    if (!api) return;
+    const previousMe = queryClient.getQueriesData<User>({ queryKey: queryKeys.me() });
+    const previousArtist = queryClient.getQueryData<ArtistDetail>(queryKeys.artist(id));
+    queryClient.setQueriesData<User>({ queryKey: queryKeys.me() }, current => {
+      if (!current) return current;
+      const next = blocked
+        ? [id, ...(current.blockedArtistIds ?? []).filter(existing => existing !== id)]
+        : (current.blockedArtistIds ?? []).filter(existing => existing !== id);
+      return { ...current, blockedArtistIds: next };
+    });
+    queryClient.setQueryData<ArtistDetail>(queryKeys.artist(id), current => current && {
+      ...current,
+      blocked,
+      ...(blocked ? { radio: false } : {}),
+    });
+    try {
+      if (blocked) await api.userdata.blockArtist(id);
+      else await api.userdata.unblockArtist(id);
+    } catch {
+      for (const [key, data] of previousMe) queryClient.setQueryData(key, data);
+      if (previousArtist) queryClient.setQueryData(queryKeys.artist(id), previousArtist);
+      announce(blocked ? `Couldn’t block ${name ?? 'this artist'}. Try again.` : `Couldn’t unblock ${name ?? 'this artist'}. Try again.`);
+    } finally {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.me() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.blockedArtists() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.artist(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
+      ]);
+    }
+  }, [api, queryClient]);
+
   const value: LibraryValue = useMemo<LibraryValue>(() => ({
     tracks,
     likes,
@@ -256,7 +291,8 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     wantFailures,
     playlistFailures,
     failPlaylist,
-  }), [failPlaylist, likeFailures, likes, playlistFailures, setLiked, setWanted, tracks, wantChanges, wantFailures, wantedIds]);
+    setArtistBlocked,
+  }), [failPlaylist, likeFailures, likes, playlistFailures, setArtistBlocked, setLiked, setWanted, tracks, wantChanges, wantFailures, wantedIds]);
 
   return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
 }
@@ -320,8 +356,8 @@ export function usePlaylistFailure(id: string | undefined): string | undefined {
 }
 
 export function useLibraryActions() {
-  const { setLiked, setWanted } = useLibrary();
-  return { setLiked, setWanted };
+  const { setLiked, setWanted, setArtistBlocked } = useLibrary();
+  return { setLiked, setWanted, setArtistBlocked };
 }
 
 /** Whether the item is on the wantlist; `fromServer` is what its own page says, if anything. */

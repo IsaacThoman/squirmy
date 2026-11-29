@@ -176,6 +176,11 @@ describe('nextDownloaded', () => {
     expect(nextDownloaded({ ...session, autoplay: false }, isDownloaded)).toBeNull();
   });
 
+  it('skips blocked entries when searching for the next downloaded track', () => {
+    const queue = [{ ...entry('b', 'ready'), blocked: true }, entry('d', 'ready')];
+    expect(nextDownloaded({ autoplay: false, queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('d');
+  });
+
   it('copes with a long queue at once', () => {
     const queue = Array.from({ length: 5000 }, (_, index) => entry(`t${index}`, 'ready'));
     queue.push(entry('b', 'ready'));
@@ -199,6 +204,12 @@ describe('queueRow', () => {
 
   it('does not gray an entry whose summary is still loading', () => {
     expect(queueRow(entry('a', 'ready'), undefined, { playable: false, offline: true, viewer: requester })).toEqual({ detail: '', unavailable: false });
+  });
+
+  it('says "Artist blocked" for a blocked queue entry', () => {
+    expect(queueRow({ ...entry('a', 'ready'), blocked: true }, song, { playable: false, offline: false, viewer: requester })).toEqual({
+      detail: 'Artist blocked', unavailable: true,
+    });
   });
 });
 

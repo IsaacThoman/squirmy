@@ -29,7 +29,9 @@ function within(column: SQL, values: string[] | undefined): SQL {
 const noUserData = (type: 'album' | 'recording' | 'artist', column: SQL) => sql`
   not exists (select 1 from likes where entity_type = ${type} and entity_id = ${column})
   and not exists (select 1 from ratings where entity_type = ${type} and entity_id = ${column})
-  ${type === 'artist' ? sql`` : sql`and not exists (select 1 from wants where entity_type = ${type} and entity_id = ${column})
+  ${type === 'artist'
+    ? sql`and not exists (select 1 from blocked_artists where artist_id = ${column})`
+    : sql`and not exists (select 1 from wants where entity_type = ${type} and entity_id = ${column})
   and not exists (select 1 from playlist_items where ${sql.raw(`${type}_id`)} = ${column})
   and not exists (select 1 from plays where ${sql.raw(`${type}_id`)} = ${column})`}`
 

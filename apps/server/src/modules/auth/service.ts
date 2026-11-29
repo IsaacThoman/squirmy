@@ -3,7 +3,7 @@ import { APP_PASSWORD_LIMIT, type AppPassword, type AuthSession, type ClientDevi
 import argon2 from 'argon2'
 import { and, count, desc, eq, getTableColumns, gt, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { db, type Executor } from '../../database/client.js'
-import { appPasswords, authSessions, devices, ssoIdentities, users } from '../../database/schema.js'
+import { appPasswords, authSessions, blockedArtists, devices, ssoIdentities, users } from '../../database/schema.js'
 import type { AuthUser } from '../../lib/auth.js'
 import { AppError, conflict } from '../../lib/errors.js'
 import { decrypt, encrypt, hashToken, randomToken } from '../../lib/crypto.js'
@@ -41,7 +41,18 @@ export function toUser(row: AuthUser): User {
     email: row.email,
     explicitRestricted: row.explicitRestricted,
     allowsExplicit: allowsExplicit(row),
+    blockedArtistIds: [],
   }
+}
+
+/** `toUser` with the user's blocked artists loaded on `executor` (for `/auth/me` and sign-in). */
+export async function toCurrentUser(row: AuthUser, executor: Executor = db): Promise<User> {
+  const blocked = await executor
+    .select({ artistId: blockedArtists.artistId })
+    .from(blockedArtists)
+    .where(eq(blockedArtists.userId, row.id))
+    .orderBy(desc(blockedArtists.createdAt), desc(blockedArtists.artistId))
+  return { ...toUser(row), blockedArtistIds: blocked.map((one) => one.artistId) }
 }
 
 /**

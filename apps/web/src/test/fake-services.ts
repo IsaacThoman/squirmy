@@ -361,6 +361,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       unwant: vi.fn(async () => ok),
       pin: vi.fn(async () => ok),
       unpin: vi.fn(async () => ok),
+      blockedArtists: vi.fn(async () => list([])),
+      blockArtist: vi.fn(async () => ok),
+      unblockArtist: vi.fn(async () => ok),
     },
     search: {
       library: vi.fn(async (params: SearchParams & { genre?: string }) => searchPage(searchFixtures(params.q).library, params)),

@@ -6,6 +6,7 @@ import { db } from '../../database/client.js'
 import { plays } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate } from '../../realtime/index.js'
+import { recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 
@@ -134,6 +135,7 @@ export async function savePlay(userId: string, play: OpenPlay, { closed = true }
   const msPlayed = Math.round(play.msPlayed)
   const [track] = await alignedTrackSummaries(userId, [{ id: play.recordingId }])
   if (track?.explicit === true && !(await explicitAllowed(userId))) return
+  if (await recordingBlockedFor(userId, track?.id ?? play.recordingId)) return
   await insertPlay({
     id: play.id,
     userId,

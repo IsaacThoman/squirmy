@@ -148,6 +148,18 @@ describe('download rules', () => {
     expect(unavailableReason({ availability: 'server', explicit: true }, true, off)).toBe('Explicit content is off');
   });
 
+  it('never plays a song by a blocked artist, not even a download', () => {
+    const onDevice = (id: string) => id === 'here';
+    const blockedViewer = { ...listener, blockedArtistIds: ['artist-1'] };
+    const blockedSong = { id: 'here', availability: 'server' as const, artists: [{ id: 'artist-1' }] };
+    const allowedSong = { id: 'there', availability: 'server' as const, artists: [{ id: 'artist-2' }] };
+    expect(canPlay(blockedSong, { offline: true, onDevice, viewer: blockedViewer })).toBe(false);
+    expect(canPlay(blockedSong, { offline: false, onDevice, viewer: blockedViewer })).toBe(false);
+    expect(canPlay(allowedSong, { offline: false, onDevice, viewer: blockedViewer })).toBe(true);
+    expect(unavailableReason(blockedSong, false, blockedViewer)).toBe('Artist blocked');
+    expect(unavailableReason(blockedSong, true, blockedViewer)).toBe('Artist blocked');
+  });
+
   it('says only "Not available" or, offline, "Not downloaded"', () => {
     expect(unavailableReason({ availability: 'on_demand' }, false, listener)).toBe('Not available');
     expect(unavailableReason({ availability: 'none' }, false, requester)).toBe('Not available');

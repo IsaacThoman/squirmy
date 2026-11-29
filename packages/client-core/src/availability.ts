@@ -6,13 +6,28 @@ import { plural } from './format.js'
  * not loaded yet) counts as someone who may not fetch, so nothing looks playable that
  * would then fail. `allowsExplicit` left out (a server from before the setting) allows it.
  */
-export type Viewer = Pick<User, 'role' | 'canAcquire'> & Partial<Pick<User, 'allowsExplicit'>>
+export type Viewer = Pick<User, 'role' | 'canAcquire'> & Partial<Pick<User, 'allowsExplicit' | 'blockedArtistIds'>>
 
 /** The one word unavailable music carries, on hover, long-press and for screen readers. */
 export const UNAVAILABLE_LABEL = 'Not available'
 
 /** What an explicit song says instead, for a viewer who has explicit content off. */
 export const EXPLICIT_OFF_LABEL = 'Explicit content is off'
+
+/** What a song or album by a blocked artist says instead. */
+export const ARTIST_BLOCKED_LABEL = 'Artist blocked'
+
+/** Whether the viewer has blocked `artistId`. */
+export function isArtistBlocked(artistId: string | null | undefined, viewer: Viewer | null | undefined): boolean {
+  return Boolean(artistId && viewer?.blockedArtistIds?.includes(artistId))
+}
+
+/** Whether any credited artist of the track or album is blocked by `viewer`. */
+export function artistBlocked(item: { artists?: readonly { id: string }[] } | null | undefined, viewer: Viewer | null | undefined): boolean {
+  const blocked = viewer?.blockedArtistIds
+  if (!blocked?.length || !item?.artists?.length) return false
+  return item.artists.some(artist => blocked.includes(artist.id))
+}
 
 /**
  * An explicit song for a viewer who has explicit content off (their setting, or an admin's
@@ -23,7 +38,8 @@ export function explicitBlocked(track: { explicit?: boolean | null }, viewer: Vi
 }
 
 /** Why a gray song is gray, in the words every surface uses. */
-export function unavailableLabel(track: { explicit?: boolean | null }, viewer: Viewer | null | undefined): string {
+export function unavailableLabel(track: { explicit?: boolean | null; artists?: readonly { id: string }[] }, viewer: Viewer | null | undefined): string {
+  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL
   return explicitBlocked(track, viewer) ? EXPLICIT_OFF_LABEL : UNAVAILABLE_LABEL
 }
 
@@ -37,20 +53,28 @@ export function canFetch(user: Viewer | null | undefined): boolean {
 
 /**
  * The single rule every surface uses: a file on the server plays for everyone, `on_demand`
- * plays for a requester, and nothing else plays; an explicit song plays for no one who has
- * explicit content off (`explicitBlocked`). A playable track looks the same wherever its
- * file is.
+ * plays for a requester, and nothing else plays; a song by a blocked artist (`artistBlocked`)
+ * or an explicit song for someone who has explicit content off (`explicitBlocked`) never
+ * plays. A playable track looks the same wherever its file is.
  */
-export function isPlayable(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null }, viewer: Viewer | null | undefined): boolean {
-  if (explicitBlocked(track, viewer)) return false
+export function isPlayable(
+  track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] },
+  viewer: Viewer | null | undefined,
+): boolean {
+  if (artistBlocked(track, viewer) || explicitBlocked(track, viewer)) return false
   return track.availability === 'server' || (track.availability === 'on_demand' && canFetch(viewer))
 }
 
 /**
- * How an album card looks: dimmed only when nothing on it would play for this viewer. A
- * `partial` album is never dimmed, since some of it plays for anyone.
+ * How an album card looks: dimmed when nothing on it would play for this viewer, or when one
+ * of its credited artists is blocked. A `partial` album is otherwise never dimmed, since some
+ * of it plays for anyone.
  */
-export function albumPresentation(album: Pick<AlbumSummary, 'availability'>, viewer: Viewer | null | undefined): 'normal' | 'dimmed' {
+export function albumPresentation(
+  album: Pick<AlbumSummary, 'availability'> & { artists?: readonly { id: string }[] },
+  viewer: Viewer | null | undefined,
+): 'normal' | 'dimmed' {
+  if (artistBlocked(album, viewer)) return 'dimmed'
   switch (album.availability) {
     case 'full':
     case 'partial':

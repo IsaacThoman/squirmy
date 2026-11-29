@@ -103,9 +103,14 @@ export function memberMay(jam: JamInfo | undefined, command: SessionCommand['typ
  * one the jam moves to; skipping or pausing is the host's, so it does neither.
  */
 export function sitOutNotice(title: string | undefined, error?: unknown): PlaybackNotice {
-  const explicit = error instanceof ApiError && error.code === 'explicit_not_allowed'
+  const code = error instanceof ApiError ? error.code : undefined
+  const detail = code === 'explicit_not_allowed'
+    ? 'Explicit content is off for you.'
+    : code === 'artist_blocked'
+      ? 'You blocked this artist.'
+      : 'It can’t play here.'
   return {
     message: title ? `“${title}” isn’t playing for you` : 'This song isn’t playing for you',
-    detail: `${explicit ? 'Explicit content is off for you.' : 'It can’t play here.'} You’ll hear the next song with everyone.`,
+    detail: `${detail} You’ll hear the next song with everyone.`,
   }
 }
