@@ -5,6 +5,7 @@
 import type { AlbumSummary, ArtistSummary, Artwork, HomeItem, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { Page } from './links';
+import { similarSongsId } from './similarSongs';
 
 /** Anything the browse screens show as a tile or row: an album, artist, playlist, or one of the built-in lists. */
 export type Collection = {
@@ -13,6 +14,8 @@ export type Collection = {
   title: string;
   subtitle: string;
   href: Href;
+  /** The songs page an album tile's Similar songs action opens. */
+  similarSongsHref?: Href;
   artwork?: Artwork | null;
   /** A playlist's covers, shown as a mosaic. */
   artworks?: readonly Artwork[];
@@ -39,6 +42,7 @@ export const recentId = 'recent';
 export function albumCollection(album: AlbumSummary, link: Link, subtitle = album.artistCredit): Collection {
   return {
     key: album.id, kind: 'album', title: album.title, subtitle, href: link('album', album.id), artwork: album.artwork,
+    similarSongsHref: link('songs', similarSongsId('album', album.id)),
     dim: album.availability === 'none', availability: album.availability,
     artists: album.artists.map(artist => ({ id: artist.id, name: artist.name, href: link('artist', artist.id) })),
   };

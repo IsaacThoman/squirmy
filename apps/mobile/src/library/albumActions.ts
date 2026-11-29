@@ -1,4 +1,5 @@
-import { librarySave } from '@squirmy/client-core';
+import { artistBlocked, isPlayable, librarySave, type Viewer } from '@squirmy/client-core';
+import type { AlbumDetail } from '@squirmy/contracts';
 import type { RowAction } from './BrowseControls';
 
 /** What an album's menu depends on, wherever it shows: its page, a tile, a Search row. */
@@ -26,6 +27,7 @@ export type AlbumMenuState = {
 export type AlbumMenuRunners = {
   play: (shuffle: boolean) => void;
   enqueue: (placement: 'next' | 'last') => void;
+  openSimilar?: () => void;
   addToPlaylist: () => void;
   setSaved?: (saved: boolean) => void;
   setWanted?: (wanted: boolean) => void;
@@ -35,7 +37,7 @@ export type AlbumMenuRunners = {
 
 /**
  * An album's menu, the same on its page, its tiles and its Search row, as on web: play it,
- * queue it, add it to a playlist, the library entry where it is known, the wantlist for what
+ * queue it, open its similar mix, add it to a playlist, the library entry where it is known, the wantlist for what
  * does not play, its artists, and Share on the page. Adding to a playlist needs the server,
  * and adds every song the album lists, as web does; a gray album can be added too.
  */
@@ -43,6 +45,7 @@ export function albumActions(state: AlbumMenuState, run: AlbumMenuRunners): RowA
   const { plays, offline, songsKnown = true, saved, want, artists, named = false, share } = state;
   const items: (RowAction | false)[] = [
     ...playActions(plays, run),
+    !offline && plays && run.openSimilar !== undefined && { title: 'Similar songs', icon: 'waveform', onPress: run.openSimilar },
     !offline && songsKnown && { title: 'Add to playlist', icon: 'text.badge.plus', onPress: run.addToPlaylist },
     // A refused change was set back, so the entry that would make it again says it failed (as the track menu does).
     saved !== undefined && run.setSaved !== undefined && libraryEntry(saved, run.setSaved),
@@ -53,6 +56,11 @@ export function albumActions(state: AlbumMenuState, run: AlbumMenuRunners): RowA
     share === true && run.share !== undefined && { title: 'Share', icon: 'square.and.arrow.up', onPress: run.share },
   ];
   return items.filter((item): item is RowAction => Boolean(item));
+}
+
+/** A mix needs a server-playable seed even when the device has a copy of the album. */
+export function albumMixAvailable(album: AlbumDetail, viewer: Viewer | null | undefined): boolean {
+  return !artistBlocked(album, viewer) && album.discs.some(disc => disc.tracks.some(track => isPlayable(track, viewer)));
 }
 
 /**

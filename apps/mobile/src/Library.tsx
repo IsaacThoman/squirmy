@@ -33,6 +33,7 @@ import { serverMusicHref, type Page } from './library/links';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer, useCollectionActions } from './library/collectionActions';
 import { albumActions } from './library/albumActions';
+import { similarSongsId } from './library/similarSongs';
 import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import { ScrollEdge } from './ScrollEdge';
@@ -497,6 +498,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
       }, {
         play: shuffle => { tapFeedback(); albumPlayer.play(album.id, shuffle); },
         enqueue: placement => albumPlayer.enqueue(album.id, album.title, placement),
+        openSimilar: () => onOpen(link('songs', similarSongsId('album', album.id))),
         addToPlaylist: () => onOpen(albumPlaylistSheet(album.id)),
         setSaved: saved => { tapFeedback(); setLiked('album', album.id, saved, album.title); },
         goToArtist: index => onOpen(link('artist', album.artists[index]!.id)),

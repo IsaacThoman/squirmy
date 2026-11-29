@@ -42,6 +42,7 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
     playable: !dimmed,
     onPlay: onPlay ?? (() => void playAlbum(album)),
     onShuffle: () => void playAlbum(album, { shuffle: true }),
+    onSimilarSongs: () => void navigate(`/similar/album/${album.id}`),
     onEnqueue: placement => withTracks(tracks => controls.enqueue(tracks.filter(track => isPlayable(track, viewer)), placement)),
     playlists: library.playlists,
     onAddToPlaylist: playlist => withTracks(tracks => {
