@@ -36,7 +36,7 @@ import { useDownloadControl } from './DownloadControl';
 import { playAllFailure, radioFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
 import { heartButton } from './heart';
 import {
-  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, FailureLine, gridColumns, gutter, likedCollection, nearEnd,
+  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, FailureLine, gridColumns, gutter, likedCollection, nearEnd, songListInset,
   mixCollection, OfflineBadge, playlistCollection,
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
@@ -172,7 +172,7 @@ function DetailPageContent({
     {/* The native stack finds its content scroll view through the first child. */}
     {songs ? (
       <LongSongList songs={songs.props} header={header} footer={songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
-        bottomInset={bottomInset} inset={gutter - 4} />
+        bottomInset={bottomInset} inset={songListInset} />
     ) : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
@@ -450,7 +450,7 @@ function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
   if (!shown.length) return null;
   const columns = chunk(shown, similarRows);
   // One column fills the page but for a glimpse of the next; a single column takes the whole width.
-  const columnWidth = columns.length > 1 ? width - gutter * 2 - 24 : width - (gutter - 4) * 2;
+  const columnWidth = columns.length > 1 ? width - songListInset * 2 - 30 : width - songListInset * 2;
   const play = (track: TrackSummary) => {
     tapFeedback();
     actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context: { type: 'mix', id: mix.id, title: mix.name } });
@@ -1037,8 +1037,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
-  albumTracks: { marginTop: 22, marginHorizontal: gutter - 4 },
-  similarColumns: { paddingHorizontal: gutter - 4, gap: similarGap },
+  albumTracks: { marginTop: 22, marginHorizontal: songListInset },
+  similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
   descriptionBlock: { marginHorizontal: gutter, marginTop: 18 },
   flush: { marginTop: 0 },
   description: { color: colors.muted, fontSize: 14, lineHeight: 21 },
@@ -1050,8 +1050,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   trackListTitle: { marginBottom: 2 },
   lookingUp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 28, marginHorizontal: gutter },
   lookingUpText: { color: colors.muted, fontSize: 15 },
-  trackList: { marginHorizontal: gutter - 4 },
-  discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: 9 },
+  trackList: { marginHorizontal: songListInset },
+  discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: gutter - songListInset },
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
   section: { marginTop: 28 },
