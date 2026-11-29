@@ -10,6 +10,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
 import { matchKey } from '../../../lib/text.js'
+import { resolveSearchRecordings } from '../../acquisition/coverage.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../../catalog/pagination.js'
 import { sortKeys, uuidArray } from '../../catalog/sql.js'
 import type { StubIds } from '../../search/materialize.js'
@@ -133,13 +134,15 @@ async function searchOnDemand({ user, request }: Context, query: string, key: st
 
   // The library search has bounded candidates of its own. Read the ids once so the
   // provider can deduplicate against local matches even when an early local hit is hidden.
-  const local = searchLibrary(user.id, key, Number.MAX_SAFE_INTEGER, { scope: 'server', types }).then(async (found) => {
+  const localIds = key ? searchLibrary(user.id, key, Number.MAX_SAFE_INTEGER, { scope: 'server', types })
+    : Promise.resolve({ artists: [], albums: [], tracks: [] })
+  const local = localIds.then(async (found) => {
     const [artists, albums, tracks] = await Promise.all([
       inLibrary('artist', found.artists, user.id), inLibrary('album', found.albums, user.id), inLibrary('song', found.tracks, user.id),
     ])
     return { artists, albums, tracks }
   })
-  const provider = async (offset: number) => {
+  const provider = async (offset: number, types: SearchKind[]) => {
     try {
       return await catalogPage(user.id, { q: query, limit: 50, offset, scope: 'server' }, { shown: local, types })
     } catch (err) {
@@ -168,20 +171,26 @@ async function searchOnDemand({ user, request }: Context, query: string, key: st
     const ids = new Set(hits.map(({ id }) => id))
     return (result.ranked ?? []).filter((item) => item.type === kind && ids.has(item.id)).map((item) => item.id)
   }
-  const [, first] = await Promise.all([local.then(append), provider(0)])
+  const [, first] = await Promise.all([local.then(append), provider(0, types)])
   let current = first
   for (let offset = 50; current; offset += 50) {
     const { result, more } = current
+    if (offset === 50 && found.songs.length < wanted('song')) {
+      await resolveSearchRecordings(result.tracks.filter((track) => track.availability === 'none')
+        .map((track) => ({ recordingId: track.id, albumId: track.album?.id ?? null })))
+    }
     await append({
       artists: remoteIds(result, 'artist', result.artists),
       albums: remoteIds(result, 'album', result.albums),
       tracks: remoteIds(result, 'track', result.tracks),
     })
-    const needsMore = (found.artists.length < wanted('artist') && more.includes('artist'))
-      || (found.albums.length < wanted('album') && more.includes('album'))
-      || (found.songs.length < wanted('song') && more.includes('track'))
-    if (!needsMore || offset > 450) break
-    current = await provider(offset)
+    const remaining = more.filter((kind) => {
+      if (kind === 'artist') return found.artists.length < wanted('artist')
+      if (kind === 'album') return found.albums.length < wanted('album')
+      return found.songs.length < wanted('song')
+    })
+    if (!remaining.length || offset > 450) break
+    current = await provider(offset, remaining)
   }
   const slice = <T>(kind: Kind, items: T[]) => items.slice(pages[kind].offset, wanted(kind))
   return { artists: slice('artist', found.artists), albums: slice('album', found.albums), songs: slice('song', found.songs) }

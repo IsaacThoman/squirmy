@@ -214,7 +214,7 @@ async function withRecordingResolve<T>(provider: ActiveProvider, work: () => Pro
 }
 
 /** Rechecks the database in the worker, including jobs enqueued before another batch answered. */
-async function resolveUncached(provider: ActiveProvider, targets: Map<string, string | null>, ttl: number, requestedId?: string) {
+async function resolveUncached(provider: ActiveProvider, targets: Map<string, string | null>, ttl: number, requestedId?: string, timeoutMs?: number) {
   const ids = [...targets.keys()]
   const [owned, misses, offers] = await Promise.all([
     ownedRecordings(ids.filter((id) => id !== requestedId)), currentMisses(ids), cachedOffers([provider.id], ids, ttl),
@@ -222,7 +222,27 @@ async function resolveUncached(provider: ActiveProvider, targets: Map<string, st
   const answered = new Set(misses.filter((miss) => miss.providerId === provider.id).map((miss) => miss.id))
   for (const row of offers) if (usableOffers(row.offers).length) answered.add(row.recordingId)
   for (const id of ids) if (owned.has(id) || answered.has(id)) targets.delete(id)
-  return resolveRecordings(provider, targets)
+  return resolveRecordings(provider, targets, timeoutMs)
+}
+
+const searchingProviders = new Set<string>()
+
+/** Give a cold catalog page one bounded resolve per provider before hiding unanswered songs. */
+export async function resolveSearchRecordings(tracks: readonly RecordingTarget[]) {
+  if (!tracks.length) return
+  const providers = (await activeProviders()).filter((provider) => provider.coverage === 'must_resolve')
+  await Promise.all(providers.map(async (provider) => {
+    if (searchingProviders.has(provider.id)) return
+    searchingProviders.add(provider.id)
+    try {
+      await resolveUncached(provider, new Map(tracks.map((track) => [track.recordingId, track.albumId])), OFFER_TTL_MS, undefined, 1500)
+    } catch (error) {
+      // The regular background resolve can still answer after a busy or slow provider.
+      if (!(error instanceof ProviderCallError)) throw error
+    } finally {
+      searchingProviders.delete(provider.id)
+    }
+  }))
 }
 
 /** Uses the background cache, resolving neighbouring prefetch entries in the same call. */
@@ -246,13 +266,13 @@ export async function recordingOffers(provider: ActiveProvider, id: string, albu
  * cache, nothing usable as a miss. Returns the usable offers by recording; recordings the
  * provider did not answer for are left out. Throws `ProviderCallError`.
  */
-async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>): Promise<Map<string, ProviderOffer[]>> {
+async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>, timeoutMs?: number): Promise<Map<string, ProviderOffer[]>> {
   const queries = await recordingQueries(targets)
   const entries = [...queries]
   const answers = new Map<string, ProviderOffer[]>()
   for (let start = 0; start < entries.length; start += RESOLVE_BATCH) {
     const chunk = entries.slice(start, start + RESOLVE_BATCH)
-    const response = await resolveItems(provider, { items: chunk.map(([, recording], index) => ({ ref: String(index), kind: 'recording' as const, recording })) })
+    const response = await resolveItems(provider, { items: chunk.map(([, recording], index) => ({ ref: String(index), kind: 'recording' as const, recording })) }, timeoutMs)
     const byRef = new Map(response.items.map((item) => [item.ref, item.offers]))
     for (const [index, [id]] of chunk.entries()) {
       const offers = byRef.get(String(index))

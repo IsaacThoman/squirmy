@@ -155,7 +155,7 @@ export function fetchCapabilities(endpoint: ProviderEndpoint): Promise<ProviderC
 }
 
 /** `POST /resolve` with up to 100 items. */
-export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, request: ProviderResolveRequest): Promise<ProviderResolveResponse> {
+export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, request: ProviderResolveRequest, timeoutMs = timeouts.resolve): Promise<ProviderResolveResponse> {
   const key = `acquisition:resolve:${endpoint.id}`
   // Another worker may have received Retry-After. Let callers requeue and free their job slot.
   const [cooldown] = await db.select({
@@ -163,7 +163,7 @@ export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, 
   }).from(rateLimits).where(eq(rateLimits.key, key))
   if (cooldown && cooldown.seconds > 0) throw new ProviderCallError('The provider asked to wait before resolving again', true, cooldown.seconds)
   try {
-    return await call(endpoint, '/resolve', ProviderResolveResponse, { method: 'POST', body: request, timeoutMs: timeouts.resolve })
+    return await call(endpoint, '/resolve', ProviderResolveResponse, { method: 'POST', body: request, timeoutMs })
   } catch (error) {
     if (error instanceof ProviderCallError && error.busy) {
       const seconds = busyWaitSeconds(0, error.retryAfterSeconds)
