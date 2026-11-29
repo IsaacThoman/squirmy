@@ -28,7 +28,7 @@ import { Backdrop, PageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
 import { Shelf } from '../Shelf';
-import { colors, tv, type } from '../theme';
+import { colors, tv, tvRadii, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from './pageIds';
 import { releaseTile } from './releaseTile';
@@ -172,7 +172,7 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
       <Image source={blurred.source} contentFit="cover" contentPosition="top" blurRadius={40} cachePolicy="memory-disk" style={StyleSheet.absoluteFill} />
       <View style={[StyleSheet.absoluteFill, styles.dimmer]} />
     </Animated.View>}
-    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(10,9,14,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
+    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(14,14,16,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
     <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)']} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 0 }} style={StyleSheet.absoluteFill} />
   </View>;
 }
@@ -250,13 +250,13 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 28 },
   loading: { marginTop: 40 },
   note: { ...type.body, color: colors.secondary, marginHorizontal: tv.gutter, marginTop: 20 },
-  dimmer: { backgroundColor: 'rgba(10,9,14,0.45)' },
+  dimmer: { backgroundColor: 'rgba(14,14,16,0.45)' },
   topRow: { marginBottom: tv.shelfGap, marginTop: -20 },
   topRowContent: { paddingHorizontal: tv.gutter, gap: rowGap, paddingVertical: 20 },
   rowTitle: { ...type.section, marginBottom: 22 },
   songColumn: { gap: rowGap },
-  latestLift: { borderRadius: 18 },
-  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: 18, overflow: 'hidden', backgroundColor: colors.platter },
+  latestLift: { borderRadius: tvRadii.card },
+  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: tvRadii.card, overflow: 'hidden', backgroundColor: colors.platter },
   latestFocused: { backgroundColor: 'rgba(255,255,255,0.26)' },
   latestWords: { flex: 1, justifyContent: 'center', paddingHorizontal: 24, gap: 6 },
   latestYear: { ...type.caption },
@@ -264,11 +264,11 @@ const styles = StyleSheet.create({
   latestFacts: { ...type.subhead },
   about: { marginHorizontal: tv.gutter, marginBottom: tv.shelfGap },
   aboutTitle: { ...type.section, marginBottom: 22 },
-  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: 18, backgroundColor: colors.platter },
+  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: tvRadii.card, backgroundColor: colors.platter },
   aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
   bio: { ...type.body, color: colors.text, lineHeight: 42 },
   blockedBanner: {
-    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: 20,
+    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: tvRadii.card,
     backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,
   },
   blockedText: { flex: 1, gap: 6 },

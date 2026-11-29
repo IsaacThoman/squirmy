@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { Icon } from '../../ui';
 import { Focusable } from '../Focusable';
-import { colors, tv, type } from '../theme';
+import { colors, tvRadii, type } from '../theme';
 
 /** The end of a shelf that shows only part of a list: it opens the rest on a page of its own. */
 export function SeeAllTile({ size, height = size, onPress, label = 'See all' }: { size: number; height?: number; onPress: () => void; label?: string }) {
@@ -16,7 +16,7 @@ export function SeeAllTile({ size, height = size, onPress, label = 'See all' }: 
 }
 
 const styles = StyleSheet.create({
-  tile: { borderRadius: tv.radius, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },
+  tile: { borderRadius: tvRadii.tile, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },
   focused: { backgroundColor: colors.focused },
   label: { ...type.body, marginTop: 18 },
 });

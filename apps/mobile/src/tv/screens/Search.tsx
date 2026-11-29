@@ -29,7 +29,7 @@ import { useCollectionMenu } from '../menus';
 import { Backdrop } from '../Page';
 import { SidebarPill, TabRoot } from '../Sidebar';
 import { useNavigate } from '../routes';
-import { colors, tv, type } from '../theme';
+import { colors, tv, tvRadii, type } from '../theme';
 import { ResultCard, SongCard } from './ResultCard';
 import { genreColumns, resultColumns, searchRows, type SearchRow } from './searchRows';
 import { useTabScroll } from './useTabScroll';
@@ -376,7 +376,7 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 120 },
   field: { height: fieldHeight, marginHorizontal: tv.gutter, marginTop: fieldTop },
   fallbackBox: { marginHorizontal: tv.gutter, marginTop: tv.top, marginBottom: 20 },
-  fallback: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 32, height: 110, borderRadius: 24, backgroundColor: colors.platter },
+  fallback: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 32, height: 110, borderRadius: tvRadii.card, backgroundColor: colors.platter },
   fallbackFocused: { backgroundColor: colors.focused },
   fallbackText: { flex: 1, ...type.title2, fontWeight: '600' },
   hiddenInput: { position: 'absolute', width: 1, height: 1, opacity: 0 },
@@ -389,8 +389,8 @@ const styles = StyleSheet.create({
   headingText: { ...type.section },
   row: { flexDirection: 'row', gap: tv.tileGap, marginHorizontal: tv.gutter, marginBottom: tv.tileGap },
   stale: { opacity: 0.5 },
-  genreLift: { borderRadius: 20 },
-  genre: { width: genreWidth, height: genreHeight, borderRadius: 20, overflow: 'hidden', justifyContent: 'flex-end', padding: 28 },
+  genreLift: { borderRadius: tvRadii.card },
+  genre: { width: genreWidth, height: genreHeight, borderRadius: tvRadii.card, overflow: 'hidden', justifyContent: 'flex-end', padding: 28 },
   genreCover: { position: 'absolute', right: 0, top: 0 },
   genreName: { ...type.title3, fontSize: 36, fontWeight: '700' },
   spinner: { marginVertical: 60 },
