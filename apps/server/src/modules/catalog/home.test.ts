@@ -1,4 +1,4 @@
-import { HomeResponse, type HomeSection } from '@squirmy/contracts'
+import { HomeResponse, MixDetail, type HomeSection } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -181,6 +181,18 @@ describe('personal home', () => {
         case 'radio': return `radio ${item.radio.seed} ${item.radio.title}`
       }
     })).toEqual(['album Place C LP', 'liked', 'album Place B LP', 'mix Mix 1 · Rock', 'radio artist Place C', 'playlist Mine', 'album Place A LP'])
+    // A Home mix has no seed.
+    expect(jump.items.find((item) => item.kind === 'mix')).toMatchObject({ mix: { seed: null } })
+  })
+
+  it('jumps back into a Similar songs mix played from', async () => {
+    const user = await signIn()
+    const seed = (await shelf('Similar A', 'rock')).tracks[0]!
+    await shelf('Similar B', 'rock')
+    const mix = body(await app.inject({ url: `/api/v1/mixes/track/${seed.recordingId}`, headers: user.headers }), MixDetail)
+    await play({ userId: user.id, ...seed, at: 5 * 60_000, context: ['mix', mix.id] })
+    const jump = section(await homeOf(user), 'jump-back-in', 'items')
+    expect(jump.items[0]).toMatchObject({ kind: 'mix', mix: { id: mix.id, name: 'Similar to Similar A 1', seed: { type: 'track', id: seed.recordingId }, trackCount: mix.trackCount } })
   })
 
   it('makes the day’s picks in the background, then shows them', async () => {
@@ -219,6 +231,7 @@ describe('personal home', () => {
     const folkTime = await homeOf(user, `layout=personal&tz=${encodeURIComponent(folkHour)}`)
     const made = section(folkTime, 'made-for-you', 'items')
     expect(made.items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 2 · Folk', 'Mix 1 · Techno'])
+    expect(made.items.map((item) => item.kind === 'mix' && item.mix.seed)).toEqual([null, null])
     expect(section(folkTime, 'because-you-listened', 'artists')).toMatchObject({
       title: expect.stringMatching(/^Because you listened to (Folk|Techno) (One|Two)$/),
       artists: like.map((one) => ({ id: one.artist.id })),

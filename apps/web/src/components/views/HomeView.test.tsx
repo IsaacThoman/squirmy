@@ -1,9 +1,11 @@
-import type { HomeResponse, RadioResponse, StationSummary } from '@squirmy/contracts'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '@squirmy/client-core'
+import { queryKeys, type HomeResponse, type MixDetail, type RadioResponse, type StationSummary } from '@squirmy/contracts'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, artists, home, mixes, personalHome, summary, track } from '@/fixtures/catalog'
+import { setSignedInUser } from '@/auth/session'
+import { album, artists, home, mixes, personalHome, similarMixDetail, summary, track } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { dataTransfer } from '@/test/data-transfer'
 import { renderWithApp } from '@/test/render'
@@ -154,6 +156,92 @@ describe('mix page', () => {
   it('says a mix that is gone is not here', async () => {
     renderWithApp(<AppRoutes />, '/mix/00000000-0000-4000-8600-0000000000ff', fakeServices().services)
     expect(await screen.findByRole('heading', { name: 'Nothing here' })).toBeInTheDocument()
+  })
+
+  it.each([
+    { type: 'track', id: track('night-swimming').id, endpoint: 'trackMix' },
+    { type: 'album', id: album('blue-hour').id, endpoint: 'albumMix' },
+  ] as const)('loads and plays a $type mix by its stable mix id', async ({ type, id, endpoint }) => {
+    const { api, services, socket } = fakeServices()
+    const mix = similarMixDetail(type, id)!
+    let finish!: (mix: MixDetail) => void
+    api.radio[endpoint].mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { queryClient } = renderWithApp(<AppRoutes />, `/similar/${type}/${id}`, services)
+
+    const main = await screen.findByRole('main')
+    expect(await within(main).findByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    await waitFor(() => expect(api.radio[endpoint]).toHaveBeenCalledWith(id))
+    await act(async () => { finish(mix) })
+
+    expect(await screen.findByRole('heading', { name: mix.name, level: 1 })).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: `${mix.name} tracks` })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(mix.tracks.length)
+    expect(queryClient.getQueryData(queryKeys.similarMix(type, id))).toEqual(mix)
+    expect(queryClient.getQueryData(queryKeys.mix(mix.id))).toEqual(mix)
+    expect(api.radio.mix).not.toHaveBeenCalled()
+    expect(socket.session.current).toBeNull()
+    expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
+
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Play' }))
+    await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
+      type: 'playTracks', context: { type: 'mix', id: mix.id, title: mix.name }, startedFrom: 'collection',
+    })))
+    expect(socket.session.current?.trackId).toBe(mix.tracks[0]!.id)
+  })
+
+  it('shows Nothing here for an unknown similar mix seed', async () => {
+    renderWithApp(<AppRoutes />, '/similar/track/00000000-0000-4000-8300-0000000000ff')
+    expect(await screen.findByRole('heading', { name: 'Nothing here' })).toBeInTheDocument()
+  })
+
+  it('discards an in-flight mix when the listener signs out', async () => {
+    const { api, services } = fakeServices()
+    const id = track('night-swimming').id
+    const mix = similarMixDetail('track', id)!
+    let finish!: (mix: MixDetail) => void
+    api.radio.trackMix.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { queryClient } = renderWithApp(<AppRoutes />, `/similar/track/${id}`, services)
+    await waitFor(() => expect(api.radio.trackMix).toHaveBeenCalledWith(id))
+
+    await act(async () => { setSignedInUser(queryClient, null) })
+    await act(async () => { finish(mix) })
+    expect(queryClient.getQueryData(queryKeys.mix(mix.id))).toBeUndefined()
+  })
+
+  it('plays and drags a recently opened similar mix from Jump back in using its cached songs', async () => {
+    const { api, services, socket } = fakeServices()
+    const id = album('blue-hour').id
+    const { tracks, ...mix } = similarMixDetail('album', id)!
+    api.catalog.home.mockResolvedValue({
+      sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'mix', mix }] }],
+    })
+    renderWithApp(<AppRoutes />, `/similar/album/${id}`, services)
+    await screen.findByRole('heading', { name: mix.name })
+    await userEvent.click(screen.getByRole('link', { name: 'Home' }))
+
+    const rail = await screen.findByRole('region', { name: 'Jump back in' })
+    await userEvent.click(within(rail).getByRole('button', { name: `Play ${mix.name}` }))
+    await waitFor(() => expect(socket.session.context).toEqual({ type: 'mix', id: mix.id, title: mix.name }))
+
+    const card = within(rail).getByRole('link', { name: mix.name })
+    const transfer = dataTransfer()
+    fireEvent.dragStart(card, { dataTransfer: transfer })
+    fireEvent.drop(screen.getByRole('region', { name: 'Player' }), { dataTransfer: transfer })
+    fireEvent.dragEnd(card, { dataTransfer: transfer })
+    await waitFor(() => expect(socket.commands.find(command => command.type === 'enqueue')?.tracks.map(seed => seed.trackId)).toEqual(tracks.map(track => track.id)))
+    expect(api.radio.mix).not.toHaveBeenCalled()
+  })
+
+  it('shows a refused mix request on its page and lets the listener retry', async () => {
+    const { api, services } = fakeServices()
+    api.radio.albumMix.mockRejectedValueOnce(new ApiError(409, 'not_playable', 'No songs on this album are playable.'))
+    renderWithApp(<AppRoutes />, `/similar/album/${album('blue-hour').id}`, services)
+    expect(await screen.findByRole('heading', { name: 'This page did not load' })).toBeInTheDocument()
+    expect(screen.getByText('No songs on this album are playable.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('heading', { name: 'Similar to Blue Hour' })).toBeInTheDocument()
   })
 })
 

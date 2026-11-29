@@ -4,7 +4,7 @@ import { trackActionKey, type TrackAction, type TrackActionOptions } from '../li
 import type { RowAction } from '../library/BrowseControls';
 import type { MenuAction } from '../../modules/tv-menu';
 
-/** The TV uses the shared commands, including both radios, with its own navigation and menus. */
+/** The TV uses the shared actions with its own navigation and menus. */
 const phoneOnly = new Set<TrackAction['id']>(['download', 'retryDownload', 'removeDownload', 'credits']);
 
 export function tvTrackActions(actions: readonly TrackAction[], { album, artist }: TrackActionOptions): TrackAction[] {

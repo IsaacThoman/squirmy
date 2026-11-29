@@ -652,9 +652,13 @@ export function createApiClient(options: ApiClientOptions) {
       preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
       track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
       artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
-      /** A mix made for the user, from Home's Made for you. */
+      /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
-      /** A radio of tracks that sound like this one (falls back to the track radio's mix when it is not analysed). */
+      /** A song's Similar songs mix: the song and songs like it, made at most once a day. */
+      trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
+      /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
+      albumMix: (albumId: string) => get(`/mixes/album/${id(albumId)}`, MixDetail),
+      /** A radio of tracks that sound like this one. Kept for older clients; current ones open `trackMix`. */
       sonic: (trackId: string) => send('POST', `/radio/sonic/${id(trackId)}`, RadioResponse),
     },
     imports: {

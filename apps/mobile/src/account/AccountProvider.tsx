@@ -39,6 +39,8 @@ export function createQueryClient() {
   // Pages of one item pile up as the user browses; they are kept for a shorter time than the lists.
   for (const root of ['album', 'artist', 'track', 'playlists']) queryClient.setQueryDefaults([root], { gcTime: detailMaxAgeMs });
   queryClient.setQueryDefaults(['playlists', 'list'], { gcTime: cacheMaxAgeMs });
+  queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMaxAgeMs });
+  queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMaxAgeMs });
   return queryClient;
 }
 

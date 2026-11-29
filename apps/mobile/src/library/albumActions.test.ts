@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { albumActions, queuedMessage, repeatedAddPrompt, type AlbumMenuState } from './albumActions';
+import type { AlbumDetail, TrackSummary } from '@squirmy/contracts';
+import { albumActions, albumMixAvailable, queuedMessage, repeatedAddPrompt, type AlbumMenuState } from './albumActions';
 
 const state = (parts: Partial<AlbumMenuState> = {}): AlbumMenuState => ({ plays: true, offline: false, artists: [{ name: 'Low Hum' }], ...parts });
 const runners = () => ({
-  play: vi.fn(), enqueue: vi.fn(), addToPlaylist: vi.fn(), setSaved: vi.fn(), setWanted: vi.fn(), goToArtist: vi.fn(), share: vi.fn(),
+  play: vi.fn(), enqueue: vi.fn(), openSimilar: vi.fn(), addToPlaylist: vi.fn(), setSaved: vi.fn(), setWanted: vi.fn(), goToArtist: vi.fn(), share: vi.fn(),
 });
 const titles = (parts?: Partial<AlbumMenuState>) => albumActions(state(parts), runners()).map(action => action.title);
 
@@ -12,11 +13,12 @@ describe('albumActions', () => {
     const run = runners();
     const actions = albumActions(state({ saved: { liked: false }, share: true }), run);
     expect(actions.map(action => action.title)).toEqual([
-      'Play', 'Shuffle', 'Play next', 'Add to queue', 'Add to playlist', 'Save to library', 'Go to artist', 'Share',
+      'Play', 'Shuffle', 'Play next', 'Add to queue', 'Similar songs', 'Add to playlist', 'Save to library', 'Go to artist', 'Share',
     ]);
     for (const action of actions) action.onPress();
     expect(run.play.mock.calls).toEqual([[false], [true]]);
     expect(run.enqueue.mock.calls).toEqual([['next'], ['last']]);
+    expect(run.openSimilar).toHaveBeenCalledOnce();
     expect(run.addToPlaylist).toHaveBeenCalledOnce();
     expect(run.setSaved).toHaveBeenCalledWith(true);
     expect(run.goToArtist).toHaveBeenCalledWith(0);
@@ -35,7 +37,7 @@ describe('albumActions', () => {
 
   it('offers playing and queueing only for what plays, and a playlist only once the songs are known and online', () => {
     expect(titles({ plays: false })).toEqual(['Add to playlist', 'Go to artist']);
-    expect(titles({ songsKnown: false })).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Go to artist']);
+    expect(titles({ songsKnown: false })).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Similar songs', 'Go to artist']);
     // Offline, a downloaded album still plays and queues; a playlist needs the server.
     expect(titles({ offline: true })).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Go to artist']);
   });
@@ -61,7 +63,24 @@ describe('albumActions', () => {
 
   it('leaves out what has no runner', () => {
     expect(albumActions(state({ saved: { liked: false }, share: true }), { play: vi.fn(), enqueue: vi.fn(), addToPlaylist: vi.fn(), goToArtist: vi.fn() })
-      .map(action => action.title)).not.toContain('Save to library');
+      .map(action => action.title)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Add to playlist', 'Go to artist']);
+  });
+});
+
+describe('albumMixAvailable', () => {
+  it('requires an eligible song on an unblocked album', () => {
+    const album = (availability: TrackSummary['availability'], explicit = false) => ({
+      artists: [{ id: 'lead', name: 'Lead' }],
+      discs: [{ disc: 1, title: null, tracks: [{ availability, explicit, artists: [{ id: 'guest', name: 'Guest' }] }] }],
+    } as AlbumDetail);
+    const member = { role: 'member', canAcquire: false, allowsExplicit: false } as const;
+    expect(albumMixAvailable(album('server'), member)).toBe(true);
+    expect(albumMixAvailable(album('server', true), member)).toBe(false);
+    expect(albumMixAvailable(album('none'), member)).toBe(false);
+    expect(albumMixAvailable(album('on_demand'), member)).toBe(false);
+    expect(albumMixAvailable(album('on_demand'), { ...member, canAcquire: true })).toBe(true);
+    expect(albumMixAvailable(album('server'), { ...member, blockedArtistIds: ['lead'] })).toBe(false);
+    expect(albumMixAvailable(album('server'), { ...member, blockedArtistIds: ['guest'] })).toBe(false);
   });
 });
 

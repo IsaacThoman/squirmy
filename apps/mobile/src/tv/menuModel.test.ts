@@ -5,13 +5,15 @@ import { chosenPlaylist, chosenSleepTimer, playlistSubmenu, rowMenu, sleepTimerS
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
 
-it('carries the shared sonic radio command into the native TV menu', () => {
+it('carries the shared similar songs page into the native TV menu', () => {
+  const page = { page: 'songs', id: 'similar-track~t' } as const;
   const actions = tvTrackActions([
-    { id: 'sonicRadio', title: 'Songs that sound like this', icon: 'waveform' },
+    { id: 'similarSongs', title: 'Similar songs', icon: 'waveform', page },
     { id: 'download', title: 'Download', icon: 'arrow.down.circle' },
   ], {});
+  expect(actions[0]?.page).toEqual(page);
   expect(actions.map(trackMenuEntry)).toMatchObject([
-    { id: 'sonicRadio', title: 'Songs that sound like this', image: 'waveform' },
+    { id: 'similarSongs:similar-track~t', title: 'Similar songs', image: 'waveform' },
   ]);
 });
 
@@ -46,12 +48,14 @@ describe('rowMenu', () => {
     const add = () => undefined;
     const rows = [
       { title: 'Play next', icon: 'text.insert', onPress: () => undefined },
+      { title: 'Similar songs', icon: 'waveform', onPress: () => undefined },
       { title: 'Add to playlist', icon: 'text.badge.plus', onPress: add },
       { title: 'Go to artist', icon: 'music.mic', onPress: () => undefined },
     ];
     const menu = rowMenu(rows, [playlist('a', 'Late Night')], add);
-    expect(menu.map(item => item.id)).toEqual(['0', 'playlist', '2']);
-    expect(menu[1]!.children?.[0]?.title).toBe('Late Night');
+    expect(menu.map(item => item.id)).toEqual(['0', '1', 'playlist', '3']);
+    expect(menu[1]).toMatchObject({ title: 'Similar songs', image: 'waveform' });
+    expect(menu[2]!.children?.[0]?.title).toBe('Late Night');
   });
 });
 

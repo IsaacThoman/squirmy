@@ -2,8 +2,8 @@ import type { MixSummary, PlaylistSummary } from '@squirmy/contracts'
 import { ListEnd, ListMusic, ListPlus, ListStart, Play, Plus, Shuffle } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 
-/** "Mix 1" of "Mix 1 · Indie, Folk": the slot a mix's cover shows. */
-export const mixSlot = (mix: Pick<MixSummary, 'name'>) => mix.name.split(' · ')[0] ?? mix.name
+/** Daily mix covers show their slot ("Mix 1"); seeded mixes have no slot. */
+export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'>) => mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
 
 /**
  * What a mix's menu offers, on its page and its card: play it in order or shuffled (on a card;

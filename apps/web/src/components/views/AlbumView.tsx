@@ -122,6 +122,7 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
                   playable: playable.length > 0,
                   onPlay: () => play(false),
                   onShuffle: () => play(true),
+                  onSimilarSongs: () => void navigate(`/similar/album/${album.id}`),
                   onEnqueue: enqueue,
                   playlists: library.playlists,
                   onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, tracks) : library.newPlaylist(tracks)),
