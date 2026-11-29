@@ -21,14 +21,12 @@ export type AppEngine = PlayerEngine & {
   holdAudioSession(hold: boolean): void;
   isTryingToPlay(): boolean;
   dispose?(): void;
-  /** The native engine's equalizer, where the build has it. */
+  /** The native engine's equalizer; the classic engine has none. */
   readonly equalizer?: boolean;
   setEqualizer?(curve: NativeEqualizer | null): void;
-  /** The native engine's crossfade, where the build has it. */
+  /** The native engine's crossfade, which can follow the songs' outro and intro (Smart transitions); the classic engine has none. */
   readonly crossfade?: boolean;
   setCrossfade?(seconds: number): void;
-  /** Its crossfades follow the songs' outro and intro, where the build has it. */
-  readonly smartTransitions?: boolean;
   setSmartTransitions?(on: boolean): void;
 };
 
@@ -68,20 +66,16 @@ export function runningEngine(): PlaybackEngineKind {
 
 let request: PlaybackRequest | undefined;
 
-/**
- * What `/tracks/:id/playback` asks for while this run's engine plays (`playbackRequestFor`),
- * decided once. A native module from before the fragmented profiles has no `probeCodecs` and
- * cannot read them, so it asks as the classic engine does.
- */
+/** What `/tracks/:id/playback` asks for while this run's engine plays (`playbackRequestFor`), decided once. */
 export function playbackRequest(): PlaybackRequest {
   const native = runningEngine() === 'native' ? NativeAudio : null;
-  request ??= playbackRequestFor(Platform.OS, native?.probeCodecs ? () => native.probeCodecs!() : undefined);
+  request ??= playbackRequestFor(Platform.OS, native ? () => native.probeCodecs() : undefined);
   return request;
 }
 
 /**
  * Android defaults to its Media3 player. The Apple builds select their engine on launch.
- * Older builds and startup failures use the classic player.
+ * Without the native module (Expo Go) or when it fails to start, the classic player plays.
  */
 export function createPlayerEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupted' | 'onResumed'> = {}, kind: PlaybackEngineKind = runningEngine()): AppEngine {
   const log = (message: string) => console.info(`[engine] ${message}`);
@@ -116,8 +110,8 @@ function createClassicEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupte
     ...options,
     log,
     describeOutput: currentOutput,
-    isAirPlay: () => NowPlaying?.currentOutputs?.().some(output => output.type.toLowerCase() === 'airplay') ?? false,
-    holdRunning: hold => void NowPlaying?.holdBackgroundTime?.(hold).catch(() => undefined),
+    isAirPlay: () => NowPlaying?.currentOutputs().some(output => output.type.toLowerCase() === 'airplay') ?? false,
+    holdRunning: hold => void NowPlaying?.holdBackgroundTime(hold).catch(() => undefined),
     // Never AirPlay's external playback mode, in which iOS hands a player's URL to the
     // receiver to fetch and play itself: it cannot fetch the silence's local file. Decoded
     // here, the sound still goes to AirPlay through the audio route.
@@ -160,7 +154,7 @@ export function connectAudioSession(engine: AppEngine): () => void {
 
 /** Where the sound goes now, such as `AirPlay “Kitchen”`, for the log; null where it cannot be told. */
 export function currentOutput(): string | null {
-  const outputs = NowPlaying?.currentOutputs?.();
+  const outputs = NowPlaying?.currentOutputs();
   return outputs ? describeOutputs(outputs) : null;
 }
 

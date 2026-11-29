@@ -13,8 +13,8 @@ export type Server = {
   passkeysAvailable?: boolean;
   /** Present when the server turned password sign-in off. */
   passwordLogin?: false;
-  /** Whether members can make public share links. Absent from servers saved before it was known. */
-  sharingEnabled?: boolean;
+  /** Whether members can make public share links. */
+  sharingEnabled: boolean;
 };
 
 export type ConnectProblem = 'invalid' | 'unreachable' | 'notSquirmy' | 'serverError' | 'needsSetup' | 'cancelled';

@@ -25,11 +25,6 @@ export function browserTab(device: Pick<DeviceInfo, 'id' | 'kind'>): { browserId
   return { browserId: match[1]!.toLowerCase(), tab: match[2] ? Number(match[2]) : 1 }
 }
 
-/** The id of the first tab of `tab`'s browser ("<uuid>-3" gives "<uuid>"). */
-export function webDeviceId(browserId: string, tab: number): string {
-  return tab === 1 ? browserId : `${browserId}-${tab}`
-}
-
 /**
  * Which of a browser's tabs stands for it in a list: the playing one, else the first. Not
  * the one seen last: every listed tab answers the server's heartbeat, which keeps their

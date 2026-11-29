@@ -77,7 +77,7 @@ function sameServer(a: Server, b: Server): boolean {
     && a.wantlistEnabled === b.wantlistEnabled
     && a.passkeysAvailable === b.passkeysAvailable
     && a.ssoName === b.ssoName && a.passwordLogin === b.passwordLogin
-    && (a.sharingEnabled ?? false) === (b.sharingEnabled ?? false);
+    && a.sharingEnabled === b.sharingEnabled;
 }
 
 /** What to tell the person when signing in or registering fails. */

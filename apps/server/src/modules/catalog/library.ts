@@ -140,9 +140,7 @@ const byRecency = (name: string, at: string, id: string): Ordering => ({
   ],
 })
 
-// Renamed from `albums:recent` when the order moved from newest file to newest membership,
-// so a cursor from before is refused rather than misread.
-const albumsRecent = byRecency('albums:recent2', 'm.at', 'm.id')
+const albumsRecent = byRecency('albums:recent', 'm.at', 'm.id')
 
 export const albumOrderings: Record<LibrarySort, Ordering> = {
   recent: albumsRecent,
@@ -262,9 +260,7 @@ const byRecencyInTrackOrder = (name: string, at: string, path: string, id: strin
   ],
 })
 
-// Renamed from `tracks:recent` for the same reason as `albums:recent2`, then from
-// `tracks:recent2` when the track order joined the keys.
-const tracksRecent = byRecencyInTrackOrder('tracks:recent3', 'm.at', 'm.path', 'm.id')
+const tracksRecent = byRecencyInTrackOrder('tracks:recent', 'm.at', 'm.path', 'm.id')
 
 const trackOrderings: Record<LibrarySort, Ordering> = {
   recent: tracksRecent,

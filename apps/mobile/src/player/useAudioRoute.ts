@@ -7,7 +7,8 @@ let route: AudioRoute | null = null;
 let read = false;
 
 function load(): AudioRoute | null {
-  const next = audioRoute(NowPlaying?.currentOutputs?.(), NowPlaying?.hasSymbol);
+  const native = NowPlaying;
+  const next = native ? audioRoute(native.currentOutputs(), name => native.hasSymbol(name)) : null;
   // Keep the same object while nothing changed, so the screens that show it do not redraw.
   if (next?.icon !== route?.icon || next?.name !== route?.name) route = next;
   read = true;

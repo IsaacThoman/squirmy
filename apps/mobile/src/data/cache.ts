@@ -1,7 +1,6 @@
 import { dehydrate, type Query, type QueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
 import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
-import { accountKey } from '../account/accounts';
 import { withinBudget } from './cacheBudget';
 import { decodeSaved, encodeSaved, hydrateSaved, serialiseQueries } from './cacheFormat';
 
@@ -19,10 +18,6 @@ const saveDelayMs = 10_000;
  */
 const listsKey = (buster: string) => `squirmy.query-cache.v3.lists:${buster}`;
 const pagesKey = (buster: string) => `squirmy.query-cache.v3.pages:${buster}`;
-/** One pair for whichever account was signed in, from before there were several. Read once for that account, then moved. */
-const sharedKeys = { lists: 'squirmy.query-cache.v2.lists', pages: 'squirmy.query-cache.v2.pages' } as const;
-/** The whole cache as one value, from before it was split. It is not read, only removed. */
-const oldKey = 'squirmy.query-cache.v1';
 
 // The session and searches go stale at once; everything else opens the app instantly.
 const transient = new Set(['me', 'search', 'lyrics']);
@@ -35,33 +30,15 @@ let pagesPending = false;
 /** Counts removals and switches, so pages still being read for an account that left are dropped. */
 let removals = 0;
 
-/** Ties the saved cache to one account on one server; the value also names it, so a mix-up is discarded. */
-export const cacheBuster = accountKey;
-
-/**
- * The saved queries of `part` for `buster`; a value for another account, or too old, is
- * removed. Before an account's own value exists, the one value earlier versions shared is
- * read when it is this account's, and moved under its key.
- */
-async function readSaved(part: keyof typeof sharedKeys, buster: string): Promise<string[]> {
+/** The saved queries of `part` for `buster`; a value for another account, or too old, is removed. */
+async function readSaved(part: 'lists' | 'pages', buster: string): Promise<string[]> {
   const key = part === 'lists' ? listsKey(buster) : pagesKey(buster);
   // The async API of the store behind `localStorage`: the read runs off the JS thread.
   const saved = await Storage.getItemAsync(key);
-  if (saved) {
-    const lines = decodeSaved(saved, buster, Date.now(), cacheMaxAgeMs);
-    if (!lines) void Storage.removeItemAsync(key).catch(() => undefined);
-    return lines ?? [];
-  }
-  const shared = await Storage.getItemAsync(sharedKeys[part]);
-  if (!shared) return [];
-  const lines = decodeSaved(shared, buster, Date.now(), cacheMaxAgeMs);
-  // Another account's, or too old: it would never be read.
-  if (!lines) {
-    void Storage.removeItemAsync(sharedKeys[part]).catch(() => undefined);
-    return [];
-  }
-  void Storage.setItemAsync(key, shared).then(() => Storage.removeItemAsync(sharedKeys[part])).catch(() => undefined);
-  return lines;
+  if (!saved) return [];
+  const lines = decodeSaved(saved, buster, Date.now(), cacheMaxAgeMs);
+  if (!lines) void Storage.removeItemAsync(key).catch(() => undefined);
+  return lines ?? [];
 }
 
 /**
@@ -69,7 +46,6 @@ async function readSaved(part: keyof typeof sharedKeys, buster: string): Promise
  * screen shows. Never rejects, since the splash screen waits for it.
  */
 export async function restoreCache(queryClient: QueryClient, buster: string): Promise<void> {
-  void Storage.removeItemAsync(oldKey).catch(() => undefined);
   try {
     for (const line of await readSaved('lists', buster)) hydrateSaved(queryClient, line);
   } catch {
@@ -167,5 +143,5 @@ export function stopRestoring(): void {
 
 /** Removes the library saved for `buster`, when the account is removed from the device. */
 export function removeCache(buster: string): void {
-  for (const key of [listsKey(buster), pagesKey(buster), oldKey]) void Storage.removeItemAsync(key).catch(() => undefined);
+  for (const key of [listsKey(buster), pagesKey(buster)]) void Storage.removeItemAsync(key).catch(() => undefined);
 }
