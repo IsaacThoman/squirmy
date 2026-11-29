@@ -240,7 +240,7 @@ export async function songs(userId: string, refs: readonly SongRef[], includeOnD
       year: row.year ?? undefined,
       genre: genres[0],
       coverArt: row.artworkId ? coverArtId(row.artworkId) : undefined,
-      size: format ? format.bytes ?? Math.max(1, Math.round((row.recordingDurationMs ?? 180_000) * format.bitrate / 8000)) : Number(row.size),
+      size: format ? format.bytes ?? Math.max(1, Math.round((row.recordingDurationMs || 180_000) * format.bitrate / 8000)) : Number(row.size),
       contentType: mimeFor({ relPath }),
       suffix: path.extname(relPath).slice(1).toLowerCase() || undefined,
       duration: seconds(row.durationMs || row.recordingDurationMs),
