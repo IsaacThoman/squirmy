@@ -1,6 +1,5 @@
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
-import { LinearGradient } from 'expo-linear-gradient';
 import { usePathname, useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -13,7 +12,6 @@ import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatRemaining } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
-import { fallbackTint } from './data/color';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
 import { MiniPlayerContent } from './MiniPlayer';
@@ -24,7 +22,7 @@ import { useLoading, usePlaybackState, usePosition } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { AmbientArtwork } from './player/AmbientArtwork';
+import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { QualityBadge } from './player/QualityBadge';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
@@ -43,17 +41,17 @@ import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtwork
 import { seekLanded } from './player/scrub';
 import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
-import { createThemedStyles, useColors } from './theme';
+import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
 
-const artworkRadius = 21;
+const artworkRadius = radii.playerCover;
 const grabberHeight = 32;
 const compactArtworkSize = 54;
-const compactArtworkRadius = 11;
+const compactArtworkRadius = radii.largeCover;
 const artworkInset = 24;
 /** The title, the controls and the volume share these edges, as in Apple Music; the artwork may reach past them. */
 const edgeInset = 32;
 const compactArtworkTop = 7;
-const miniCoverRadius = 8;
+const miniCoverRadius = radii.rowCover;
 const cardRadius = 38;
 const handover = 50;
 const sheetRoutes = ['/devices', '/track-actions', '/track-info', '/add-to-playlist'];
@@ -87,7 +85,12 @@ function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): 
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
+/** Now Playing, over its cover's backdrop: everything in it takes the artwork palette. */
 export default function Player() {
+  return <ArtworkSurface><NowPlaying /></ArtworkSurface>;
+}
+
+function NowPlaying() {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
@@ -430,14 +433,9 @@ export default function Player() {
       <Animated.View style={[styles.panel, panelStyle]}>
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
-          <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: artwork?.color ?? fallbackTint }, backdropStyle]} pointerEvents="none">
-            {/* The cover's colours, turning slowly; held back as the still blur was, under the same gradient. */}
-            <View style={styles.backdropArt}><AmbientArtwork artwork={artwork} /></View>
-            <LinearGradient
-              colors={colors.playerGradient}
-              locations={[0, 0.39, 0.85, 1]}
-              style={StyleSheet.absoluteFill}
-            />
+          {/* The cover's colours, as behind its album's page: the text over them takes the artwork palette. */}
+          <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
+            <ArtworkBackdrop artwork={artwork} />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
@@ -743,7 +741,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { position: 'absolute', top: 0, left: 0 },
   bubbleContent: { position: 'absolute', top: 0, left: 0 },
   safe: { flex: 1 },
-  backdropArt: { ...StyleSheet.absoluteFill, opacity: 0.62 },
   grabberTouch: { alignItems: 'center' },
   collapse: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center' },
   offline: { position: 'absolute', top: 2, left: artworkInset },

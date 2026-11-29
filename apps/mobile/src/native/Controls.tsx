@@ -7,7 +7,7 @@ import type { ComponentProps } from 'react';
 import type { Artwork, TrackSummary } from '@squirmy/contracts';
 import { trackActionKey, useRunTrackAction, useTrackActions, type TrackAction, type TrackActionOptions } from '../library/trackActions';
 import { Cover } from '../ui';
-import { useColors } from '../theme';
+import { radii, useColors } from '../theme';
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 export const plainButton = buttonStyle('plain');
@@ -58,7 +58,7 @@ export function NativeCover({ artwork, size, radius }: { artwork: Artwork | null
   </RNHostView>;
 }
 
-export function TrackCover({ track, size = 42, radius = 8 }: { track: TrackSummary | undefined; size?: number; radius?: number }) {
+export function TrackCover({ track, size = 42, radius = radii.rowCover }: { track: TrackSummary | undefined; size?: number; radius?: number }) {
   return <NativeCover artwork={track?.album?.artwork} size={size} radius={radius} />;
 }
 

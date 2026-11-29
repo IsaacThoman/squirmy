@@ -27,7 +27,7 @@ function useReduceTransparency() {
  * Soften artwork behind the status text and taper the material off within the safe area.
  * Below a pinned header, a shorter fade blends the clipped rows into the page colour.
  */
-export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0 }: ScrollEdgeProps) {
+export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }: ScrollEdgeProps) {
   const appearance = useAppearance();
   const reduce = useReduceTransparency();
   const statusBar = solid > 0;
@@ -41,7 +41,9 @@ export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0 }: Scroll
   }));
   return <Animated.View pointerEvents="none" style={[styles.edge, { height: reduce ? solid + fade : blurHeight }, reveal]}>
     {!reduce && ScrollBlur && <ScrollBlur tint={appearance} intensity={16} gradientMask={mask} style={StyleSheet.absoluteFill} />}
-    {reduce ? <EdgeFade solid={solid} fade={fade} /> : !statusBar && <EdgeFade solid={0} fade={blurHeight} />}
+    {reduce ? <EdgeFade solid={solid} fade={fade} color={color} /> : !statusBar ? <EdgeFade solid={0} fade={blurHeight} color={color} />
+      // Over a backdrop the blur alone would leave the page's own colour behind the status bar; it fades into it.
+      : color && <EdgeFade solid={solid * 0.5} fade={blurHeight - solid * 0.5} color={color} />}
   </Animated.View>;
 }
 
