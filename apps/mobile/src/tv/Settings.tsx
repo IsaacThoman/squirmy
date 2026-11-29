@@ -29,7 +29,7 @@ import {
   appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue, tvQualityNote,
   type Choice, type DeviceChoice,
 } from './settingsModel';
-import { colors, tv, type } from './theme';
+import { colors, tv, tvRadii, type } from './theme';
 import { TabRoot } from './Sidebar';
 
 const streamingCacheNote = 'Keeps recently played songs and upcoming songs on this Apple TV. The limit is shared by all profiles. Apple TV may reclaim this space.';
@@ -97,7 +97,7 @@ function Row({ title, value, chevron, checked, note, onNote, onPress, menu, hasT
       <Text numberOfLines={2} style={[styles.rowTitle, focused && styles.inkFocused]}>{title}</Text>
       {value ? <Text numberOfLines={1} style={[styles.value, focused && styles.valueFocused]}>{value}</Text> : null}
       {checked && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.accent} />}
-      {chevron && <Icon name="chevron.right" size={24} color={focused ? valueFocused : colors.tertiary} />}
+      {chevron && <Icon name="chevron.right" size={24} color={focused ? colors.onFocusedSecondary : colors.tertiary} />}
     </>}
   </Focusable>;
   return menu ? <Menu actions={menu.actions} onAction={menu.onAction} title={title}>{row}</Menu> : row;
@@ -332,7 +332,6 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
 
 const asideWidth = 760;
 /** A value's ink on a focused row: the dark ink, quieter. */
-const valueFocused = 'rgba(17,16,24,0.62)';
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
@@ -350,13 +349,13 @@ const styles = StyleSheet.create({
   rowBox: { alignSelf: 'stretch' },
   row: {
     flexDirection: 'row', alignItems: 'center', gap: 20, minHeight: 76, paddingHorizontal: 32, paddingVertical: 14,
-    borderRadius: 14, backgroundColor: colors.platter,
+    borderRadius: tvRadii.row, backgroundColor: colors.platter,
   },
   rowFocused: { backgroundColor: colors.focused },
   rowTitle: { ...type.callout, flex: 1 },
   inkFocused: { color: colors.onFocused },
   value: { ...type.callout, fontWeight: '400', color: colors.secondary, maxWidth: 420, textAlign: 'right' },
-  valueFocused: { color: valueFocused },
+  valueFocused: { color: colors.onFocusedSecondary },
   footer: { ...type.footnote, color: colors.secondary, marginTop: 16, marginHorizontal: 32, lineHeight: 32 },
   error: { color: colors.danger, fontWeight: '600' },
   loading: { minHeight: 76, alignItems: 'center', justifyContent: 'center' },

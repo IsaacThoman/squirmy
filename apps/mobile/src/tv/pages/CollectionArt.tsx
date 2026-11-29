@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { mosaicCovers } from '../../library/mosaic';
 import { Icon } from '../../ui';
 import { Artwork } from '../Artwork';
+import { tvRadii } from '../theme';
 
 /** Liked Songs, history and a playlist with no covers yet have a cover of their own, as on the phone. */
 const specials = {
@@ -18,7 +19,7 @@ export type ArtKind = keyof typeof specials;
  * A collection's large cover on its page: a playlist's first four covers as a mosaic, its one
  * cover, or the drawn cover of Liked Songs, history or an empty playlist.
  */
-export function CollectionArt({ artworks, special = 'playlist', size, circle, radius = 20 }: {
+export function CollectionArt({ artworks, special = 'playlist', size, circle, radius = tvRadii.heroCover }: {
   artworks: readonly (ArtworkInfo | null | undefined)[];
   special?: ArtKind;
   size: number;
