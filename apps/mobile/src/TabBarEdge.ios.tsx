@@ -21,9 +21,10 @@ const fill = 'B3';
 
 /**
  * A soft edge at the bottom of the screen, under the glass tab bar and the mini-player:
- * content scrolling under them blurs and dims, so their labels stay legible.
+ * content scrolling under them blurs and dims, so their labels stay legible. `color` is the
+ * page's own (`edgeColor.tsx`), such as an album's backdrop, which it fades into rather than black.
  */
-export function TabBarEdge({ height }: { height: number }) {
+export function TabBarEdge({ height, color }: { height: number; color?: string | null }) {
   const colors = useColors();
   if (height <= 0) return null;
   return <View pointerEvents="none" style={[styles.edge, { height }]}>
@@ -31,7 +32,7 @@ export function TabBarEdge({ height }: { height: number }) {
       <Mask modifiers={[accessibilityHidden(true)]}>
         <ZStack>
           <Rectangle modifiers={[material]} />
-          <Rectangle modifiers={[foregroundStyle(`${colors.background}${fill}`)]} />
+          <Rectangle modifiers={[foregroundStyle(`${color ?? colors.background}${fill}`)]} />
         </ZStack>
         <Mask.Content>
           <Rectangle modifiers={[mask]} />

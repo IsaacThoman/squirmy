@@ -17,7 +17,7 @@ import type {
   LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { unavailableOpacity, useColors } from '../theme';
+import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 type ButtonSymbol = ComponentProps<typeof Button>['systemImage'];
@@ -42,7 +42,7 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
 
   return <Host ignoreSafeArea="container" style={styles.search}>
     <HStack spacing={9} modifiers={[
-      padding({ horizontal: 12 }), frame({ height: 46 }), background(colors.surface), clipShape('roundedRectangle', 12),
+      padding({ horizontal: 12 }), frame({ height: 46 }), background(colors.surface), clipShape('roundedRectangle', radii.row),
     ]}>
       <Symbol name="magnifyingglass" size={17} color={colors.muted} />
       <TextField ref={nativeRef} text={fieldText} onTextChange={onChange} placeholder={placeholder} autoFocus={autoFocus}
@@ -241,7 +241,7 @@ function GenreTileButton({ title, color, width, cover, onPress }: GenreCardProps
   return <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(`Browse ${title}`)]}>
     {/* At least 106 tall, taller when the name needs it: a large text size wraps it instead of cutting it. */}
     <ZStack alignment="bottomTrailing" modifiers={[
-      frame({ minWidth: width, maxWidth: width, minHeight: 106 }), background(color), clipShape('roundedRectangle', 15), hitShape,
+      frame({ minWidth: width, maxWidth: width, minHeight: 106 }), background(color), clipShape('roundedRectangle', radii.row), hitShape,
     ]}>
       <ZStack modifiers={[rotationEffect(19), offset({ x: 8, y: 16 })]}>
         <HostedCover cover={cover} size={85} />

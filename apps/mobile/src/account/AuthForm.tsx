@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../BrandMark';
-import { createThemedStyles, useColors } from '../theme';
+import { createThemedStyles, radii, useColors } from '../theme';
 import { Icon } from '../ui';
 import type { Server } from './server';
 import { displayAddress, serverVersion } from './address';
@@ -118,7 +118,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   title: { color: colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -1.1, textAlign: 'center' },
   message: { color: colors.muted, fontSize: 15, lineHeight: 21, textAlign: 'center' },
   section: { gap: 7 },
-  group: { borderRadius: 16, backgroundColor: colors.surface, overflow: 'hidden' },
+  group: { borderRadius: radii.card, backgroundColor: colors.surface, overflow: 'hidden' },
   footer: { color: colors.muted, fontSize: 13, lineHeight: 18, paddingHorizontal: 14 },
   input: { color: colors.text, fontSize: 16, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.stroke },
   submit: { height: 50, borderRadius: 25, backgroundColor: colors.accent, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
@@ -128,7 +128,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   link: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   linkTitle: { color: colors.accent, fontSize: 15, fontWeight: '600' },
   server: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
-  serverIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: colors.selection, alignItems: 'center', justifyContent: 'center' },
+  serverIcon: { width: 36, height: 36, borderRadius: 8, backgroundColor: colors.selection, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1, gap: 2 },
   serverName: { color: colors.text, fontSize: 15, fontWeight: '600' },
   serverDetail: { color: colors.muted, fontSize: 13 },

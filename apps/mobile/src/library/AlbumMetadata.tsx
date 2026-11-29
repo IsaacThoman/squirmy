@@ -1,10 +1,18 @@
+import type { ReactNode } from 'react';
 import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles } from '../theme';
 
-/** `artistLinks` makes the artist line open those artists' pages: one directly, several from a choice. */
-export type AlbumMetadataProps = { title: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[] };
+/**
+ * `artistLinks` makes the artist line open those artists' pages: one directly, several from a choice.
+ * `beside`: the block sits beside the cover, aligned to its leading edge, as an album page's
+ * does, with `details` (lines such as the quality and the song count) under the facts.
+ */
+export type AlbumMetadataProps = {
+  title: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
+  beside?: boolean; details?: ReactNode;
+};
 
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
 
@@ -12,8 +20,10 @@ const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
  * The title block of a detail page: title, artist, and a line of facts. It is React Native
  * text rather than SwiftUI so the page lays out with its real height, even mid-bounce.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks }: AlbumMetadataProps) {
-  const styles = useStyles();
+export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, details }: AlbumMetadataProps) {
+  const plain = useStyles();
+  const besideStyles = useBesideStyles();
+  const styles = beside ? { ...plain, ...besideStyles } : plain;
   const menu = useMenuSheet();
   const openArtist = () => {
     if (artistLinks.length === 1) {
@@ -34,7 +44,8 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
         <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.artistLink]}>{artist}</Text>
       </Pressable>
       : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist}>{artist}</Text>)}
-    <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.info}>{info}</Text>
+    {info ? <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.info}>{info}</Text> : null}
+    {details}
     {menu.sheet}
   </View>;
 }
@@ -47,4 +58,14 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   artistLink: { color: colors.accent, fontWeight: '600' },
   info: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
   pressed: { opacity: 0.6 },
+}));
+
+// Beside the cover: Apple Music's album header, a title 3 over body-sized lines in the page's
+// secondary colour. The artist is a link without the accent: the line reads as one block.
+const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
+  metadata: { flex: 1, alignSelf: 'auto', alignItems: 'flex-start', gap: 2 },
+  title: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '600', textAlign: 'left' },
+  artist: { color: colors.muted, fontSize: 17, lineHeight: 22, fontWeight: '400', textAlign: 'left' },
+  artistLink: { color: colors.muted, fontWeight: '400' },
+  info: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'left' },
 }));

@@ -4,7 +4,7 @@ import { SymbolView, type AndroidSymbol } from 'expo-symbols';
 import { useState, type ComponentProps } from 'react';
 import { StyleSheet, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
 import { useArtworkImage } from './data/artwork';
-import { useColors } from './theme';
+import { radii, useColors } from './theme';
 
 type AppleSymbol = Extract<ComponentProps<typeof SymbolView>['name'], string>;
 
@@ -74,7 +74,7 @@ export function Icon({ name, size = 22, color, style }: {
 }
 
 /** Artwork from the server, its placeholder while it loads, or a note on the surface color without any. */
-export function Cover({ artwork, size, style, radius = 10, icon = 'music.note' }: {
+export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note' }: {
   artwork: Artwork | null | undefined;
   size: number;
   style?: ComponentProps<typeof Image>['style'];

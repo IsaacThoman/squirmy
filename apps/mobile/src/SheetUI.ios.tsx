@@ -15,7 +15,7 @@ import type {
   SheetSliderProps, TrackSummaryProps,
 } from './SheetUI';
 import { isAccessibilitySize } from './fontScale';
-import { useColors } from './theme';
+import { radii, useColors } from './theme';
 
 const sheetTop = 22;
 const sheetSpacing = 14;
@@ -167,7 +167,7 @@ export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps)
   const colors = useColors();
   const lines = useSummaryLines();
   return <HStack spacing={12} modifiers={[padding({ bottom: 4 })]}>
-    {collection ? <NativeCover artwork={collection.artwork} size={53} radius={9} /> : <TrackCover track={track} size={53} radius={9} />}
+    {collection ? <NativeCover artwork={collection.artwork} size={53} radius={radii.largeCover} /> : <TrackCover track={track} size={53} radius={radii.largeCover} />}
     <VStack alignment="leading" spacing={3}>
       <Text modifiers={[font({ textStyle: 'headline' }), ...lines]}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
       <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), ...lines]}>{subtitle ?? track?.artistCredit ?? ''}</Text>
@@ -241,7 +241,7 @@ export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLen
   const text = useNativeState(value);
   return <TextField text={text} onTextChange={onChange} placeholder={label} autoFocus={autoFocus} maxLength={maxLength}
     modifiers={[accessibilityLabel(label), submitLabel('done'), onSubmitModifier(onSubmit), font({ textStyle: 'body' }),
-      padding({ horizontal: 14 }), frame({ maxWidth: Infinity, minHeight: 48 }), background(colors.surface), clipShape('roundedRectangle', 14)]} />;
+      padding({ horizontal: 14 }), frame({ maxWidth: Infinity, minHeight: 48 }), background(colors.surface), clipShape('roundedRectangle', radii.card)]} />;
 }
 
 /** The sheet's one prominent button. */
