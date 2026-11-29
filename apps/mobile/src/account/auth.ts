@@ -74,8 +74,7 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
 
 function sameServer(a: Server, b: Server): boolean {
   return a.name === b.name && a.version === b.version && a.registrationRequiresInvite === b.registrationRequiresInvite
-    && a.wantlistEnabled === b.wantlistEnabled && a.supportsTvDevices === b.supportsTvDevices
-    && a.supportsTvPairing === b.supportsTvPairing
+    && a.wantlistEnabled === b.wantlistEnabled
     && a.passkeysAvailable === b.passkeysAvailable
     && a.ssoName === b.ssoName && a.passwordLogin === b.passwordLogin
     && a.sharingEnabled === b.sharingEnabled;

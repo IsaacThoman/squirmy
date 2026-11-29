@@ -5,7 +5,7 @@ import {
 import {
   COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SignalReport,
   type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, JAM_MEMBER_LIMIT, type JamAck, type JamInfo, JamRequest, type JamPreview, type JamPerson, type QueueEntry,
-  type QueueSeed, type SessionCapability, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
+  type QueueSeed, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
   type SessionSyncAck, type SignalPath,
 } from '@squirmy/contracts'
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
@@ -57,7 +57,6 @@ const UNAVAILABLE_BEFORE_PAUSE = 5
 const MAX_DETACHED = 8
 /** An own session is discarded once its device has not been seen for this long. */
 const DETACHED_KEEP_MS = 7 * 24 * 60 * 60_000
-const CAPABILITIES: SessionCapability[] = ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here', 'rate']
 /** Longest a sleep timer's wait is scheduled in one go; a longer one is scheduled again when this runs out. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -113,10 +112,6 @@ const userRoom = (userId: string) => `user:${userId}`
 const SESSION_ROOM = 'session:'
 /** The sockets in a session, which its updates go to: a detached device's own, or all the other ones of the user. */
 const sessionRoom = (record: SessionRecord) => `${SESSION_ROOM}${record.key}`
-/** The sockets of a session's room whose hello accepts `queueOps`: queue changes go to them as operations. */
-const opsRoom = (record: SessionRecord) => `${sessionRoom(record)}#ops`
-/** Sockets whose latest hello accepts `queueOps`. Rooms are joined by socket id, so this outlives a move. */
-const opsSockets = new Set<string>()
 
 function load(userId: string): Promise<SessionRecord> {
   return loadRecord(userId, recheck)
@@ -195,7 +190,7 @@ export function noteSeen(userId: string, deviceId: string | null): void {
 function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
   const signal = currentSignal(record)
   return {
-    serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId), capabilities: CAPABILITIES,
+    serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId),
     ...(signal ? { signal } : {}),
   }
 }
@@ -214,11 +209,11 @@ function joinSessionRoom(socketIds: readonly string[], record: SessionRecord): v
   for (const socketId of socketIds) {
     const socket = io?.of('/').sockets.get(socketId)
     if (!socket) continue
-    const targets = opsSockets.has(socketId) ? [sessionRoom(record), opsRoom(record)] : [sessionRoom(record)]
+    const target = sessionRoom(record)
     for (const joined of socket.rooms) {
-      if (joined.startsWith(SESSION_ROOM) && !targets.includes(joined)) void socket.leave(joined)
+      if (joined.startsWith(SESSION_ROOM) && joined !== target) void socket.leave(joined)
     }
-    void socket.join(targets)
+    void socket.join(target)
   }
 }
 
@@ -325,27 +320,22 @@ function closePlay(record: SessionRecord): void {
 
 /**
  * Sends a committed change to the sockets in the session: the queue half first, when it
- * changed. Sockets that accept `queueOps` get it as operations on the queue before, unless
- * they would be about as large as the queue (`diffQueue`'s limits): then every socket gets
- * the whole queue, a checkpoint. The whole queue is only written out when a socket gets it.
+ * changed, as operations on the queue before, unless they would be about as large as the
+ * queue (`diffQueue`'s limits): then as the whole queue, a checkpoint.
  */
 function broadcast(record: SessionRecord, change: Change): void {
   if (!io) return
   const room = sessionRoom(record)
   const { state, queue } = splitSession(record.session)
   if (change.queue) {
-    const rooms = io.of('/').adapter.rooms
-    const withOps = rooms.get(opsRoom(record))?.size ?? 0
-    const ops = withOps && change.base ? diffQueue(change.base.queue, queue) : null
-    const full = { version: record.version, queueVersion: record.queueVersion, queue }
+    const ops = change.base ? diffQueue(change.base.queue, queue) : null
     if (ops) {
-      const { scope } = snapshotOf(record)
-      io.to(opsRoom(record)).emit('session:queueOps', {
-        version: record.version, queueVersion: record.queueVersion, baseQueueVersion: change.base!.queueVersion, scope: scope!, lengths: queueLengths(queue), ops,
+      io.to(room).emit('session:queueOps', {
+        version: record.version, queueVersion: record.queueVersion, baseQueueVersion: change.base!.queueVersion, scope: snapshotOf(record).scope,
+        lengths: queueLengths(queue), ops,
       })
-      if ((rooms.get(room)?.size ?? 0) > withOps) io.to(room).except(opsRoom(record)).emit('session:queue', full)
     } else {
-      io.to(room).emit('session:queue', full)
+      io.to(room).emit('session:queue', { version: record.version, queueVersion: record.queueVersion, queue })
     }
   }
   io.to(room).emit('session:state', { version: record.version, state })
@@ -698,18 +688,13 @@ async function discardStored(userId: string, deviceId: string): Promise<void> {
 
 /**
  * Where a device whose first socket says hello goes: its stored own session, unless the
- * hello is from a client that cannot detach (`detached` absent) or the session is past
- * the keep time, which discards it. `ended` is set when the client believed it was
- * detached and is not.
+ * session is past the keep time, which discards it. `ended` is set when the client
+ * believed it was detached (`believed`) and is not.
  */
-async function placeReturning(userId: string, deviceId: string, believed: boolean | undefined): Promise<{ own?: SessionRecord; ended?: 'expired' | 'missing' }> {
+async function placeReturning(userId: string, deviceId: string, believed: boolean): Promise<{ own?: SessionRecord; ended?: 'expired' | 'missing' }> {
   await pruneExpired(userId, deviceId)
   const loaded = loadedOwn(userId, deviceId)
   const own = loaded ?? await readOwn(userId, deviceId)
-  if (believed === undefined) {
-    if (own) await discard(own)
-    return {}
-  }
   if (!own) return believed ? { ended: 'missing' } : {}
   if (settings.now() - own.lastSeenAt > DETACHED_KEEP_MS) {
     await discard(own)
@@ -729,8 +714,6 @@ async function placeReturning(userId: string, deviceId: string, believed: boolea
  */
 export function greet(userId: string, socketId: string, hello: SessionHello, reply: (ack: SessionHelloAck) => void): Promise<void> {
   const { device, canPlay } = hello
-  if (hello.accepts?.includes('queueOps')) opsSockets.add(socketId)
-  else opsSockets.delete(socketId)
   const returning = !connectedDevice(userId, device.id)
   joinDevice(userId, socketId, device, canPlay, settings.now())
   cancelGrace(userId, device.id)
@@ -758,8 +741,6 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
  * the device was last seen.
  */
 export function leave(userId: string, socketId: string, deviceId: string): void {
-  // A socket saying hello again as another device leaves first and is added back by its hello.
-  opsSockets.delete(socketId)
   if (!leaveDevice(userId, socketId, deviceId)) return
   serial(userId, () => {
     const own = loadedOwn(userId, deviceId)
@@ -1671,7 +1652,6 @@ async function finishSessions(): Promise<void> {
   awayClocks.clear()
   jamHosts.clear()
   refreshedFor.clear()
-  opsSockets.clear()
   for (const record of loadedRecords()) {
     if (record.deviceId === null || !connectedDevice(record.userId, record.deviceId)) continue
     record.lastSeenAt = settings.now()

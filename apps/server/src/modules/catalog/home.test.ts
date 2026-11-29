@@ -99,7 +99,7 @@ describe('personal home', () => {
     return { artist, albumId: album.albumId, tracks: album.tracks.map((track) => ({ recordingId: track.recordingId, albumId: album.albumId })) }
   }
 
-  const homeOf = async (user: { headers: Record<string, string> }, query = 'layout=personal') =>
+  const homeOf = async (user: { headers: Record<string, string> }, query = '') =>
     body(await app.inject({ url: `/api/v1/home?${query}`, headers: user.headers }), HomeResponse).sections
 
   beforeAll(async () => {
@@ -112,12 +112,11 @@ describe('personal home', () => {
     await app.close()
   })
 
-  it('shows a new listener the server’s music, and the classic layout to older apps', async () => {
+  it('shows a new listener the server’s music', async () => {
     const fresh = await signIn()
-    expect(await homeOf(fresh, 'layout=personal&stations=true')).toEqual([])
+    expect(await homeOf(fresh)).toEqual([])
     await shelf('Opening Act', 'pop')
-    expect(ids(await homeOf(fresh))).toEqual(['recently-added'])
-    expect(ids(await homeOf(fresh, ''))).toEqual(['recently-added'])
+    expect(ids(await homeOf(fresh))).toEqual(['stations', 'recently-added'])
     // Nothing played: no run is due, so none is queued.
     expect(await homePicksDue(fresh.id, undefined, 0)).toBe(false)
   })
@@ -128,7 +127,7 @@ describe('personal home', () => {
     await db.insert(sonicHints).values({ recordingId: track!.recordingId, deezerBpm: 90 })
     const requester = await signIn({ role: 'member', canAcquire: true })
     const listener = await signIn({ role: 'member', canAcquire: false })
-    const cards = async (user: typeof listener, tz = '') => section(await homeOf(user, `layout=personal&stations=true&tz=${encodeURIComponent(tz)}`), 'stations', 'stations').stations
+    const cards = async (user: typeof listener, tz = '') => section(await homeOf(user, `tz=${encodeURIComponent(tz)}`), 'stations', 'stations').stations
     expect((await cards(requester)).map(station => station.id)).toEqual(['preset:deep-cuts', 'preset:decade:2020'])
     covered.add(track!.recordingId)
     try {
@@ -221,14 +220,14 @@ describe('personal home', () => {
     await play({ userId: u, ...forgotten.tracks[1]!, at: 3 * DAY })
 
     // The first Home has no picks yet and queues their run.
-    const first = await homeOf(user, `layout=personal&tz=${encodeURIComponent(folkHour)}`)
+    const first = await homeOf(user, `tz=${encodeURIComponent(folkHour)}`)
     expect(ids(first)).not.toContain('made-for-you')
     await drainJobs()
     const [picks] = await db.select().from(homePicks).where(eq(homePicks.userId, u))
     expect(picks).toBeDefined()
     expect(await homePicksDue(u, picks, 2)).toBe(false)
 
-    const folkTime = await homeOf(user, `layout=personal&tz=${encodeURIComponent(folkHour)}`)
+    const folkTime = await homeOf(user, `tz=${encodeURIComponent(folkHour)}`)
     const made = section(folkTime, 'made-for-you', 'items')
     expect(made.items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 2 · Folk', 'Mix 1 · Techno'])
     expect(made.items.map((item) => item.kind === 'mix' && item.mix.seed)).toEqual([null, null])
@@ -245,7 +244,7 @@ describe('personal home', () => {
     expect(ids(folkTime)[0]).toBe('jump-back-in')
     expect(ids(folkTime).indexOf('most-played')).toBeLessThan(ids(folkTime).indexOf('made-for-you'))
 
-    const technoTime = await homeOf(user, `layout=personal&tz=${encodeURIComponent(technoHour)}`)
+    const technoTime = await homeOf(user, `tz=${encodeURIComponent(technoHour)}`)
     expect(section(technoTime, 'made-for-you', 'items').items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 1 · Techno', 'Mix 2 · Folk'])
     expect(ids(technoTime).indexOf('made-for-you')).toBeLessThan(ids(technoTime).indexOf('most-played'))
     // Without a time zone the mixes keep their slots' order.

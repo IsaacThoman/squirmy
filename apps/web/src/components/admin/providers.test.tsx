@@ -18,7 +18,7 @@ const provider: AcquisitionProvider = {
 const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
-  status: 'failed', error: 'The provider failed: gone', importId: null, createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
+  status: 'failed', error: 'The provider failed: gone', importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
 }
 const managed: LibraryRoot = { ...root, id: id(9), name: 'Managed', mode: 'managed' }
 

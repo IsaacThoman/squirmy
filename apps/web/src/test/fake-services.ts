@@ -4,7 +4,7 @@ import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
   type AcquisitionPolicy, type AlbumPage, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
-  type ScrobblingStatus, type SearchKind, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
+  type ScrobblingStatus, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
@@ -50,7 +50,6 @@ export class FakeSocket {
   version = 1
   queueVersion = 1
   /** The app's hello accepted `queueOps`: queue changes go to it as operations, as the server sends them. */
-  private acceptsOps = false
   /** The queue before each queue edit, by command id, for `undo`: the real server puts back by id; going back whole is enough here. */
   private readonly undoable = new Map<string, Session>()
   private devices: DeviceInfo[] = []
@@ -73,11 +72,10 @@ export class FakeSocket {
 
   private answer(event: string, payload: unknown, ack: Ack) {
     if (event === 'session:hello') {
-      const { device, canPlay, accepts } = payload as SessionHello
+      const { device, canPlay } = payload as SessionHello
       this.deviceId = device.id
-      this.devices = [{ ...device, canPlay, isActive: false }]
-      this.acceptsOps = accepts?.includes('queueOps') ?? false
-      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices, capabilities: ['queueOps', 'undo'] })
+      this.devices = [{ ...device, canPlay, isActive: false, isCurrent: true, lastSeenAt: Date.now() }]
+      return ack(null, { serverTime: Date.now(), snapshot: this.snapshot(), devices: this.devices })
     }
     if (event === 'time:sync') return ack(null, { clientTime: payload, serverTime: Date.now() })
     if (event === 'session:sync') return ack(null, { ok: true, snapshot: this.snapshot() })
@@ -119,7 +117,7 @@ export class FakeSocket {
     const { state, queue } = splitSession(next)
     if (queueChanged(previous, next)) {
       this.queueVersion += 1
-      const ops = this.acceptsOps ? diffQueue(splitSession(previous).queue, queue) : null
+      const ops = diffQueue(splitSession(previous).queue, queue)
       if (ops) {
         const baseQueueVersion = this.queueVersion - 1
         this.serverEmit('session:queueOps', { version: this.version, queueVersion: this.queueVersion, baseQueueVersion, scope: { type: 'shared' }, lengths: queueLengths(queue), ops })
@@ -163,7 +161,7 @@ export class FakeSocket {
   }
 }
 
-type SearchParams = { q: string; limit?: number; type?: SearchKind; offset?: number }
+type SearchParams = { q: string; limit?: number; type?: SearchResultKind; offset?: number }
 const list = <T>(items: T[]) => ({ items, nextCursor: null as string | null })
 const ok = { ok: true as const }
 const notFound = () => new ApiError(404, 'not_found', 'Not found')
@@ -189,7 +187,7 @@ export const templateInfo: OrganizeTemplateInfo = {
 
 export const root: LibraryRoot = {
   id: '00000000-0000-4000-8900-000000000001', name: 'Music', path: '/srv/music', mode: 'read_only', enabled: true, watch: true, template: null, scanning: false,
-  fileCount: 120, lastScanStartedAt: '2026-11-20T10:00:00.000Z', lastScanFinishedAt: '2026-11-20T10:02:00.000Z',
+  fileCount: 120, cachedFileCount: 0, lastScanStartedAt: '2026-11-20T10:00:00.000Z', lastScanFinishedAt: '2026-11-20T10:02:00.000Z',
   lastScanStats: { filesSeen: 120, filesAdded: 120, filesChanged: 0, filesMissing: 0, errors: 0 },
 }
 
@@ -229,7 +227,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: true, sharingEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: true, sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
@@ -315,10 +313,10 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       home: vi.fn(async () => home),
       // All, as the server lists it before anything is played: the newest first, which here is fixture order.
       items: vi.fn(async (): Promise<LibraryItemPage> => list([
-        { kind: 'liked' as const, playedAt: null },
-        ...playlistSummaries.map(playlist => ({ kind: 'playlist' as const, playlist: { ...playlist, ownerId: currentUser.id }, playedAt: null })),
-        ...libraryAlbums.map(album => ({ kind: 'album' as const, album, playedAt: null })),
-        ...libraryArtists.map(artist => ({ kind: 'artist' as const, artist, playedAt: null })),
+        { kind: 'liked' as const, playedAt: null, pinned: false },
+        ...playlistSummaries.map(playlist => ({ kind: 'playlist' as const, playlist: { ...playlist, ownerId: currentUser.id }, playedAt: null, pinned: false })),
+        ...libraryAlbums.map(album => ({ kind: 'album' as const, album, playedAt: null, pinned: false })),
+        ...libraryArtists.map(artist => ({ kind: 'artist' as const, artist, playedAt: null, pinned: false })),
       ])),
       albums: vi.fn(async () => list(libraryAlbums)),
       artists: vi.fn(async () => list(libraryArtists)),
@@ -329,10 +327,13 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       genres: vi.fn(async () => list(genres.map(genre => ({ name: genre.name, albumCount: 1 })))),
       album: vi.fn(async (id: string) => found(albumDetail(id))),
       artist: vi.fn(async (id: string) => found(artistDetail(id))),
-      artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections?.find(item => item.key === section)?.items ?? [])),
+      artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections.find(item => item.key === section)?.items ?? [])),
       track: vi.fn(async (id: string) => found(allTracks.find(track => track.id === id))),
       lyrics: vi.fn(async (id: string) => found(lyricsFor(id))),
-      trackSummaries: vi.fn(async ({ tracks }: TrackSummariesRequest) => ({ tracks: tracks.flatMap(({ id }) => allTracks.filter(track => track.id === id).slice(0, 1)) })),
+      trackSummaries: vi.fn(async ({ tracks }: TrackSummariesRequest) => {
+        const found = tracks.flatMap(({ id }) => allTracks.filter(track => track.id === id).slice(0, 1))
+        return { tracks: found, requestedIds: found.map(track => track.id) }
+      }),
       // One copy of every song: Track info shows no versions unless a test gives some.
       trackVersions: vi.fn(async (id: string): Promise<TrackVersions> => ({ trackId: id, versions: [], versionId: null, albumVersionId: null })),
       pickVersion: vi.fn(async () => ok),
@@ -366,7 +367,13 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       unblockArtist: vi.fn(async () => ok),
     },
     search: {
-      library: vi.fn(async (params: SearchParams & { genre?: string }) => searchPage(searchFixtures(params.q).library, params)),
+      library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => {
+        const answer = searchPage(searchFixtures(params.q).library, params)
+        if (params.type !== 'playlist') return answer
+        // The server searches the playlists the user can see by name.
+        const words = params.q.toLowerCase().split(/\s+/).filter(Boolean)
+        return { ...answer, playlists: playlistSummaries.filter(playlist => words.every(word => playlist.name.toLowerCase().includes(word))).map(playlist => ({ ...playlist, ownerId: currentUser.id })) }
+      }),
       catalog: vi.fn(async (params: SearchParams) => searchPage(searchFixtures(params.q).catalog, params)),
     },
     scrobble: {

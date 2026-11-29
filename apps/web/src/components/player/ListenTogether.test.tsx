@@ -47,7 +47,7 @@ function renderPicker(player: Player) {
 }
 
 describe('listen together', () => {
-  it('is offered in the device picker only where the server can', () => {
+  it('is offered in the device picker once the session has connected', () => {
     const { unmount } = renderPicker(setup({ canJam: false }).player)
     expect(screen.queryByRole('button', { name: /Listen together/ })).toBeNull()
     unmount()

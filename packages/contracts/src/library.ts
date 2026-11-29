@@ -32,9 +32,9 @@ export const LibraryRoot = z.object({
   fileCount: z.number().int(),
   /**
    * How many of `fileCount` a provider delivered (`media_files.cached`). They are cache,
-   * not collection, so `GET /admin/library/stats` leaves them out. Absent from older servers.
+   * not collection, so `GET /admin/library/stats` leaves them out.
    */
-  cachedFileCount: z.number().int().optional(),
+  cachedFileCount: z.number().int(),
   lastScanStartedAt: IsoDateTime.nullable(),
   lastScanFinishedAt: IsoDateTime.nullable(),
   lastScanStats: ScanStats.nullable(),

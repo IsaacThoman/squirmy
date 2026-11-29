@@ -5,13 +5,22 @@ import { donationFor, intentText, runIntent, search, type IntentDeps } from './i
 
 const track = (id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary => ({
   id, mbid: null, title: `Song ${id}`, artistCredit: 'Mira Vale', artists: [], durationMs: 1000, album: null, disc: null, position: null,
-  availability, liked: false, explicit: null, hasLyrics: false,
+  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Mira Vale', artists: [], year: null, type: 'album', artwork: null, availability,
   trackCount: 2, ownedTrackCount: 2,
 });
-const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, ...parts });
+/** An answer as the server gives it: every item ranked, in the lists' order unless `ranked` says otherwise. */
+const results = (parts: Partial<SearchResults>): SearchResults => {
+  const lists = { artists: [], albums: [], tracks: [], ...parts };
+  const listed = [
+    ...lists.artists.map(item => ({ type: 'artist' as const, id: item.id })),
+    ...lists.albums.map(item => ({ type: 'album' as const, id: item.id })),
+    ...lists.tracks.map(item => ({ type: 'track' as const, id: item.id })),
+  ];
+  return { provider: null, top: null, ranked: listed.map((item, index) => ({ ...item, score: 1 - index / 100 })), ...lists };
+};
 const page = <T>(items: T[], nextCursor: string | null = null) => ({ items, nextCursor });
 
 function setup(api: Record<string, Record<string, unknown>> = {}, parts: Partial<IntentDeps> = {}) {

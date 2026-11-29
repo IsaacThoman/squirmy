@@ -172,14 +172,14 @@ describe('TrackRow', () => {
 
     it('offers Remove from library for a saved song, wherever its file is', async () => {
       // The heart shows the viewer's own save, so a song of the collection has the entry too.
-      renderRow('soft-signal', { track: { ...track('soft-signal'), liked: true, inLibrary: true, library: 'collection' } })
+      renderRow('soft-signal', { track: { ...track('soft-signal'), liked: true, inLibrary: true } })
       const items = await menuItems('Soft Signal')
       expect(items).toContain('Remove from library')
       expect(items).not.toContain('Save to library')
     })
 
     it('offers Save to library on a collection song the viewer has not saved', async () => {
-      renderRow('soft-signal', { track: { ...track('soft-signal'), liked: false, inLibrary: true, library: 'collection' } })
+      renderRow('soft-signal', { track: { ...track('soft-signal'), liked: false, inLibrary: true } })
       expect(screen.getByRole('button', { name: 'Save Soft Signal to library' })).toBeInTheDocument()
       expect(await menuItems('Soft Signal')).toContain('Save to library')
     })

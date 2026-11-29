@@ -29,8 +29,8 @@ describe('the streaming model fields', () => {
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', completedAt: null,
   }
 
-  it('reads jobs with and without an origin', () => {
-    expect(AcquisitionJob.parse(job).origin).toBeUndefined()
+  it('reads a job\'s origin, which every job has', () => {
+    expect(AcquisitionJob.safeParse(job).success).toBe(false)
     expect(AcquisitionJob.parse({ ...job, origin: 'prefetch' }).origin).toBe('prefetch')
     expect(() => AcquisitionJob.parse({ ...job, origin: 'elsewhere' })).toThrow()
   })

@@ -1,10 +1,10 @@
-import type { AlbumSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSectionKey, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { ReleaseGroup } from '../../data/artists';
 import { latestRelease, topRow } from './artistShelves';
 
 const album = (id: string, year: number | null) => ({ id, year } as AlbumSummary);
-const group = (key: string, ...albums: AlbumSummary[]): ReleaseGroup => ({ key, title: key, albums, total: albums.length, paged: true });
+const group = (key: ArtistSectionKey, ...albums: AlbumSummary[]): ReleaseGroup => ({ key, title: key, albums, total: albums.length });
 const track = (id: string) => ({ id } as TrackSummary);
 
 describe('latestRelease', () => {

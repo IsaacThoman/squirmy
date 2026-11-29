@@ -25,9 +25,24 @@ const softSignalLive = track('soft-signal-live')
 const requester = { role: 'admin', canAcquire: true } as const
 /** The library's answer, or both answers, as the shell merges them. */
 const merged = (library: SearchResults, catalog?: SearchResults) => mergeSearch(library, catalog, requester)
-const withTop = (results: SearchResults, top: SearchTopResult) => merged({ ...results, top })
+type Lists = Pick<SearchResults, 'artists' | 'albums' | 'tracks' | 'provider'>
+/**
+ * An answer as the server ranks it: artists, albums and songs in their lists' order, below
+ * `top` (the server's best match), which leads.
+ */
+function answer(lists: Lists, top: Omit<SearchTopResult, 'score'> | null = null, base = 1): SearchResults {
+  const entries = [
+    ...lists.artists.map(item => ({ type: 'artist' as const, id: item.id })),
+    ...lists.albums.map(item => ({ type: 'album' as const, id: item.id })),
+    ...lists.tracks.map(item => ({ type: 'track' as const, id: item.id })),
+  ]
+  const ranked = entries.map((entry, index) => ({ ...entry, score: entry.type === top?.type && entry.id === top.id ? base + 1 : base - index / 100 }))
+  return { ...lists, top: top && { ...top, score: 3 }, ranked }
+}
+const withTop = (lists: Lists, top: Omit<SearchTopResult, 'score'>) => merged(answer(lists, top))
 
-const foundAnswer: SearchResults = { artists: [miraVale, lunePark], albums: [blueHour, lowTide], tracks: [nightSwimming, softSignalLive], provider: null, top: null }
+const foundLists: Lists = { artists: [miraVale, lunePark], albums: [blueHour, lowTide], tracks: [nightSwimming, softSignalLive], provider: null }
+const foundAnswer = answer(foundLists)
 const found = merged(foundAnswer)
 const everything = 'See all results for “night”'
 const inOrder = ['Mira Vale Artist', 'Lune Park Artist', 'Blue Hour Album · Mira Vale', 'Low Tide Single · Mira Vale', 'Night Swimming Song · Mira Vale', 'Soft Signal (Live) Song · Mira Vale', everything]
@@ -113,7 +128,7 @@ describe('SearchDialog', () => {
     ['a song', { type: 'track', id: nightSwimming.id }, 4],
     ['an artist', { type: 'artist', id: lunePark.id }, 1],
   ] as const)('puts the server’s best match first when it is %s', (_kind, top, from) => {
-    renderDialog({ query: 'night', results: withTop(foundAnswer, top) })
+    renderDialog({ query: 'night', results: withTop(foundLists, top) })
     expectOptions([inOrder[from], ...inOrder.slice(0, from), ...inOrder.slice(from + 1)])
   })
 
@@ -121,12 +136,12 @@ describe('SearchDialog', () => {
     ['is already first', { type: 'artist', id: miraVale.id }],
     ['is not in the answer', { type: 'track', id: track('amber').id }],
   ] as const)('keeps the order when the best match %s', (_case, top) => {
-    renderDialog({ query: 'night', results: withTop(foundAnswer, top) })
+    renderDialog({ query: 'night', results: withTop(foundLists, top) })
     expectOptions(inOrder)
   })
 
-  const manyAnswer: SearchResults = { artists: libraryArtists.slice(0, 5), albums: libraryAlbums.slice(0, 6), tracks: libraryTracks.slice(0, 8), provider: null }
-  const many = merged(manyAnswer)
+  const manyLists: Lists = { artists: libraryArtists.slice(0, 5), albums: libraryAlbums.slice(0, 6), tracks: libraryTracks.slice(0, 8), provider: null }
+  const many = merged(answer(manyLists))
   const kinds = () => options().slice(0, -1).map(option => (option.textContent.includes('Song · ') ? 'song' : option.textContent.includes('Artist') ? 'artist' : 'album'))
 
   it('shows the ten best results at most, then the way to the rest', () => {
@@ -140,9 +155,11 @@ describe('SearchDialog', () => {
       { type: 'track', id: nightSwimming.id, score: 0.9 },
       { type: 'album', id: lowTide.id, score: 0.8 },
       { type: 'artist', id: lunePark.id, score: 0.7 },
+      { type: 'artist', id: miraVale.id, score: 0.6 },
+      { type: 'album', id: blueHour.id, score: 0.5 },
+      { type: 'track', id: softSignalLive.id, score: 0.4 },
     ] })
     renderDialog({ query: 'night', results: ranked })
-    // What the server did not rank follows, as an older server's answer would show.
     expectOptions([inOrder[4], inOrder[3], inOrder[1], inOrder[0], inOrder[2], inOrder[5], everything])
   })
 
@@ -151,7 +168,7 @@ describe('SearchDialog', () => {
     ['an album', { type: 'album', id: many.albums[5].id }, `${many.albums[5].title} Album · ${many.albums[5].artistCredit}`],
     ['an artist', { type: 'artist', id: many.artists[4].id }, `${many.artists[4].name} Artist`],
   ] as const)('leads with the best match when it is %s further down the answer than the dialog shows', (_kind, top, name) => {
-    renderDialog({ query: 'a', results: withTop(manyAnswer, top) })
+    renderDialog({ query: 'a', results: withTop(manyLists, top) })
     expect(options()[0]).toHaveAccessibleName(name)
     expect(screen.getAllByRole('option', { name })).toHaveLength(1)
     expect(options()).toHaveLength(11)
@@ -183,7 +200,7 @@ describe('SearchDialog', () => {
   })
 
   it('says the catalog could not be searched rather than “No results” when the server has nothing either', () => {
-    renderDialog({ query: 'pale meridian', results: merged({ artists: [], albums: [], tracks: [], provider: null }), catalogFailed: true, onRetry: () => {} })
+    renderDialog({ query: 'pale meridian', results: merged(answer({ artists: [], albums: [], tracks: [], provider: null })), catalogFailed: true, onRetry: () => {} })
     expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t search the catalog')
     expect(screen.getByText('Nothing on this server matches “pale meridian”.')).toBeInTheDocument()
     expect(screen.queryByText(/No results/)).not.toBeInTheDocument()
@@ -224,7 +241,7 @@ describe('SearchDialog', () => {
   })
 
   it('chooses the active option with Enter', async () => {
-    const { onChoose } = renderDialog({ query: 'night', results: withTop(foundAnswer, { type: 'album', id: lowTide.id }) })
+    const { onChoose } = renderDialog({ query: 'night', results: withTop(foundLists, { type: 'album', id: lowTide.id }) })
     await userEvent.keyboard('{Enter}')
     expect(onChoose).toHaveBeenLastCalledWith({ kind: 'result', item: { type: 'album', album: lowTide } })
     await userEvent.keyboard('{ArrowDown}{Enter}')
@@ -293,7 +310,7 @@ describe('SearchDialog', () => {
   })
 
   it('keeps the picked row picked when the catalog’s results join the list', async () => {
-    const catalog: SearchResults = { artists: [], albums: [summary(album('afterimage'))], tracks: [track('amber')], provider: 'deezer', top: { type: 'track', id: track('amber').id, score: 1 } }
+    const catalog = answer({ artists: [], albums: [summary(album('afterimage'))], tracks: [track('amber')], provider: 'deezer' }, { type: 'track', id: track('amber').id }, 0.5)
     // The dialog is modal, so the answer arrives from outside it, as the shell's would.
     const server = { answer: () => {} }
     function Growing() {

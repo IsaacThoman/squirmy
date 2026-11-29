@@ -64,7 +64,7 @@ describe.each(['websocket', 'polling'])('createSocketTransport over %s', mode =>
     transport.report({ entryId: 'e', status: 'playing', positionMs: 1, at: 2 })
     const timedOut = await new Promise<Error | null>(resolve => transport.request(
       'session:hello',
-      { device: { id: 'device-01', name: 'Test', kind: 'other' }, canPlay: false },
+      { device: { id: 'device-01', name: 'Test', kind: 'other' }, canPlay: false, detached: false },
       100,
       error => resolve(error),
     ))

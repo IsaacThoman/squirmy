@@ -49,10 +49,8 @@ class Peer {
     }
   }
 
-  /** `ops`: says it accepts `queueOps`, as current clients do; without it, speaks like an older one. */
-  hello(ops: boolean): Promise<SessionHelloAck> {
+  hello(): Promise<SessionHelloAck> {
     const hello: SessionHello = { device: { id: this.deviceId, name: this.deviceId, kind: 'web' }, canPlay: true, detached: false }
-    if (ops) hello.accepts = ['queueOps']
     return this.socket.emitWithAck('session:hello', hello)
   }
 
@@ -121,9 +119,9 @@ describe('queue operations', () => {
     return new Peer(socket, deviceId)
   }
 
-  async function device(deviceId: string, ops = true): Promise<Peer> {
+  async function device(deviceId: string): Promise<Peer> {
     const peer = await open(deviceId)
-    await peer.hello(ops)
+    await peer.hello()
     return peer
   }
 
@@ -141,38 +139,31 @@ describe('queue operations', () => {
     return reply
   }
 
-  it('says it can send operations', async () => {
-    const a = await open('queue-ops-a-1')
-    expect((await a.hello(true)).capabilities).toContain('queueOps')
-  })
-
-  it('sends a track end on a 10,000-entry queue in under a kilobyte, and the whole queue to an older client', async () => {
+  it('sends a track end on a 10,000-entry queue in under a kilobyte, to every socket in the session', async () => {
     const a = await device('queue-ops-a-2')
-    const old = await device('queue-ops-old-2', false)
+    const other = await device('queue-ops-other-2')
     expect((await a.send({ type: 'playTracks', tracks: seeds(5000), seed: 1 })).ok).toBe(true)
     expect((await a.send({ type: 'enqueue', tracks: seeds(5000), placement: 'last' })).ok).toBe(true)
     expect((await a.send({ type: 'enqueue', tracks: seeds(1), placement: 'last' })).ok).toBe(true)
     const before = await getSnapshot(user.id)
     expect(before.queue.queue).toHaveLength(10_000)
     // Everything up to now has arrived, so what comes next is the track end alone.
-    await reached([a, old], before.version)
+    await reached([a, other], before.version)
     a.clear()
-    old.clear()
+    other.clear()
 
     expect((await a.send({ type: 'trackEnded', entryId: before.state.current!.id })).ok).toBe(true)
     const after = await getSnapshot(user.id)
-    await reached([a, old], after.version)
+    await reached([a, other], after.version)
 
     // Operations, then the state, and no whole queue.
     expect(a.log.map(({ event }) => event)).toEqual(['session:queueOps', 'session:state'])
+    expect(other.log.map(({ event }) => event)).toEqual(['session:queueOps', 'session:state'])
     const [update] = a.events<SessionQueueOps>('session:queueOps')
     expect(a.log[0]!.bytes).toBeLessThan(1024)
     expect(update).toMatchObject({ version: after.version, queueVersion: after.queueVersion, baseQueueVersion: before.queueVersion, scope: { type: 'shared' } })
     expect(applyQueueOps(before.queue, update!.ops, update!.lengths)).toEqual(after.queue)
 
-    expect(old.log.map(({ event }) => event)).toEqual(['session:queue', 'session:state'])
-    expect(old.events<QueueUpdate>('session:queue')[0]!.queue).toEqual(after.queue)
-    expect(old.log[0]!.bytes).toBeGreaterThan(1_000_000)
   })
 
   it('sends the whole queue to everyone when the change is large', async () => {
@@ -246,7 +237,6 @@ describe('queue operations', () => {
   it('undoes a queue edit from any device, once, as an ordinary change', async () => {
     const a = await device('queue-ops-a-6')
     const b = await device('queue-ops-b-6')
-    expect((await a.hello(true)).capabilities).toContain('undo')
     await a.send({ type: 'playTracks', tracks: seeds(6), seed: 1 })
     const before = await getSnapshot(user.id)
     await a.send({ type: 'removeFromQueue', entryId: before.queue.queue[2]!.id }, 'remove-6')

@@ -49,13 +49,6 @@ export const RatingRequest = z.object({ rating: z.number().int().min(0).max(5) }
 export type RatingRequest = z.infer<typeof RatingRequest>
 
 /**
- * `PUT/DELETE /me/library/:type/:id`: deprecated aliases of `PUT/DELETE /me/likes/:type/:id`,
- * kept for app builds from before the single heart. They write the same save.
- */
-export const LibraryEntityType = z.enum(['album', 'track'])
-export type LibraryEntityType = z.infer<typeof LibraryEntityType>
-
-/**
  * Most items one playlist holds. Adding past it fails with `playlist_full` (409), and the
  * playlist is left as it was. A smart playlist lists at most this many songs, too.
  */
@@ -221,8 +214,8 @@ export const PlaylistSummary = z.object({
   customCover: z.boolean().optional(),
   /** A non-owner's permission to change the songs. */
   collaboratorRole: PlaylistCollaboratorRole.nullable().optional(),
-  /** A smart playlist: its songs come from its rules, and nobody adds, moves or removes them. Missing from older servers. */
-  smart: z.boolean().optional(),
+  /** A smart playlist: its songs come from its rules, and nobody adds, moves or removes them. */
+  smart: z.boolean(),
 })
 export type PlaylistSummary = z.infer<typeof PlaylistSummary>
 
@@ -236,8 +229,8 @@ export type PlaylistItem = z.infer<typeof PlaylistItem>
 export const PlaylistDetail = PlaylistSummary.extend({
   items: z.array(PlaylistItem),
   collaborative: z.boolean().optional(),
-  /** A smart playlist's rules; null for one with items. Missing from older servers. */
-  rules: SmartPlaylistRules.nullable().optional(),
+  /** A smart playlist's rules; null for one with items. */
+  rules: SmartPlaylistRules.nullable(),
 })
 export type PlaylistDetail = z.infer<typeof PlaylistDetail>
 
@@ -255,8 +248,8 @@ export type PlaylistPage = z.infer<typeof PlaylistPage>
  * queue, and playback that carries on by itself, do not count. Null when never.
  */
 const playedAt = IsoDateTime.nullable()
-/** The user pinned it (`PUT /me/pins/:kind/:id`): it heads the list. Missing from servers before pins. */
-const pinned = z.boolean().optional()
+/** The user pinned it (`PUT /me/pins/:kind/:id`): it heads the list. */
+const pinned = z.boolean()
 export const LibraryItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('album'), album: AlbumSummary, playedAt, pinned }),
   z.object({ kind: z.literal('artist'), artist: ArtistSummary, playedAt, pinned }),
@@ -382,8 +375,8 @@ export const MixSummary = z.object({
   durationMs: z.number().int(),
   /** When its songs were picked. */
   generatedAt: IsoDateTime,
-  /** What a Similar songs mix was made from; null (or absent, from older servers) for Home's mixes. */
-  seed: MixSeed.nullish(),
+  /** What a Similar songs mix was made from; null for Home's mixes. */
+  seed: MixSeed.nullable(),
 })
 export type MixSummary = z.infer<typeof MixSummary>
 
@@ -432,7 +425,7 @@ export type HomeItem = z.infer<typeof HomeItem>
 /**
  * One rail on the Home screen. Every kind is a titled row of one sort of card, so each app
  * draws a section by its kind alone; the id only says which rail it is (for a See all, and
- * for tests). Apps skip a kind they do not know, which is how older apps take a newer server.
+ * for tests).
  */
 export const HomeSection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('albums'), id: z.string(), title: z.string(), albums: z.array(AlbumSummary) }),
@@ -447,20 +440,12 @@ export const HomeResponse = z.object({ sections: z.array(HomeSection) })
 export type HomeResponse = z.infer<typeof HomeResponse>
 
 /**
- * Query of `GET /home`.
- *
- * - `layout`: `personal` is the Home of this release (Jump back in, Made for you, Because you
- *   listened to, Your top artists, Rediscover…). Without it the server answers the rails of
- *   earlier releases (Recently played first), which app builds from before it know how to draw.
- * - `tz`: the device's IANA time zone ("Europe/Berlin"). With it, the personal Home puts first
- *   the rails that hold what the user plays at this time of day. An unknown zone is ignored.
- * - `stations`: opt into station sections and cards. Earlier clients validate the exact kinds
- *   they knew at release.
+ * Query of `GET /home`. `tz`: the device's IANA time zone ("Europe/Berlin"). With it, Home
+ * puts first the rails that hold what the user plays at this time of day. An unknown zone is
+ * ignored.
  */
 export const HomeQuery = z.object({
-  layout: z.enum(['personal']).optional(),
   tz: z.string().max(64).optional(),
-  stations: z.literal('true').optional(),
 })
 export type HomeQuery = z.infer<typeof HomeQuery>
 
