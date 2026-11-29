@@ -82,10 +82,10 @@ export function DevicesScreen() {
           </>}
         </View>
         {/* Squirmy's list chooses which device plays; AirPlay chooses where this Apple TV's sound goes. */}
-        {output.isThisDevice && !output.reconnecting && NowPlaying?.showRoutePicker && <View style={styles.airplay}>
+        {output.isThisDevice && !output.reconnecting && NowPlaying && <View style={styles.airplay}>
           <View style={styles.airplayRows}>
             <Row title="AirPlay" subtitle="Choose speakers for this Apple TV’s sound" icon="airplay.audio"
-              onPress={() => void NowPlaying?.showRoutePicker?.()} />
+              onPress={() => void NowPlaying?.showRoutePicker()} />
           </View>
         </View>}
         {remoteVolume && <View style={styles.volume}>

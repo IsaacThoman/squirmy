@@ -1,4 +1,4 @@
-import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
+import { rgbaToDataURL, rgbaToThumbHash, thumbHashToRGBA } from 'thumbhash';
 
 /**
  * The colour behind an album page and Now Playing, made from the cover: its colours twice as
@@ -122,4 +122,29 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance)
   made.set(key, backdrop);
   if (made.size > keep) made.delete(made.keys().next().value!);
   return backdrop;
+}
+
+/**
+ * A ThumbHash of a diagonal gradient through `colors` (`#RRGGBB`), for a list with no cover of
+ * its own (Liked Songs, history) to have a backdrop of its tile's colours.
+ */
+export function gradientThumbhash(colors: readonly string[]): string {
+  const size = 16;
+  const stops = colors.map(hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)));
+  const rgba = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = (x + y) / (2 * (size - 1)) * (stops.length - 1);
+      const from = stops[Math.min(stops.length - 2, Math.floor(t))]!;
+      const to = stops[Math.min(stops.length - 1, Math.floor(t) + 1)]!;
+      const mix = t - Math.min(stops.length - 2, Math.floor(t));
+      const at = (y * size + x) * 4;
+      for (let channel = 0; channel < 3; channel++) rgba[at + channel] = Math.round(from[channel]! + (to[channel]! - from[channel]!) * mix);
+      rgba[at + 3] = 255;
+    }
+  }
+  const bytes = rgbaToThumbHash(size, size, rgba);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
