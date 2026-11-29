@@ -23,7 +23,7 @@ function pageItems<T>(data: unknown): T[] {
 
 /** An artist page's own summary: the detail carries every field of one. */
 const artistOf = (artist: ArtistDetail): ArtistSummary => ({
-  id: artist.id, mbid: artist.mbid, name: artist.name, image: artist.image, inLibrary: artist.inLibrary, liked: artist.liked,
+  id: artist.id, mbid: artist.mbid, name: artist.name, image: artist.image, inLibrary: artist.inLibrary, blocked: artist.blocked, liked: artist.liked,
 });
 
 /** An album page's own summary, without its songs, which are listed as songs. */
@@ -94,8 +94,7 @@ export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDow
   const keptAlbums = new Set(downloads.albums.map(album => album.id));
   const keptArtists = new Set(downloads.artists?.map(artist => artist.id));
   return {
-    // An older server does not say whether a song is in the library; then it is kept, as online.
-    tracks: tracks.filter(track => kept.has(track.id) || track.inLibrary !== false),
+    tracks: tracks.filter(track => kept.has(track.id) || track.inLibrary),
     albums: albums.filter(album => keptAlbums.has(album.id) || listed.albums.has(album.id) || album.liked === true
       // An album page says whether the album is in the library.
       || (album as Partial<Pick<AlbumDetail, 'library'>>).library != null),

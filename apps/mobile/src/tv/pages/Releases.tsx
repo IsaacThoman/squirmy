@@ -25,7 +25,7 @@ export function ReleasesPage({ id }: { id: string }) {
   const { tab } = useNavigate();
   const link = useCallback((page: Parameters<typeof pageHref>[1], to: string) => pageHref(tab, page, to), [tab]);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
-  const paged = isArtistSectionKey(key) && Boolean(artist.data?.sections);
+  const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
   const items = useMemo(() => albums.map(album => {

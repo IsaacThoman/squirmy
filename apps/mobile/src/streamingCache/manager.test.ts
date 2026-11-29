@@ -16,7 +16,7 @@ function track(n: number): TrackSummary {
   return {
     id: id(n), mbid: null, title: `Track ${n}`, artistCredit: 'Artist', artists: [], durationMs: 1000,
     album: { id: id(900), title: 'Album', artwork: { id: id(800), color: null, thumbhash: null } },
-    disc: 1, position: n, availability: 'server', liked: false, explicit: null, hasLyrics: false,
+    disc: 1, position: n, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
   };
 }
 
@@ -27,6 +27,8 @@ function descriptorFor(trackId: string, quality: StreamQuality, fileId = fileIdO
     profile: transcoded ? 'aac_256' : 'original', transcoded, mime: transcoded ? 'audio/aac' : 'audio/flac', codec: transcoded ? 'aac' : 'flac',
     lossless: !transcoded, bitrate: null, sampleRate: 44100, bitDepth: 16, durationMs: 1000, bytes: transcoded ? null : bytes,
     normalization: { trackGainDb: -4, albumGainDb: -5, trackPeak: 0.9, albumPeak: 0.95 },
+    source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, channels: 2, bytes, versionId: null },
+    transcodeReason: transcoded ? 'quality' : null, timing: null,
   };
 }
 

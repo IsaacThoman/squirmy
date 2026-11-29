@@ -21,9 +21,8 @@ const shown = (button: AlbumNavProps | false) => {
 };
 
 describe('the album page’s Versions button', () => {
-  it('shows from two versions; an older server says of none', () => {
+  it('shows from two versions', () => {
     expect(versionsButton({ ...album, ownedVersions: [lp] }, idle, () => undefined)).toBe(false);
-    expect(versionsButton({ title: album.title }, idle, () => undefined)).toBe(false);
     expect(shown(versionsButton(album, idle, () => undefined)).icon).toBe('square.stack');
   });
 

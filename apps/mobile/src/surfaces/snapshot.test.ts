@@ -10,7 +10,7 @@ const album = (id: string, artwork = art(1)): AlbumSummary => ({
 const track: TrackSummary = {
   id: 't1', mbid: null, title: 'Low Tide', artistCredit: 'Mira Vale', artists: [], durationMs: 200_000,
   album: { id: 'a1', title: 'Harbor', artwork: art(2) } as TrackSummary['album'], disc: null, position: null,
-  availability: 'server', liked: false, explicit: null, hasLyrics: false,
+  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 };
 const home: HomeResponse = {
   sections: [
@@ -19,10 +19,10 @@ const home: HomeResponse = {
       kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
         { kind: 'liked' },
         { kind: 'album', album: album('a1') },
-        { kind: 'artist', artist: { id: 'r1', mbid: null, name: 'Lumen Drift', image: art(3), inLibrary: true } },
+        { kind: 'artist', artist: { id: 'r1', mbid: null, name: 'Lumen Drift', image: art(3), inLibrary: true, blocked: false } },
         { kind: 'playlist', playlist: {
           id: 'p1', name: 'Night Drive', description: null, ownerId: 'me', ownerName: 'Sam', isPublic: false, trackCount: 3, durationMs: 1,
-          artworks: [art(4), art(5)], updatedAt: '2026-11-01T00:00:00.000Z',
+          artworks: [art(4), art(5)], updatedAt: '2026-11-01T00:00:00.000Z', smart: false,
         } },
         { kind: 'radio', radio: { seed: 'track', id: 't9', title: 'Halo', subtitle: 'Lumen Drift', albumId: 'a9', artwork: null } },
       ],

@@ -5,15 +5,15 @@ import {
   seedOf, upNextDetail, upNextTitle, whereItPlays,
 } from './session';
 
-const phone: DeviceInfo = { id: 'phone', name: 'Isa’s iPhone', kind: 'ios', canPlay: true, isActive: false };
-const web: DeviceInfo = { id: 'web', name: 'Firefox on Mac', kind: 'web', canPlay: true, isActive: true };
-const remote: DeviceInfo = { id: 'remote', name: 'Watch', kind: 'other', canPlay: false, isActive: false };
+const phone: DeviceInfo = { id: 'phone', name: 'Isa’s iPhone', kind: 'ios', canPlay: true, isActive: false, isCurrent: true, lastSeenAt: Date.now() };
+const web: DeviceInfo = { id: 'web', name: 'Firefox on Mac', kind: 'web', canPlay: true, isActive: true, isCurrent: false, lastSeenAt: Date.now() };
+const remote: DeviceInfo = { id: 'remote', name: 'Watch', kind: 'other', canPlay: false, isActive: false, isCurrent: false, lastSeenAt: Date.now() };
 
 function track(id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary {
   return {
     id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 200_000,
     album: { id: `album-${id}`, title: 'Album', artwork: null }, disc: 1, position: 1,
-    availability, liked: false, explicit: null, hasLyrics: false,
+    availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
   };
 }
 
@@ -42,7 +42,7 @@ describe('deviceRows', () => {
 
   it('says how long a quiet device has been idle, so two of the same name can be told apart', () => {
     const now = Date.UTC(2026, 10, 22, 12);
-    const tab = (id: string, minutes: number): DeviceInfo => ({ id, name: 'Chrome on macOS', kind: 'web', canPlay: true, isActive: false, lastSeenAt: now - minutes * 60_000 });
+    const tab = (id: string, minutes: number): DeviceInfo => ({ id, name: 'Chrome on macOS', kind: 'web', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: now - minutes * 60_000 });
     const rows = deviceRows([tab('now', 1), tab('minutes', 20), tab('hours', 180), tab('days', 3 * 24 * 60), { ...web, isActive: false }], phone, idle, now);
     expect(rows.slice(1).map(row => row.subtitle)).toEqual([
       'Web browser', 'Web browser · Active 20 min ago', 'Web browser · Active 3 h ago', 'Web browser · Active 3 days ago', 'Web browser',
@@ -50,7 +50,7 @@ describe('deviceRows', () => {
   });
 
   it('shows a Squirmy speaker with a speaker icon', () => {
-    const speaker: DeviceInfo = { id: 'speaker', name: 'Living room', kind: 'speaker', canPlay: true, isActive: false };
+    const speaker: DeviceInfo = { id: 'speaker', name: 'Living room', kind: 'speaker', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() };
     expect(deviceRows([phone, speaker], phone, idle).map(row => [row.name, row.subtitle, row.icon])).toEqual([
       ['This iPhone', 'This device', 'iphone'],
       ['Living room', 'Squirmy speaker', 'hifispeaker.fill'],

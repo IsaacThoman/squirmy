@@ -58,7 +58,7 @@ export function deviceRows(
   // The session can also name a player before the device list has caught up with it (it just
   // connected). Without a row of its own the output would fall back to this phone, and the
   // sheet would say "Playing on This iPhone" while the phone is silent.
-  if (!known) others.push({ ...(waiting?.device ?? { name: 'Another device', kind: 'other' as const }), id: activeDeviceId, canPlay: !waiting, isActive: true });
+  if (!known) others.push({ ...(waiting?.device ?? { name: 'Another device', kind: 'other' as const, isCurrent: false, lastSeenAt: now }), id: activeDeviceId, canPlay: !waiting, isActive: true });
   const thisName = `This ${onTv ? 'Apple TV' : thisDevice.kind === 'ios' ? 'iPhone' : 'phone'}`;
   return [thisDevice, ...others].map(device => {
     const active = device.id === activeDeviceId;

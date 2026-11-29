@@ -213,7 +213,7 @@ describe('acquired tracks and their album', () => {
     // No artist row was made for the album artist the files named.
     expect(await db.select().from(artists).where(and(eq(artists.nameKey, matchKey(album.artist.name)), isNull(artists.mergedIntoId)))).toHaveLength(1)
     const artist = body(await app.inject({ url: `/api/v1/artists/${album.artist.id}`, headers: fan.headers }), ArtistDetail)
-    expect(artist.albums.map((item) => item.id)).toEqual([album.albumId])
+    expect(artist.sections.flatMap((section) => section.items.map((item) => item.id))).toEqual([album.albumId])
     // Tracks fetched by playing them are cache, not saves.
     expect(await savedAlbums()).not.toContain(album.albumId)
   })
