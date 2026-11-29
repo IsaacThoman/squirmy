@@ -17,12 +17,12 @@ vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
 const track: TrackSummary = {
   id: 't1', mbid: null, title: 'Slow Tide', artistCredit: 'Low Hum', artists: [],
   durationMs: 180_000, album: null, disc: null, position: null, availability: 'server',
-  liked: false, explicit: false, hasLyrics: false,
+  liked: false, explicit: false, hasLyrics: false, inLibrary: false, rating: null,
 };
 const detail: MixDetail = {
   id: 'm1', name: 'Similar to Slow Tide', description: 'Low Hum',
   artworks: [], trackCount: 1, durationMs: track.durationMs,
-  generatedAt: '2026-11-29T15:00:00.000Z', tracks: [track],
+  generatedAt: '2026-11-29T15:00:00.000Z', seed: null, tracks: [track],
 };
 
 function renderMix(client: QueryClient, seed: MixSeed) {

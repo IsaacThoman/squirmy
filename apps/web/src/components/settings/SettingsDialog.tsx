@@ -343,7 +343,7 @@ export function SettingsDialog({
                   <>
                     <Row htmlFor="share-activity" label="Share listening activity"
                       description="Share what you’re listening to with others on this server.">
-                      <Switch id="share-activity" checked={settings.shareActivity ?? false}
+                      <Switch id="share-activity" checked={settings.shareActivity}
                         onCheckedChange={shareActivity => onSettingsChange({ shareActivity })} />
                     </Row>
                     <Row

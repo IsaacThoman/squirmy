@@ -9,7 +9,7 @@ export const UserSettings = z.object({
   normalizationTarget: NormalizationTarget.default(-18),
   qualityWifi: StreamQuality.default('original'),
   qualityCellular: StreamQuality.default('high'),
-  adaptiveQuality: z.boolean().default(true).optional(),
+  adaptiveQuality: z.boolean().default(true),
   downloadQuality: StreamQuality.default('original'),
   downloadOnWifiOnly: z.boolean().default(true),
   scrobbleListenBrainz: z.boolean().default(false),
@@ -24,8 +24,7 @@ export const UserSettings = z.object({
    */
   libraryIncludesServerMusic: z.boolean().default(false),
   shareNowPlaying: z.boolean().default(false),
-  // Older servers omit this on the wire. Parsing their settings still defaults to off.
-  shareActivity: z.boolean().default(false).optional(),
+  shareActivity: z.boolean().default(false),
   /**
    * Whether the apps offer 1 to 5 star ratings of songs beside the heart. Off by default: the
    * heart is the one way to keep something, and ratings are for people who also want to grade

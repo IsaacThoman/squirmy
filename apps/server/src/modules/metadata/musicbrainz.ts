@@ -282,9 +282,8 @@ export function normalizeDate(raw: string | null | undefined): MbDate {
  * A single, EP or "Other" release stays one whatever its secondary types: a song from a
  * film or a live single is listed with the artist's singles, as stores list it, and a
  * film's soundtrack typed Other (Radiohead's Meeting People Is Easy, a video) is no album
- * of the artist's. Mixtapes keep their
- * primary type, so clients that predate the artist page's Mixtapes section still parse
- * them; the page tells them apart by `secondaryTypes` (catalog/pages.ts).
+ * of the artist's. Mixtapes keep their primary type (`AlbumType` has no mixtape); the artist
+ * page tells them apart by `secondaryTypes` (catalog/pages.ts).
  */
 export function albumType(primary: string | null | undefined, secondary: string[] = []): AlbumType {
   const short = primary?.toLowerCase()

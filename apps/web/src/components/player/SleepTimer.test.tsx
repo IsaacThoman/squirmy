@@ -54,7 +54,7 @@ describe('SleepTimerButton', () => {
     expect(value.setSleepTimer).toHaveBeenCalledWith(null)
   })
 
-  it('is not offered by a server that does not take a timer', () => {
+  it('is not offered before the session has connected', () => {
     renderWithApp(<SleepTimerButton player={player({ canSetSleepTimer: false })} />)
     expect(screen.queryByRole('button', { name: /Sleep timer/ })).not.toBeInTheDocument()
   })

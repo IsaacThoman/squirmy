@@ -15,8 +15,8 @@ import { storedType } from './entities.js'
 
 /**
  * Tells the user's devices what a heart or its removal changed about the entity (already
- * redirect-resolved): its `liked`, its own membership (`inLibrary`, and `library` for tracks
- * and album pages), and for an album, the membership of its songs and artists.
+ * redirect-resolved): its `liked`, its own membership (`inLibrary`, and `library` for album
+ * pages), and for an album, the membership of its songs and artists.
  */
 export async function announceUserChange(userId: string, type: LikeEntityType, id: string) {
   const [row] = await db.select({ id: likes.entityId }).from(likes)
@@ -34,8 +34,8 @@ export async function announceUserChange(userId: string, type: LikeEntityType, i
     artists: type === 'artist' ? [id] : held.filter((entity) => entity.kind === 'artist').map((entity) => entity.id),
   })
   if (type === 'album') fields.library = state.albums.get(id) ?? null
-  for (const [recording, library] of state.recordings) {
-    const values = { inLibrary: library !== null, library }
+  for (const [recording, inLibrary] of state.recordings) {
+    const values = { inLibrary }
     if (recording === id) Object.assign(fields, values)
     else changes.push({ kind: 'patch', entity: 'track', id: recording, fields: values })
   }

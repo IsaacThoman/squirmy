@@ -6,12 +6,12 @@ import { playMedia, resolveMedia } from './siri';
 
 const track: TrackSummary = {
   id: 'track-id', mbid: null, title: 'Night Drive', artistCredit: 'The Band', artists: [], durationMs: 180_000,
-  album: null, disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false,
+  album: null, disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 };
 
 function setup() {
   const library = vi.fn(async (): Promise<SearchResults> => ({
-    artists: [], albums: [], tracks: [track], provider: null, top: { type: 'track', id: track.id },
+    artists: [], albums: [], tracks: [track], provider: null, top: { type: 'track', id: track.id, score: 3 }, ranked: [{ type: 'track', id: track.id, score: 1 }],
   }));
   const catalog = vi.fn(async () => undefined);
   const playHere = vi.fn(() => true);
@@ -68,7 +68,7 @@ describe('Siri media playback', () => {
     let current = true;
     library.mockImplementationOnce(async () => {
       current = false;
-      return { artists: [], albums: [], tracks: [track], provider: null };
+      return { artists: [], albums: [], tracks: [track], provider: null, top: null, ranked: [{ type: 'track', id: track.id, score: 1 }] };
     });
     await expect(playMedia({ ...request, query: track.title }, { ...context, isCurrent: () => current })).resolves.toBe(false);
     expect(playHere).not.toHaveBeenCalled();

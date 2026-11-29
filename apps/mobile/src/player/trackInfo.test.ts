@@ -4,7 +4,7 @@ import { trackInfoNote, trackInfoSections, trackVersionRows } from './trackInfo'
 
 const signal: SignalPath = {
   entryId: 'e1', trackId: '00000000-0000-4000-8000-000000000001', deviceId: 'tv',
-  source: { codec: 'flac', lossless: true, bitrate: 1_000_000, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: 30_000_000 },
+  source: { codec: 'flac', lossless: true, bitrate: 1_000_000, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: 30_000_000, versionId: null },
   delivery: { profile: 'original', transcoded: false, codec: 'flac', lossless: true, bitrate: 1_000_000, sampleRate: 44_100, bitDepth: 16, reason: null, local: false },
   normalization: { mode: 'off', applied: null, gainDb: null },
 };

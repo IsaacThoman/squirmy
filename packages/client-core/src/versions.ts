@@ -17,7 +17,7 @@ const tierRank: Record<AudioTier, number> = { lossy: 0, lossless: 1, hi_res_loss
  * lossless version has every song. Lossy, the ordinary case, has no badge.
  */
 export function albumQuality(album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>): AudioQuality | null {
-  const versions = album.ownedVersions ?? []
+  const versions = album.ownedVersions
   const picked = album.versionId ? versions.find(version => version.id === album.versionId) : undefined
   const candidates = picked ? [picked] : versions.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
   let best: AudioTier = 'lossy'
@@ -27,7 +27,7 @@ export function albumQuality(album: Pick<AlbumDetail, 'ownedVersions' | 'version
 
 /** Whether the album page shows a Versions control: the server holds two versions or more. */
 export function hasVersions(album: Pick<AlbumDetail, 'ownedVersions'>): boolean {
-  return (album.ownedVersions?.length ?? 0) > 1
+  return album.ownedVersions.length > 1
 }
 
 type Edition = Pick<AlbumVersion, 'disambiguation' | 'releaseDate' | 'format' | 'country' | 'label' | 'catalogNumber' | 'identified'>

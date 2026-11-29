@@ -86,18 +86,18 @@ describe('userdata', () => {
       // Every copy of the track (album and artist pages, playlists, history, songs lists,
       // search results) takes the heart and its library state from the patch; only the lists
       // that gain or lose it are fetched again, and never a search.
-      expect(changed.mock.calls).toEqual([[{ user: mira.id }, [{ kind: 'patch', entity: 'track', id: track, fields: { liked: true, inLibrary: true, library: 'saved' } }]]])
+      expect(changed.mock.calls).toEqual([[{ user: mira.id }, [{ kind: 'patch', entity: 'track', id: track, fields: { liked: true, inLibrary: true } }]]])
       expect(invalidated.mock.calls).toEqual([[{ user: mira.id }, [queryKeys.likes(), queryKeys.library(), queryKeys.home()]]])
       changed.mockClear()
       await call(mira, { method: 'DELETE', url: `/me/likes/track/${track}` })
-      expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'track', id: track, fields: { liked: false, inLibrary: false, library: null } }])
+      expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'track', id: track, fields: { liked: false, inLibrary: false } }])
       changed.mockClear()
       await call(mira, { method: 'PUT', url: `/me/likes/album/${album.albumId}` })
       // A saved album puts its artists in the library; its songs join as their files arrive.
       const albumChanges = changed.mock.calls[0]![1]
       expect(albumChanges[0]).toEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: true, library: 'saved' } })
       expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { inLibrary: true } })
-      expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'track', id: track, fields: { inLibrary: false, library: null } })
+      expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'track', id: track, fields: { inLibrary: false } })
     })
 
     it('patches the album page a hearted bonus track is filed under', async () => {

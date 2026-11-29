@@ -32,7 +32,7 @@ describe('version labels', () => {
   })
 
   it('shows the control from two versions', () => {
-    expect(hasVersions({})).toBe(false)
+    expect(hasVersions({ ownedVersions: [] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp, remaster] })).toBe(true)
   })
@@ -59,7 +59,7 @@ describe('albumQuality', () => {
   })
 
   it('says nothing for lossy music or an album without versions', () => {
-    expect(albumQuality({ ownedVersions: [version('1', 'lossy')] })).toBeNull()
-    expect(albumQuality({})).toBeNull()
+    expect(albumQuality({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBeNull()
+    expect(albumQuality({ ownedVersions: [], versionId: null })).toBeNull()
   })
 })

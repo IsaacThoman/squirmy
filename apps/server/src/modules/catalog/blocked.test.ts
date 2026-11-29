@@ -221,7 +221,7 @@ describe('artist blocking', () => {
       const user = await signIn({ settings: { libraryIncludesServerMusic: true } })
       const deviceId = newId()
       const socketId = `sock-${newId()}`
-      await greet(user.id, socketId, { device: { id: deviceId, name: 'Test', kind: 'web' }, canPlay: true }, () => {})
+      await greet(user.id, socketId, { device: { id: deviceId, name: 'Test', kind: 'web' }, canPlay: true, detached: false }, () => {})
       try {
         // Start playing blocked artist track first (before blocking), with an allowed track and another blocked track queued.
         const first = await sendCommand(user.id, deviceId, {
@@ -345,7 +345,7 @@ describe('artist blocking', () => {
       await createPlay({ userId: listener.id, recordingId: allowedAlbum.tracks[0]!.recordingId, albumId: allowedAlbum.albumId })
 
       await put(listener, `/me/blocked-artists/${blockedArtist.id}`)
-      const home = body(await get(listener, '/home?layout=personal&stations=true'), HomeResponse)
+      const home = body(await get(listener, '/home'), HomeResponse)
       const stationsSection = home.sections.find((section) => section.kind === 'stations')
       const nineties = stationsSection?.kind === 'stations'
         ? stationsSection.stations.find((station) => station.id === 'preset:decade:1990')

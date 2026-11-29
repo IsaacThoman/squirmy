@@ -4,7 +4,7 @@ import { plural } from './format.js'
 /**
  * The parts of a user that decide what they can play. Null or undefined (signed out, or
  * not loaded yet) counts as someone who may not fetch, so nothing looks playable that
- * would then fail. `allowsExplicit` left out (a server from before the setting) allows it.
+ * would then fail. `allowsExplicit` and `blockedArtistIds` left out keep nothing back.
  */
 export type Viewer = Pick<User, 'role' | 'canAcquire'> & Partial<Pick<User, 'allowsExplicit' | 'blockedArtistIds'>>
 
@@ -113,16 +113,9 @@ export function librarySave(item: { liked: boolean }, saved?: boolean): LibraryS
   return { saved: value, label: value ? 'Remove from library' : 'Save to library' }
 }
 
-/**
- * How many of an artist's releases there are, and how many play for a viewer who may not
- * fetch music. A server that predates the counts sends every release in `albums`, so they
- * are counted there.
- */
-export function artistReleaseCounts(
-  artist: Pick<ArtistDetail, 'albums' | 'releaseCount' | 'ownedReleaseCount'>, viewer: Viewer | null | undefined,
-): { total: number; playing: number } {
-  if (artist.releaseCount !== undefined && artist.ownedReleaseCount !== undefined) return { total: artist.releaseCount, playing: artist.ownedReleaseCount }
-  return { total: artist.albums.length, playing: artist.albums.filter(album => albumPresentation(album, viewer) === 'normal').length }
+/** How many of an artist's releases there are, and how many play for a viewer who may not fetch music. */
+export function artistReleaseCounts(artist: Pick<ArtistDetail, 'releaseCount' | 'ownedReleaseCount'>): { total: number; playing: number } {
+  return { total: artist.releaseCount, playing: artist.ownedReleaseCount }
 }
 
 /**
@@ -130,8 +123,8 @@ export function artistReleaseCounts(
  * 12 releases available`. Null when everything plays for this viewer.
  */
 export function artistAvailabilityNote(
-  artist: Pick<ArtistDetail, 'albums' | 'releaseCount' | 'ownedReleaseCount'>, viewer: Viewer | null | undefined,
+  artist: Pick<ArtistDetail, 'releaseCount' | 'ownedReleaseCount'>, viewer: Viewer | null | undefined,
 ): string | null {
-  const { total, playing } = artistReleaseCounts(artist, viewer)
+  const { total, playing } = artistReleaseCounts(artist)
   return canFetch(viewer) || playing >= total ? null : `${playing.toLocaleString()} of ${plural(total, 'release')} available`
 }
