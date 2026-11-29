@@ -27,34 +27,28 @@ export type AudioRouteChange = { reason: 'oldDeviceUnavailable' | 'other' };
 type NowPlayingModule = {
   setItem(item: NowPlayingItem): Promise<void>;
   setPlayback(playing: boolean, positionMs: number): Promise<void>;
-  setQueuePosition?: (index: number | null, count: number | null) => Promise<void>;
-  setCarPlayConnected?: (connected: boolean) => Promise<void>;
+  setQueuePosition(index: number | null, count: number | null): Promise<void>;
+  setCarPlayConnected(connected: boolean): Promise<void>;
   /**
    * The star beside the transport controls: shown while `available`, filled while `active`.
    * `label` is what VoiceOver and the long-press menu call it. Leaves the elapsed time alone.
    */
   setFavorite(available: boolean, active: boolean, label: string): Promise<void>;
   clear(): Promise<void>;
-  /**
-   * Opens the system's AirPlay and Bluetooth picker, which chooses where this phone's own sound
-   * goes. Missing in an app built before it was added.
-   */
-  showRoutePicker?: () => Promise<void>;
-  /**
-   * Asks iOS for background running time (about 30 s) while `hold`, or gives it back.
-   * Missing in an app built before it was added.
-   */
-  holdBackgroundTime?: (hold: boolean) => Promise<void>;
-  /** Where the sound goes now. Missing in an app built before it was added. */
-  currentOutputs?: () => AudioOutput[];
-  /** Whether this system has the SF Symbol. Missing in an app built before it was added. */
-  hasSymbol?: (name: string) => boolean;
+  /** Opens the system's AirPlay and Bluetooth picker, which chooses where this device's own sound goes. */
+  showRoutePicker(): Promise<void>;
+  /** Asks iOS for background running time (about 30 s) while `hold`, or gives it back. */
+  holdBackgroundTime(hold: boolean): Promise<void>;
+  /** Where the sound goes now. */
+  currentOutputs(): AudioOutput[];
+  /** Whether this system has the SF Symbol. */
+  hasSymbol(name: string): boolean;
   addListener(event: 'onRemoteCommand', listener: (command: RemoteCommand) => void): EventSubscription;
   addListener(event: 'onInterruption', listener: (interruption: AudioInterruption) => void): EventSubscription;
   addListener(event: 'onRouteChange', listener: (change: AudioRouteChange) => void): EventSubscription;
 };
 
-/** iOS only; `null` where there is no lock screen integration. */
+/** iOS and tvOS; `null` elsewhere and where the app runs without its native modules (Expo Go). */
 export default requireOptionalNativeModule<NowPlayingModule>('SquirmyNowPlaying');
 
 type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown } };
@@ -75,7 +69,7 @@ export type SliderBarProps = ViewProps & {
 /**
  * A thumbless `UISlider`, as Apple Music's scrubber, that only draws: it takes no touches and
  * is not an accessibility element, so the view around it owns both. iOS only; `null`
- * elsewhere, and in an app built before it was added.
+ * elsewhere, the TV included.
  */
 export const SliderBar: ComponentType<SliderBarProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyNowPlaying')
   ? requireNativeView<SliderBarProps>('SquirmyNowPlaying')
@@ -91,7 +85,7 @@ type SystemVolumeModule = {
 
 /**
  * The phone's own output volume, which the side buttons and Control Center change. iOS only;
- * `null` elsewhere, and in an app built before it was added.
+ * `null` elsewhere, the TV included.
  */
 export const SystemVolume = requireOptionalNativeModule<SystemVolumeModule>('SquirmySystemVolume');
 
