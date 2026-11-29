@@ -25,11 +25,6 @@ export function browserTab(device: Pick<DeviceInfo, 'id' | 'kind'>): { browserId
   return { browserId: match[1]!.toLowerCase(), tab: match[2] ? Number(match[2]) : 1 }
 }
 
-/** The id of the first tab of `tab`'s browser ("<uuid>-3" gives "<uuid>"). */
-export function webDeviceId(browserId: string, tab: number): string {
-  return tab === 1 ? browserId : `${browserId}-${tab}`
-}
-
 /**
  * Older web clients put the tab number in the name ("Chrome on macOS (2)"); a list that
  * meets one shows the name without it.

@@ -205,14 +205,14 @@ async function getTranscodeStream(context: Context): Promise<typeof sent> {
   const recordingId = await songId(context)
   const signed = `${user.id}:${profile}.${expires}.${fileId}`
   const [source, proof, trailing] = signature.split('~')
-  if (trailing !== undefined) throw invalidParameter('transcodeParams')
-  const bound = proof && verify(tokenPurpose, `${signed}:${recordingId}:${source}`, proof)
-  if (!bound && !verify(tokenPurpose, signed, signature)) throw invalidParameter('transcodeParams')
+  if (!source || !proof || trailing !== undefined || !verify(tokenPurpose, `${signed}:${recordingId}:${source}`, proof)) {
+    throw invalidParameter('transcodeParams')
+  }
   let [file] = await db.select().from(mediaFiles).where(and(eq(mediaFiles.id, fileId), isNull(mediaFiles.missingSince)))
   if (!file) {
-    // Older tokens authorize just one file. New tokens can survive cache eviction
-    // if the delivery for the same recording still satisfies the negotiated profile.
-    if (!bound || !await onDemandPolicy(user)) throw notFound('Song')
+    // A token survives cache eviction while a delivery of the same recording still
+    // satisfies the negotiated profile.
+    if (!await onDemandPolicy(user)) throw notFound('Song')
     const replacement = await playableFile(context, recordingId)
     if (!replacement) return sent
     if (sourceKey(replacement) !== source) throw invalidParameter('transcodeParams')
