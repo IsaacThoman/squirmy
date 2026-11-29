@@ -54,13 +54,13 @@ describe('album page', () => {
     const first = within(list).getByText('Andante').closest('li')!
     expect(within(first).getByText('3')).toBeInTheDocument()
     expect(within(first).getByTitle('Explicit')).toBeInTheDocument()
-    await userEvent.click(within(first).getByRole('button', { name: `Credits for ${tracks[0]!.title}` }))
+    // Credits live in the row's menu only, not as a button beside the title.
+    expect(within(first).queryByRole('button', { name: `Credits for ${tracks[0]!.title}` })).toBeNull()
+    await userEvent.click(within(list).getByRole('button', { name: `More options for ${tracks[0]!.title}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Credits' }))
     expect(await screen.findByRole('menuitem', { name: composer.name })).toBeInTheDocument()
     expect(screen.getByText('Composer')).toBeInTheDocument()
-    await userEvent.keyboard('{Escape}')
-    await userEvent.click(within(list).getByRole('button', { name: `More options for ${tracks[0]!.title}` }))
-    expect(await screen.findByRole('menuitem', { name: 'Credits' })).toBeInTheDocument()
-    await userEvent.keyboard('{Escape}')
+    await userEvent.keyboard('{Escape}{Escape}')
     await userEvent.click(within(list).getByRole('button', { name: `Play ${tracks[1]!.title}` }))
     await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[1]!.id))
   })
