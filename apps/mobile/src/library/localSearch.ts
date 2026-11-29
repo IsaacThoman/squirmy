@@ -162,5 +162,7 @@ export function localResults(items: readonly SearchItem[]): SearchResults {
     albums: items.flatMap(item => (item.type === 'album' ? [item.album] : [])),
     tracks: items.flatMap(item => (item.type === 'track' ? [item.track] : [])),
     provider: null,
+    top: null,
+    ranked: [],
   };
 }

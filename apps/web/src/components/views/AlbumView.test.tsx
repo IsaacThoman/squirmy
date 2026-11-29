@@ -481,7 +481,7 @@ describe('album page', () => {
     const { services, api } = fakeServices()
     const mira = artistDetail(blueHour.artists[0]!.id)!
     const deluxe = { ...summary(blueHour), id: '00000000-0000-4000-8200-0000000000ee', title: 'Blue Hour (Deluxe Edition)' }
-    api.catalog.artist.mockResolvedValue({ ...mira, albums: [deluxe, ...mira.albums] })
+    api.catalog.artist.mockResolvedValue({ ...mira, sections: mira.sections.map(section => (section.key === 'album' ? { ...section, items: [deluxe, ...section.items] } : section)) })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const versions = await screen.findByRole('region', { name: 'Other versions' })
     expect(within(versions).getByRole('link', { name: 'Blue Hour (Deluxe Edition)' })).toHaveAttribute('href', `/album/${deluxe.id}`)

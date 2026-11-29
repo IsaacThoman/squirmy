@@ -23,8 +23,8 @@ describe('albumQuality', () => {
     expect(albumQuality({ ownedVersions: [version('1', 'lossless'), lossy], versionId: lossy.id })).toBeNull();
   });
 
-  it('says nothing for lossy music or an older server', () => {
-    expect(albumQuality({ ownedVersions: [version('1', 'lossy')] })).toBeNull();
-    expect(albumQuality({})).toBeNull();
+  it('says nothing for lossy music', () => {
+    expect(albumQuality({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBeNull();
+    expect(albumQuality({ ownedVersions: [], versionId: null })).toBeNull();
   });
 });

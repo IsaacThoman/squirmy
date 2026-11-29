@@ -32,7 +32,7 @@ describe('version labels', () => {
   })
 
   it('shows the control from two versions', () => {
-    expect(hasVersions({})).toBe(false)
+    expect(hasVersions({ ownedVersions: [] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp, remaster] })).toBe(true)
   })

@@ -17,6 +17,8 @@ const descriptor: PlaybackDescriptor = {
   expiresAt: '2026-11-29T00:00:00Z', profile: 'original', transcoded: false, mime: 'audio/flac',
   codec: 'flac', lossless: true, bitrate: 512, sampleRate: 44100, bitDepth: 16,
   durationMs: song.durationMs ?? 0, bytes: 5, normalization: null,
+  source: { codec: 'flac', lossless: true, bitrate: 512, sampleRate: 44100, bitDepth: 16, channels: 2, bytes: 5, versionId: null },
+  transcodeReason: null, timing: null,
 }
 
 function memory() {

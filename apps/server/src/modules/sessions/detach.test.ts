@@ -53,10 +53,9 @@ class Peer {
     }
   }
 
-  /** `detached` as a client that can detach sends it; leave it out to speak like an older client. */
+  /** `detached`: whether this client believes it is in its own session. */
   hello(options: { canPlay?: boolean; detached?: boolean } = {}): Promise<SessionHelloAck> {
-    const hello: SessionHello = { device: { id: this.deviceId, name: this.deviceId, kind: 'web' }, canPlay: options.canPlay ?? true }
-    if (options.detached !== undefined) hello.detached = options.detached
+    const hello: SessionHello = { device: { id: this.deviceId, name: this.deviceId, kind: 'web' }, canPlay: options.canPlay ?? true, detached: options.detached ?? false }
     return this.socket.emitWithAck('session:hello', hello)
   }
 
@@ -154,10 +153,9 @@ describe('detached sessions', () => {
   }
   const storedRows = () => db.select().from(detachedSessions).where(eq(detachedSessions.userId, user.id))
 
-  it('says it can detach, and which session a snapshot is of', async () => {
+  it('says which session a snapshot is of', async () => {
     const a = await device('device-a-1')
     const reply = await a.hello({ detached: false })
-    expect(reply.capabilities).toContain('detach')
     expect(reply.snapshot.scope).toEqual({ type: 'shared' })
     expect(reply.detachedEnded).toBeUndefined()
   })
@@ -373,18 +371,6 @@ describe('detached sessions', () => {
     // The re-sent command is acked with the current version, not applied a second time.
     expect(await again.send({ type: 'next' }, 'kept-16')).toEqual({ ok: true, version: reply.snapshot.version })
     expect((await again.hello({ detached: true })).snapshot.state.current?.trackId).toBe(album.tracks[1]!.recordingId)
-  })
-
-  it('puts a device back in the shared session when its client cannot detach', async () => {
-    const a = await device('device-a-12')
-    const b = await device('device-b-12')
-    ok(await a.detach())
-    await close(a, b)
-    const old = await open('device-a-12')
-    const reply = await old.hello({})
-    expect(reply.snapshot.scope).toEqual({ type: 'shared' })
-    expect(reply.detachedEnded).toBeUndefined()
-    expect(await storedRows()).toEqual([])
   })
 
   it('forgets an own session a week after its device was last seen', async () => {

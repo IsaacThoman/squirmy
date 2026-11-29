@@ -54,7 +54,7 @@ describe('devices picker', () => {
   })
 
   it('waits for a playing device that went away instead of offering it, and names it from when it was listed', async () => {
-    const desk = { id: 'desk', name: 'Desk Mac', kind: 'desktop' as const, canPlay: true, isActive: true }
+    const desk = { id: 'desk', name: 'Desk Mac', kind: 'desktop' as const, canPlay: true, isActive: true, isCurrent: false, lastSeenAt: Date.now() }
     const { player: value, controls } = player({ activeDeviceId: desk.id, away: { id: desk.id, device: desk } })
     renderWithApp(<DeviceList player={value} />)
     expect(screen.getByRole('status')).toHaveTextContent('Reconnecting to Desk Mac…')
@@ -87,10 +87,9 @@ describe('devices picker', () => {
 
   it('says how long a quiet device has been idle, so two of the same name can be told apart', () => {
     const now = Date.UTC(2026, 10, 22, 12)
-    const desk = { id: 'desk', name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false }
+    const desk = { id: 'desk', name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() }
     expect(formatIdle(now - 3 * 3_600_000, now)).toBe(' · Active 3 hours ago')
     expect(formatIdle(now - 60_000, now)).toBe('')
-    expect(formatIdle(undefined, now)).toBe('')
     const old = { ...desk, id: 'old', lastSeenAt: Date.now() - 2 * 86_400_000 }
     renderWithApp(<DeviceList player={player({ devices: [...devices, { ...desk, lastSeenAt: Date.now() }, old] }).player} />)
     const rows = screen.getAllByRole('button', { name: /Chrome on macOS/ }).map(row => row.textContent)
@@ -99,18 +98,17 @@ describe('devices picker', () => {
 
   it('lists the other tabs of this browser once, as "Another tab", and never shows a tab number', () => {
     const browser = '0b6f3c1e-8f2a-4c1d-9e7b-2a5d6c7e8f90'
-    const tab = (slot: number, extra = {}) => ({ id: slot === 1 ? browser : `${browser}-${slot}`, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false, ...extra })
-    const tabs = [tab(1, { isActive: true }), tab(2), tab(3, { name: 'Chrome on macOS (3)' })]
+    const tab = (slot: number, extra = {}) => ({ id: slot === 1 ? browser : `${browser}-${slot}`, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now(), ...extra })
+    const tabs = [tab(1, { isActive: true }), tab(2), tab(3)]
     renderWithApp(<DeviceList player={player({ devices: [...tabs, devices[1]!], thisDeviceId: `${browser}-2`, activeDeviceId: browser }).player} />)
     expect(screen.getByText('Listening on').nextSibling).toHaveTextContent('Another tab')
     expect(screen.getByRole('button', { name: /This browser/ })).toHaveTextContent('Play in this tab')
-    expect(screen.queryByText(/\(3\)/)).toBeNull()
     expect(screen.queryByText('Chrome on macOS')).toBeNull()
   })
 
   it('marks the device button when another tab is playing', () => {
     const browser = '0b6f3c1e-8f2a-4c1d-9e7b-2a5d6c7e8f90'
-    const tabs = [{ id: browser, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: true }, { id: `${browser}-2`, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false }]
+    const tabs = [{ id: browser, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: true, isCurrent: false, lastSeenAt: Date.now() }, { id: `${browser}-2`, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() }]
     const value = player({ devices: tabs, thisDeviceId: `${browser}-2`, activeDeviceId: browser }).player
     renderWithApp(<PlayerBar player={value} liked={false} onToggleLike={() => {}} queueOpen={false} onToggleQueue={() => {}} lyricsOpen={false} onToggleLyrics={() => {}} onOpenNowPlaying={() => {}} />)
     expect(screen.queryByText('Playing in another tab')).toBeNull()

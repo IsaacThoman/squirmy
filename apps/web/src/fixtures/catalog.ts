@@ -6,7 +6,7 @@ import { parseLrc, stripWordStamps } from '@squirmy/client-core'
 import { ARTIST_SECTION_KEYS } from '@squirmy/contracts'
 import type {
   AlbumDetail, AlbumSummary, AlbumType, ArtistDetail, ArtistSection, ArtistSummary, Artwork, ArtSize, HomeResponse, Lyrics, MixDetail, MixSeed,
-  PlaylistDetail, PlaylistSummary, SearchKind, SearchRanked, SearchResults, TrackAvailability, TrackSummary,
+  PlaylistDetail, PlaylistSummary, SearchKind, SearchRanked, SearchResultKind, SearchResults, TrackAvailability, TrackSummary,
 } from '@squirmy/contracts'
 import { artistSectionTitle } from '@/lib/catalog'
 
@@ -67,6 +67,7 @@ export const artists: ArtistSummary[] = artistSeeds.map((seed, index) => ({
   name: seed.name,
   image: seed.cover ? art(seed.cover, uuid(8, seed.cover)) : null,
   inLibrary: seed.inLibrary,
+  blocked: false,
 }))
 const artistBySlug = new Map(artistSeeds.map((seed, index) => [seed.slug, artists[index]]))
 
@@ -271,7 +272,7 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
       explicit: song.explicit ?? false,
       hasLyrics: Boolean(song.lyrics),
       inLibrary: collected,
-      library: collected ? 'collection' : null,
+      rating: null,
     }
     tracksBySlug.set(song.slug, track)
     return track
@@ -298,6 +299,9 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
     liked: Boolean(seed.liked),
     wanted: Boolean(seed.wanted),
     library: owned ? 'collection' : null,
+    versions: [],
+    ownedVersions: [],
+    versionId: null,
   }
 })
 
@@ -339,12 +343,11 @@ export function artistDetail(id: string): ArtistDetail | null {
     genres: seed.genres,
     liked: index === 0,
     topTracks: own.flatMap(item => item.discs.flatMap(disc => disc.tracks)).slice(0, 5),
-    albums: releases,
-    appearsOn: [],
     sections,
     releaseCount: releases.length,
     ownedReleaseCount: releases.filter(item => item.availability === 'full' || item.availability === 'partial').length,
     similar: artists.filter(artist => artist.id !== id && artist.inLibrary).slice(index % 4, (index % 4) + 6),
+    radio: own.length > 0,
   }
 }
 
@@ -360,7 +363,7 @@ function playlist(n: number, name: string, description: string | null, slugs: st
   const artworks = [...new Map(items.flatMap(item => item.track.album?.artwork ? [[item.track.album.artwork.id, item.track.album.artwork]] : [])).values()].slice(0, 4)
   return {
     id: uuid(4, n), name, description, ...owner, isPublic: n === 1, trackCount: items.length,
-    durationMs: items.reduce((sum, item) => sum + item.track.durationMs, 0), artworks, updatedAt, items,
+    durationMs: items.reduce((sum, item) => sum + item.track.durationMs, 0), artworks, updatedAt, items, smart: false, rules: null,
   }
 }
 
@@ -375,7 +378,7 @@ export const playlists: PlaylistDetail[] = [
   playlist(4, 'Empty for now', 'Nothing here yet.', []),
 ]
 
-export const playlistSummaries: PlaylistSummary[] = playlists.map(({ items: _items, ...rest }) => rest)
+export const playlistSummaries: PlaylistSummary[] = playlists.map(({ items: _items, rules: _rules, ...rest }) => rest)
 
 export function playlistDetail(id: string) {
   return playlists.find(item => item.id === id) ?? null
@@ -396,7 +399,7 @@ export const home: HomeResponse = {
   ],
 }
 
-function mix(n: number, name: string, slugs: string[], seed?: MixSeed): MixDetail {
+function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = null): MixDetail {
   const tracks = slugs.map(track)
   const artistNames = [...new Set(tracks.map(item => item.artistCredit))]
   const artworks = [...new Map(tracks.flatMap(item => (item.album?.artwork ? [[item.album.id, item.album.artwork] as const] : []))).values()].slice(0, 4)
@@ -429,7 +432,7 @@ export function mixDetail(id: string) {
   return mixes.find(item => item.id === id) ?? similarMixes.find(item => item.id === id) ?? null
 }
 
-/** The personal Home of this release (`layout: 'personal'`). */
+/** Home's rails. */
 export const personalHome: HomeResponse = {
   sections: [
     { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
@@ -466,7 +469,7 @@ export function searchFixtures(query: string) {
   const topArtist = library.artists.find(artist => exact(artist.name))
   const topAlbum = library.albums.find(item => exact(item.title))
   const topTrack = library.tracks.find(item => exact(item.title))
-  const top = topArtist ? { type: 'artist' as const, id: topArtist.id } : topAlbum ? { type: 'album' as const, id: topAlbum.id } : topTrack ? { type: 'track' as const, id: topTrack.id } : null
+  const top = topArtist ? { type: 'artist' as const, id: topArtist.id, score: 3 } : topAlbum ? { type: 'album' as const, id: topAlbum.id, score: 3 } : topTrack ? { type: 'track' as const, id: topTrack.id, score: 3 } : null
   const catalogLists = {
     artists: artists.filter(artist => !artist.inLibrary && matches(artist.name)),
     albums: albums.filter(item => item.availability === 'none' || item.availability === 'on_demand').map(summary).filter(item => matches(item.title, item.artistCredit)),
@@ -485,12 +488,12 @@ export function searchFixtures(query: string) {
   }
   return {
     library: { ...library, top, ranked: rankOf(library, 0.75) },
-    catalog: { ...catalogLists, provider: 'deezer', ranked: rankOf(catalogLists, 0.7) },
+    catalog: { ...catalogLists, provider: 'deezer', top: null, ranked: rankOf(catalogLists, 0.7) },
   }
 }
 
 /** One page of a search answer, as the server pages a filter: one kind, after `offset`. */
-export function searchPage(answer: SearchResults, { type, offset = 0, limit = 20 }: { type?: SearchKind; offset?: number; limit?: number }): SearchResults {
+export function searchPage(answer: SearchResults, { type, offset = 0, limit = 20 }: { type?: SearchResultKind; offset?: number; limit?: number }): SearchResults {
   const page = <T,>(kind: SearchKind, items: T[]) => (type && type !== kind ? [] : items.slice(offset, offset + limit))
   // The server says which albums and artists the viewer saved, for their rows' menus.
   const lists = {
@@ -499,7 +502,7 @@ export function searchPage(answer: SearchResults, { type, offset = 0, limit = 20
     tracks: page('track', answer.tracks),
   }
   const ids = new Set([...lists.artists, ...lists.albums, ...lists.tracks].map(item => item.id))
-  return { ...answer, ...lists, top: type || offset ? null : answer.top, ranked: answer.ranked?.filter(entry => ids.has(entry.id)) }
+  return { ...answer, ...lists, top: type || offset ? null : answer.top, ranked: answer.ranked.filter(entry => ids.has(entry.id)) }
 }
 
 function normalize(value: string) {

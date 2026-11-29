@@ -9,8 +9,9 @@ function descriptor(overrides: Partial<PlaybackDescriptor> = {}): PlaybackDescri
     trackId: id, albumId: null, fileId: id, url: '/api/v1/stream/x', expiresAt: new Date(0).toISOString(),
     profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac', lossless: true,
     bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, durationMs: 1000, bytes: 1_000_000, normalization: null,
-    source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 1_000_000 },
+    source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 1_000_000, versionId: null },
     transcodeReason: null,
+    timing: null,
     ...overrides,
   }
 }
@@ -37,16 +38,9 @@ describe('signalReport', () => {
     const transcoded = descriptor({ profile: 'aac_256', transcoded: true, codec: 'aac', lossless: false, bitrate: 256_000, sampleRate: 48_000, bitDepth: null, transcodeReason: 'quality' })
     const report = signalReport('e1', transcoded, off, false)
     expect(signalQuality(report)).toBeNull()
-    expect(report.source?.bitDepth).toBe(24)
+    expect(report.source.bitDepth).toBe(24)
     expect(report.delivery).toMatchObject({ profile: 'aac_256', reason: 'quality', local: false })
     expect(signalQuality(signalReport('e1', descriptor(), off, false))).toBe('hi_res_lossless')
-  })
-
-  it('takes an older server\'s original as the file, and knows nothing of a transcode\'s', () => {
-    const { source: _source, transcodeReason: _reason, ...old } = descriptor()
-    expect(signalReport('e1', old, off, false).source).toMatchObject({ codec: 'flac', sampleRate: 96_000, channels: null })
-    const oldTranscode = { ...old, profile: 'mp3_320' as const, transcoded: true, codec: 'mp3', lossless: false }
-    expect(signalReport('e1', oldTranscode, off, false)).toMatchObject({ source: null, delivery: { reason: null } })
   })
 
   it('states the gain applied in dB, rounded', () => {

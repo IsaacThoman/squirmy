@@ -10,7 +10,7 @@ import { audioQualityLabel, codecLabel, formatBitrate, formatSampleRate } from '
 
 /** Whether the album page shows a Versions control: the server holds two versions or more. */
 export function hasVersions(album: Pick<AlbumDetail, 'ownedVersions'>): boolean {
-  return (album.ownedVersions?.length ?? 0) > 1
+  return album.ownedVersions.length > 1
 }
 
 type Edition = Pick<AlbumVersion, 'disambiguation' | 'releaseDate' | 'format' | 'country' | 'label' | 'catalogNumber' | 'identified'>

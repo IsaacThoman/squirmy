@@ -23,9 +23,9 @@ describe('Enhanced LRC', () => {
     })
   })
 
-  it('serves plain lyrics as they are, without lines', () => {
+  it('serves plain lyrics as they are, without timed lines', () => {
     const served = servedLyrics({ trackId: '0190d1f6-0000-7000-8000-000000000001', synced: null, plain: 'just words', instrumental: false, source: 'lrclib' })
-    expect(served).toEqual({ trackId: '0190d1f6-0000-7000-8000-000000000001', synced: null, plain: 'just words', instrumental: false, source: 'lrclib' })
+    expect(served).toEqual({ trackId: '0190d1f6-0000-7000-8000-000000000001', synced: null, plain: 'just words', instrumental: false, source: 'lrclib', lines: [] })
   })
 })
 

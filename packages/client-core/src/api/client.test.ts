@@ -18,6 +18,8 @@ const track: TrackSummary = {
   liked: false,
   explicit: null,
   hasLyrics: false,
+  inLibrary: false,
+  rating: null,
 }
 
 function respond(status: number, body: unknown, statusText = '') {
@@ -42,7 +44,7 @@ describe('createApiClient', () => {
   })
 
   it('sends a bearer token when it has one', async () => {
-    const fetch = respond(200, { tracks: [track] })
+    const fetch = respond(200, { tracks: [track], requestedIds: [id] })
     const api = createApiClient({ baseUrl: '', fetch, getToken: async () => 'secret' })
     const result = await api.catalog.trackSummaries({ tracks: [{ id, albumId: null }] })
     const [url, init] = fetch.mock.calls[0]!
@@ -114,7 +116,7 @@ describe('createApiClient', () => {
   })
 
   it('passes an abort signal through to fetch', async () => {
-    const fetch = respond(200, { artists: [], albums: [], tracks: [], provider: null })
+    const fetch = respond(200, { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
     const api = createApiClient({ baseUrl: '', fetch })
     const signal = { aborted: false }
     await api.search.library({ q: 'blue' }, { signal })

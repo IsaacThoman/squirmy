@@ -74,8 +74,8 @@ export const PlaybackSource = z.object({
   bitDepth: z.number().int().nullable(),
   channels: z.number().int().nullable(),
   bytes: z.number().int().nullable(),
-  /** The version the file is of (see `TrackVersions`), so Track info can mark it. Absent from older servers. */
-  versionId: VersionId.optional(),
+  /** The version the file is of (see `TrackVersions`), so Track info can mark it; null for a file of no version. */
+  versionId: VersionId.nullable(),
 })
 export type PlaybackSource = z.infer<typeof PlaybackSource>
 
@@ -133,11 +133,11 @@ export const PlaybackDescriptor = z.object({
     primingFrames: z.number().int().nonnegative(),
     frames: z.number().int().positive(),
   }).nullish(),
-  /** The file the stream is made from. Absent from older servers. */
-  source: PlaybackSource.optional(),
-  /** Why the stream is transcoded; null when it is not. Absent from older servers. */
-  transcodeReason: TranscodeReason.nullable().optional(),
-  /** The file's timing, for crossfades; null when it is not analysed. Absent from older servers. */
-  timing: PlaybackTiming.nullable().optional(),
+  /** The file the stream is made from. */
+  source: PlaybackSource,
+  /** Why the stream is transcoded; null when it is not. */
+  transcodeReason: TranscodeReason.nullable(),
+  /** The file's timing, for crossfades; null when it is not analysed. */
+  timing: PlaybackTiming.nullable(),
 })
 export type PlaybackDescriptor = z.infer<typeof PlaybackDescriptor>

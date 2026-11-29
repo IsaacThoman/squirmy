@@ -110,7 +110,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   const user = state.status === 'signedIn' ? state.user : null;
   const role = user?.role;
   const canAcquire = user?.canAcquire;
-  // Left out by servers from before the setting, which play everything.
+  // Signed out, nothing is kept back.
   const allowsExplicit = user?.allowsExplicit ?? true;
   const blockedKey = (user?.blockedArtistIds ?? []).join(',');
   // Rebuilt only when what decides playability changes, not on every new user object.
@@ -308,7 +308,7 @@ export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
     const row = manager?.collectionRow(playlistCollectionId(id));
     if (!manager || !row?.playlist) return null;
     const { updatedAt } = row.playlist;
-    return { ...row.playlist, items: manager.collectionTracks(row.id).map(track => ({ itemId: track.id, addedAt: updatedAt, track })) };
+    return { ...row.playlist, rules: null, items: manager.collectionTracks(row.id).map(track => ({ itemId: track.id, addedAt: updatedAt, track })) };
   }, [id, manager, version]);
 }
 

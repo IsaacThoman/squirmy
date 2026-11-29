@@ -243,8 +243,8 @@ export function rank(query: string, items: readonly RankInput[], signals: RankSi
 /**
  * The top result: the best ranked whose own name matches at least by a later word or a typo, so a result
  * found only through its artist or a provider's fuzzy match never leads. Its `score` is the
- * contract's 1..3 for older clients: 3 the whole name as typed, 2 the whole name once an
- * article or spacing is ignored, 1 anything less.
+ * contract's 1..3, which clients compare between the library's and the catalog's top: 3 the
+ * whole name as typed, 2 the whole name once an article or spacing is ignored, 1 anything less.
  */
 export function topOf(ranked: readonly Ranked[]): SearchTopResult | null {
   const top = ranked.find((item) => item.nameMatch >= Math.min(relevance.typo, relevance.word))

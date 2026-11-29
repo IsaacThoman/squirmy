@@ -1,4 +1,4 @@
-import { ARTIST_SECTION_KEYS, type AlbumSummary, type AlbumType, type ArtistDetail, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts';
+import { ARTIST_SECTION_KEYS, type AlbumSummary, type ArtistDetail, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts';
 import { findCached } from './albums';
 
 /** How often an artist page the server is still filling in (`detailPending`) is asked for again, and how many times. */
@@ -23,7 +23,7 @@ export function findArtistSummary(cached: readonly unknown[], id: string): Artis
 export function artistPlaceholder(artist: ArtistSummary): ArtistDetail {
   return {
     ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: false,
-    topTracks: [], albums: [], similar: [],
+    topTracks: [], sections: [], releaseCount: 0, ownedReleaseCount: 0, similar: [], radio: false,
   };
 }
 
@@ -33,15 +33,14 @@ export function artistPending(artist: ArtistDetail | undefined, answers: number)
 }
 
 /**
- * One heading of an artist's discography. `albums` is what the page shows; `total` how many
- * there are in all. `paged`: the heading is one of the server's sections, whose remaining
- * releases `GET /artists/:id/releases` pages; otherwise the page already has them all.
+ * One heading of an artist's discography: one of the server's sections. `albums` is what the
+ * page shows; `total` how many there are in all, the rest of which `GET /artists/:id/releases` pages.
  */
-export type ReleaseGroup = { key: string; title: string; albums: readonly AlbumSummary[]; total: number; paged: boolean };
+export type ReleaseGroup = { key: ArtistSectionKey; title: string; albums: readonly AlbumSummary[]; total: number };
 
 export const appearsOnKey = 'appears_on';
 
-/** Headings in the app's words; a section a newer server adds keeps the server's title. */
+/** Headings in the app's words. */
 const sectionTitles: Record<ArtistSectionKey, string> = {
   album: 'Albums', mixtape: 'Mixtapes', ep: 'EPs', single: 'Singles', live: 'Live Albums', compilation: 'Compilations',
   soundtrack: 'Soundtracks', other: 'Other Releases', appears_on: 'Appears On',
@@ -51,35 +50,9 @@ export function isArtistSectionKey(key: string): key is ArtistSectionKey {
   return (ARTIST_SECTION_KEYS as readonly string[]).includes(key);
 }
 
-/**
- * Discography headings of a server that sends every release in `albums`, grouped here. EPs
- * and singles share a rail, as on Apple Music; soundtracks and other releases keep their
- * own, apart from compilations.
- */
-const legacyGroups: { key: string; title: string; types: readonly AlbumType[] }[] = [
-  { key: 'album', title: 'Albums', types: ['album'] },
-  { key: 'ep-single', title: 'EPs & Singles', types: ['ep', 'single'] },
-  { key: 'compilation', title: 'Compilations', types: ['compilation'] },
-  { key: 'live', title: 'Live Albums', types: ['live'] },
-  { key: 'soundtrack', title: 'Soundtracks', types: ['soundtrack'] },
-  { key: 'other', title: 'Other Releases', types: ['other'] },
-];
-
-/**
- * The artist's releases under their headings, empty headings left out: the server's
- * `sections` (the first few of each, with a count) or, from an older server, `albums`
- * grouped by type.
- */
-export function releaseGroups(artist: Pick<ArtistDetail, 'albums' | 'appearsOn' | 'sections'>): ReleaseGroup[] {
-  if (artist.sections) {
-    return artist.sections.filter(section => section.items.length).map(section => ({
-      key: section.key, title: isArtistSectionKey(section.key) ? sectionTitles[section.key] : section.title,
-      albums: section.items, total: Math.max(section.total, section.items.length), paged: isArtistSectionKey(section.key),
-    }));
-  }
-  // Filtered from the one list, so each heading keeps the server's newest-first order across its types.
-  return [
-    ...legacyGroups.map(group => ({ key: group.key, title: group.title, albums: artist.albums.filter(album => group.types.includes(album.type)) })),
-    { key: appearsOnKey, title: 'Appears On', albums: artist.appearsOn ?? [] },
-  ].filter(group => group.albums.length).map(group => ({ ...group, total: group.albums.length, paged: false }));
+/** The artist's releases under the server's headings (`sections`: the first few of each, with a count), empty headings left out. */
+export function releaseGroups(artist: Pick<ArtistDetail, 'sections'>): ReleaseGroup[] {
+  return artist.sections.filter(section => section.items.length).map(section => ({
+    key: section.key, title: sectionTitles[section.key], albums: section.items, total: Math.max(section.total, section.items.length),
+  }));
 }
