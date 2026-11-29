@@ -5,16 +5,12 @@ import { uuid } from 'expo';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import { AccountStore, type AccountBackend, type LegacyAccount } from './accounts';
+import { AccountStore, type AccountBackend } from './accounts';
 import { Keychain } from './keychain';
 
 const listKey = 'squirmy.accounts.v1';
-/** The phone's one account before there were several: the server and user, and the token beside them. */
-const legacyKey = 'squirmy.account.v1';
-const legacyTokenKey = 'squirmy.token';
 const deviceKey = 'squirmy.device-id';
 const tvListKey = 'squirmy.tv.accounts.v1';
-const tvLegacyKey = 'squirmy.tv.account.v1';
 // Readable while the phone is locked, so background playback can keep talking to the server.
 const access = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
@@ -42,16 +38,6 @@ function writeLocal(key: string, value: string | null): void {
   }
 }
 
-function parseLegacy(json: string | null): LegacyAccount | null {
-  try {
-    const saved = json ? JSON.parse(json) as Partial<LegacyAccount> : null;
-    return saved?.server?.url ? { server: saved.server, user: saved.user ?? null, token: saved.token ?? null } : null;
-  } catch {
-    // A damaged record is treated as a fresh connection.
-    return null;
-  }
-}
-
 /**
  * On the phone the list of accounts is not secret and lives in app storage, which an
  * uninstall removes; each token is in the keychain. On Apple TV, tvOS may purge app
@@ -64,37 +50,10 @@ function accountBackend(): AccountBackend {
     setToken: (id: string, token: string) => keychain.set(tokenKey(id), token),
     removeToken: (id: string) => keychain.remove(tokenKey(id)),
   };
-  // A record an earlier version wrote is removed only once its replacement is in the keychain.
   if (Platform.isTV) {
-    return {
-      ...tokens,
-      read: () => keychain.get(tvListKey),
-      write: json => keychain.set(tvListKey, json),
-      legacy: async () => parseLegacy(await keychain.get(tvLegacyKey)),
-      removeLegacy: async () => {
-        if (!keychain.refused) await keychain.remove(tvLegacyKey);
-      },
-      forgetStray: async () => undefined,
-    };
+    return { ...tokens, read: () => keychain.get(tvListKey), write: json => keychain.set(tvListKey, json) };
   }
-  return {
-    ...tokens,
-    read: async () => readLocal(listKey),
-    write: async json => writeLocal(listKey, json),
-    legacy: async () => {
-      const saved = parseLegacy(readLocal(legacyKey));
-      return saved ? { ...saved, token: await keychain.get(legacyTokenKey) } : null;
-    },
-    removeLegacy: async () => {
-      // Kept unless the list it moved to is really there.
-      if (keychain.refused || !readLocal(listKey)) return;
-      writeLocal(legacyKey, null);
-      await keychain.remove(legacyTokenKey);
-    },
-    // The keychain outlives an uninstall. Without anything in app storage this is a fresh
-    // install, so a token found there belongs to an earlier one.
-    forgetStray: () => keychain.remove(legacyTokenKey),
-  };
+  return { ...tokens, read: async () => readLocal(listKey), write: async json => writeLocal(listKey, json) };
 }
 
 /** The saved accounts on this device. One per `AccountProvider`. */

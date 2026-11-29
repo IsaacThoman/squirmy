@@ -66,15 +66,15 @@ function byType(type: string): readonly string[] {
 
 /**
  * The output this phone's sound goes to, with its icon, or null while it plays on the phone
- * itself (or it cannot be told). `hasSymbol` says which SF Symbols this system has; without
- * it, only the last of each list is used, one every supported iOS has.
+ * itself (or it cannot be told). `hasSymbol` says which SF Symbols this system has; the last
+ * of each list is one every supported iOS has.
  */
-export function audioRoute(outputs: readonly AudioOutput[] | null | undefined, hasSymbol?: (name: string) => boolean): AudioRoute | null {
+export function audioRoute(outputs: readonly AudioOutput[] | null | undefined, hasSymbol: (name: string) => boolean): AudioRoute | null {
   const output = outputs?.find(candidate => !builtIn.has(candidate.type));
   if (!output) return null;
   // A car's own port (CarPlay) or a display says what it is by its type, whatever it is called.
   const specific = output.type === 'AirPlay' || named.has(output.type) ? byName.find(([pattern]) => pattern.test(output.name))?.[1] : undefined;
   const symbols = specific ?? byType(output.type);
-  const icon = (hasSymbol ? symbols.find(symbol => hasSymbol(symbol)) : undefined) ?? symbols[symbols.length - 1]!;
+  const icon = symbols.find(symbol => hasSymbol(symbol)) ?? symbols[symbols.length - 1]!;
   return { icon, name: output.name };
 }

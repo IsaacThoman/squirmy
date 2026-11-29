@@ -7,7 +7,7 @@ import { joinSaved, sameQueue, splitSaved, type SavedQueue, type SavedState } fr
 const keptAhead = 200;
 const keptBehind = 20;
 
-const stateItem = (account: string) => accountItem<{ session: SavedState | SavedSession }>('session', account);
+const stateItem = (account: string) => accountItem<{ session: SavedState }>('session', account);
 const queueItem = (account: string) => accountItem<SavedQueue>('sessionQueue', account);
 
 /** The session as the last run left it, with the summaries its entries need to show offline. */

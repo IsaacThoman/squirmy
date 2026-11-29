@@ -7,8 +7,6 @@ import { sweepHearts, syncHearts } from './hearts.js'
 import { announceNowPlaying } from './nowplaying.js'
 import { scrobbleRoutes } from './routes.js'
 
-export { scrobblingStatus } from './status.js'
-
 let unsubscribe: (() => void) | null = null
 const announcements = new Set<Promise<void>>()
 

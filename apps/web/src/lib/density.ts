@@ -12,7 +12,6 @@ import { useSyncExternalStore } from 'react'
 export type Density = 'comfortable' | 'compact'
 
 export const DENSITY_STORAGE_KEY = 'squirmy.density'
-export const DENSITIES: readonly Density[] = ['comfortable', 'compact']
 const FINE_POINTER = '(pointer: fine)'
 
 /** The height of a song row with artwork, in px: `h-11`, or `compact:h-9`. Virtualized lists place rows by it. */

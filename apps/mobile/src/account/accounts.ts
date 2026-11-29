@@ -33,23 +33,11 @@ export type SavedAccounts = {
 
 export const noAccounts: SavedAccounts = { accounts: [], current: null, pending: null };
 
-/** The one account earlier versions kept. */
-export type LegacyAccount = { server: Server; user: User | null; token: string | null };
-
 /** What a launch opens with: the server, and the session when there is one. */
-export type StoredSession = { server: Server | null; token: string | null; user: User | null };
+export type StoredSession = { server: Server | null; token: null; user: null } | { server: Server; token: string; user: User };
 
 /** A saved account as the switcher shows it. */
 export type AccountChoice = SavedAccount & { signedIn: boolean; current: boolean };
-
-/** Servers saved before a setting was known: an invite is assumed to be required, and the wantlist off. */
-export function normalizeServer(server: Server): Server {
-  return {
-    ...server,
-    registrationRequiresInvite: server.registrationRequiresInvite ?? true,
-    wantlistEnabled: server.wantlistEnabled ?? false,
-  };
-}
 
 /** The saved list from its JSON. Anything damaged is left out rather than failing the launch. */
 export function parseAccounts(json: string | null): SavedAccounts | null {
@@ -62,11 +50,10 @@ export function parseAccounts(json: string | null): SavedAccounts | null {
     )).map(account => ({
       ...account,
       key: accountKey(account.server.url, account.user.id),
-      server: normalizeServer(account.server),
       usedAt: account.usedAt ?? 0,
     }));
     const current = accounts.some(account => account.key === value.current) ? value.current! : null;
-    const pending = !current && value.pending?.url ? normalizeServer(value.pending) : null;
+    const pending = !current && value.pending?.url ? value.pending : null;
     return { accounts, current, pending };
   } catch {
     return null;
@@ -139,12 +126,6 @@ export type AccountBackend = {
   getToken(id: string): Promise<string | null>;
   setToken(id: string, token: string): Promise<void>;
   removeToken(id: string): Promise<void>;
-  /** The account an earlier version kept, if it is still there. */
-  legacy(): Promise<LegacyAccount | null>;
-  /** Removes it, once the saved list has it. Kept when the keychain refused, so nothing is lost. */
-  removeLegacy(): Promise<void>;
-  /** On a fresh install: a token the keychain kept from an earlier install of the app. */
-  forgetStray(): Promise<void>;
 };
 
 /**
@@ -165,40 +146,17 @@ export class AccountStore {
     return this.options.now?.() ?? Date.now();
   }
 
-  /**
-   * Reads the saved accounts, moving an earlier version's single account into the list.
-   * A legacy session saved without its user comes back with `user` null, for the caller to
-   * ask the server who it is.
-   */
+  /** Reads the saved accounts and their tokens. */
   async load(): Promise<StoredSession> {
     const saved = parseAccounts(await this.backend.read());
-    if (saved) {
-      this.saved = saved;
-      await Promise.all(saved.accounts.map(async account => {
-        const token = await this.backend.getToken(account.id);
-        if (token) this.tokens.set(account.key, token);
-      }));
-      this.changed();
-      return sessionOf(saved, key => this.tokens.get(key) ?? null);
-    }
-    const legacy = await this.backend.legacy();
-    if (!legacy) {
-      await this.backend.forgetStray();
-      return { server: null, token: null, user: null };
-    }
-    const server = normalizeServer(legacy.server);
-    if (legacy.user && legacy.token) {
-      const { saved: next, account } = withAccount(noAccounts, server, legacy.user, this.now, this.options.newId);
-      this.saved = next;
-      this.tokens.set(account.key, legacy.token);
-      await this.backend.setToken(account.id, legacy.token);
-    } else {
-      this.saved = withPending(noAccounts, server);
-    }
-    await this.persist();
-    await this.backend.removeLegacy();
+    if (!saved) return { server: null, token: null, user: null };
+    this.saved = saved;
+    await Promise.all(saved.accounts.map(async account => {
+      const token = await this.backend.getToken(account.id);
+      if (token) this.tokens.set(account.key, token);
+    }));
     this.changed();
-    return { server, token: legacy.token, user: legacy.user && legacy.token ? legacy.user : null };
+    return sessionOf(saved, key => this.tokens.get(key) ?? null);
   }
 
   /** Records what the auth state says: the account in use, or the server being signed in to. */

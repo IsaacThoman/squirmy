@@ -2,7 +2,7 @@ import { ARTIST_SECTION_KEYS, type AlbumDetail, type ArtistSectionKey, type User
 
 // What plays and how it looks is one rule shared with the iOS app, so the two cannot drift.
 export {
-  albumNote, albumPresentation, albumTitleKey, albumTypeLabel, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, explicitBlocked, isArtistBlocked, isPlayable, librarySave, relatedAlbums,
+  albumNote, albumPresentation, albumTypeLabel, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, explicitBlocked, isArtistBlocked, isPlayable, librarySave, relatedAlbums,
   releaseSubtitle, UNAVAILABLE_LABEL, unavailableLabel, type Viewer,
 } from '@squirmy/client-core'
 
