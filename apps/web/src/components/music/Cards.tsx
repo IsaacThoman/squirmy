@@ -1,10 +1,12 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import type { DownloadTarget } from '@/lib/offline-downloads'
-import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, RadioSummary, StationSummary } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus, Disc3, MicVocal, MoreHorizontal, Pin, PinOff, Play, Radio } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { usePrefetch, type PrefetchHandlers } from '@/api/prefetch'
+import { Spinner } from '@/components/ui/feedback'
+import { RadioPendingContext, usePlayerControls } from '@/player/player-context'
 import { IconButton } from '@/components/ui/icon-button'
 import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -333,6 +335,34 @@ export function RadioCard({ radio, onPlay }: { radio: RadioSummary; onPlay: () =
       menu={menu}
       contextOnly
     />
+  )
+}
+
+/** A station's card starts playback from anywhere on the tile. */
+export function StationCard({ station }: { station: StationSummary }) {
+  const controls = usePlayerControls()
+  const pending = useContext(RadioPendingContext)
+  const starting = pending?.type === 'preset' && pending.id === station.id
+  return (
+    <button
+      type="button"
+      aria-label={`Play ${station.title} station`}
+      aria-busy={starting || undefined}
+      aria-disabled={Boolean(pending) || undefined}
+      onClick={() => {
+        if (!pending) controls.startRadio({ type: 'preset', id: station.id, preset: { ...station.preset, startTrackId: station.startTrackId } })
+      }}
+      className="group/card flex w-full min-w-0 flex-col rounded-cover text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
+    >
+      <div className="relative w-full">
+        <RadioCover artwork={station.artwork} />
+        <span aria-hidden className={cn(overArt, 'bg-primary text-primary-foreground', !starting && 'opacity-0 group-hover/card:opacity-100 group-focus-visible/card:opacity-100')}>
+          {starting ? <Spinner label={null} className="text-current" /> : <Play className="size-5 fill-current" />}
+        </span>
+      </div>
+      <span className="mt-2 w-full truncate text-sm font-medium">{station.title}</span>
+      <span className="w-full truncate text-xs text-muted-foreground">{starting ? 'Starting…' : 'Station'}</span>
+    </button>
   )
 }
 

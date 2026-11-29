@@ -131,7 +131,7 @@ describe('acquisition providers (admin)', () => {
 
   it('reads and patches the policy without resetting other keys', async () => {
     const policy = body(await app.inject({ method: 'GET', url: '/api/v1/admin/acquisition/policy', headers: admin.headers }), AcquisitionPolicy)
-    expect(policy).toEqual({ preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null })
+    expect(policy).toEqual({ subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null })
     const update = (payload: Record<string, unknown>) => app.inject({ method: 'PATCH', url: '/api/v1/admin/acquisition/policy', headers: admin.headers, payload })
     body(await update({ timeoutSeconds: 120 }), AcquisitionPolicy)
     expect(body(await update({ deliveryBaseUrl: 'http://squirmy:4747' }), AcquisitionPolicy)).toMatchObject({ timeoutSeconds: 120, deliveryBaseUrl: 'http://squirmy:4747', preferLossless: true })

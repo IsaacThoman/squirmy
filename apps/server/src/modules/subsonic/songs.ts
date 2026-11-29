@@ -5,11 +5,19 @@
  * recording, chosen as the stream endpoint chooses (`selectFile`) with no codec list: the
  * file in the user's pick for the song, then the one on the requested album, then one in
  * the user's pick for its album, then lossless, higher bitrate and newest. The album, disc
- * and track number are that file's. Recordings without a present file are left out.
+ * and track number are that file's. Covered recordings can also carry provisional metadata before delivery.
  */
 import path from 'node:path'
-import { sql } from 'drizzle-orm'
+import type { ProviderOffer } from '@squirmy/contracts'
+import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { albumForTrack } from '../catalog/summaries.js'
+import { chooseOffer } from '../acquisition/jobs.js'
+import { cachedOffers, FRESH_OFFER_MS } from '../acquisition/resolve.js'
+import { activeProviders } from '../acquisition/providers.js'
+import { getAcquisitionPolicy } from '../acquisition/policy.js'
+import { onDemandRecordings } from '../acquisition/coverage.js'
+import { sanitizeComponent, sanitizeExtension } from '../organize/template.js'
 import { trackCredits, trackExplicit, trackWorks } from '../catalog/credits.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
@@ -21,6 +29,16 @@ import { mimeFor } from '../streaming/index.js'
 import { albumId, artistId, coverArtId, trackId } from './ids.js'
 import type { Payload } from './protocol.js'
 import { seconds, servableArt } from './sql.js'
+
+/** The same file supplies metadata, duration and explicit status wherever a Subsonic song appears. */
+export function fileForSong(userId: string, recording: SQL, album: SQL): SQL {
+  return sql`select * from media_files candidate
+    where candidate.recording_id = ${recording} and candidate.missing_since is null
+    order by ${pickedBy(userId, 'recording', 'candidate', recording)} desc, (candidate.album_id = ${album}) is true desc,
+      ${pickedBy(userId, 'album', 'candidate')} desc, candidate.lossless desc, candidate.bitrate desc nulls last,
+      candidate.added_at desc, candidate.id
+    limit 1`
+}
 
 export type SongRef = { id: string; albumId?: string | null }
 export type ArtistCredit = { id: string; name: string }
@@ -37,7 +55,7 @@ type SongRow = {
   explicit: boolean | null
   comment: string | null
   recordingDurationMs: number | null
-  relPath: string
+  relPath: string | null
   size: number
   lossless: boolean
   bitrate: number | null
@@ -69,6 +87,30 @@ type SongRow = {
   rating: number | null
   playCount: number
   played: string | null
+}
+
+/** A provisional file description for legacy clients. HTTP byte ranges always use the delivered file. */
+async function virtualFormats(ids: string[]) {
+  const formats = new Map<string, { suffix: string; bitrate: number; bytes?: number | null }>()
+  if (!ids.length) return formats
+  const [covered, providers, policy] = await Promise.all([onDemandRecordings(ids), activeProviders(), getAcquisitionPolicy()])
+  if (!covered.size) return formats
+  const offers = await cachedOffers(providers.map((provider) => provider.id), [...covered], FRESH_OFFER_MS)
+  const byRecording = new Map<string, ProviderOffer[]>()
+  for (const row of offers) {
+    const list = byRecording.get(row.recordingId) ?? []
+    list.push(...row.offers)
+    byRecording.set(row.recordingId, list)
+  }
+  const advertised = providers.flatMap((provider) => provider.capabilities.formats.map(sanitizeExtension)).filter(Boolean)
+  const lossless = (format: string) => ['flac', 'alac', 'wav', 'aiff'].includes(format)
+  const fallback = advertised.find((format) => lossless(format) === policy.preferLossless) ?? advertised[0] ?? (policy.preferLossless ? 'flac' : 'mp3')
+  for (const id of covered) {
+    const offer = chooseOffer(byRecording.get(id) ?? [], policy.preferLossless)
+    const suffix = sanitizeExtension(offer?.format ?? '') || fallback
+    formats.set(id, { suffix, bitrate: integer(offer?.bitrate) ?? ((offer?.lossless ?? lossless(suffix)) ? 1_000_000 : 320_000), bytes: integer(offer?.bytes) })
+  }
+  return formats
 }
 
 /** Credited artists in credit order, keyed by the owning row. */
@@ -108,7 +150,7 @@ function replayGain(row: SongRow): Payload {
  * explicit songs (by the file's advisory, else the catalog's) for a user who has explicit
  * content off.
  */
-export async function songs(userId: string, refs: readonly SongRef[]): Promise<Payload[]> {
+export async function songs(userId: string, refs: readonly SongRef[], includeOnDemand = false): Promise<Payload[]> {
   if (refs.length === 0) return []
   const [recordingIds, albumIds, allowsExplicit] = await Promise.all([
     resolveMerged('recordings', refs.map((ref) => ref.id)),
@@ -127,9 +169,9 @@ export async function songs(userId: string, refs: readonly SongRef[]): Promise<P
       r.id, r.mbid, r.title, r.artist_credit as "artistCredit", r.primary_artist_id as "primaryArtistId", r.isrcs,
       coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)}) as explicit,
       f.tags ->> 'comment' as comment,
-      r.duration_ms as "recordingDurationMs",
+      coalesce(r.duration_ms, rt.duration_ms) as "recordingDurationMs",
       f.rel_path as "relPath", f.size, f.lossless, f.bitrate, f.sample_rate as "sampleRate", f.bit_depth as "bitDepth",
-      f.channels, f.duration_ms as "durationMs", ${isoTime('f.added_at')} as created,
+      f.channels, f.duration_ms as "durationMs", ${isoTime('coalesce(f.added_at, r.created_at)')} as created,
       f.tags -> 'track' as "tagTrack", f.tags -> 'disc' as "tagDisc",
       f.loudness_lufs as "loudnessLufs", f.true_peak_db as "truePeakDb",
       f.tag_track_gain_db as "tagTrackGainDb", f.tag_track_peak as "tagTrackPeak",
@@ -142,15 +184,14 @@ export async function songs(userId: string, refs: readonly SongRef[]): Promise<P
       coalesce(stats.count, 0)::int as "playCount", ${isoTime('stats.last')} as played
     from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
     join recordings r on r.id = req.id
-    join lateral (
-      select * from media_files candidate
-      where candidate.recording_id = r.id and candidate.missing_since is null
-      order by ${pickedBy(userId, 'recording', 'candidate', sql`r.id`)} desc, (candidate.album_id = req.album_id) is true desc,
-        ${pickedBy(userId, 'album', 'candidate')} desc, candidate.lossless desc, candidate.bitrate desc nulls last, candidate.added_at desc
-      limit 1
-    ) f on true
-    left join albums al on al.id = f.album_id
-    left join release_tracks rt on rt.id = f.release_track_id
+    ${includeOnDemand ? sql`left join` : sql`join`} lateral (${fileForSong(userId, sql`r.id`, sql`req.album_id`)}) f on true
+    ${includeOnDemand ? sql`left join lateral (${albumForTrack}) catalog on f.id is null` : sql``}
+    left join albums al on al.id = ${includeOnDemand ? sql`coalesce(f.album_id, catalog.album_id)` : sql`f.album_id`}
+    left join release_tracks rt on rt.id = ${includeOnDemand ? sql`coalesce(f.release_track_id, (
+      select place.id from release_tracks place join releases edition on edition.id = place.release_id
+      where f.id is null and place.recording_id = r.id and edition.album_id = al.id
+      order by (edition.id = al.canonical_release_id) is true desc, place.disc, place.position, place.id limit 1
+    ))` : sql`f.release_track_id`}
     left join release_loudness rl on rl.release_id = f.release_id
     left join likes lk on lk.user_id = ${userId} and lk.entity_type = 'recording' and lk.entity_id = r.id
     left join ratings rating on rating.user_id = ${userId} and rating.entity_type = 'recording' and rating.entity_id = r.id
@@ -158,19 +199,28 @@ export async function songs(userId: string, refs: readonly SongRef[]): Promise<P
       select count(*) as count, max(p.started_at) as last from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
     ) stats on true`)
 
-  const ids = [...new Set(rows.map((row) => row.id))]
+  const allowed = rows.filter((row) => allowsExplicit || row.explicit !== true)
+  const missing = allowed.filter((row) => !row.relPath).map((row) => row.id)
+  const virtual = await virtualFormats(missing)
+  const visible = allowed.filter((row) => row.relPath || virtual.has(row.id))
+  const ids = [...new Set(visible.map((row) => row.id))]
   const [trackArtists, albumArtists, contributors, works, sonic] = await Promise.all([
     credits('recording_artists', ids),
-    credits('album_artists', rows.flatMap((row) => row.albumId ? [row.albumId] : [])),
+    credits('album_artists', visible.flatMap((row) => row.albumId ? [row.albumId] : [])),
     trackCredits(ids),
     trackWorks(ids),
     sonicPoints(ids),
   ])
-  const byPair = new Map(rows.map((row) => [`${row.requestId}|${row.requestAlbumId ?? ''}`, row]))
+  const byPair = new Map(visible.map((row) => [`${row.requestId}|${row.requestAlbumId ?? ''}`, row]))
   return resolved.flatMap((ref) => {
     const row = byPair.get(`${ref.id}|${ref.albumId ?? ''}`)
-    // Subsonic clients have no way to gray a song, so explicit ones are left out for a user who has them off.
-    if (!row || (row.explicit === true && !allowsExplicit)) return []
+    if (!row) return []
+    const format = virtual.get(row.id)
+    const relPath = row.relPath ?? [
+      sanitizeComponent(row.artistCredit), sanitizeComponent(row.albumTitle ?? 'Singles'),
+      sanitizeComponent([row.position, row.title].filter(Boolean).join(' - ')) + '.' + format!.suffix,
+    ].join('/')
+    const bitrate = row.bitrate ?? format?.bitrate
     const artists = trackArtists.get(row.id) ?? (row.primaryArtistId ? [{ id: row.primaryArtistId, name: row.artistCredit }] : [])
     const albumCredits = row.albumId
       ? albumArtists.get(row.albumId) ?? (row.albumArtistId ? [{ id: row.albumArtistId, name: row.albumCredit! }] : [])
@@ -190,15 +240,15 @@ export async function songs(userId: string, refs: readonly SongRef[]): Promise<P
       year: row.year ?? undefined,
       genre: genres[0],
       coverArt: row.artworkId ? coverArtId(row.artworkId) : undefined,
-      size: Number(row.size),
-      contentType: mimeFor(row),
-      suffix: path.extname(row.relPath).slice(1).toLowerCase() || undefined,
+      size: format ? format.bytes ?? Math.max(1, Math.round((row.recordingDurationMs ?? 180_000) * format.bitrate / 8000)) : Number(row.size),
+      contentType: mimeFor({ relPath }),
+      suffix: path.extname(relPath).slice(1).toLowerCase() || undefined,
       duration: seconds(row.durationMs || row.recordingDurationMs),
-      bitRate: row.bitrate ? Math.round(row.bitrate / 1000) : undefined,
+      bitRate: bitrate ? Math.round(bitrate / 1000) : undefined,
       bitDepth: row.bitDepth ?? undefined,
       samplingRate: row.sampleRate ?? undefined,
       channelCount: row.channels ?? undefined,
-      path: row.relPath,
+      path: relPath,
       isVideo: false,
       userRating: row.rating ?? undefined,
       playCount: row.playCount,
@@ -229,7 +279,7 @@ export async function songs(userId: string, refs: readonly SongRef[]): Promise<P
       movements: compositions.flatMap((work) => work.movementName || work.movementNumber || work.movementTotal
         ? [{ name: work.movementName ?? row.title, number: work.movementNumber, count: work.movementTotal }] : []),
       comment: row.comment ?? '',
-      replayGain: replayGain(row),
+      replayGain: row.relPath ? replayGain(row) : {},
       explicitStatus: row.explicit === true ? 'explicit' : row.explicit === false ? 'clean' : '',
     }]
   })

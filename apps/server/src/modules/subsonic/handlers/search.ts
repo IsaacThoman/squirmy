@@ -12,6 +12,10 @@ import { db } from '../../../database/client.js'
 import { matchKey } from '../../../lib/text.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../../catalog/pagination.js'
 import { sortKeys, uuidArray } from '../../catalog/sql.js'
+import type { StubIds } from '../../search/materialize.js'
+import type { SearchKind, SearchResults } from '@squirmy/contracts'
+import { catalogPage, tooShort } from '../../search/catalog.js'
+import { onDemandPolicy } from '../on-demand.js'
 import { searchLibrary } from '../../search/library.js'
 import { albumAsChild, albums } from '../albums.js'
 import { artistID3, artistRows, indexArtist } from '../artists.js'
@@ -114,11 +118,84 @@ async function everything(userId: string, pages: Record<Kind, Page>, rootId?: st
   return { artist, album, song }
 }
 
-async function search({ user, params }: Context) {
-  const query = (params.string('query') ?? '').trim().replace(/^"(.*)"$/, '$1').replace(/\*/g, ' ')
+type Results = { artists: Awaited<ReturnType<typeof artistRows>>; albums: Payload[]; songs: Payload[] }
+
+/** The provider window matches native catalog search (50 results per page, offsets through 450).
+ * Rank fixed pages so changing a client's page size or individual kind's offset cannot reorder them.
+ * Read another provider page only when filtering or deduplication left a requested page short. */
+async function searchOnDemand({ user, request }: Context, query: string, key: string, pages: Record<Kind, Page>): Promise<Results> {
+  const wanted = (kind: Kind) => pages[kind].count ? pages[kind].offset + pages[kind].count : 0
+  const types: SearchKind[] = []
+  if (pages.artist.count) types.push('artist')
+  if (pages.album.count) types.push('album')
+  if (pages.song.count) types.push('track')
+  if (!types.length) return { artists: [], albums: [], songs: [] }
+
+  // The library search has bounded candidates of its own. Read the ids once so the
+  // provider can deduplicate against local matches even when an early local hit is hidden.
+  const local = searchLibrary(user.id, key, Number.MAX_SAFE_INTEGER, { scope: 'server', types }).then(async (found) => {
+    const [artists, albums, tracks] = await Promise.all([
+      inLibrary('artist', found.artists, user.id), inLibrary('album', found.albums, user.id), inLibrary('song', found.tracks, user.id),
+    ])
+    return { artists, albums, tracks }
+  })
+  const provider = async (offset: number) => {
+    try {
+      return await catalogPage(user.id, { q: query, limit: 50, offset, scope: 'server' }, { shown: local, types })
+    } catch (err) {
+      request.log.warn({ err }, 'Subsonic catalog search failed')
+      return null
+    }
+  }
+  const found: Results = { artists: [], albums: [], songs: [] }
+  const append = async (ids: StubIds) => {
+    async function add<T extends { id?: unknown }>(rows: T[], candidates: string[], kind: Kind, build: (batch: string[]) => Promise<T[]>) {
+      const seen = new Set(rows.map((row) => row.id))
+      for (let start = 0; start < candidates.length && rows.length < wanted(kind); start += 50) {
+        for (const row of await build(candidates.slice(start, start + 50))) {
+          if (!seen.has(row.id)) rows.push(row)
+          seen.add(row.id)
+        }
+      }
+    }
+    await Promise.all([
+      add(found.artists, ids.artists, 'artist', (batch) => artistRows(user.id, batch, undefined, 'server', true)),
+      add(found.albums, ids.albums, 'album', (batch) => albums(user.id, batch, { reach: 'server', includeOnDemand: true })),
+      add(found.songs, ids.tracks, 'song', (batch) => songs(user.id, batch.map((id) => ({ id })), true)),
+    ])
+  }
+  const remoteIds = (result: SearchResults, kind: SearchKind, hits: { id: string }[]) => {
+    const ids = new Set(hits.map(({ id }) => id))
+    return (result.ranked ?? []).filter((item) => item.type === kind && ids.has(item.id)).map((item) => item.id)
+  }
+  const [, first] = await Promise.all([local.then(append), provider(0)])
+  let current = first
+  for (let offset = 50; current; offset += 50) {
+    const { result, more } = current
+    await append({
+      artists: remoteIds(result, 'artist', result.artists),
+      albums: remoteIds(result, 'album', result.albums),
+      tracks: remoteIds(result, 'track', result.tracks),
+    })
+    const needsMore = (found.artists.length < wanted('artist') && more.includes('artist'))
+      || (found.albums.length < wanted('album') && more.includes('album'))
+      || (found.songs.length < wanted('song') && more.includes('track'))
+    if (!needsMore || offset > 450) break
+    current = await provider(offset)
+  }
+  const slice = <T>(kind: Kind, items: T[]) => items.slice(pages[kind].offset, wanted(kind))
+  return { artists: slice('artist', found.artists), albums: slice('album', found.albums), songs: slice('song', found.songs) }
+}
+
+async function search(context: Context) {
+  const { params, user } = context
+  const query = (params.string('query') ?? '').trim().replace(/^"(.*)"$/, '$1').replace(/\*/g, ' ').trim()
   const key = matchKey(query)
   const rootId = await rootParam(params)
   const pages = { artist: page(params, 'artist'), album: page(params, 'album'), song: page(params, 'song') }
+  if (!rootId && !tooShort(query, key) && query.length <= 200 && await onDemandPolicy(user)) {
+    return searchOnDemand(context, query, key, pages)
+  }
   const ids = key ? await searchPages(user.id, key, pages, rootId) : await everything(user.id, pages, rootId)
   const reach = key ? 'server' : 'library'
   const [artistList, albumList, songList] = await Promise.all([
