@@ -94,6 +94,16 @@ describe('deviceRows', () => {
     expect(outputDevice(deviceRows([web, phone], phone, playingOn('web'))).id).toBe('web');
     expect(outputDevice(deviceRows([web, phone], phone, idle)).id).toBe('phone');
   });
+  it('gives this device the icon and name of the output its sound goes to', () => {
+    const route = { icon: 'airpods.pro', name: 'Isa’s AirPods Pro' };
+    expect(deviceRows([web, phone], phone, { ...playingOn('phone'), route }).map(row => [row.subtitle, row.icon])).toEqual([
+      ['Playing · Isa’s AirPods Pro', 'airpods.pro'],
+      ['Web browser', 'laptopcomputer'],
+    ]);
+    expect(deviceRows([web, phone], phone, { ...playingOn('web'), route })[0]!.subtitle).toBe('This device · Isa’s AirPods Pro');
+    // The output button names the browser while it plays, whatever the phone's route.
+    expect(outputDevice(deviceRows([web, phone], phone, { ...playingOn('web'), route })).icon).toBe('laptopcomputer');
+  });
 });
 
 describe('isRemote', () => {

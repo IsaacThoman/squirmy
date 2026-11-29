@@ -67,7 +67,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         </Pressable>
         {!compact && <Pressable accessibilityRole="button" accessibilityLabel={deviceLabel}
           style={styles.control} onPress={onDevices}>
-          <Icon name={detached ? DETACHED_SYMBOL : 'laptopcomputer.and.iphone'} size={21} color={remote || detached ? colors.accent : colors.muted} />
+          <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={21} color={remote || detached ? colors.accent : colors.muted} />
         </Pressable>}
         {!compact && track && <Pressable accessibilityRole="button" accessibilityLabel={heart.label} accessibilityState={{ selected: heart.selected }}
           style={styles.control} onPress={preview ? undefined : toggleLiked}>
