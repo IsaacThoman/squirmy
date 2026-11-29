@@ -11,7 +11,7 @@ import { announceOutcome, stillWorking, waitForRecording, type WaitResult } from
 import { activeProviders } from './providers.js'
 import { announceAvailability, coveredRecordings, type RecordingTarget } from './resolve.js'
 
-export { queueAlbumResolve } from './resolve.js'
+export { queueAlbumResolve, resolveSearchRecordings } from './resolve.js'
 
 /**
  * Of the given unowned recordings (ids already redirect-resolved), the ones an enabled

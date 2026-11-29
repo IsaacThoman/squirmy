@@ -5,10 +5,6 @@
  */
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { trackAvailability } from '../catalog/availability.js'
-import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
-import { playableAlbumStats } from './albums.js'
-import { albumCoveredWithoutTracks } from '../acquisition/coverage.js'
 import { sortKeys, isoTime, uuidArray } from '../catalog/sql.js'
 import { sortKey } from '../../lib/text.js'
 import { artistId, coverArtId } from './ids.js'
@@ -59,49 +55,35 @@ const userJoins = (userId: string) => sql`
   left join likes lk on lk.user_id = ${userId} and lk.entity_type = 'artist' and lk.entity_id = ar.id
   left join ratings rating on rating.user_id = ${userId} and rating.entity_type = 'artist' and rating.entity_id = ar.id`
 
-/** Library artists among `ids`, in their order (with the `server` reach, also the server's own). */
-export async function artistRows(userId: string, ids: readonly string[], rootId?: string | null, reach: Reach = 'library', includeOnDemand = false): Promise<ArtistRow[]> {
+/** Artists among `ids`, in order. Catalog rows carry an approximate release count until opened. */
+export async function artistRows(userId: string, ids: readonly string[], rootId?: string | null, reach: Reach = 'library', includeCatalog = false): Promise<ArtistRow[]> {
   const unique = [...new Set(ids)]
   if (unique.length === 0) return []
+  const membership = includeCatalog ? sql`0 as "albumCount", false as owned` : sql`
+    (select count(distinct aa.album_id)::int from album_artists aa
+      where aa.artist_id = ar.id and ${libraryAlbum('aa.album_id', userId, rootId, reach)}) as "albumCount",
+    exists (select 1 from recording_artists ra where ra.artist_id = ar.id and ${libraryRecording('ra.recording_id', userId, rootId, reach)}) as owned`
   const rows = await db.execute<ArtistRow & { owned: boolean }>(sql`
     select ar.id, ar.mbid, ar.name, ar.sort_name as "sortName", ${servableArt('ar.image_asset_id')} as "imageId",
-      (select count(distinct aa.album_id)::int from album_artists aa
-        where aa.artist_id = ar.id and ${libraryAlbum('aa.album_id', userId, rootId, reach)}) as "albumCount",
-      exists (select 1 from recording_artists ra where ra.artist_id = ar.id and ${libraryRecording('ra.recording_id', userId, rootId, reach)}) as owned,
+      ${membership},
       ${userColumns}
     from artists ar ${userJoins(userId)}
     where ar.id = any(${uuidArray(unique)})`)
-  const coveredArtists = new Set<string>()
-  if (includeOnDemand) {
-    const requested = uuidArray(unique)
-    const links = await db.execute<{ artist: string; album: string }>(sql`
-      select artist_id as artist, album_id as album from album_artists where artist_id = any(${requested})
-      union select primary_artist_id, id from albums where primary_artist_id = any(${requested}) and merged_into_id is null`)
-    const available = await playableAlbumStats(userId, links.map((link) => link.album))
-    const counts = new Map<string, number>()
-    for (const { artist, album } of links) {
-      if (available.has(album)) counts.set(artist, (counts.get(artist) ?? 0) + 1)
-    }
-    const flexible = await albumCoveredWithoutTracks()
-    const unlisted = uuidArray(rows.filter((row) => !counts.has(row.id)).map((row) => row.id))
-    const tracks = counts.size < rows.length ? await db.execute<{ artist: string; track: string }>(sql`
-      select primary_artist_id as artist, id as track from recordings where primary_artist_id = any(${unlisted})
-      union select artist_id, recording_id from recording_artists where artist_id = any(${unlisted})`) : []
-    const trackIds = [...new Set(tracks.map((row) => row.track))]
-    const [playable, blocked] = await Promise.all([
-      trackAvailability(trackIds),
-      await explicitAllowed(userId) ? new Set<string>() : explicitRecordings(trackIds),
-    ])
-    for (const { artist, track } of tracks) {
-      if (playable.get(track) !== 'none' && !blocked.has(track)) coveredArtists.add(artist)
-    }
-    const known = new Set([...tracks, ...links].map((link) => link.artist))
-    for (const row of rows) {
-      row.albumCount = counts.get(row.id) ?? 0
-      if (flexible && !known.has(row.id)) coveredArtists.add(row.id)
-    }
+  if (includeCatalog) {
+    // Search returns artist metadata without walking the artist's entire track catalog.
+    // Opening the artist computes its playable discography.
+    const counts = await db.execute<{ id: string; count: number }>(sql`
+      select artist as id, count(distinct coalesce(a.edition_of_id, a.id))::int as count
+      from (
+        select aa.artist_id as artist, aa.album_id from album_artists aa where aa.artist_id = any(${uuidArray(unique)})
+        union all
+        select primary_artist_id, id from albums where primary_artist_id = any(${uuidArray(unique)})
+      ) links join albums a on a.id = links.album_id
+      where a.merged_into_id is null group by artist`)
+    const byArtist = new Map(counts.map(({ id, count }) => [id, count]))
+    for (const row of rows) row.albumCount = byArtist.get(row.id) ?? 0
   }
-  const byId = new Map(rows.filter((row) => row.albumCount > 0 || (includeOnDemand ? coveredArtists.has(row.id) : row.owned)).map((row) => [row.id, row]))
+  const byId = new Map(rows.filter((row) => includeCatalog || row.albumCount > 0 || row.owned).map((row) => [row.id, row]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
 
