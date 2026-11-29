@@ -1,4 +1,4 @@
-import type { QueueSeed, RadioResponse } from '@squirmy/contracts'
+import type { QueueSeed, RadioResponse, TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { AppError, notFound } from '../../lib/errors.js'
@@ -10,7 +10,7 @@ import { resolveOne } from '../catalog/redirects.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { ensureAlbumDetail } from '../enrichment/detail.js'
 import { analyzeSoon } from '../sonic/index.js'
-import { isRequester, suggest, type SuggestOptions, type SuggestRequest } from './ranking.js'
+import { isRequester, playable, suggest, type SuggestOptions, type SuggestRequest } from './ranking.js'
 
 /** Tracks in a new radio, the seed included. */
 export const RADIO_LENGTH = 50
@@ -22,15 +22,21 @@ const TRACK_LIST_FETCHES = 2
 
 const nothingPlayable = () => new AppError(409, 'nothing_playable', 'Nothing by this artist can be played')
 
-async function radioFrom(userId: string, seedId: string, context: RadioResponse['context'], options: SuggestOptions, mode: SuggestRequest['mode'] = 'default'): Promise<RadioResponse> {
+/**
+ * The track (a resolved id) as a radio or a Similar songs mix starts from it, by the rule the
+ * queue applies (`playable`); a blocked artist's song never starts one either. Else 409
+ * `not_playable`.
+ */
+export async function startableTrack(userId: string, trackId: string): Promise<TrackSummary> {
   const [[track], requester, allowsExplicit, blocked] = await Promise.all([
-    trackSummaries(userId, [{ id: seedId }]), isRequester(userId), explicitAllowed(userId), recordingBlockedFor(userId, seedId),
+    trackSummaries(userId, [{ id: trackId }]), isRequester(userId), explicitAllowed(userId), recordingBlockedFor(userId, trackId),
   ])
-  // The rule the queue applies: a file plays for everyone, `on_demand` only for a user who
-  // may have tracks fetched, and an explicit or blocked-artist song never starts a radio.
-  if (!track || blocked || track.availability === 'none' || (track.availability === 'on_demand' && !requester) || (track.explicit === true && !allowsExplicit)) {
-    throw new AppError(409, 'not_playable', 'This track cannot be played')
-  }
+  if (!track || blocked || !playable(track, requester, allowsExplicit)) throw new AppError(409, 'not_playable', 'This track cannot be played')
+  return track
+}
+
+async function radioFrom(userId: string, seedId: string, context: RadioResponse['context'], options: SuggestOptions, mode: SuggestRequest['mode'] = 'default'): Promise<RadioResponse> {
+  const track = await startableTrack(userId, seedId)
   const seed: QueueSeed = {
     trackId: track.id,
     albumId: track.album?.id ?? null,
@@ -51,7 +57,9 @@ export async function trackRadio(userId: string, trackId: string, options: Sugge
 /**
  * A radio of tracks that sound like this one: the track radio with sound weighing far
  * more (`mode: 'sonic'`). A seed that is not analysed yet gets an ordinary track radio,
- * and its analysis is queued ahead of the background backlog for next time.
+ * and its analysis is queued ahead of the background backlog for next time. Kept for
+ * installed apps that still offer "Songs that sound like this"; current ones open the
+ * song's Similar songs mix instead (similar-mixes.ts).
  */
 export async function sonicRadio(userId: string, trackId: string, options: SuggestOptions = {}): Promise<RadioResponse> {
   const id = await resolveOne('recordings', trackId)

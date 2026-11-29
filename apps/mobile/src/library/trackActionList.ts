@@ -3,6 +3,7 @@ import type { TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
 import type { Page } from './links';
+import { similarSongsId } from './similarSongs';
 
 /** One thing to do with a track: a command, a page to open, or a sheet to open. */
 export type TrackAction = {
@@ -15,7 +16,7 @@ export type TrackAction = {
   run?: () => void;
   href?: Href;
   /** A page in the tab on screen when the action runs. */
-  page?: { page: Extract<Page, 'album' | 'artist'>; id: string };
+  page?: { page: Extract<Page, 'album' | 'artist' | 'songs'>; id: string };
   sheet?: boolean;
   /** Shown as a submenu of these actions, as the stars of Rating. */
   children?: TrackAction[];
@@ -29,7 +30,7 @@ export type TrackAction = {
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'sonicRadio' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
   | 'credits';
 
 export type TrackActionOptions = {
@@ -60,7 +61,7 @@ export type TrackActionState = {
   wanted?: boolean;
   /** The wantlist change the server just refused (`useWantFailure`): the wantlist entry says so, and tries again. */
   wantFailure?: boolean;
-  /** Who is signed in: a radio starts from what the server plays for them, never from a download alone. */
+  /** Who is signed in: radios and similar mixes need a seed the server can play for them. */
   viewer?: Viewer | null;
   /** The server lets members make public links: Share makes one, as on web. */
   sharing?: boolean;
@@ -116,6 +117,7 @@ export function ratingAction(track: Pick<TrackSummary, 'rating'>): TrackAction {
 export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, album, artist }: TrackActionOptions = {}): TrackAction[] {
   const { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing = false, ratings = false } = state;
   const online = !offline;
+  const available = online && isPlayable(track, viewer);
   const library = librarySave({ liked });
   const downloadAction: TrackAction | false = download?.state === 'failed' && onItsOwn
     ? { id: 'retryDownload', title: 'Retry download', icon: 'arrow.clockwise' }
@@ -123,7 +125,7 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       ? { id: 'removeDownload', title: download.state === 'done' ? 'Remove download' : 'Cancel download',
         icon: download.state === 'done' ? 'trash' : 'xmark.circle', destructive: download.state === 'done' }
       // What plays for this user downloads: a song the server does not have yet is fetched first.
-      : !download && online && isPlayable(track, viewer) && { id: 'download', title: 'Download', icon: 'arrow.down.circle' };
+      : !download && available && { id: 'download', title: 'Download', icon: 'arrow.down.circle' };
   const items: (TrackAction | false)[] = [
     // The current track can only be resumed; queueing it next would play it twice.
     playable && current === null && { id: 'play', title: 'Play now', icon: 'play.fill' },
@@ -141,9 +143,10 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       href: { pathname: '/add-to-playlist', params: { trackId: track.id, albumId: track.album?.id ?? '' } } },
     // The server seeds the radio by the queue's rule, so a song that plays only from the
     // device (gone from the server, or `on_demand` for someone who may not fetch) has none.
-    online && isPlayable(track, viewer) && { id: 'radio', title: 'Start radio', icon: 'dot.radiowaves.left.and.right' },
-    // Leans on how the song sounds (the server's sonic analysis) more than on who made it.
-    online && isPlayable(track, viewer) && { id: 'sonicRadio', title: 'Songs that sound like this', icon: 'waveform' },
+    available && { id: 'radio', title: 'Start radio', icon: 'dot.radiowaves.left.and.right' },
+    // Opening a mix needs a seed available on the server, even if this device cannot start playback.
+    available && { id: 'similarSongs', title: 'Similar songs', icon: 'waveform',
+      page: { page: 'songs', id: similarSongsId('track', track.id) } },
     sharing && online && { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
     // Only what does not play for this user: for someone who may fetch music nothing is wanted.
     // Added or removed alike, as on web.

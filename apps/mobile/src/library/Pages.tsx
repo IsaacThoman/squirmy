@@ -1,4 +1,4 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, HistoryItem, HomeSection, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, AlbumSummary, ArtistDetail, HistoryItem, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { albumNote, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
@@ -15,7 +15,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -39,7 +39,8 @@ import {
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
 import { albumPlaylistSheet, useCollectionActions } from './collectionActions';
-import { albumActions, playActions } from './albumActions';
+import { albumActions, albumMixAvailable, playActions } from './albumActions';
+import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
 import { confirmQueued } from './queued';
@@ -310,6 +311,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       actions.enqueue(tracks, placement);
       confirmQueued(placement);
     },
+    openSimilar: albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
     addToPlaylist: () => onOpen(albumPlaylistSheet(data.id)),
     setSaved: saved => setLiked('album', data.id, saved, data.title),
     setWanted: want => setWanted('album', data.id, want, data.title),
@@ -805,7 +807,9 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
 export function SongsScreen(props: PageProps) {
   const [source, ref] = splitId(props.id);
   if (source === 'downloaded-artist') return <DownloadedArtistSongs artistId={ref} props={props} />;
-  if (source === 'mix') return <MixScreen mixId={ref} props={props} />;
+  if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
+  const seed = similarSongsSeed(source, ref);
+  if (seed) return <SimilarMixScreen seed={seed} props={props} />;
   return source === 'home' ? <HomeSongsScreen sectionId={ref} props={props} /> : <TopSongsScreen artistId={ref} props={props} />;
 }
 
@@ -819,9 +823,16 @@ function DownloadedArtistSongs({ artistId, props }: { artistId: string; props: P
     empty={{ title: 'No songs downloaded', description: 'Songs show up here as they download.' }} props={props} />;
 }
 
+function SavedMixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
+  return <MixScreen mix={useMix(mixId)} props={props} />;
+}
+
+function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) {
+  return <MixScreen mix={useSimilarMix(seed)} props={props} />;
+}
+
 /** A mix made for the user, read-only: Play and Shuffle, and its songs. */
-function MixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
-  const mix = useMix(mixId);
+function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
   if (!mix.data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const data = mix.data;
   return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}

@@ -5,7 +5,7 @@ import { parseLrc, stripWordStamps } from '@squirmy/client-core'
  */
 import { ARTIST_SECTION_KEYS } from '@squirmy/contracts'
 import type {
-  AlbumDetail, AlbumSummary, AlbumType, ArtistDetail, ArtistSection, ArtistSummary, Artwork, ArtSize, HomeResponse, Lyrics, MixDetail,
+  AlbumDetail, AlbumSummary, AlbumType, ArtistDetail, ArtistSection, ArtistSummary, Artwork, ArtSize, HomeResponse, Lyrics, MixDetail, MixSeed,
   PlaylistDetail, PlaylistSummary, SearchKind, SearchRanked, SearchResults, TrackAvailability, TrackSummary,
 } from '@squirmy/contracts'
 import { artistSectionTitle } from '@/lib/catalog'
@@ -396,12 +396,12 @@ export const home: HomeResponse = {
   ],
 }
 
-function mix(n: number, label: string, slugs: string[]): MixDetail {
+function mix(n: number, name: string, slugs: string[], seed?: MixSeed): MixDetail {
   const tracks = slugs.map(track)
   const artistNames = [...new Set(tracks.map(item => item.artistCredit))]
   const artworks = [...new Map(tracks.flatMap(item => (item.album?.artwork ? [[item.album.id, item.album.artwork] as const] : []))).values()].slice(0, 4)
   return {
-    id: uuid(6, n), name: `Mix ${n} · ${label}`,
+    id: uuid(6, n), name, seed,
     description: artistNames.length > 3 ? `${artistNames.slice(0, 3).join(', ')} and more` : artistNames.join(', '),
     artworks, trackCount: tracks.length, durationMs: tracks.reduce((sum, item) => sum + item.durationMs, 0), generatedAt: '2026-11-28T05:00:00.000Z', tracks,
   }
@@ -409,13 +409,24 @@ function mix(n: number, label: string, slugs: string[]): MixDetail {
 
 /** Mixes made for the fixture user (Home's Made for you). */
 export const mixes: MixDetail[] = [
-  mix(1, 'Dream Pop, Electronic', ['night-swimming', 'static-bloom', 'amber', 'violet-noise-song', 'endless-room-song', 'tail-lights', 'blue-in-the-dark', 'after-the-rain']),
-  mix(2, 'Folk', ['strange-seasons', 'air-between-song', 'paper-flowers', 'drawn-in', 'fern-line', 'little-world']),
+  mix(1, 'Mix 1 · Dream Pop, Electronic', ['night-swimming', 'static-bloom', 'amber', 'violet-noise-song', 'endless-room-song', 'tail-lights', 'blue-in-the-dark', 'after-the-rain']),
+  mix(2, 'Mix 2 · Folk', ['strange-seasons', 'air-between-song', 'paper-flowers', 'drawn-in', 'fern-line', 'little-world']),
 ]
 export const mixSummaries = mixes.map(({ tracks: _tracks, ...rest }) => rest)
 
+const similarMixes: MixDetail[] = [
+  mix(3, 'Similar to Night Swimming', ['night-swimming', 'blue-in-the-dark', 'static-bloom', 'amber'], { type: 'track', id: track('night-swimming').id }),
+  mix(4, 'Similar to Blue Hour', ['night-swimming', 'static-bloom', 'amber', 'passing-glass'], { type: 'album', id: album('blue-hour').id }),
+  mix(5, 'Similar to Amber', ['amber', 'after-the-rain', 'night-swimming'], { type: 'track', id: track('amber').id }),
+  mix(6, 'Similar to Slow Motion', ['amber', 'night-swimming', 'static-bloom'], { type: 'album', id: album('slow-motion').id }),
+]
+
+export function similarMixDetail(type: MixSeed['type'], id: string) {
+  return similarMixes.find(item => item.seed?.type === type && item.seed.id === id) ?? null
+}
+
 export function mixDetail(id: string) {
-  return mixes.find(item => item.id === id) ?? null
+  return mixes.find(item => item.id === id) ?? similarMixes.find(item => item.id === id) ?? null
 }
 
 /** The personal Home of this release (`layout: 'personal'`). */

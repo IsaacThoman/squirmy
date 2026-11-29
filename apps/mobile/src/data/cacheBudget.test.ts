@@ -1,4 +1,5 @@
 import type { DehydratedState } from '@tanstack/react-query';
+import { queryKeys } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { isDetailKey, withinBudget } from './cacheBudget';
 
@@ -42,5 +43,19 @@ describe('isDetailKey', () => {
   it('tells pages of one item from lists', () => {
     expect([['album', 'x'], ['artist', 'x'], ['track', 'x'], ['playlists', 'x']].every(isDetailKey)).toBe(true);
     expect([['playlists', 'list'], ['likes', 'track'], ['home'], ['library', 'albums', 'recent']].some(isDetailKey)).toBe(false);
+  });
+
+  it('keeps mixes within the detail budget, by mix id and by seed', () => {
+    const home = queryKeys.home();
+    const mix = queryKeys.mix('mix');
+    const seed = queryKeys.similarMix('track', 'song');
+    const expired = queryKeys.similarMix('album', 'album');
+    const result = withinBudget(state(
+      query([...home], { sections: [] }, now - 50 * hour),
+      query([...mix], {}),
+      query([...seed], {}),
+      query([...expired], {}, now - 25 * hour),
+    ), now, budget);
+    expect(keys(result)).toEqual([home, mix, seed]);
   });
 });

@@ -2,10 +2,11 @@ import type { DehydratedState } from '@tanstack/react-query';
 
 type DehydratedQuery = DehydratedState['queries'][number];
 
-/** Pages one item opens (an album, an artist, a playlist, a track), as opposed to lists every launch shows. */
+/** Pages one item opens, as opposed to lists every launch shows. */
 export function isDetailKey(key: readonly unknown[]): boolean {
   const [root, id] = key;
-  return root === 'album' || root === 'artist' || root === 'track' || (root === 'playlists' && id !== 'list');
+  return root === 'album' || root === 'artist' || root === 'track' || (root === 'playlists' && id !== 'list')
+    || (root === 'home' && (id === 'mix' || id === 'similar'));
 }
 
 export type CacheBudget = {

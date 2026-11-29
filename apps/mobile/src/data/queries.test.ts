@@ -1,0 +1,73 @@
+import { queryKeys, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
+import { splitId } from '../tv/pages/pageIds';
+import { useSimilarMix } from './queries';
+
+const fake = vi.hoisted(() => ({
+  radio: { trackMix: vi.fn(), albumMix: vi.fn() },
+  prime: vi.fn(),
+}));
+vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio }) }));
+vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
+
+const track: TrackSummary = {
+  id: 't1', mbid: null, title: 'Slow Tide', artistCredit: 'Low Hum', artists: [],
+  durationMs: 180_000, album: null, disc: null, position: null, availability: 'server',
+  liked: false, explicit: false, hasLyrics: false,
+};
+const detail: MixDetail = {
+  id: 'm1', name: 'Similar to Slow Tide', description: 'Low Hum',
+  artworks: [], trackCount: 1, durationMs: track.durationMs,
+  generatedAt: '2026-11-29T15:00:00.000Z', tracks: [track],
+};
+
+function renderMix(client: QueryClient, seed: MixSeed) {
+  let refetch!: ReturnType<typeof useSimilarMix>['refetch'];
+  function Probe() {
+    refetch = useSimilarMix(seed).refetch;
+    return null;
+  }
+  renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+  return refetch;
+}
+
+describe('useSimilarMix', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it.each([['track', 't1', 'trackMix'], ['album', 'a1', 'albumMix']] as const)(
+    'loads a %s seed and caches its mix by both seed and playback id',
+    async (type, id, endpoint) => {
+      const client = new QueryClient();
+      const seed = similarSongsSeed(...splitId(similarSongsId(type, id)))!;
+      const response = { ...detail, seed };
+      fake.radio[endpoint].mockResolvedValue(response);
+
+      await renderMix(client, seed)();
+
+      expect(fake.radio[endpoint]).toHaveBeenCalledExactlyOnceWith(id);
+      expect(client.getQueryData(queryKeys.similarMix(type, id))).toEqual(response);
+      expect(client.getQueryData(queryKeys.mix(detail.id))).toEqual(response);
+      expect(fake.prime).toHaveBeenCalledExactlyOnceWith(response.tracks);
+    },
+  );
+
+  it('leaves a late response out of the cache after the account changes', async () => {
+    const client = new QueryClient();
+    const seed: MixSeed = { type: 'track', id: 't1' };
+    const response = Promise.withResolvers<MixDetail>();
+    fake.radio.trackMix.mockReturnValue(response.promise);
+
+    const pending = renderMix(client, seed)();
+    expect(fake.radio.trackMix).toHaveBeenCalledOnce();
+    client.clear();
+    response.resolve({ ...detail, seed });
+    await pending;
+
+    expect(client.getQueryCache().getAll()).toEqual([]);
+    expect(fake.prime).not.toHaveBeenCalled();
+  });
+});
