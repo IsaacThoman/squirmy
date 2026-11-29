@@ -17,13 +17,19 @@ download() {
       --yes --no-install-recommends --download-only install "${packages[@]}"
 }
 
+write_sources() {
+  local mirror=$1
+  local security_mirror=${2:-$1}
+  cat > "$archive_sources" <<SOURCES
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble main restricted universe multiverse
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble-updates main restricted universe multiverse
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${security_mirror} noble-security main restricted universe multiverse
+SOURCES
+}
+
 archive_sources=$(mktemp)
 trap 'rm -f "$archive_sources"' EXIT
-cat > "$archive_sources" <<'SOURCES'
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu/ noble main restricted universe multiverse
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu/ noble-updates main restricted universe multiverse
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu/ noble-security main restricted universe multiverse
-SOURCES
+write_sources https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com/ubuntu/
 apt_options=("${runner_apt_options[@]}" -o "Dir::Etc::sourcelist=$archive_sources" -o Dir::Etc::sourceparts=-)
 
 if download; then
@@ -31,8 +37,15 @@ if download; then
 else
   echo '::warning::Downloads from the Ubuntu archive failed or timed out. Retrying with the runner apt sources.'
   apt_options=("${runner_apt_options[@]}")
-  download
-  echo 'Downloaded the audio tools from the runner apt sources.'
+  if download; then
+    echo 'Downloaded the audio tools from the runner apt sources.'
+  else
+    echo '::warning::Downloads from the runner apt sources failed or timed out. Retrying with the Azure Ubuntu mirror.'
+    write_sources http://azure.archive.ubuntu.com/ubuntu/
+    apt_options=("${runner_apt_options[@]}" -o "Dir::Etc::sourcelist=$archive_sources" -o Dir::Etc::sourceparts=-)
+    download
+    echo 'Downloaded the audio tools from the Azure Ubuntu mirror.'
+  fi
 fi
 
 sudo apt-get "${apt_options[@]}" --yes --no-install-recommends --no-download install "${packages[@]}"
