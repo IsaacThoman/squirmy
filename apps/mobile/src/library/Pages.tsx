@@ -1,5 +1,5 @@
 import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -49,7 +49,6 @@ import { confirmQueued } from './queued';
 import { uniqueTracks } from './loadAll';
 import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
-import { albumQuality } from './albumQuality';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
 import { LongSongList, SongList, type SongListProps } from './SongList';
@@ -756,9 +755,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     }));
   };
   const hasOwnedMusic = Boolean(!placeholder && !blocked && data && (data.inLibrary || data.ownedReleaseCount
-    || data.albums.some(album => album.ownedTrackCount > 0)
-    || data.appearsOn?.some(album => album.ownedTrackCount > 0) || data.topTracks.some(track => track.availability === 'server')
-    || data.sections?.some(section => section.key === appearsOnKey && section.total > section.items.length)));
+    || data.topTracks.some(track => track.availability === 'server')
+    || data.sections.some(section => section.key === appearsOnKey && (section.total > section.items.length || section.items.some(album => album.ownedTrackCount > 0)))));
   const control = useDownloadControl(artistCollectionId(id), title, hasOwnedMusic, startDownload, { removeOnFailure: true });
   const startingDownload = starts.pending('download');
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
@@ -802,8 +800,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
       // does not know whether the artist is saved.
       !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
       // Only when the server says a radio starts for this user (for a requester, from what it
-      // can fetch too); an older server does not say, and then the library decides.
-      !placeholder && !blocked && (data.radio ?? (data.inLibrary || canFetch(viewer))) && !offline && {
+      // can fetch too).
+      !placeholder && !blocked && data.radio && !offline && {
         icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', busy: startingRadio, failed: radioFailed, onPress: radio,
         label: startingRadio ? `Starting a radio for ${data.name}` : radioFailed ? `${radioFailure}, ${data.name}` : `Start a radio for ${data.name}` },
       moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
@@ -839,7 +837,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
     </TrackSection>}
     {groups.map(group => <View key={group.key} style={styles.section}>
       <SectionTitle title={group.title}
-        onPress={(group.paged ? group.total : group.albums.length) > Math.min(group.albums.length, railLimit)
+        onPress={group.total > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
       {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
       <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id, blocked))} />
@@ -881,7 +879,7 @@ const splitId = (id: string) => {
 
 /**
  * Every release under one heading of an artist's discography, from "See all": paged from the
- * server for one of its sections, or the whole list an older server already sent.
+ * server for one of its sections.
  */
 export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const [artistId, key] = splitId(id);
@@ -890,7 +888,7 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const { setArtistBlocked } = useLibraryActions();
   const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
-  const paged = isArtistSectionKey(key) && Boolean(artist.data?.sections);
+  const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
   const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);

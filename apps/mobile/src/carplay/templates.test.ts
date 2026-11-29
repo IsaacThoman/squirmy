@@ -12,11 +12,11 @@ const album = (id: string): AlbumSummary => ({
 });
 const track = (id: string): TrackSummary => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 200_000,
-  album: album('Album'), disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false,
+  album: album('Album'), disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 });
 const entry = (id: string, trackId: string, state: QueueEntry['state'] = 'ready'): QueueEntry =>
   ({ id, trackId, albumId: 'Album', durationMs: 200_000, state });
-const asLibraryItem = (id: string): LibraryItem => ({ kind: 'album', album: album(id), playedAt: null });
+const asLibraryItem = (id: string): LibraryItem => ({ kind: 'album', album: album(id), playedAt: null, pinned: false });
 
 const presentation: BrowsePresentation = {
   limits: { maximumItems: 24, maximumSections: 10, maximumTabCount: 3, maximumImageRowItems: 4 },
@@ -48,7 +48,7 @@ describe('CarPlay browse templates', () => {
         { kind: 'album', album: album('Saved Album') },
         { kind: 'liked' },
         { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Artist', artworks: [art], trackCount: 1,
-          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z' } },
+          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null } },
         { kind: 'radio', radio: { seed: 'track', id: 'song', title: 'Song', subtitle: 'Artist', artwork: art, albumId: null } },
       ],
     }] };

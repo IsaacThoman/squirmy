@@ -339,7 +339,7 @@ function initial(name: string): string {
 type LikedRowProps = Pick<PlaylistRowProps, 'detail' | 'playing' | 'entries' | 'collapsed' | 'labelClass' | 'onNavigate' | 'onDropTracks'>
 
 const LikedRow = memo(function LikedRow({ detail, playing, entries, collapsed, labelClass, onNavigate, onDropTracks }: LikedRowProps) {
-  return <PlaylistRow to="/liked" title="Liked Songs" detail={detail} art={<LikedCover className="size-6 rounded-[5px]" />} playing={playing} entries={entries} collapsed={collapsed} labelClass={labelClass} onNavigate={onNavigate} onDropTracks={onDropTracks} />
+  return <PlaylistRow to="/liked" title="Liked Songs" detail={detail} art={<LikedCover className="size-6 rounded-cover-sm" />} playing={playing} entries={entries} collapsed={collapsed} labelClass={labelClass} onNavigate={onNavigate} onDropTracks={onDropTracks} />
 })
 
 type PlaylistItemProps = {
@@ -361,7 +361,7 @@ const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, coll
     <PlaylistRow
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
-      art={<PlaylistCover artworks={playlist.artworks} className="size-6 rounded-[5px]" />}
+      art={<PlaylistCover artworks={playlist.artworks} className="size-6 rounded-cover-sm" />}
       smart={playlist.smart}
       playing={playing}
       entries={entries}

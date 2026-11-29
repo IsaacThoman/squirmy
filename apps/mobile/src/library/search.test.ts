@@ -3,19 +3,19 @@ import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchResults, Track
 import { describe, expect, it } from 'vitest';
 import { searchEnd, searchItems, searchNotice, searchStage } from './search';
 
-const artist = (id: string, inLibrary = true): ArtistSummary => ({ id, mbid: null, name: id, image: null, inLibrary });
+const artist = (id: string, inLibrary = true): ArtistSummary => ({ id, mbid: null, name: id, image: null, inLibrary, blocked: false });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], year: null, type: 'album', artwork: null, availability,
   trackCount: 10, ownedTrackCount: availability === 'full' ? 10 : 0,
 });
 const track = (id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1, album: null, disc: null, position: null,
-  availability, liked: false, explicit: null, hasLyrics: false,
+  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 });
 const playlist = (id: string, name: string): PlaylistSummary => ({
-  id, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
+  id, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
 });
-const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, ...parts });
+const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [], ...parts });
 const requester = { role: 'member', canAcquire: true } as const;
 const listener = { role: 'member', canAcquire: false } as const;
 const keys = (items: readonly SearchItem[]) => items.map(searchItemKey);

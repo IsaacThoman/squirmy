@@ -1,4 +1,4 @@
-import type { NormalizationMode, PlaybackDescriptor, PlaybackSource, SignalReport, StreamProfile, TranscodeReason } from '@squirmy/contracts'
+import type { NormalizationMode, PlaybackDescriptor, SignalReport, StreamProfile, TranscodeReason } from '@squirmy/contracts'
 import { formatBytes } from './format.js'
 import { REFERENCE_LUFS, type AppliedGain } from './normalization.js'
 
@@ -41,7 +41,7 @@ export function signalReport(
   return {
     entryId,
     trackId: descriptor.trackId,
-    source: descriptor.source ?? (descriptor.transcoded ? null : sourceOfOriginal(descriptor)),
+    source: descriptor.source,
     delivery: {
       profile: descriptor.profile,
       transcoded: descriptor.transcoded,
@@ -50,7 +50,7 @@ export function signalReport(
       bitrate: descriptor.bitrate,
       sampleRate: descriptor.sampleRate,
       bitDepth: descriptor.bitDepth,
-      reason: descriptor.transcoded ? descriptor.transcodeReason ?? null : null,
+      reason: descriptor.transcoded ? descriptor.transcodeReason : null,
       local,
     },
     normalization: {
@@ -65,12 +65,6 @@ export function signalReport(
 }
 
 const tenths = (value: number) => Math.round(value * 10) / 10
-
-/** An older server's descriptor of an original describes the file, all but its channels. */
-function sourceOfOriginal(descriptor: PlaybackDescriptor): PlaybackSource {
-  const { codec, lossless, bitrate, sampleRate, bitDepth, bytes } = descriptor
-  return { codec, lossless, bitrate, sampleRate, bitDepth, channels: null, bytes }
-}
 
 const codecNames: Record<string, string> = {
   flac: 'FLAC', alac: 'Apple Lossless', aac: 'AAC', mp3: 'MP3', opus: 'Opus', vorbis: 'Ogg Vorbis', wav: 'WAV', aiff: 'AIFF',

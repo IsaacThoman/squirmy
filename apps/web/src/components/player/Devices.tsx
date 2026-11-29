@@ -117,7 +117,7 @@ export function DeviceList({ player, onTransferred }: { player: Player; onTransf
       )}
       <PlayingSeparately player={player} devices={separate} />
       <ListenTogetherRow player={player} onOpen={onTransferred} />
-      {/* Hidden, not disabled, where it cannot work: a tab that only controls, or an older server. */}
+      {/* Hidden, not disabled, where it cannot work: a tab that only controls. */}
       {canDetach && (
         <div className="mt-1 border-t pt-1">
           <ActionRow

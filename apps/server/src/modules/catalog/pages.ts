@@ -380,16 +380,11 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
     items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).flatMap((row) => byId.get(row.id) ?? []),
   }))
   const led = rows.filter((row) => row.led)
-  // Older clients read `albums` and `appearsOn`: the same previews, newest first.
-  const albums = shown.filter((row) => row.led).flatMap((row) => byId.get(row.id) ?? [])
-  const appearsOn = shown.filter((row) => !row.led).flatMap((row) => byId.get(row.id) ?? [])
   return {
     ...summary,
     ...profile,
     topTracks,
     ...(composedOrProduced.length ? { composedOrProduced } : {}),
-    albums,
-    appearsOn,
     sections,
     releaseCount: led.length,
     ownedReleaseCount: led.filter((row) => row.owned).length,

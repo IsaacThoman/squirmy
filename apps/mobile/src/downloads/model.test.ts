@@ -10,7 +10,7 @@ import {
 function track(id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary {
   return {
     id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1000, album: null, disc: 1, position: 1, availability,
-    liked: false, explicit: null, hasLyrics: false,
+    liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
   };
 }
 

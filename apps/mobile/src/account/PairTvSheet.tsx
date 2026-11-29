@@ -48,7 +48,7 @@ function PairingForm({ initialCode, account, onClose }: { initialCode?: string; 
   const error = lookup.error ?? approve.error;
   const preview = lookup.data;
   const code = lookup.variables ?? '';
-  // A Squirmy speaker pairs the same way; older servers pair TVs only.
+  // A Squirmy speaker pairs the same way.
   const speaker = preview?.deviceKind === 'speaker';
   return (
     <SheetFrame title="Sign in a TV" onClose={onClose}>

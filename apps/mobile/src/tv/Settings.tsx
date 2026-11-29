@@ -180,8 +180,8 @@ export function TvSettingsScreen() {
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
-        <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality ?? true)} note={adaptiveQualityNote} onNote={setNote}
-          onPress={() => screen.update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
+        <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
+          onPress={() => screen.update({ adaptiveQuality: !settings.adaptiveQuality })} />
         {equalizerAvailable && <Row title="Equalizer" value={optionLabel(equalizerOptions, equalizer.preset)} chevron
           note={equalizerNote} onNote={setNote} onPress={() => open('equalizer')} />}
         {crossfadeAvailable && <Row title="Crossfade" value={optionLabel(crossfadeOptions, crossfade)} chevron

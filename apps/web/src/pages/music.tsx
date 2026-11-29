@@ -3,7 +3,7 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * Route containers for the music pages. Each one gathers its data with TanStack Query and
  * hands it to a view in components/views.
  */
-import { ApiError, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
+import { filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
@@ -17,7 +17,7 @@ import {
   useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { matchingPlaylists, useMergedSearch, useSearchPages } from '@/api/use-search'
+import { useMergedSearch, useSearchPages } from '@/api/use-search'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
 import { Page } from '@/components/layout/Page'
 import {
@@ -44,7 +44,7 @@ import { LikedView, MixView, PlaylistView } from '@/components/views/PlaylistVie
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
-import { canFetch, isArtistSectionKey, isPlayable } from '@/lib/catalog'
+import { artistBlocked, canFetch, isArtistSectionKey, isPlayable } from '@/lib/catalog'
 import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
 import { useRecentSearches } from '@/lib/recent-searches'
@@ -183,6 +183,11 @@ export function AlbumPage() {
   // The lead artist's discography, for other versions and "More by" under the songs; asked once the album is here.
   const leadId = query.data?.artists[0]?.id
   const artist = useArtist(leadId ?? '', { enabled: Boolean(leadId), poll: false }).data
+  // Songs like the album, under its own, as on iOS: its Similar songs mix, made by the server at most
+  // once a day, from an album with music that plays and not by a blocked artist (the server refuses those).
+  const viewer = useViewer()
+  const mixable = Boolean(query.data && !artistBlocked(query.data, viewer) && query.data.discs.some(disc => disc.tracks.some(track => isPlayable(track, viewer))))
+  const similar = useSimilarMix('album', id, { enabled: mixable }).data
   return (
     <Loaded query={query} skeleton={summary ? <AlbumPreview album={summary} /> : <CollectionSkeleton />}>
       {album => (
@@ -190,6 +195,7 @@ export function AlbumPage() {
           key={album.id}
           album={album}
           artist={artist}
+          similar={mixable ? similar : undefined}
           onPlayAlbum={other => void playAlbum(other)}
           onRefresh={() => query.refetch()}
         />
@@ -456,10 +462,6 @@ export function SearchPage() {
         failed: all.failed, catalogFailed: all.catalogFailed, unavailable: all.unavailable, retry: all.retry, retrying: all.retrying,
       }
     }
-    const olderServer = pages.error instanceof ApiError && (pages.error.status === 400 || pages.error.status === 404)
-    if (filter === 'playlist' && !pages.playlistSearchSupported && (pages.items || olderServer)) {
-      return { items: term ? matchingPlaylists(term, library.ownPlaylists) : [], stale: false, pending: false, failed: false, catalogFailed: false, unavailable: false, retry: () => {} }
-    }
     // Until the filter's own first page arrives, the mixed list's rows of that kind stand in.
     const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
     return {
@@ -467,7 +469,7 @@ export function SearchPage() {
       failed: pages.failed, catalogFailed: pages.catalogFailed, unavailable: false, retry: pages.retry, retrying: pages.loading,
       hasMore: pages.hasMore, loadMore: pages.loadMore, moreFailed: pages.moreFailed, moreError: pages.error,
     }
-  }, [all, pages, filter, term, library.ownPlaylists])
+  }, [all, pages, filter])
 
   const choose = (item: SearchItem) => {
     recents.add(item)

@@ -84,6 +84,9 @@ describe('listen together', () => {
       trackId: entry.trackId, albumId: entry.albumId, fileId: newId(), url: `/api/v1/stream/${entry.trackId}`,
       expiresAt: new Date(time + 12 * 3600_000).toISOString(), profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac',
       lossless: true, bitrate: null, sampleRate: null, bitDepth: null, durationMs: 200_000, bytes: null, normalization: null,
+      source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: null, bitDepth: null, channels: null, bytes: null, versionId: null },
+      transcodeReason: null,
+      timing: null,
     }
   }
 
@@ -373,52 +376,39 @@ describe('listen together', () => {
     expect(response.json()).toMatchObject({ id: jamId, members: [{ userId: host.userId }, { userId: guest.userId }] })
   })
 
-  it('sends members the jam\'s queue changes as diffs, and whole to clients that do not take them', async () => {
+  it('sends members the jam\'s queue changes as diffs', async () => {
     const a = await device(host, 'host-phone-10')
     const b = await device(guest, 'guest-phone-10')
     a.client.dispatch(playAlbum())
     const jamId = await started(a)
     await jam(b, { action: 'join', jamId })
     await inStep(guest)
-    // An older app of the guest's, whose hello does not accept queue operations.
-    const old: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, auth: { token: guest.token } })
-    const oldLog: string[] = []
     const opsLog: SessionQueueOps[] = []
-    try {
-      for (const event of ['session:queue', 'session:queueOps'] as const) old.on(event, () => oldLog.push(event))
-      b.socket.on('session:queueOps', (update) => opsLog.push(update))
-      const hello = await old.emitWithAck('session:hello', { device: { id: 'guest-old-10', name: 'old', kind: 'web' }, canPlay: false, detached: false })
-      expect(hello.capabilities).toContain('queueOps')
+    b.socket.on('session:queueOps', (update) => opsLog.push(update))
 
-      const track = album.tracks[2]!
-      a.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-      await inStep(guest)
-      b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-      await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.at(-1)).toMatchObject({ addedBy: guest.userId }))
-      await inStep(guest)
-      const removed = (await getSnapshot(host.userId)).queue.queue[0]!.id
-      a.client.dispatch({ type: 'removeFromQueue', entryId: removed })
-      await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue.map((entry) => entry.id)).not.toContain(removed))
-      await inStep(guest)
+    const track = album.tracks[2]!
+    a.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
+    await inStep(guest)
+    b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.at(-1)).toMatchObject({ addedBy: guest.userId }))
+    await inStep(guest)
+    const removed = (await getSnapshot(host.userId)).queue.queue[0]!.id
+    a.client.dispatch({ type: 'removeFromQueue', entryId: removed })
+    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue.map((entry) => entry.id)).not.toContain(removed))
+    await inStep(guest)
 
-      // The guest's own queue versions, one change after another, and the same queue as the host's.
-      const guestSnapshot = await getSnapshot(guest.userId)
-      await eventually(() => expect(b.client.getSnapshot().queue).toEqual(guestSnapshot.queue))
-      expect(guestSnapshot.queue.queue).toEqual((await getSnapshot(host.userId)).queue.queue)
-      expect(opsLog.length).toBeGreaterThanOrEqual(3)
-      for (const [index, update] of opsLog.entries()) {
-        if (index > 0) expect(update.baseQueueVersion).toBe(opsLog[index - 1]!.queueVersion)
-      }
-      expect(opsLog.at(-1)!.queueVersion).toBe(guestSnapshot.queueVersion)
-      // The older app got each as the whole queue, and never operations.
-      await eventually(() => expect(oldLog.filter((event) => event === 'session:queue').length).toBeGreaterThanOrEqual(opsLog.length))
-      expect(oldLog).not.toContain('session:queueOps')
-      // A sync answers the guest's session, in step with the jam.
-      const synced = await b.socket.emitWithAck('session:sync', {})
-      expect(synced).toMatchObject({ ok: true, snapshot: { queueVersion: guestSnapshot.queueVersion, queue: guestSnapshot.queue } })
-    } finally {
-      old.disconnect()
+    // The guest's own queue versions, one change after another, and the same queue as the host's.
+    const guestSnapshot = await getSnapshot(guest.userId)
+    await eventually(() => expect(b.client.getSnapshot().queue).toEqual(guestSnapshot.queue))
+    expect(guestSnapshot.queue.queue).toEqual((await getSnapshot(host.userId)).queue.queue)
+    expect(opsLog.length).toBeGreaterThanOrEqual(3)
+    for (const [index, update] of opsLog.entries()) {
+      if (index > 0) expect(update.baseQueueVersion).toBe(opsLog[index - 1]!.queueVersion)
     }
+    expect(opsLog.at(-1)!.queueVersion).toBe(guestSnapshot.queueVersion)
+    // A sync answers the guest's session, in step with the jam.
+    const synced = await b.socket.emitWithAck('session:sync', {})
+    expect(synced).toMatchObject({ ok: true, snapshot: { queueVersion: guestSnapshot.queueVersion, queue: guestSnapshot.queue } })
   })
 
   it('undoes the host\'s queue edits for everyone and leaves undo to the host', async () => {
