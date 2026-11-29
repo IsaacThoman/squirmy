@@ -1,35 +1,34 @@
-import { useFocusEffect } from 'expo-router';
-import { createContext, useCallback, useContext, useId, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { StyleSheet, View } from 'react-native';
+import { TabBarEdge } from './TabBarEdge';
 
-/** The page that set the colour, so that only it clears it. */
-type Claim = { owner: string; color: string };
-type EdgeColor = { claim: Claim | null; set: Dispatch<SetStateAction<Claim | null>> };
-const EdgeColorContext = createContext<EdgeColor>({ claim: null, set: () => {} });
+const EdgeColorContext = createContext<(color: string | null) => void>(() => {});
 
 /**
- * The colour the soft edge under the tab bar and the mini-player fades into. It is drawn once
- * for the whole tab (`BrowseStack`), over every page, so the page in front says its colour
- * here: an album page its backdrop's, everything else the app's background (null).
+ * One page of a tab with the soft edge under the tab bar and the mini-player drawn over its
+ * bottom (`TabBarEdge`). The edge is the page's own, inside the screen the stack moves, so it
+ * pushes, zooms and goes back with its page; one edge for the whole tab changed colour on its
+ * own clock, out of step with the pages moving under it. A page whose background is not the
+ * app's says its colour with `useClaimEdgeColor`, such as an album page its backdrop's.
  */
-export function EdgeColorProvider({ children }: { children: ReactNode }) {
-  const [claim, set] = useState<Claim | null>(null);
-  const value = useMemo(() => ({ claim, set }), [claim]);
-  return <EdgeColorContext.Provider value={value}>{children}</EdgeColorContext.Provider>;
+export function PageWithEdge({ height, children }: { height: number; children: ReactNode }) {
+  const [color, setColor] = useState<string | null>(null);
+  return <EdgeColorContext.Provider value={setColor}>
+    <View style={styles.page}>
+      {/* First, so the native stack still finds the page's scroll view through the first child. */}
+      {children}
+      <TabBarEdge height={height} color={color} />
+    </View>
+  </EdgeColorContext.Provider>;
 }
 
-export function useEdgeColor(): string | null {
-  return useContext(EdgeColorContext).claim?.color ?? null;
-}
-
-/**
- * Gives the tab's bottom edge `color` while this page is in front. A page pushed over another
- * takes focus before the one under it loses it, so a page clears only its own colour.
- */
+/** Gives this page's bottom edge `color` (`#RRGGBB`); null for the app's background. */
 export function useClaimEdgeColor(color: string | null) {
-  const { set } = useContext(EdgeColorContext);
-  const owner = useId();
-  useFocusEffect(useCallback(() => {
-    set(color ? { owner, color } : null);
-    return () => set(claim => (claim?.owner === owner ? null : claim));
-  }, [color, owner, set]));
+  const set = useContext(EdgeColorContext);
+  useEffect(() => {
+    set(color);
+    return () => set(null);
+  }, [color, set]);
 }
+
+const styles = StyleSheet.create({ page: { flex: 1 } });
