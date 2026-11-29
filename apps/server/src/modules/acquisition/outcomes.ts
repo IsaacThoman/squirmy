@@ -42,6 +42,78 @@ function report(error: unknown) {
   if (getConfig().LOG_LEVEL !== 'silent') console.error('[acquisition]', error)
 }
 
+export type WaitResult = 'ready' | 'unavailable' | 'error' | 'aborted' | 'timeout'
+type Wake = (outcome: WaitResult) => void
+const waiters = new Map<string, Set<Wake>>()
+
+/**
+ * Subscribe before enqueueing and check committed state as soon as the job is accepted.
+ * An outcome can be from an earlier attempt for this recording. It wakes the check but
+ * never overrides a currently working job or a present file. Recheck every three seconds
+ * while waiting in case the API's LISTEN connection missed an outcome on reconnect.
+ */
+export function waitForRecording(id: string, timeoutMs: number, disconnect: AbortSignal, enqueue: () => Promise<unknown>): Promise<WaitResult> {
+  if (disconnect.aborted) return Promise.resolve('aborted')
+  return new Promise((resolve, reject) => {
+    let finished = false
+    let accepted = false
+    let checks = Promise.resolve()
+    let failure: 'error' | 'unavailable' | undefined
+    const group = waiters.get(id) ?? new Set<Wake>()
+    const abort = () => finish('aborted')
+    const timeout = setTimeout(() => finish('timeout'), timeoutMs)
+    const poll = setInterval(() => check(), 3000)
+
+    function cleanup() {
+      finished = true
+      clearTimeout(timeout)
+      clearInterval(poll)
+      disconnect.removeEventListener('abort', abort)
+      group.delete(wake)
+      if (!group.size) waiters.delete(id)
+    }
+    function finish(result: WaitResult) {
+      if (finished) return
+      cleanup()
+      resolve(result)
+    }
+    function fail(error: unknown) {
+      if (finished) return
+      cleanup()
+      reject(error)
+    }
+    async function reconcile() {
+      if (finished) return
+      const reported = failure
+      failure = undefined
+      const working = await stillWorking([id])
+      if (finished) return
+      if ((await ownedRecordings([id])).has(id)) finish('ready')
+      else if (!working.has(id) && !finished) {
+        const cause = failure ?? reported
+        const missed = cause === undefined && (await currentMisses([id])).length > 0
+        finish(cause ?? (missed ? 'unavailable' : 'error'))
+      }
+    }
+    function check() {
+      if (accepted && !finished) checks = checks.then(reconcile).catch(fail)
+    }
+    function wake(outcome: WaitResult) {
+      if (outcome === 'aborted') return abort()
+      if (outcome === 'error' || outcome === 'unavailable') failure = outcome
+      check()
+    }
+
+    group.add(wake)
+    waiters.set(id, group)
+    disconnect.addEventListener('abort', abort, { once: true })
+    void enqueue().then(() => {
+      accepted = true
+      check()
+    }, fail)
+  })
+}
+
 /** Sends an outcome to the API process. Works from any process. */
 export async function announceOutcome(outcome: Partial<Outcome>, tx?: Transaction) {
   const notify = (payload: string) => tx
@@ -67,6 +139,8 @@ export async function announceOutcome(outcome: Partial<Outcome>, tx?: Transactio
 
 /** Applies an outcome to the loaded sessions. Must run in the API process. */
 export async function applyOutcome({ ready, failed, cause, outage, restored = [] }: Outcome) {
+  for (const id of ready) waiters.get(id)?.forEach((wake) => wake('ready'))
+  for (const id of failed) waiters.get(id)?.forEach((wake) => wake(cause === 'unavailable' ? 'unavailable' : 'error'))
   for (const id of restored) await markRecordingRestored(id)
   for (const id of ready) await markRecordingReady(id)
   const failure = cause ?? (outage ? 'outage' : 'error')
@@ -111,6 +185,7 @@ export async function startOutcomes() {
 }
 
 export async function stopOutcomes() {
+  for (const group of waiters.values()) group.forEach((wake) => wake('aborted'))
   if (timer) clearInterval(timer)
   timer = null
   const current = listener

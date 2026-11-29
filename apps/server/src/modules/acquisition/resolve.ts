@@ -292,7 +292,7 @@ async function freshOffers(providerId: string, recordingId: string): Promise<Pro
   return offers.length ? offers : null
 }
 
-function cachedOffers(providerIds: string[], ids: readonly string[], ttl: number) {
+export function cachedOffers(providerIds: string[], ids: readonly string[], ttl: number) {
   return db.select({
     providerId: acquisitionOffers.providerId, recordingId: acquisitionOffers.recordingId,
     offers: sql<ProviderOffer[]>`${acquisitionOffers.offers}`,
