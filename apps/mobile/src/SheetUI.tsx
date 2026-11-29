@@ -6,7 +6,7 @@ import { BrandMark } from './BrandMark';
 import { useMenuSheet } from './MenuSheet';
 import TransportSlider from './player/TransportSlider';
 import { Cover, Icon } from './ui';
-import { createThemedStyles, useColors } from './theme';
+import { createThemedStyles, radii, useColors } from './theme';
 
 export type SheetFrameProps = { title: string; onClose: () => void; children?: ReactNode };
 /**
@@ -129,7 +129,7 @@ export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps)
   const styles = useStyles();
   return (
     <View style={styles.trackSummary}>
-      <Cover artwork={collection ? collection.artwork : track?.album?.artwork} size={53} radius={10} />
+      <Cover artwork={collection ? collection.artwork : track?.album?.artwork} size={53} radius={radii.largeCover} />
       <View style={styles.flex}>
         <Text numberOfLines={1} style={styles.rowTitle}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
         <Text numberOfLines={1} style={styles.rowSubtitle}>{subtitle ?? track?.artistCredit ?? ''}</Text>
@@ -213,10 +213,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   flex: { flex: 1, gap: 3 },
   trackSummary: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingHorizontal: 4, paddingVertical: 3 },
   rows: { gap: 6 },
-  sheetRow: { minHeight: 54, flexDirection: 'row', gap: 11, alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: colors.overlay },
+  sheetRow: { minHeight: 54, flexDirection: 'row', gap: 11, alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: radii.card, backgroundColor: colors.overlay },
   selectedRow: { backgroundColor: colors.selection },
   pressed: { opacity: 0.73 },
-  rowIcon: { width: 33, height: 33, borderRadius: 11, backgroundColor: colors.overlay, justifyContent: 'center', alignItems: 'center' },
+  rowIcon: { width: 33, height: 33, borderRadius: 8, backgroundColor: colors.overlay, justifyContent: 'center', alignItems: 'center' },
   selectedIcon: { backgroundColor: colors.selection },
   rowTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
   rowSubtitle: { color: colors.muted, fontSize: 13, fontWeight: '500' },
@@ -225,7 +225,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   markedNote: { alignItems: 'center', gap: 6 },
   slider: { gap: 4, paddingHorizontal: 4 },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  field: { minHeight: 48, borderRadius: 14, paddingHorizontal: 14, backgroundColor: colors.surface, color: colors.text, fontSize: 16 },
+  field: { minHeight: 48, borderRadius: radii.row, paddingHorizontal: 14, backgroundColor: colors.surface, color: colors.text, fontSize: 16 },
   action: { minHeight: 48, borderRadius: 24, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   actionTitle: { color: colors.onAccent, fontSize: 15, fontWeight: '700' },
   disabled: { opacity: 0.45 },

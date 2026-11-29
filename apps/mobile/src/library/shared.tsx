@@ -17,7 +17,7 @@ import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
-import { createThemedStyles, useColors } from '../theme';
+import { createThemedStyles, radii, useColors } from '../theme';
 
 export const gutter = 22;
 
@@ -65,7 +65,7 @@ const gradients = {
   radio: { colors: ['#7A5A5E', '#563A3D', '#382325'], icon: 'dot.radiowaves.left.and.right' },
 } as const;
 
-export function CollectionCover({ item, size, radius = 13 }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
+export function CollectionCover({ item, size, radius = radii.tile }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
   const styles = useStyles();
   const covers = mosaicCovers(item.artworks ?? []);
   let cover;

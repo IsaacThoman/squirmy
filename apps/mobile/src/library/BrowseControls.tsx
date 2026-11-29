@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { collectionLabel } from './collectionLabel';
-import { createThemedStyles, unavailableOpacity, useColors } from '../theme';
+import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink } from './ZoomLink';
 
 export type SearchHandle = Pick<ComponentRef<typeof TextInput>, 'focus' | 'blur'> & { setText: (text: string) => void };
@@ -182,7 +182,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   button: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   glass: { borderRadius: 22, backgroundColor: colors.surface },
   buttonTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  searchField: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 12, borderRadius: 13, backgroundColor: colors.surface },
+  searchField: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 12, borderRadius: radii.row, backgroundColor: colors.surface },
   searchInput: { flex: 1, height: 44, color: colors.text, fontSize: 15, paddingVertical: 0 },
   filterRow: { flexDirection: 'row', gap: 7 },
   filter: { borderRadius: 17, paddingHorizontal: 10, minHeight: 34, justifyContent: 'center', backgroundColor: colors.surface },
@@ -195,7 +195,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   pinnedSubtitle: { flexShrink: 1, marginTop: 0 },
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  genre: { minHeight: 106, padding: 12, borderRadius: 15, overflow: 'hidden' },
+  genre: { minHeight: 106, padding: 12, borderRadius: radii.row, overflow: 'hidden' },
   genreTitle: { color: '#F5F2FF', fontSize: 17, fontWeight: '700' },
   genreCover: { position: 'absolute', bottom: -11, right: -6, transform: [{ rotate: '19deg' }] },
 }));
