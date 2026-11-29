@@ -41,7 +41,7 @@ export type QueueEntryState = z.infer<typeof QueueEntryState>
  * track, a recent miss) or this user may not fetch it; playback skips it with a light
  * notice and goes on. `outage`: the provider is failing or could not be reached; the
  * session pauses with the reason. `error`: anything else; skipped, and several in a row
- * pause the session. Servers that do not say why mean `error`.
+ * pause the session.
  */
 export const EntryFailure = z.enum(['unavailable', 'outage', 'error'])
 export type EntryFailure = z.infer<typeof EntryFailure>
@@ -59,13 +59,13 @@ export const QueueEntry = z.object({
   /**
    * Added with `enqueue` (Play next, Add to queue) rather than from what `playTracks`
    * started. Such an entry keeps its place when the queue is shuffled or jumped past, and
-   * a repeat-all cycle leaves it out. Absent on every other entry, and from older servers.
+   * a repeat-all cycle leaves it out. Absent on every other entry.
    */
   queued: z.boolean().optional(),
   /**
    * In a listening session ("Listen together"), the user who added the entry. The server
    * sets it on the entries it makes while a jam is on; clients never send it. Absent
-   * otherwise, and from older servers.
+   * otherwise.
    */
   addedBy: Id.optional(),
   /**
@@ -126,10 +126,6 @@ export type PlaybackContext = z.infer<typeof PlaybackContext>
  *
  * The device that plays fades its own output (never the session's volume) over the last
  * `SLEEP_FADE_MS` before the stop, where it can tell when that is.
- *
- * Servers without the `sleepTimer` capability neither send the field nor accept
- * `setSleepTimer`. Clients that do not know the field ignore it; the server still pauses
- * playback on them.
  */
 export const SleepTimer = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('time'), endsAt: z.number(), durationMs: z.number().int().positive() }),
@@ -194,8 +190,6 @@ export type SleepTimerRequest = z.infer<typeof SleepTimerRequest>
  *   (`jam_hosting`); a member of another jam leaves it first.
  * - **Leaving.** A member who leaves (or is removed) keeps a paused copy of what was
  *   playing. When the host ends the jam every member's copy pauses the same way.
- * - **Older clients.** Without the `jam` capability a client sees an ordinary session that
- *   other people change; its refused commands are undone as any refused command is.
  */
 export const JamQueuePolicy = z.enum(['everyone', 'host'])
 export type JamQueuePolicy = z.infer<typeof JamQueuePolicy>
@@ -236,7 +230,7 @@ export const SessionState = z.object({
   positionMs: z.number().nonnegative(),
   /** Server epoch milliseconds at which `positionMs` was true. */
   anchorAt: z.number(),
-  /** Track milliseconds per wall-clock millisecond. Older snapshots play at 1×. */
+  /** Track milliseconds per wall-clock millisecond. Sessions stored before it was kept read as 1×. */
   rate: z.number().min(0.5).max(2).default(1),
   /** The active device is buffering, or the current entry is preparing. Time does not advance. */
   stalled: z.boolean(),
@@ -247,9 +241,9 @@ export const SessionState = z.object({
   context: PlaybackContext.nullable(),
   /** Per-device volume, 0..1, keyed by device id. */
   volumes: z.record(z.string(), z.number().min(0).max(1)),
-  /** Absent while no sleep timer is set, and from servers without the `sleepTimer` capability. See "Sleep timer". */
+  /** Absent while no sleep timer is set. See "Sleep timer". */
   sleepTimer: SleepTimer.optional(),
-  /** Present while the session hosts or follows a jam, on servers with the `jam` capability. See "Listen together". */
+  /** Present while the session hosts or follows a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
 export type SessionState = z.infer<typeof SessionState>
@@ -293,24 +287,19 @@ export const SessionSnapshot = z.object({
   queueVersion: z.number().int(),
   state: SessionState,
   queue: SessionQueue,
-  /**
-   * Absent from servers that cannot detach devices, where every session is the shared one.
-   * Each session counts its own `version` and `queueVersion`.
-   */
-  scope: SessionScope.optional(),
+  /** Each session counts its own `version` and `queueVersion`. */
+  scope: SessionScope,
 })
 export type SessionSnapshot = z.infer<typeof SessionSnapshot>
 
 /**
  * Queue diffs.
  *
- * A client that says `accepts: ['queueOps']` in its hello, on a server with the `queueOps`
- * capability, gets most queue changes as `session:queueOps` instead of `session:queue`: a
- * few operations on the queue it holds, rather than the whole queue again (a track end on
- * a 10,000-entry queue is a few hundred bytes instead of megabytes). The full queue still
+ * Most queue changes come as `session:queueOps` rather than `session:queue`: a few
+ * operations on the queue the client holds, rather than the whole queue again (a track end
+ * on a 10,000-entry queue is a few hundred bytes instead of megabytes). The full queue still
  * comes as `session:queue`, a checkpoint, when the operations would be large (a new
- * `playTracks`, a reshuffle), and in every hello and move answer. Every other client gets
- * `session:queue` as before.
+ * `playTracks`, a reshuffle), and in every hello and move answer.
  *
  * Operations name the lists of `SessionQueue` and apply in order, each to the list as the
  * operations before it left it. Lists they do not name are unchanged. An entry inserted or
@@ -422,8 +411,8 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   `startedFrom` says what the listener pressed: `song`, a song of the list by name (its row),
  *   so if that song cannot be had playback stays on it, paused, and says why; `collection`,
  *   the list as a whole (a header's Play or Shuffle, a card's Play, a radio), so playback moves
- *   on to the next song that plays, as streaming apps skip a grayed-out first song. Left out, as
- *   older clients send it, it is `collection`: they keep the behavior they were built for.
+ *   on to the next song that plays, as streaming apps skip a grayed-out first song. Left out, it
+ *   is `collection`.
  * - `enqueue`: `next` inserts before the queue, `last` appends. The entries are `queued`.
  *   Changes nothing when the queue would grow past `QUEUE_LIMIT`.
  * - `playQueueEntry`: play an entry of the queue or the autoplay queue now, as streaming
@@ -433,8 +422,8 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   dropped.
  * - `moveInQueue`: move an entry within its list (queue or autoplay queue). With shuffle
  *   on, the queue's new order becomes the order shuffle-off restores.
- * - `undo`: see "Undo" below. Only servers with the `undo` capability accept it; the
- *   reducer leaves the session as it is, and the server's answer brings the change.
+ * - `undo`: see "Undo" below. The reducer leaves the session as it is, and the server's
+ *   answer brings the change.
  */
 export const SessionCommand = z.discriminatedUnion('type', [
   // Resume on the sending device if playHere is set and another device isn't already playing.
@@ -476,8 +465,7 @@ export const SessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setVolume'), deviceId: z.string(), value: z.number().min(0).max(1) }),
   /**
    * Sets the session's sleep timer, replacing any, or turns it off with `null`. A `time` timer
-   * ends `durationMs` after the command takes effect. Only servers with the `sleepTimer`
-   * capability accept it. See "Sleep timer".
+   * ends `durationMs` after the command takes effect. See "Sleep timer".
    */
   z.object({ type: z.literal('setSleepTimer'), timer: SleepTimerRequest.nullable() }),
   /**
@@ -573,19 +561,17 @@ export type EngineReport = z.infer<typeof EngineReport>
  * Signal path: what the active device is playing, as it plays it, so every client's Now
  * Playing can tell the file from what reaches the speakers.
  *
- * The active device sends `session:signal` (servers with the `signal` capability) each time
- * it starts an entry, when what it says changes (its normalization setting, album or track
+ * The active device sends `session:signal` each time it starts an entry, when what it says changes (its normalization setting, album or track
  * gain), and after every hello or move. The server keeps the latest per session, in memory
  * only, and sends it to the sockets in that session; a hello's answer carries it. It describes
  * `entryId` on `deviceId` and nothing else: clients show it only while that entry is current
- * and that device active, so it never has to be cleared. A device that does not report
- * (an older app) leaves its listeners with none.
+ * and that device active, so it never has to be cleared.
  */
 export const SignalReport = z.object({
   entryId: z.string(),
   trackId: Id,
-  /** The file. Null when the descriptor came from a server that did not describe it. */
-  source: PlaybackSource.nullable(),
+  /** The file. */
+  source: PlaybackSource,
   /** What reaches the device. */
   delivery: z.object({
     profile: StreamProfile,
@@ -595,7 +581,7 @@ export const SignalReport = z.object({
     bitrate: z.number().int().nullable(),
     sampleRate: z.number().int().nullable(),
     bitDepth: z.number().int().nullable(),
-    /** Why it is a transcode; null when it is not, or the server did not say. */
+    /** Why it is a transcode; null when it is not. */
     reason: TranscodeReason.nullable(),
     /** Played from a copy on the device (a download, or the streaming cache) rather than streamed. */
     local: z.boolean(),
@@ -633,8 +619,7 @@ export type SignalPath = z.infer<typeof SignalPath>
  * two. Clients answer it from the socket's message handler, not from a timer, so a hidden
  * browser tab keeps answering; a page the browser freezes, or an app the OS suspends,
  * does not, and is not listed. A socket that closes cleanly (a tab closed, an app sent to
- * the background with nothing playing) leaves the list at once. Older clients answer the
- * same ping: socket.io takes its timings from the server's handshake.
+ * the background with nothing playing) leaves the list at once.
  *
  * The shared session's `activeDeviceId` can name a device the list leaves out: it went
  * away, and the server gives it `DEVICE_GRACE_MS` to come back with the session's clock
@@ -657,27 +642,21 @@ export const DeviceInfo = z.object({
   id: z.string(),
   name: z.string(),
   kind: ClientDevice.shape.kind,
-  /**
-   * The shared session can be transferred to it. False for a device that only controls,
-   * and for a detached one, so a client that does not know `detached` never offers it.
-   */
+  /** The shared session can be transferred to it. False for a device that only controls, and for a detached one. */
   canPlay: z.boolean(),
   /** It is the active device of the shared session. */
   isActive: z.boolean(),
   /**
    * It is the device the list was sent to: over the socket, the one the receiving socket
    * said hello as; from `GET /me/devices`, the one the request's sign-in was made from.
-   * Absent from older servers.
    */
-  isCurrent: z.boolean().optional(),
+  isCurrent: z.boolean(),
   /**
    * When the device last said anything over its socket (its hello, a command, a report, an
    * answer to the heartbeat), epoch milliseconds. Sent again as it moves on, at most once a
-   * minute per device. A listed device is live, so this is never much more than a minute
-   * old; older servers counted only what the device sent of its own, and clients still say
-   * how long such a device was quiet. Absent from older servers.
+   * minute per device. A listed device is live, so this is never much more than a minute old.
    */
-  lastSeenAt: z.number().int().optional(),
+  lastSeenAt: z.number().int(),
   /**
    * Present while the device is detached: whether its own session is playing, and what.
    * The list is sent again when either changes.
@@ -714,11 +693,9 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>
  *   client held: adopt the snapshot (its `scope` says which session it is) and drop own
  *   commands already acknowledged. Commands sent after the request apply to the new
  *   session. Other sockets of the same device receive `session:moved` instead of the ack.
- * - **Returning.** The server remembers a detached device. A hello carrying `detached`
- *   (either value) from a device with no other socket connected is answered with its own
- *   session when one is stored: the server's record wins over what the client believed.
- *   A hello without the field is from a client that cannot detach: a stored own session
- *   is discarded and the device is in the shared session. A further socket of a
+ * - **Returning.** The server remembers a detached device. A hello from a device with no
+ *   other socket connected is answered with its own session when one is stored: the
+ *   server's record wins over what the client believed (`detached`). A further socket of a
  *   connected device joins the session the device is in.
  * - **Forgetting.** An own session is kept while its device is connected and for seven
  *   days after it was last seen, then discarded. A device that says `detached: true`
@@ -730,49 +707,22 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>
 export const SessionHello = z.object({
   device: ClientDevice,
   canPlay: z.boolean(),
-  /**
-   * Sent by every client that can detach: whether this device was in its own session when
-   * the client last heard from the server. Older clients leave it out.
-   */
-  detached: z.boolean().optional(),
-  /**
-   * Messages beyond the base protocol this socket understands. `queueOps`: queue changes as
-   * `session:queueOps` (see "Queue diffs"). Servers that do not know a name ignore it; older
-   * clients leave the field out and get the base protocol.
-   */
-  accepts: z.array(z.string()).optional(),
+  /** Whether this device was in its own session when the client last heard from the server. */
+  detached: z.boolean(),
 })
 export type SessionHello = z.infer<typeof SessionHello>
-
-/**
- * What a server can do beyond the base protocol. `detach`: `session:detach`, `session:attach`
- * and all they imply. `signal`: `session:signal` (see "Signal path"). `sleepTimer`:
- * `setSleepTimer` and `SessionState.sleepTimer`. `queueOps`: `session:queueOps` to sockets
- * that accept it, and `session:sync` (see "Queue diffs"). `undo`: the `undo` command
- * (see "Undo"). `jam`: `session:jam`, `SessionState.jam` and the rest of "Listen together".
- * `play-here`: the play commands can select the sending device atomically.
- * `rate`: the `setRate` command and `SessionState.rate`.
- */
-export const SessionCapability = z.enum(['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'jam', 'play-here', 'rate'])
-export type SessionCapability = z.infer<typeof SessionCapability>
 
 export const SessionHelloAck = z.object({
   serverTime: z.number(),
   snapshot: SessionSnapshot,
   devices: z.array(DeviceInfo),
   /**
-   * `SessionCapability` names this server supports, and names a newer one may add. Absent
-   * from servers older than the first capability; a client offers a feature only when its
-   * name is listed.
-   */
-  capabilities: z.array(z.string()).optional(),
-  /**
    * Set when the hello said `detached: true` and the device is in the shared session all
    * the same. `expired`: its own session was found and was past the seven days.
    * `missing`: the server holds none (cleaned up earlier, or ended from elsewhere).
    */
   detachedEnded: z.enum(['expired', 'missing']).optional(),
-  /** The session's latest signal path while its entry is current and its device active. Absent otherwise, and from older servers. */
+  /** The session's latest signal path while its entry is current and its device active. Absent otherwise. */
   signal: SignalPath.optional(),
 })
 export type SessionHelloAck = z.infer<typeof SessionHelloAck>
@@ -799,7 +749,7 @@ export const SessionMoveAck = z.union([
 export type SessionMoveAck = z.infer<typeof SessionMoveAck>
 
 /**
- * `session:jam`, on servers with the `jam` capability. `start`: host a jam (idempotent for
+ * `session:jam`. `start`: host a jam (idempotent for
  * a host). `join`: join one by id. `leave`: a member leaves. `end`: the host ends it.
  * `settings`: the host changes who may add to the queue. `remove`: the host removes a
  * member. `invite`: the host asks other users of the server to join; each of them gets a
@@ -883,8 +833,7 @@ export const ServerEvent = z.discriminatedUnion('type', [
    * Sent to the sockets in a session, just before the state, when playback stopped on a
    * failed current entry instead of skipping on, so clients show one notice rather than one
    * per track. A detached device's own session tells that device alone. `trackId` is the
-   * current entry's track when playback stopped. `kind` (left out by older servers; read it
-   * as `outage` with a `reason`, else `failures`):
+   * current entry's track when playback stopped. `kind`:
    * - `outage`: the provider is failing or unreachable; `reason` is a sentence to show.
    * - `failures`: several tracks in a row failed for no reason the server knows.
    * - `exhausted`: the track was not available and nothing after it in the queue is.
@@ -894,14 +843,14 @@ export const ServerEvent = z.discriminatedUnion('type', [
   /**
    * Sent to the sockets in a session that holds the track, just before the state that marks
    * its entries failed: why it could not be fetched. Clients word the notice for a skipped
-   * song with it. Older servers do not send it.
+   * song with it.
    */
   z.object({ type: z.literal('playback.failed'), trackId: Id, failure: EntryFailure }),
   z.object({
     type: z.literal('playback.unavailable'),
     trackId: Id.nullable(),
-    reason: z.string().nullable().optional(),
-    kind: z.enum(['outage', 'failures', 'exhausted', 'unavailable']).optional(),
+    reason: z.string().nullable(),
+    kind: z.enum(['outage', 'failures', 'exhausted', 'unavailable']),
   }),
   /** To every socket of an invited user: `hostName` asks them to join jam `jamId`. */
   z.object({ type: z.literal('jam.invite'), jamId: z.string(), hostName: z.string() }),
@@ -919,20 +868,20 @@ export interface ClientToServerEvents {
   'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
   'session:command': (envelope: CommandEnvelope, ack: (reply: CommandAck) => void) => void
   'session:report': (report: EngineReport) => void
-  /** Only on servers with the `signal` capability, and only from the active device. See "Signal path". */
+  /** Only from the active device. See "Signal path". */
   'session:signal': (report: SignalReport) => void
-  /** Only on servers with the `detach` capability. See "Detaching". */
+  /** See "Detaching". */
   'session:detach': (request: SessionDetach, ack: (reply: SessionMoveAck) => void) => void
   'session:attach': (request: SessionAttach, ack: (reply: SessionMoveAck) => void) => void
-  /** Only on servers with the `queueOps` capability: the session now, with the whole queue. See "Queue diffs". */
+  /** The session now, with the whole queue. See "Queue diffs". */
   'session:sync': (request: Record<string, never>, ack: (reply: SessionSyncAck) => void) => void
-  /** Only on servers with the `jam` capability. See "Listen together". */
+  /** See "Listen together". */
   'session:jam': (request: JamRequest, ack: (reply: JamAck) => void) => void
 }
 
 /**
  * Every session change emits `session:state`. When the queue half also changed,
- * `session:queue` (or, to a socket that accepts it, `session:queueOps`) with the same
+ * `session:queue` (or `session:queueOps`) with the same
  * `version` is emitted first; clients hold it until the matching `session:state` arrives.
  * All go only to the sockets in that session: a detached device's to that device, the
  * shared session's to everyone else.
@@ -940,7 +889,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   'session:state': (update: { version: number; state: SessionState }) => void
   'session:queue': (update: { version: number; queueVersion: number; queue: SessionQueue }) => void
-  /** Instead of most `session:queue`s, to sockets whose hello accepts `queueOps`. See "Queue diffs". */
+  /** Instead of most `session:queue`s. See "Queue diffs". */
   'session:queueOps': (update: SessionQueueOps) => void
   /**
    * This socket's device changed session without this socket asking: another socket of

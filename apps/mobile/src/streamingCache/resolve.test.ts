@@ -9,6 +9,7 @@ function descriptor(url: string): PlaybackDescriptor {
     trackId: entry.trackId, albumId: null, fileId: '00000000-0000-4000-8000-000000000701', url, expiresAt: '2100-01-01T00:00:00.000Z',
     profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100,
     bitDepth: 16, durationMs: 1000, bytes: 1000, normalization: null,
+    source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, channels: 2, bytes: 1000, versionId: null }, transcodeReason: null, timing: null,
   };
 }
 

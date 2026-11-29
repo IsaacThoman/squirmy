@@ -1,4 +1,4 @@
-import { HomeResponse, RadioPresets, RadioResponse } from '@squirmy/contracts'
+import { HomeResponse, RadioResponse } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -73,9 +73,7 @@ describe('radio presets', () => {
 
   afterAll(async () => app?.close())
 
-  it('lists playable decades and keeps the decade queue within its release years', async () => {
-    const list = await app.inject({ method: 'GET', url: '/api/v1/radio/presets', headers })
-    expect(body(list, RadioPresets)).toEqual({ decades: [2020, 1990] })
+  it('keeps the decade queue within its release years', async () => {
     const response = await app.inject({ method: 'POST', url: '/api/v1/radio/preset', headers, payload: { type: 'decade', decade: 1990 } })
     const radio = body(response, RadioResponse)
     expect(radio.context).toEqual({ type: 'radio', id: 'preset:decade:1990', title: '1990s' })
@@ -122,10 +120,9 @@ describe('radio presets', () => {
   it('shows playable stations with stable opener art and resumes them from Jump back in', async () => {
     const art = await createAsset()
     await db.update(albums).set({ artworkAssetId: art.id }).where(eq(albums.id, albumIds.get(forgotten)!))
-    const readHome = async (query: string) =>
-      body(await app.inject({ url: `/api/v1/home?layout=personal&${query}`, headers }), HomeResponse)
+    const readHome = async () => body(await app.inject({ url: '/api/v1/home', headers }), HomeResponse)
     const stationsOf = async () => {
-      const section = (await readHome('stations=true')).sections.find(section => section.kind === 'stations')
+      const section = (await readHome()).sections.find(section => section.kind === 'stations')
       expect(section?.title).toBe('Stations')
       return section?.stations ?? []
     }
@@ -153,11 +150,8 @@ describe('radio presets', () => {
       id: newId(), userId, recordingId: forgotten, albumId: albumIds.get(forgotten), startedAt: new Date(), msPlayed: 120_000,
       completed: true, contextType: 'radio', contextId: 'preset:deep-cuts',
     })
-    const jump = (await readHome('stations=true')).sections.find(section => section.id === 'jump-back-in')
+    const jump = (await readHome()).sections.find(section => section.id === 'jump-back-in')
     expect(jump?.kind === 'items' && jump.items[0]).toMatchObject({ kind: 'station', station: { id: 'preset:deep-cuts' } })
-    const legacy = (await readHome('')).sections
-    expect(legacy.some(section => section.kind === 'stations')).toBe(false)
-    expect(legacy.flatMap(section => section.kind === 'items' ? section.items : []).some(item => item.kind === 'station')).toBe(false)
   })
 
   it('rejects unknown presets and reports an empty decade', async () => {

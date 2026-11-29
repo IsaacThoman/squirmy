@@ -83,8 +83,8 @@ export async function saversOf(albumIds: readonly string[], recordingIds: readon
 export type Membership = {
   /** Album pages' `library`: `collection` wins over a save. */
   albums: Map<string, 'collection' | 'saved' | null>
-  /** `TrackSummary.library` (in the library when not null). */
-  recordings: Map<string, 'collection' | 'album' | 'saved' | null>
+  /** `TrackSummary.inLibrary`. */
+  recordings: Map<string, boolean>
   /** `ArtistSummary.inLibrary`: saved, or credited on an album in the library. */
   artists: Map<string, boolean>
 }
@@ -104,8 +104,8 @@ export async function membership(userId: string, ids: { albums?: readonly string
         when ${saved('album', 'a.id', userId)} then 'saved'
       end as library
       from albums a where a.id = any(${uuidArray(albums)})`),
-    recordings.length === 0 ? [] : db.execute<{ id: string; library: 'collection' | 'album' | 'saved' | null }>(sql`
-      select r.id, ${recordingLibrary('r.id', userId)} as library from recordings r where r.id = any(${uuidArray(recordings)})`),
+    recordings.length === 0 ? [] : db.execute<{ id: string; inLibrary: boolean }>(sql`
+      select r.id, ${inLibraryRecording('r.id', userId)} as "inLibrary" from recordings r where r.id = any(${uuidArray(recordings)})`),
     artists.length === 0 ? [] : db.execute<{ id: string; inLibrary: boolean }>(sql`
       select ar.id, (${saved('artist', 'ar.id', userId)}
         or exists (select 1 from album_artists aa where aa.artist_id = ar.id and ${inLibraryAlbum('aa.album_id', userId)})) as "inLibrary"
@@ -113,7 +113,7 @@ export async function membership(userId: string, ids: { albums?: readonly string
   ])
   return {
     albums: new Map(albumRows.map((row) => [row.id, row.library])),
-    recordings: new Map(recordingRows.map((row) => [row.id, row.library])),
+    recordings: new Map(recordingRows.map((row) => [row.id, row.inLibrary])),
     artists: new Map(artistRows.map((row) => [row.id, row.inLibrary])),
   }
 }
@@ -142,21 +142,6 @@ export function inLibraryRecording(recording: string, userId: string | null): SQ
   const owned = collectedRecording(recording, userId)
   if (!userId) return owned
   return sql`(${owned} or ${saved('recording', recording, userId)} or ${savedAlbumHolds(recording, userId)})`
-}
-
-/**
- * SQL expression: why the recording id expression is in the user's library, the first of
- * `collection` (a collection file links it and the collection counts for the user), `album` (a present file of it is on an album the
- * user saved) and `saved` (the user saved the recording), or null when it is not. Only `saved`
- * is something removing the track takes away: in the other two it stays.
- */
-export function recordingLibrary(recording: string, userId: string | null): SQL {
-  if (!userId) return sql`case when ${collectedRecording(recording, null)} then 'collection' end`
-  return sql`case
-    when ${collectedRecording(recording, userId)} then 'collection'
-    when ${savedAlbumHolds(recording, userId)} then 'album'
-    when ${saved('recording', recording, userId)} then 'saved'
-  end`
 }
 
 /** SQL condition: a collection file links the recording, and the collection counts for the user. */

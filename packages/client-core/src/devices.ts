@@ -31,15 +31,6 @@ export function webDeviceId(browserId: string, tab: number): string {
 }
 
 /**
- * Older web clients put the tab number in the name ("Chrome on macOS (2)"); a list that
- * meets one shows the name without it.
- */
-function plainName(device: DeviceInfo): string {
-  const tab = browserTab(device)?.tab
-  return tab && tab > 1 ? device.name.replace(new RegExp(` \\(${tab}\\)$`), '') : device.name
-}
-
-/**
  * Which of a browser's tabs stands for it in a list: the playing one, else the first. Not
  * the one seen last: every listed tab answers the server's heartbeat, which keeps their
  * `lastSeenAt` within moments of each other, so going by it would swap the row between lists.
@@ -88,9 +79,8 @@ export type DeviceLabel = {
   hint: string
 }
 
-/** "Active 3 h ago" for a device quiet for five minutes or more; empty for one in use, or from a server that does not say. */
-export function idleHint(lastSeenAt: number | undefined, now = Date.now()): string {
-  if (lastSeenAt === undefined) return ''
+/** "Active 3 h ago" for a device quiet for five minutes or more; empty for one in use. */
+export function idleHint(lastSeenAt: number, now = Date.now()): string {
   const minutes = Math.floor((now - lastSeenAt) / 60_000)
   if (minutes < 5) return ''
   if (minutes < 60) return `Active ${minutes} min ago`
@@ -117,8 +107,8 @@ export function deviceLabel(device: DeviceInfo, devices: readonly DeviceInfo[], 
   const own = devices.find(other => other.id === thisDeviceId) ?? { id: thisDeviceId, kind: 'web' as const }
   const ownBrowser = browserTab(own)
   if (browser && ownBrowser && browser.browserId === ownBrowser.browserId) return { name: 'Another tab', relation: 'tab', hint: '' }
-  const name = plainName(device)
-  const twins = devices.filter(other => other.id !== device.id && other.id !== thisDeviceId && plainName(other) === name)
+  const { name } = device
+  const twins = devices.filter(other => other.id !== device.id && other.id !== thisDeviceId && other.name === name)
   if (!twins.length) return { name, relation: 'other', hint: '' }
   const idle = idleHint(device.lastSeenAt, now)
   if (twins.every(other => idleHint(other.lastSeenAt, now) !== idle)) return { name, relation: 'other', hint: '' }

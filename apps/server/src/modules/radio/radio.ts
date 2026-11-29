@@ -9,8 +9,7 @@ import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { ensureAlbumDetail } from '../enrichment/detail.js'
-import { analyzeSoon } from '../sonic/index.js'
-import { isRequester, playable, suggest, type SuggestOptions, type SuggestRequest } from './ranking.js'
+import { isRequester, playable, suggest, type SuggestOptions } from './ranking.js'
 
 /** Tracks in a new radio, the seed included. */
 export const RADIO_LENGTH = 50
@@ -35,7 +34,7 @@ export async function startableTrack(userId: string, trackId: string): Promise<T
   return track
 }
 
-async function radioFrom(userId: string, seedId: string, context: RadioResponse['context'], options: SuggestOptions, mode: SuggestRequest['mode'] = 'default'): Promise<RadioResponse> {
+async function radioFrom(userId: string, seedId: string, context: RadioResponse['context'], options: SuggestOptions): Promise<RadioResponse> {
   const track = await startableTrack(userId, seedId)
   const seed: QueueSeed = {
     trackId: track.id,
@@ -43,7 +42,7 @@ async function radioFrom(userId: string, seedId: string, context: RadioResponse[
     durationMs: track.durationMs,
     state: track.availability === 'server' ? 'ready' : 'preparing',
   }
-  const rest = await suggest({ userId, seeds: [track.id], exclude: [], limit: RADIO_LENGTH - 1, mode }, options)
+  const rest = await suggest({ userId, seeds: [track.id], exclude: [], limit: RADIO_LENGTH - 1 }, options)
   return { context: { ...context, title: context.title ?? track.title }, tracks: [seed, ...rest] }
 }
 
@@ -52,20 +51,6 @@ export async function trackRadio(userId: string, trackId: string, options: Sugge
   const id = await resolveOne('recordings', trackId)
   if (!id) throw notFound('No such track')
   return radioFrom(userId, id, { type: 'radio', id: `track:${id}`, title: null }, options)
-}
-
-/**
- * A radio of tracks that sound like this one: the track radio with sound weighing far
- * more (`mode: 'sonic'`). A seed that is not analysed yet gets an ordinary track radio,
- * and its analysis is queued ahead of the background backlog for next time. Kept for
- * installed apps that still offer "Songs that sound like this"; current ones open the
- * song's Similar songs mix instead (similar-mixes.ts).
- */
-export async function sonicRadio(userId: string, trackId: string, options: SuggestOptions = {}): Promise<RadioResponse> {
-  const id = await resolveOne('recordings', trackId)
-  if (!id) throw notFound('No such track')
-  await analyzeSoon([id])
-  return radioFrom(userId, id, { type: 'radio', id: `sonic:${id}`, title: null }, options, 'sonic')
 }
 
 /**

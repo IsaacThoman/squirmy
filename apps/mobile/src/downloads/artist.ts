@@ -1,7 +1,7 @@
 import { ApiError } from '@squirmy/client-core';
 import { ArtistSummary, type AlbumSummary, type TrackSummary } from '@squirmy/contracts';
 import type { Api } from '../account/AccountProvider';
-import { appearsOnKey, isArtistSectionKey, releaseGroups } from '../data/artists';
+import { appearsOnKey, releaseGroups } from '../data/artists';
 import { loadRest, uniqueTracks } from '../library/loadAll';
 
 const pageSize = 200;
@@ -14,7 +14,7 @@ export async function artistDownload(catalog: Pick<Api['catalog'], 'artist' | 'a
   for (const group of releaseGroups(detail)) {
     const { key } = group;
     let releases = group.albums;
-    if (group.paged && group.total > releases.length && isArtistSectionKey(key)) {
+    if (group.total > releases.length) {
       const first = await catalog.artistReleases(detail.id, { section: key, limit: pageSize });
       releases = await loadRest(first.items, first.nextCursor,
         (cursor, limit) => catalog.artistReleases(detail.id, { section: key, cursor, limit }), Infinity);

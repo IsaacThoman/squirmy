@@ -241,7 +241,7 @@ describe('explicit content controls', () => {
         await saveMixes(user.id, [{ label: 'Wren', artistIds: [loud.artist.id], tracks: songs.map((song) => ({ ...song, durationMs: 1000 })) }])
       }
       const seen = async (user: { id: string; headers: Record<string, string> }) => {
-        const section = body(await get(user, '/home?layout=personal'), HomeResponse).sections.find((one) => one.id === 'rediscover')
+        const section = body(await get(user, '/home'), HomeResponse).sections.find((one) => one.id === 'rediscover')
         const [mix] = await listMixes(user.id)
         return {
           rediscover: section?.kind === 'tracks' ? section.tracks.map((track) => track.id) : [],

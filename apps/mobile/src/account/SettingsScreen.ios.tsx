@@ -80,7 +80,7 @@ export function SettingsScreen() {
             <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
             <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
               onChange={qualityCellular => update({ qualityCellular })} />
-            <Toggle isOn={settings.adaptiveQuality ?? true} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={[tint(colors.accent)]}>
+            <Toggle isOn={settings.adaptiveQuality} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={[tint(colors.accent)]}>
               <Text modifiers={[font({ textStyle: 'body' })]}>{adaptiveQualityLabel}</Text>
             </Toggle>
             {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
@@ -107,7 +107,7 @@ export function SettingsScreen() {
         <PasskeysSection />
         <StorageSection />
         {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareActivityNote}</Text>}>
-          <Toggle isOn={settings.shareActivity ?? false} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
+          <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
             <Text modifiers={[font({ textStyle: 'body' })]}>{shareActivityLabel}</Text>
           </Toggle>
         </Section>}

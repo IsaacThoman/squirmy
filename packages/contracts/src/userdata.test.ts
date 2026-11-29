@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CreatePlaylistRequest, LibraryEntityType, PlaylistDetail, SMART_CONDITION_LIMIT, SmartPlaylistRules, UpdatePlaylistRequest } from './userdata.js'
-
-describe('LibraryEntityType', () => {
-  it('saves albums and tracks only', () => {
-    expect(LibraryEntityType.options).toEqual(['album', 'track'])
-    expect(() => LibraryEntityType.parse('artist')).toThrow()
-  })
-})
+import { CreatePlaylistRequest, PlaylistDetail, SMART_CONDITION_LIMIT, SmartPlaylistRules, UpdatePlaylistRequest } from './userdata.js'
 
 describe('SmartPlaylistRules', () => {
   const base = { source: 'library', match: 'all', sort: 'random', limit: null } as const
@@ -35,8 +28,10 @@ describe('SmartPlaylistRules', () => {
     expect(SmartPlaylistRules.safeParse({ ...base, conditions: [...half, condition, { match: 'any', conditions: half }] }).success).toBe(false)
   })
 
-  it('still reads playlists from servers before smart playlists', () => {
-    const detail = { id: '00000000-0000-4000-8000-000000000001', name: 'Old', description: null, ownerId: '00000000-0000-4000-8000-000000000002', ownerName: 'mira', isPublic: false, trackCount: 0, durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', items: [] }
+  it('reads a playlist with items, which has no rules', () => {
+    const detail = { id: '00000000-0000-4000-8000-000000000001', name: 'Mine', description: null, ownerId: '00000000-0000-4000-8000-000000000002', ownerName: 'mira', isPublic: false, trackCount: 0, durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', items: [], smart: false, rules: null }
     expect(PlaylistDetail.parse(detail)).toEqual(detail)
+    const { rules: _rules, ...unsaid } = detail
+    expect(PlaylistDetail.safeParse(unsaid).success).toBe(false)
   })
 })

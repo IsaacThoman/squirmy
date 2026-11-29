@@ -21,7 +21,7 @@ describe('personal home', () => {
   it('asks for the personal layout in the device’s time zone', async () => {
     const fake = renderHome(personalHome)
     await screen.findByRole('region', { name: 'Jump back in' })
-    expect(fake.api.catalog.home).toHaveBeenCalledWith({ layout: 'personal', stations: 'true', tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
+    expect(fake.api.catalog.home).toHaveBeenCalledWith({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
   })
 
   it('jumps back into albums, mixes, playlists, radios and Liked Songs, each with its own card', async () => {

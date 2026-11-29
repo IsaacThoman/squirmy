@@ -21,7 +21,7 @@ export function versionFailure(title: string): string {
 export function versionsButton(album: Album, { busy, failed }: { busy: boolean; failed: boolean },
   choose: (versionId: string | null) => void): AlbumNavProps | false {
   if (!hasVersions(album)) return false;
-  const versions = album.ownedVersions!;
+  const versions = album.ownedVersions;
   const picked = versions.find(version => version.id === album.versionId);
   const pick = (versionId: string | null) => () => {
     if (versionId !== (picked?.id ?? null)) choose(versionId);

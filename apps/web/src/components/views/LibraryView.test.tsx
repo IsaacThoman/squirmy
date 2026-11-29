@@ -80,11 +80,11 @@ describe('Library', () => {
     const artist = libraryArtists[0]!
     // Recently played: an artist and an album before Liked Songs.
     fake.api.catalog.items.mockResolvedValue({ nextCursor: null, items: [
-      { kind: 'artist', artist, playedAt: '2026-11-20T10:00:00.000Z' },
-      { kind: 'album', album: second!, playedAt: '2026-11-19T10:00:00.000Z' },
-      { kind: 'liked', playedAt: null },
-      { kind: 'playlist', playlist: ownPlaylists.items[0]!, playedAt: null },
-      { kind: 'album', album: first!, playedAt: null },
+      { kind: 'artist', artist, playedAt: '2026-11-20T10:00:00.000Z', pinned: false },
+      { kind: 'album', album: second!, playedAt: '2026-11-19T10:00:00.000Z', pinned: false },
+      { kind: 'liked', playedAt: null, pinned: false },
+      { kind: 'playlist', playlist: ownPlaylists.items[0]!, playedAt: null, pinned: false },
+      { kind: 'album', album: first!, playedAt: null, pinned: false },
     ] })
     await renderLibrary('/library?filter=all', fake)
     const list = await main().findByRole('list', { name: 'Library' })
@@ -495,7 +495,7 @@ describe('Library', () => {
       expect(filters().getAllByRole('link')).toHaveLength(5)
       expect(screen.queryByRole('heading', { name: 'This page did not load' })).toBeNull()
 
-      fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null }, ...libraryAlbums.map(album => ({ kind: 'album' as const, album, playedAt: null }))], nextCursor: null })
+      fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }, ...libraryAlbums.map(album => ({ kind: 'album' as const, album, playedAt: null, pinned: false }))], nextCursor: null })
       await userEvent.click(within(failed).getByRole('button', { name: 'Try again' }))
       await waitFor(() => expect(titles(main().getByRole('list', { name: 'Library' }))).toEqual(['Liked Songs', ...libraryAlbums.map(album => album.title)]))
       expect(screen.queryByText('Your library didn’t load')).toBeNull()
@@ -561,7 +561,7 @@ describe('Library', () => {
 
     it('still shows Liked Songs under All', async () => {
       const fake = fakeServices()
-      fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null }], nextCursor: null })
+      fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }], nextCursor: null })
       await renderLibrary('/library?filter=all', fake)
       const list = await main().findByRole('list', { name: 'Library' })
       expect(titles(list)[0]).toBe('Liked Songs')

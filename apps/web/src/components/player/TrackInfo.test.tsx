@@ -16,7 +16,7 @@ const hiRes: SignalPath = {
   entryId: 'e1',
   trackId: song.id,
   deviceId: 'living-room',
-  source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 52_428_800 },
+  source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 52_428_800, versionId: null },
   delivery: { profile: 'original', transcoded: false, codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, reason: null, local: false },
   normalization: { mode: 'auto', applied: 'album', gainDb: -2.5 },
 }

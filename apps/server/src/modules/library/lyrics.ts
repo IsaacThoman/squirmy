@@ -193,6 +193,6 @@ export function servedLyrics(row: Omit<ServedLyrics, 'lines'>): ServedLyrics {
     ...(translation ? { translation: stripWordStamps(translation) } : {}),
     ...(romanized ? { romanized: stripWordStamps(romanized) } : {}),
   }
-  if (!row.synced) return answer
+  if (!row.synced) return { ...answer, lines: [] }
   return { ...answer, synced: stripWordStamps(row.synced), lines: withLyricAlternates(parseLrc(row.synced), answer) }
 }

@@ -8,18 +8,18 @@ const fetcher: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const artist = (n: number): ArtistSummary => ({ id: uuid(n), mbid: null, name: `Artist ${n}`, image: null, inLibrary: false })
+const artist = (n: number): ArtistSummary => ({ id: uuid(n), mbid: null, name: `Artist ${n}`, image: null, inLibrary: false, blocked: false })
 const album = (n: number, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
   id: uuid(n), mbid: null, title: `Album ${n}`, artistCredit: 'A', artists: [], year: null, type: 'album', artwork: null,
   availability, trackCount: 1, ownedTrackCount: availability === 'full' ? 1 : 0,
 })
 const track = (n: number, availability: TrackAvailability = 'server'): TrackSummary => ({
   id: uuid(n), mbid: null, title: `Track ${n}`, artistCredit: 'A', artists: [], durationMs: 1000, album: null,
-  disc: null, position: null, availability, liked: false, explicit: null, hasLyrics: false,
+  disc: null, position: null, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 })
-const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, ...parts })
+const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [], ...parts })
 const ids = (items: readonly { id: string }[]) => items.map(item => Number(item.id.slice(-12)))
-const top = (type: SearchTopResult['type'], n: number, score?: number): SearchTopResult => ({ type, id: uuid(n), ...(score ? { score } : {}) })
+const top = (type: SearchTopResult['type'], n: number, score: number): SearchTopResult => ({ type, id: uuid(n), score })
 
 describe('mergeSearch', () => {
   it('is empty while both answers load, and shows the library alone first', () => {
@@ -78,12 +78,8 @@ describe('mergeSearch', () => {
       expect(merged.top).toEqual({ type: 'album', album: album(10) })
     })
 
-    it('without scores, as from an older server, prefers the library hint, else the catalog one', () => {
-      expect(mergeSearch({ ...library, top: top('artist', 1) }, { ...catalog, top: top('artist', 2) }, fetcher).top)
-        .toEqual({ type: 'artist', artist: artist(1) })
-      expect(mergeSearch({ ...library, top: top('artist', 1) }, { ...catalog, top: top('artist', 2, 3) }, fetcher).top)
-        .toEqual({ type: 'artist', artist: artist(1) })
-      expect(mergeSearch({ ...library, top: null }, { ...catalog, top: top('artist', 2) }, fetcher).top)
+    it('takes the catalog hint when the library has none', () => {
+      expect(mergeSearch({ ...library, top: null }, { ...catalog, top: top('artist', 2, 1) }, fetcher).top)
         .toEqual({ type: 'artist', artist: artist(2) })
     })
 
@@ -122,24 +118,9 @@ describe('mergeSearch', () => {
       expect(keys(mergeSearch(null, results({ ...catalog, ranked: [rank('track', 1, 0.95), rank('track', 2, 0.6)] }), member).items)).toEqual(['track:1', 'track:2'])
     })
 
-    it('orders an older server\'s answers by how well names match what was typed, the top result first', () => {
-      const catalog = results({
-        artists: [{ ...artist(1), name: 'Bluebird' }, { ...artist(2), name: 'Blue' }],
-        albums: [{ ...album(10), title: 'Something', artistCredit: 'Blue' }],
-        tracks: [{ ...track(20), title: 'Blue Moon' }],
-        top: top('artist', 1, 1),
-      })
-      expect(keys(mergeSearch(null, catalog, fetcher, { query: 'blue' }).items)).toEqual(['artist:1', 'artist:2', 'track:20', 'album:10'])
-    })
-
-    it('lists what an older server did not rank after, the top result first', () => {
-      const catalog = results({ artists: [artist(1)], albums: [album(10)], tracks: [track(20)], top: top('track', 20, 3) })
-      expect(keys(mergeSearch(null, catalog, fetcher).items)).toEqual(['track:20', 'artist:1', 'album:10'])
-    })
-
     it('lists identical albums and songs under different ids once', () => {
       const copy = { ...album(11), title: 'Album 10' }
-      const library = results({ albums: [album(10)], tracks: [{ ...track(20), durationMs: 200_000 }] })
+      const library = results({ albums: [album(10)], tracks: [{ ...track(20), durationMs: 200_000 }], ranked: [rank('album', 10, 0.5), rank('track', 20, 0.4)] })
       const catalog = results({
         albums: [copy, { ...album(12), title: 'Album 10', year: 2001 }],
         tracks: [{ ...track(21), title: 'Track 20', durationMs: 201_000 }, { ...track(22), title: 'Track 20', durationMs: 260_000 }],
@@ -154,7 +135,7 @@ describe('mergeSearch', () => {
 
     it('lists the viewer\'s playlists whose name matches', () => {
       const playlist = (n: number, name: string): PlaylistSummary => ({
-        id: uuid(n), name, description: null, ownerId: uuid(0), ownerName: 'me', isPublic: false, trackCount: 3, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
+        id: uuid(n), name, description: null, ownerId: uuid(0), ownerName: 'me', isPublic: false, trackCount: 3, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
       })
       const catalog = results({ artists: [artist(1)], ranked: [rank('artist', 1, 0.5)] })
       const merged = mergeSearch(null, catalog, fetcher, { playlists: { query: 'road', items: [playlist(40, 'Road Trip'), playlist(41, 'Gym'), playlist(42, 'Night Road')] } })

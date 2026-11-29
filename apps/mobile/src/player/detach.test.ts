@@ -35,10 +35,10 @@ describe('hasQueueToBring', () => {
 
 describe('separateRows', () => {
   const devices: DeviceInfo[] = [
-    { id: 'phone', name: 'This phone', kind: 'ios', canPlay: false, isActive: false, detached: { playing: true, trackId: 't1', albumId: null } },
-    { id: 'kitchen', name: 'Kitchen', kind: 'web', canPlay: false, isActive: false, detached: { playing: false, trackId: 't2', albumId: 'a2' } },
-    { id: 'tablet', name: 'Tablet', kind: 'ios', canPlay: false, isActive: false, detached: { playing: false, trackId: null, albumId: null } },
-    { id: 'laptop', name: 'Laptop', kind: 'web', canPlay: true, isActive: true },
+    { id: 'phone', name: 'This phone', kind: 'ios', canPlay: false, isActive: false, isCurrent: false, lastSeenAt: 0, detached: { playing: true, trackId: 't1', albumId: null } },
+    { id: 'kitchen', name: 'Kitchen', kind: 'web', canPlay: false, isActive: false, isCurrent: false, lastSeenAt: 0, detached: { playing: false, trackId: 't2', albumId: 'a2' } },
+    { id: 'tablet', name: 'Tablet', kind: 'ios', canPlay: false, isActive: false, isCurrent: false, lastSeenAt: 0, detached: { playing: false, trackId: null, albumId: null } },
+    { id: 'laptop', name: 'Laptop', kind: 'web', canPlay: true, isActive: true, isCurrent: false, lastSeenAt: 0 },
   ];
   const titles: Record<string, string> = { t1: 'One', t2: 'Two' };
 

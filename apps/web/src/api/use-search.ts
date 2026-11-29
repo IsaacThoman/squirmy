@@ -1,4 +1,4 @@
-import { continuesQuery, keepOrder, mergeSearch, playlistScore, searchItemKey, searchItemsOfKind, searchPageItems, type MergedSearch, type SearchItem } from '@squirmy/client-core'
+import { continuesQuery, keepOrder, mergeSearch, searchItemKey, searchItemsOfKind, searchPageItems, type MergedSearch, type SearchItem } from '@squirmy/client-core'
 import { hasSearchFacets, isCatalogSearchKind, queryKeys, type PlaylistSummary, type SearchFacets, type SearchResultKind, type SearchResults } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
@@ -175,13 +175,10 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
       const missing = (result: PromiseSettledResult<SearchResults | null>) => result.status === 'rejected' && isNotFound(result.reason)
       return { term, kind: kind!, filters, offset, library: value(library), catalog: value(catalog), catalogFailed: catalog.status === 'rejected' && !missing(catalog) }
     },
-    getNextPageParam: (last: Page, pages: Page[]) => {
+    getNextPageParam: (last: Page) => {
       const full = [last.library, last.catalog].some(answer => searchPageItems(answer, kind!).length >= SEARCH_PAGE_SIZE)
       const next = last.offset + SEARCH_PAGE_SIZE
-      // An older server ignores `offset` and answers the first page again: nothing new, so the end.
-      const earlier = new Set(pages.slice(0, -1).flatMap(page => [page.library, page.catalog].flatMap(answer => searchPageItems(answer, kind!).map(item => item.id))))
-      const fresh = [last.library, last.catalog].some(answer => searchPageItems(answer, kind!).some(item => !earlier.has(item.id)))
-      return full && fresh && next <= lastOffset ? next : undefined
+      return full && next <= lastOffset ? next : undefined
     },
     placeholderData: keepPreviousData,
     staleTime: 60_000,
@@ -194,7 +191,7 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
       const merged = mergeSearch(page.library, page.catalog, viewer, { query: term })
       for (const item of searchItemsOfKind(merged, kind!)) {
         const key = searchItemKey(item)
-        // An older server ignores `type` and answers every kind.
+        // The library's page and the catalog's are of separate lists: a later page can repeat a row.
         if (!seen.has(key)) {
           seen.add(key)
           list.push(item)
@@ -208,7 +205,6 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
   const related = answered !== undefined && answered.kind === kind && answered.filters === filters && (answered.term === typed.trim() || continuesQuery(typed.trim(), answered.term))
   return {
     items: related ? items : null,
-    playlistSearchSupported: related && answered.library?.playlists !== undefined,
     /** The pages shown are another term's, kept while this one's load. */
     stale: query.isPlaceholderData || term !== typed.trim(),
     loading: query.isFetching && !query.isFetchingNextPage,
@@ -225,13 +221,4 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
     catalogFailed: query.data?.pages.some(page => page.catalogFailed) ?? false,
     retry: () => void query.refetch(),
   }
-}
-
-/** The viewer's playlists whose name matches, best first. */
-export function matchingPlaylists(query: string, playlists: readonly PlaylistSummary[]): SearchItem[] {
-  return playlists
-    .map(playlist => ({ playlist, score: playlistScore(query, playlist.name) }))
-    .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map(({ playlist }) => ({ type: 'playlist', playlist }))
 }

@@ -55,14 +55,12 @@ class FakeServer implements Held {
   signal: SignalPath | null = null
   readonly seen = new Set<string>()
   rejecting = false
-  /** Answers as a server from before detaching: no capabilities, no scope, and the new events are never answered. */
-  old = false
   /** Detaches and attaches but never answers, as when the answer comes too late. */
   silentMoves = false
+  /** Never hears a detach or attach, as when the request is lost. */
+  lostMoves = false
   /** What a hello claiming a detached session the server does not hold is told. */
   ended: 'expired' | 'missing' = 'missing'
-  /** Sends queue changes as operations to sockets that accept them (unless `old`). */
-  queueOps = true
   /** Queue operations not delivered, as if lost: each one sent is dropped while this is above 0. */
   loseOps = 0
   /** `session:sync` requests received. */
@@ -96,7 +94,7 @@ class FakeServer implements Held {
     const scope = held === this ? { type: 'shared' as const } : { type: 'device' as const, deviceId: [...this.own].find(([, own]) => own === held)![0] }
     for (const transport of this.transports) {
       if (this.held(transport.deviceId) !== held) continue
-      if (queue && ops && transport.acceptsOps) {
+      if (queue && ops) {
         if (this.loseOps > 0) this.loseOps -= 1
         else {
           transport.push('session:queueOps', {
@@ -106,33 +104,26 @@ class FakeServer implements Held {
       } else if (queue) {
         transport.push('session:queue', { version: held.version, queueVersion: held.queueVersion, queue: halves.queue })
       }
-      // Legacy clients ignore the new field and keep advancing at 1×.
-      const state = transport.legacyClock ? { ...halves.state, rate: 1 } : halves.state
-      transport.push('session:state', { version: held.version, state })
+      transport.push('session:state', { version: held.version, state: halves.state })
     }
   }
 
   /**
    * As the server does after failures in a row: tells the sockets why with
-   * `playback.unavailable` (`eventFirst`, as it does now, or after the state as it used to),
-   * and pauses on the current entry marked failed.
+   * `playback.unavailable`, then pauses on the current entry marked failed.
    */
-  pauseOnFailure(reason: string | null, eventFirst = true, kind?: 'outage' | 'failures' | 'exhausted'): void {
+  pauseOnFailure(reason: string | null, kind: 'outage' | 'failures' | 'exhausted' = reason ? 'outage' : 'failures'): void {
     const trackId = this.session.current!.trackId
-    const tell = () => {
-      for (const transport of this.transports) transport.push('event', { type: 'playback.unavailable', trackId, reason, ...(kind ? { kind } : {}) })
-    }
-    if (eventFirst) tell()
+    for (const transport of this.transports) transport.push('event', { type: 'playback.unavailable', trackId, reason, kind })
     const paused = reduceSession(this.session, { command: { type: 'pause' }, now: this.now(), commandId: `server-${(this.serial += 1)}` })
     this.replace(this, { ...paused, current: { ...paused.current!, state: 'failed' } })
-    if (!eventFirst) tell()
   }
 
   devices(): DeviceInfo[] {
     return [...new Set([...this.transports].flatMap(transport => transport.deviceId ?? []))].map((id) => {
       const own = this.own.get(id)?.session
       return {
-        id, name: id, kind: 'other', canPlay: !own, isActive: this.session.activeDeviceId === id,
+        id, name: id, kind: 'other', canPlay: !own, isActive: this.session.activeDeviceId === id, isCurrent: false, lastSeenAt: this.now(),
         ...(own ? { detached: { playing: own.playing, trackId: own.current?.trackId ?? null, albumId: own.current?.albumId ?? null } } : {}),
       }
     })
@@ -142,11 +133,10 @@ class FakeServer implements Held {
   private greeting(deviceId: string): SessionHelloAck {
     const held = this.held(deviceId)
     const { state, queue } = splitSession(held.session)
-    const snapshot = { version: held.version, queueVersion: held.queueVersion, state, queue }
-    if (this.old) return { serverTime: this.now(), snapshot, devices: this.devices() }
     const scope = held === this ? { type: 'shared' as const } : { type: 'device' as const, deviceId }
+    const snapshot = { version: held.version, queueVersion: held.queueVersion, state, queue, scope }
     const signal = this.signal && this.signal.entryId === held.session.current?.id && this.signal.deviceId === held.session.activeDeviceId ? this.signal : null
-    return { serverTime: this.now(), snapshot: { ...snapshot, scope }, devices: this.devices(), capabilities: this.queueOps ? ['detach', 'signal', 'sleepTimer', 'queueOps', 'undo', 'rate'] : ['detach', 'signal', 'sleepTimer', 'rate'], ...(signal ? { signal } : {}) }
+    return { serverTime: this.now(), snapshot, devices: this.devices(), ...(signal ? { signal } : {}) }
   }
 
   /** As the server: keeps the active device's report about the current entry and passes it on. */
@@ -172,18 +162,15 @@ class FakeServer implements Held {
       const hello = payload as SessionHello
       this.hellos.push(hello)
       transport.deviceId = hello.device.id
-      transport.acceptsOps = !this.old && this.queueOps && (hello.accepts ?? []).includes('queueOps')
-      const lost = !this.old && hello.detached === true && !this.own.has(hello.device.id)
+      const lost = hello.detached && !this.own.has(hello.device.id)
       send({ ...this.greeting(hello.device.id), ...(lost ? { detachedEnded: this.ended } : {}) })
     } else if (event === 'time:sync') {
       send({ clientTime: payload, serverTime: this.now() })
     } else if (event === 'session:sync') {
-      if (this.old || !this.queueOps) return
       this.syncs += 1
       send({ ok: true, snapshot: this.greeting(transport.deviceId!).snapshot })
     } else if (event === 'session:detach' || event === 'session:attach') {
-      // An older server has no such listener, so the request times out.
-      if (this.old) return
+      if (this.lostMoves) return
       const deviceId = transport.deviceId!
       if (this.rejecting) return send({ ok: false, error: 'rejected' })
       const own = this.own.get(deviceId)
@@ -223,10 +210,7 @@ class FakeServer implements Held {
 /** One socket: two ordered queues of messages, delivered only by `flush`. Disconnects lose what is in flight. */
 class FakeTransport implements SessionTransport {
   connected = false
-  legacyClock = false
   deviceId: string | undefined
-  /** Its hello accepted `queueOps` from a server that sends them. */
-  acceptsOps = false
   private epoch = 0
   private toServer: (() => void)[] = []
   private toClient: (() => void)[] = []
@@ -342,6 +326,9 @@ function descriptor(entry: QueueEntry): PlaybackDescriptor {
     durationMs: entry.durationMs,
     bytes: null,
     normalization: { trackGainDb: -6, albumGainDb: null, trackPeak: null, albumPeak: null },
+    source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, channels: 2, bytes: null, versionId: null },
+    transcodeReason: null,
+    timing: null,
   }
 }
 
@@ -403,19 +390,6 @@ describe('SessionClient playback speed', () => {
     expect(server.session.rate).toBe(0.5)
   })
 
-  it('corrects a client reading the old state shape when the server synchronizes position', async () => {
-    const { client, settle, server, transport } = setup({ canPlay: false })
-    await settle()
-    transport.legacyClock = true
-    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, WEB)
-    server.apply({ type: 'setRate', rate: 2 }, WEB)
-    await settle()
-    await vi.advanceTimersByTimeAsync(4000)
-    expect(client.getPositionMs()).toBe(4000)
-    server.apply({ type: 'syncPosition', entryId: server.session.current!.id, positionMs: 8000, stalled: false })
-    await settle()
-    expect(client.getPositionMs()).toBe(8000)
-  })
 })
 
 describe('SessionClient sync', () => {
@@ -568,7 +542,6 @@ describe('SessionClient queue diffs', () => {
   it('asks for operations and follows the queue with them', async () => {
     const { server, client, transport, settle } = setup({ canPlay: false })
     await settle()
-    expect(server.hellos[0]!.accepts).toEqual(['queueOps'])
     server.apply({ type: 'playTracks', tracks: seeds(1, 2, 3, 4, 5, 6), seed: 1 }, WEB)
     server.apply({ type: 'next' }, WEB)
     server.apply({ type: 'enqueue', tracks: seeds(9), placement: 'next' }, WEB)
@@ -586,12 +559,13 @@ describe('SessionClient queue diffs', () => {
     const { server, client, transport, settle } = setup({ canPlay: false })
     server.apply({ type: 'playTracks', tracks: seeds(1, 2, 3, 4), seed: 1 }, WEB)
     await settle()
+    const opsBefore = transport.pushed.filter(event => event === 'session:queueOps').length
     server.loseOps = 1
     server.apply({ type: 'next' }, WEB)
     server.apply({ type: 'enqueue', tracks: seeds(8), placement: 'last' }, WEB)
     transport.deliverOne() // the state of the lost operations
     transport.deliverOne() // operations on a version this client does not hold
-    expect(transport.pushed.filter(event => event === 'session:queueOps')).toHaveLength(1)
+    expect(transport.pushed.filter(event => event === 'session:queueOps')).toHaveLength(opsBefore + 1)
     expect(trackOf(client.getSnapshot().session.current)).toBe(2)
     expect(client.getSnapshot().queue.queue.map(trackOf)).toEqual([2, 3, 4])
     transport.deliverOne() // its state: still applied
@@ -658,17 +632,6 @@ describe('SessionClient queue diffs', () => {
     expect(second).not.toBe(first)
   })
 
-  it('takes whole queues from a server that does not send operations', async () => {
-    const server = new FakeServer()
-    server.queueOps = false
-    const { client, transport, settle } = setup({ canPlay: false, server })
-    await settle()
-    server.apply({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 }, WEB)
-    server.apply({ type: 'next' }, WEB)
-    await settle()
-    expect(transport.pushed).not.toContain('session:queueOps')
-    sameQueue(client, server)
-  })
 })
 
 describe('SessionClient away', () => {
@@ -750,7 +713,7 @@ describe('SessionClient away', () => {
 describe('SessionClient outage', () => {
   const REASON = 'The server can’t fetch music on demand right now.'
 
-  async function paused(eventFirst: boolean) {
+  async function paused() {
     const context = setup({ canPlay: false })
     await context.settle()
     context.server.apply({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
@@ -760,31 +723,26 @@ describe('SessionClient outage', () => {
       const { session, outage } = context.client.getSnapshot()
       seen.push({ playing: session.playing, outage })
     })
-    context.server.pauseOnFailure(REASON, eventFirst)
+    context.server.pauseOnFailure(REASON)
     await context.settle()
     return { ...context, seen }
   }
 
   it('shows the pause and its reason in the same snapshot', async () => {
-    const { client, seen } = await paused(true)
+    const { client, seen } = await paused()
     // Told before the pause arrived, the outage waited for it.
     expect(seen).toEqual([{ playing: false, outage: { trackId: track(1), kind: 'outage', reason: REASON } }])
     expect(client.getSnapshot().outage).toEqual({ trackId: track(1), kind: 'outage', reason: REASON })
   })
 
-  it('takes a reason that comes after the pause, as from an older server', async () => {
-    const { seen } = await paused(false)
-    expect(seen).toEqual([{ playing: false, outage: null }, { playing: false, outage: { trackId: track(1), kind: 'outage', reason: REASON } }])
-  })
-
   it('forgets the outage once the session plays again, here or elsewhere', async () => {
-    const here = await paused(true)
+    const here = await paused()
     here.client.dispatch({ type: 'play' })
     expect(here.client.getSnapshot().outage).toBeNull()
     await here.settle()
     expect(here.client.getSnapshot().outage).toBeNull()
 
-    const elsewhere = await paused(true)
+    const elsewhere = await paused()
     elsewhere.server.apply({ type: 'next' })
     await elsewhere.settle()
     expect(elsewhere.client.getSnapshot().outage).toBeNull()
@@ -815,7 +773,7 @@ describe('SessionClient outage', () => {
     await settle()
     server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
     await settle()
-    server.pauseOnFailure(null, true, 'exhausted')
+    server.pauseOnFailure(null, 'exhausted')
     await settle()
     expect(client.getSnapshot().outage).toEqual({ trackId: track(1), kind: 'exhausted', reason: null })
   })
@@ -1604,14 +1562,6 @@ describe('SessionClient signal path', () => {
     expect(web.client.getSnapshot().signal).toBeNull()
   })
 
-  it('sends nothing to a server without the capability', async () => {
-    const server = new FakeServer()
-    server.old = true
-    const { client } = await playingHere(server)
-    expect(client.getSnapshot().signal).not.toBeNull()
-    expect(server.signals).toEqual([])
-  })
-
   it('says when a stream is a local copy', async () => {
     const context = setup()
     context.resolvePlayback.mockImplementation(async entry => ({ ...descriptor(entry), url: 'file:///downloads/1.flac' }))
@@ -1651,32 +1601,19 @@ describe('SessionClient detaching', () => {
     expect(await done).toEqual({ ok: true })
   }
 
-  it('offers detaching to a device that can play, once the server has said it can', async () => {
+  it('offers detaching to a device that can play, once the server has answered a hello', async () => {
     const player = setup()
     expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: false })
     expect(await player.client.detach()).toEqual({ ok: false, error: 'offline' })
     await player.settle()
     expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: true })
-    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false, accepts: ['queueOps'] }])
+    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false }])
     expect(await player.client.attach()).toEqual({ ok: true })
 
     const remote = setup({ canPlay: false })
     await remote.settle()
     expect(remote.client.getSnapshot().canDetach).toBe(false)
     expect(await remote.client.detach()).toEqual({ ok: false, error: 'unsupported' })
-  })
-
-  it('hides detaching from a server that does not know it, and works as before', async () => {
-    const server = new FakeServer()
-    server.old = true
-    const { client, transport, settle } = setup({ server })
-    await settle()
-    expect(client.getSnapshot()).toMatchObject({ connection: 'online', detached: false, canDetach: false })
-    expect(await client.detach()).toEqual({ ok: false, error: 'unsupported' })
-    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
-    transport.flush()
-    expect(trackOf(server.session.current)).toBe(1)
-    expect(client.getSnapshot().isActiveDevice).toBe(true)
   })
 
   it('goes on playing in its own session when the playing device detaches, and leaves the shared one paused', async () => {
@@ -1836,7 +1773,7 @@ describe('SessionClient detaching', () => {
     expect(await refused).toEqual({ ok: false, error: 'rejected' })
 
     phone.server.rejecting = false
-    phone.server.old = true
+    phone.server.lostMoves = true
     const unanswered = phone.client.detach()
     await phone.settle()
     await vi.advanceTimersByTimeAsync(10_000)
@@ -2019,16 +1956,11 @@ describe('SessionClient sleep timer', () => {
     return context
   }
 
-  it('offers the timer only when the server says it takes one', async () => {
+  it('offers the timer once the server has answered a hello', async () => {
     const current = setup()
     expect(current.client.getSnapshot().canSetSleepTimer).toBe(false)
     await current.settle()
     expect(current.client.getSnapshot().canSetSleepTimer).toBe(true)
-    const server = new FakeServer()
-    server.old = true
-    const old = setup({ server })
-    await old.settle()
-    expect(old.client.getSnapshot().canSetSleepTimer).toBe(false)
   })
 
   it('fades this device out over the last seconds, and comes back to full volume with the server’s pause', async () => {

@@ -17,6 +17,7 @@ function row(n: number, values: Partial<CacheRow> = {}): CacheRow {
     descriptor: {
       trackId: id(n), albumId: null, fileId: id(700 + n), profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac',
       lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, durationMs: 1000, bytes: 1000, normalization: null,
+      source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, channels: 2, bytes: 1000, versionId: null }, transcodeReason: null, timing: null,
     },
     track: null, addedAt: now, playedAt: null, checkedAt: now, ...values,
   };

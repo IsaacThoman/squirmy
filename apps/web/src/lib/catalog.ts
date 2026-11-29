@@ -14,7 +14,7 @@ const sectionTitles: Record<ArtistSectionKey, string> = {
 
 export const isArtistSectionKey = (key: string): key is ArtistSectionKey => (ARTIST_SECTION_KEYS as readonly string[]).includes(key)
 
-/** A section's heading in the app's words; a key a newer server adds shows the server's own title. */
+/** A section's heading in the app's words; a key that is not a section's (from a link) shows `title`. */
 export const artistSectionTitle = (key: string, title = key) => (isArtistSectionKey(key) ? sectionTitles[key] : title)
 
 /** Where "See all" leads for one section of an artist page. */

@@ -159,9 +159,9 @@ describe('trackActions', () => {
   });
 
   it('offers the library entry for a collection song or one of a saved album too', () => {
-    for (const library of ['collection', 'album', 'saved', null] as const) {
-      expect(ids(track({ inLibrary: library !== null, library }), state())).toContain('like');
-      expect(ids(track({ inLibrary: true, library }), state({ liked: true }))).toContain('unlike');
+    for (const inLibrary of [true, false]) {
+      expect(ids(track({ inLibrary }), state())).toContain('like');
+      expect(ids(track({ inLibrary: true }), state({ liked: true }))).toContain('unlike');
     }
   });
 

@@ -31,7 +31,7 @@ export type MergedSearch = {
 type Answer = Pick<SearchResults, 'artists' | 'albums' | 'tracks' | 'top' | 'ranked' | 'playlists' | 'lyrics' | 'credits'>
 
 export type MergeOptions = {
-  /** What was typed: orders an older server's answers, which carry no ranking, by how well names match. */
+  /** What was typed: scores the playlists an answer lists by how well their names match. */
   query?: string
   /** The viewer's playlists, listed among the results when their name matches `query`. */
   playlists?: { query: string; items: readonly PlaylistSummary[] }
@@ -58,17 +58,15 @@ const unplayablePenalty = 0.7
  *
  * `items` is the list a client shows: every result ordered by the servers' `ranked`
  * scores, which are on one scale across both answers (an item named twice takes its
- * higher score), with what the viewer cannot play scored down. Items an older server did
- * not rank follow, the top result first, then artists, albums and songs.
+ * higher score), with what the viewer cannot play scored down, and the playlists among them.
  *
  * The per-kind lists keep the library's rows first in their order with the catalog's
  * appended after them, minus those already listed, and what the viewer cannot play last
  * among the appended. Identical entities under different ids (the same album twice) are
  * listed once, the first seen.
  *
- * The top result is the better-scored of the two hints, the library's on a tie. Without
- * scores (an older server) the library's hint wins, else the catalog's. A hint that names
- * nothing in the lists is ignored.
+ * The top result is the better-scored of the two hints, the library's on a tie. A hint that
+ * names nothing in the lists is ignored.
  */
 export function mergeSearch(
   library: Answer | null | undefined, catalog: Answer | null | undefined, viewer: Viewer | null | undefined, options: MergeOptions = {},
@@ -89,7 +87,7 @@ export function mergeSearch(
   }
   const fromLibrary = find(merged, library?.top)
   const fromCatalog = find(merged, catalog?.top)
-  const catalogWins = fromCatalog && (!fromLibrary || (catalog?.top?.score ?? 0) > (library?.top?.score ?? Infinity))
+  const catalogWins = fromCatalog && (!fromLibrary || catalog!.top!.score > library!.top!.score)
   merged.top = (catalogWins ? fromCatalog : fromLibrary) ?? null
   merged.items = rankItems(merged, [library?.ranked, catalog?.ranked], { albumPlays, trackPlays }, options, library?.playlists)
   return merged
@@ -125,31 +123,10 @@ function rankItems(
   }
   // A stable sort keeps each answer's own order between equal scores.
   scored.sort((a, b) => b.score - a.score)
-
-  // What no ranking named (an older server): the top result, then the rest by how well their
-  // names match what was typed, else artists, albums and songs in their lists' order.
-  const listed = new Set(scored.map(({ item }) => searchItemKey(item)))
-  const rest: SearchItem[] = []
-  const topKey = merged.top && `${merged.top.type}:${topId(merged.top)}`
-  for (const [key, item] of byKey) if (!listed.has(key) && key !== topKey) rest.push(item)
-  if (options.query) {
-    const query = options.query
-    const position = new Map(rest.map((item, index) => [item, index]))
-    const match = new Map(rest.map(item => [item, nameMatch(query, item)]))
-    rest.sort((a, b) => match.get(b)! - match.get(a)! || position.get(a)! - position.get(b)!)
-  }
-  if (topKey && !listed.has(topKey)) rest.unshift(byKey.get(topKey)!)
-  return [...scored.map(({ item }) => item), ...rest]
+  return scored.map(({ item }) => item)
 }
 
 /** How well a name matches, on the server's relevance scale (rank.ts) without its prominence. */
-function nameMatch(query: string, item: SearchItem): number {
-  const own = textMatch(query, item.type === 'artist' ? item.artist.name : item.type === 'album' ? item.album.title : item.type === 'track' ? item.track.title : item.playlist.name)
-  const credit = item.type === 'album' ? item.album.artistCredit : item.type === 'track' ? item.track.artistCredit : null
-  // A name found through its artist reads after names that match themselves.
-  return Math.max(own, credit === null ? 0 : textMatch(query, credit) * 0.62)
-}
-
 function textMatch(query: string, name: string): number {
   const q = searchKey(query)
   const key = searchKey(name)
@@ -161,8 +138,6 @@ function textMatch(query: string, name: string): number {
   if (key.startsWith(q) || bare(key).startsWith(bare(q))) return 0.7
   return ` ${key}`.includes(` ${q}`) ? 0.6 : 0
 }
-
-const topId = (top: SearchTop) => (top.type === 'artist' ? top.artist.id : top.type === 'album' ? top.album.id : top.track.id)
 
 /**
  * Text for matching as the server's `matchKey` does: case, diacritics and punctuation
@@ -243,11 +218,11 @@ export function searchPageItems(answer: SearchResults | null, kind: SearchResult
   }
 }
 
-/** Show only the requested kind, even when an older server ignores the type filter. */
+/** The rows of a search of one kind (`SearchQuery.type`): lyrics and credits have their own lists. */
 export function searchItemsOfKind(merged: MergedSearch, kind: SearchResultKind): SearchItem[] {
   if (kind === 'lyrics') return merged.lyricItems
   if (kind === 'credits') return merged.creditItems
-  return merged.items.filter((item) => item.type === kind)
+  return merged.items
 }
 
 /**
