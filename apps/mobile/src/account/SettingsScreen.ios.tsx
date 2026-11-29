@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, StyleSheet } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { runningEngine } from '../player/engine';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
@@ -45,7 +45,7 @@ export function SettingsScreen() {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   // Beside a crossfade that is on, which they shape.
-  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,

@@ -128,10 +128,10 @@ export function DeviceSheet() {
  */
 function RouteRow() {
   const route = useAudioRoute();
-  if (!NowPlaying?.showRoutePicker) return null;
+  if (!NowPlaying) return null;
   return <SheetRows>
     <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : 'Choose where this iPhone’s sound plays'}
-      onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker?.(); }} />
+      onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />
   </SheetRows>;
 }
 

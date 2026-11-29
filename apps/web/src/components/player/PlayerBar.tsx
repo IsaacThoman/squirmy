@@ -170,9 +170,9 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
         {song(<div className="flex min-w-0 items-center gap-3">
           {item ? (
             <>
-              <button type="button" aria-label="Open Now Playing" onClick={onOpenNowPlaying} className="group relative shrink-0 rounded-[5px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar">
-                <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-12 rounded-[5px]" />
-                <span className="absolute inset-0 flex items-center justify-center rounded-[5px] bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+              <button type="button" aria-label="Open Now Playing" onClick={onOpenNowPlaying} className="group relative shrink-0 rounded-cover-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar">
+                <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-12 rounded-cover-sm" />
+                <span className="absolute inset-0 flex items-center justify-center rounded-cover-sm bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                   <ChevronUp aria-hidden className="size-4" />
                 </span>
               </button>
@@ -194,7 +194,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
             </>
           ) : (
             <>
-              <div aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-[5px] bg-muted text-muted-foreground/70 ring-1 ring-inset ring-foreground/5">
+              <div aria-hidden className="flex size-12 shrink-0 items-center justify-center rounded-cover-sm bg-muted text-muted-foreground/70 ring-1 ring-inset ring-foreground/5">
                 <Music2 className="size-5" />
               </div>
               <div className="min-w-0">
@@ -300,7 +300,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
     return (
       <section aria-label="Player" className={cn(barClass, 'pb-[env(safe-area-inset-bottom)]')}>
         <div className="flex h-14 items-center gap-3 border-t pl-3 pr-2">
-          <div aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-[5px] bg-muted text-muted-foreground/70 ring-1 ring-inset ring-foreground/5">
+          <div aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-cover-sm bg-muted text-muted-foreground/70 ring-1 ring-inset ring-foreground/5">
             <Music2 className="size-4" />
           </div>
           <div className="min-w-0 flex-1">
@@ -316,7 +316,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
     <section aria-label="Player" className={cn(barClass, 'relative pb-[env(safe-area-inset-bottom)]')} onWheel={onWheel}>
       <div className="flex h-16 items-center gap-1 border-t pl-3 pr-2">
         <button type="button" aria-label={`Open Now Playing, ${item.track.title}`} onClick={onOpenNowPlaying} className="flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-          <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-10 rounded-[5px]" />
+          <Cover artwork={item.track.album?.artwork ?? null} size={96} crossfade className="size-10 rounded-cover-sm" />
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium">{item.track.title}</span>
             <span className="block truncate text-xs text-muted-foreground">

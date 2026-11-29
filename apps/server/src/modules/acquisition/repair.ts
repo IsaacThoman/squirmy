@@ -127,11 +127,6 @@ async function reingestTagBuilt(limit: number) {
 const triedAt = new Map<string, number>()
 const RETRY_MS = 5 * 60_000
 
-/** Forgets which jobs were tried, for tests. */
-export function resetRepair() {
-  triedAt.clear()
-}
-
 /** Places and files what the module comment lists. Failures of one job are reported and the rest go on. */
 export async function repairDeliveries(options: RepairOptions = {}): Promise<RepairResult> {
   const limit = options.limit ?? 500

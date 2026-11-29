@@ -14,8 +14,6 @@ export type SearchItem =
   | { type: 'track'; track: TrackSummary; matchDetail?: string }
   | { type: 'playlist'; playlist: PlaylistSummary }
 
-export type SearchItemType = SearchItem['type']
-
 /** One result set for a query: the ranked list, the top result, and each kind in display order. */
 export type MergedSearch = {
   /** Every result, best first, all kinds mixed. */

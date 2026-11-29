@@ -27,9 +27,7 @@ export function removeRecentSearch(list: readonly RecentSearch[], key: string): 
   return list.filter(entry => searchItemKey(entry) !== key)
 }
 
-/**
- * Read the existing storage format, skipping legacy query strings and invalid results.
- */
+/** Reads the stored list, skipping entries that do not parse. */
 export function parseRecentSearches(json: string | null | undefined): RecentSearch[] {
   if (!json) return []
   let value: unknown

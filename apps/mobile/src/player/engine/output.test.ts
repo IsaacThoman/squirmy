@@ -50,16 +50,16 @@ describe('followOutputSettings', () => {
   it('hands an engine that has them Smart transitions, off until they are turned on', async () => {
     const { followOutputSettings, setStoredSmartTransitions } = await import('./output');
     const setSmartTransitions = vi.fn();
-    const stop = followOutputSettings({ crossfade: true, setCrossfade: vi.fn(), smartTransitions: true, setSmartTransitions } as never);
+    const stop = followOutputSettings({ crossfade: true, setCrossfade: vi.fn(), setSmartTransitions } as never);
     expect(setSmartTransitions).toHaveBeenCalledWith(false);
     setStoredSmartTransitions(true);
     expect(setSmartTransitions).toHaveBeenLastCalledWith(true);
     expect(stored.get('smartTransitions')).toBe(true);
     stop();
-    // A build without them is not asked.
-    const older = vi.fn();
-    followOutputSettings({ crossfade: true, setCrossfade: vi.fn(), smartTransitions: false, setSmartTransitions: older } as never)();
-    expect(older).not.toHaveBeenCalled();
+    // An engine that does not crossfade is not asked.
+    const classic = vi.fn();
+    followOutputSettings({ crossfade: false, setSmartTransitions: classic } as never)();
+    expect(classic).not.toHaveBeenCalled();
   });
 
   it('leaves an engine without an equalizer alone', async () => {
