@@ -14,7 +14,7 @@ import {
 import { loadFailure } from '../data/errors';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerNote, equalizerOptions, tvEqualizerOptions } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
@@ -127,7 +127,7 @@ export function TvSettingsScreen() {
   const [equalizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
-  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;

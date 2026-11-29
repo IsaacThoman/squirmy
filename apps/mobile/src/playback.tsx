@@ -49,10 +49,8 @@ type Runtime = {
   boosts: boolean;
   /** The engine has the equalizer. */
   equalizer: boolean;
-  /** The engine crossfades. */
+  /** The engine crossfades, and its crossfades can follow the songs' outro and intro. */
   crossfade: boolean;
-  /** Its crossfades can follow the songs' outro and intro. */
-  smartTransitions: boolean;
 };
 export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
 
@@ -267,12 +265,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const key = `${shown.entryId}:${index}:${count}`;
         if (key === queuePosition) return;
         queuePosition = key;
-        void NowPlaying?.setQueuePosition?.(index, count);
+        void NowPlaying?.setQueuePosition(index, count);
       };
       const followCarPlay = () => {
         const { connected } = getCarPlayState();
-        void NowPlaying?.setCarPlayConnected?.(connected);
-        if (!connected && queuePosition) void NowPlaying?.setQueuePosition?.(null, null);
+        void NowPlaying?.setCarPlayConnected(connected);
+        if (!connected && queuePosition) void NowPlaying?.setQueuePosition(null, null);
         refreshQueuePosition();
       };
       const stopCarPlay = subscribeCarPlay(followCarPlay);
@@ -434,7 +432,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePreparing();
       setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
-        crossfade: engine.crossfade === true, smartTransitions: engine.smartTransitions === true });
+        crossfade: engine.crossfade === true });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
@@ -462,7 +460,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopCarPlay();
         stopQueueMetadata();
         stopQueueEngine();
-        void NowPlaying?.setCarPlayConnected?.(false);
+        void NowPlaying?.setCarPlayConnected(false);
         nowPlaying.disconnect();
         client.dispose();
         engine.dispose?.();
@@ -795,11 +793,6 @@ export function useEqualizerAvailable(): boolean {
 /** Whether this device's engine crossfades (the native one), for Settings to offer it. False before playback starts. */
 export function useCrossfadeAvailable(): boolean {
   return useContext(RuntimeContext)?.crossfade ?? false;
-}
-
-/** Whether this device's engine has Smart transitions, for Settings to offer them beside the crossfade. */
-export function useSmartTransitionsAvailable(): boolean {
-  return useContext(RuntimeContext)?.smartTransitions ?? false;
 }
 
 /** `useLoading` for a row: its phase while `trackId` is the current entry's track, otherwise `none`. */
