@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useScrobbling, useUserSettings } from '@/api/queries'
+import { useBlockedArtists, useScrobbling, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useLogout } from '@/auth/actions'
 import { useCurrentUser, useSetupStatus, useSharingEnabled } from '@/auth/session'
@@ -16,6 +16,7 @@ import { browserName, deviceName } from '@/lib/device'
 import { browserSupportsPasskeys, createPasskey, passkeyCancelled } from '@/lib/passkeys'
 import { useEngine } from '@/player/engine/engine-context'
 import { supportsOutputDevice } from '@/player/engine/output'
+import { useLibrary } from '@/player/library-context'
 import { usePlayerControls } from '@/player/player-context'
 
 const appPasswordsKey = ['app-passwords'] as const
@@ -136,11 +137,13 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
   const navigate = useNavigate()
   const user = useCurrentUser()
   const logout = useLogout()
+  const library = useLibrary()
   const controls = usePlayerControls()
   const engine = useEngine()
   const status = useSetupStatus().data
   const settings = useUserSettings()
   const scrobbling = useScrobbling()
+  const blockedArtists = useBlockedArtists(open)
   const update = useSettingsUpdate()
   const connections = useScrobbleConnections()
   const [name, setName] = useState(browserName)
@@ -210,6 +213,9 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
       onLogout={logout}
       onOpenAdmin={user.role === 'admin' ? () => { onOpenChange(false); void navigate('/admin') } : undefined}
       onOpenUploads={canUploadMusic(user) ? () => { onOpenChange(false); void navigate('/uploads') } : undefined}
+      blockedArtists={blockedArtists.data?.items}
+      onUnblockArtist={artist => library.setArtistBlocked(artist, false)}
+      onOpenArtist={artistId => { onOpenChange(false); void navigate(`/artist/${artistId}`) }}
       failures={{
         settings: loadFailure(settings, 'Your playback settings did not load'),
         sharing: loadFailure(settings, 'Your now-playing sharing setting did not load'),

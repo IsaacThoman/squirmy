@@ -26,7 +26,7 @@ import { listSsoIdentities, ssoProvider } from './sso.js'
 import { consumeChallenge, createChallenge, dropUserChallenges, failChallenge, findChallenge } from './challenges.js'
 import {
   countUsers, createAppPassword, hasPassword, createSession, deleteAppPassword, hashPassword, insertUser, listAppPasswords, listSessions, revokeAppPasswords,
-  revokeSession, revokeUserSession, revokeUserSessions, toUser, usernameKey, verifyCredentials,
+  revokeSession, revokeUserSession, revokeUserSessions, toCurrentUser, usernameKey, verifyCredentials,
 } from './service.js'
 import {
   disableTwoFactor, enableTwoFactor, regenerateRecoveryCodes, startTwoFactorSetup, twoFactorEnabled, twoFactorStatus, redeemSecondFactor,
@@ -99,7 +99,7 @@ export async function signIn(
     method,
   })
   if (isWeb(request)) setSessionCookie(request, reply, token)
-  return { user: toUser(user), token }
+  return { user: await toCurrentUser(user, executor), token }
 }
 
 export async function authRoutes(app: FastifyInstance) {
@@ -244,7 +244,7 @@ export async function authRoutes(app: FastifyInstance) {
     // Browsers open the app with this call; renewing the cookie keeps its expiry sliding too.
     const token = request.cookies[SESSION_COOKIE]
     if (request.viaCookie && token) setSessionCookie(request, reply, token)
-    return toUser(user)
+    return toCurrentUser(user)
   })
 
   app.post('/auth/register', { preHandler: registerPerIp }, async (request, reply): Promise<AuthResponse> => {

@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { albumMenuEntries } from '@/components/music/album-menu'
-import { albumPresentation, isPlayable } from '@/lib/catalog'
+import { albumPresentation, artistBlocked, isPlayable } from '@/lib/catalog'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { useLibrary } from './library-context'
 import { useViewer } from './on-demand-context'
@@ -51,8 +51,10 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
     }),
     liked: detail?.liked,
     onToggleSaved: () => (detail ? library.setSaved({ type: 'album', id: album.id, title: album.title }, !detail.liked) : undefined),
-    want: library.wantlistEnabled && dimmed ? { wanted, onToggle: () => library.setWanted({ type: 'album', album }, !wanted) } : undefined,
+    want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: () => library.setWanted({ type: 'album', album }, !wanted) } : undefined,
     onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
+    blockedArtistIds: viewer?.blockedArtistIds,
+    onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
     onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
   }), ...download]
   return { entries, onOpenChange: setOpen }

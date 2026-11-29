@@ -80,7 +80,7 @@ Requests can be GET or form POST, with or without `.view`, and answers come as X
 - **Similar songs and artists** use Squirmy's sonic analysis and radio, limited to your library. `getSonicSimilarTracks` ranks by audio similarity. `findSonicPath` orders intermediate songs between the requested endpoints. When a seed has no analysis, radio can suggest related songs with a similarity score of `-1` to indicate that no audio score is available.
 - **Lyrics** are line-synced by default. Send `enhanced=true` to `getLyricsBySongId` for word cues and translations when the source provided them.
 - **ReplayGain** values on songs are Squirmy's loudness measurements (or the file's own tags until a file is measured), relative to -18 LUFS.
-- **Song metadata** includes integer BPM and tagged moods, MusicBrainz IDs, role-based `contributors` and `displayComposer`, plus `works` and `movements` when available. `explicitStatus` is `explicit`, `clean` or an empty string when unknown. For a user with [explicit content](./users.md#explicit-content) off, explicit songs are left out of every answer, and `stream` and `download` refuse them with error 50. File comments are available as `comment`.
+- **Song metadata** includes integer BPM and tagged moods, MusicBrainz IDs, role-based `contributors` and `displayComposer`, plus `works` and `movements` when available. `explicitStatus` is `explicit`, `clean` or an empty string when unknown. For a user with [explicit content](./users.md#explicit-content) off, explicit songs are left out of every answer, and `stream` and `download` refuse them with error 50; songs by artists the user has blocked are omitted and refused the same way. File comments are available as `comment`.
 
 ### Streaming and transcoding
 

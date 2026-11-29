@@ -1,5 +1,5 @@
 import type { ArtistRef, PlaylistSummary } from '@squirmy/contracts'
-import { ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Shuffle } from 'lucide-react'
+import { Ban, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Shuffle } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import { librarySaveEntry, wantEntry } from './library-save-entry'
 
@@ -28,6 +28,9 @@ export type AlbumMenuOptions = {
   /** For music that does not play, while the server has the Wantlist on. */
   want?: { wanted: boolean; onToggle: () => void | Promise<unknown> }
   onGoToArtist: (artist: ArtistRef) => void
+  /** Artists currently blocked by the viewer, to offer Block / Unblock artist. */
+  blockedArtistIds?: readonly string[]
+  onToggleBlockArtist?: (artist: ArtistRef, blocked: boolean) => void | Promise<unknown>
   /** Makes a public link to the album, while the server allows sharing. */
   onShare?: () => void
 }
@@ -37,7 +40,20 @@ export type AlbumMenuOptions = {
  * add it to a playlist, the one library entry, the Wantlist for what does not play, and its artists.
  */
 export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
-  const { artists, playable, onPlay, onShuffle, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, onGoToArtist, onShare } = options
+  const { artists, playable, onPlay, onShuffle, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, onGoToArtist, blockedArtistIds, onToggleBlockArtist, onShare } = options
+  const blockedSet = new Set(blockedArtistIds ?? [])
+  const blockEntries: MenuEntry[] = onToggleBlockArtist
+    ? artists.map(artist => {
+      const blocked = blockedSet.has(artist.id)
+      const many = artists.length > 1
+      return {
+        label: blocked ? (many ? `Unblock ${artist.name}` : 'Unblock artist') : (many ? `Block ${artist.name}` : 'Block artist'),
+        icon: <Ban />,
+        onSelect: () => onToggleBlockArtist(artist, !blocked),
+        done: blocked ? 'Artist unblocked' : 'Artist blocked',
+      }
+    })
+    : []
   return [
     ...(onPlay ? [{ label: 'Play', icon: <Play />, disabled: !playable, onSelect: onPlay }] : []),
     ...(onShuffle ? [{ label: 'Shuffle', icon: <Shuffle />, disabled: !playable, onSelect: onShuffle }] : []),
@@ -60,6 +76,7 @@ export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
     ...(onShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: onShare }] : []),
     { kind: 'separator' },
     ...artists.map(artist => ({ label: `Go to ${artist.name}`, icon: <MicVocal />, onSelect: () => onGoToArtist(artist) })),
+    ...blockEntries,
   ]
 }
 

@@ -10,7 +10,7 @@ import { RadioPendingContext, usePlayerControls } from '@/player/player-context'
 import { IconButton } from '@/components/ui/icon-button'
 import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
-import { albumPresentation, canFetch, releaseSubtitle, UNAVAILABLE_LABEL } from '@/lib/catalog'
+import { albumPresentation, ARTIST_BLOCKED_LABEL, artistBlocked, canFetch, isArtistBlocked, releaseSubtitle, UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
@@ -32,7 +32,7 @@ type CardProps = {
   want?: { id: string; wanted: boolean; onChange: (wanted: boolean) => void }
   dimmed?: boolean
   /** Nothing on it plays for this user: said in words, not only by the gray. */
-  unavailable?: boolean
+  unavailable?: boolean | string
   /** Round artwork with centered text, for artists. */
   round?: boolean
   /** Starts loading the linked page when the card is hovered, focused or pressed. */
@@ -106,10 +106,10 @@ function MoreButton({ title, menu, className }: { title: string; menu: CardMenu;
  * What an unavailable card or row says, as a track row does: the gray alone is a color cue, so the
  * subtitle leads with the words, and the link's name carries them for screen readers.
  */
-function UnavailableNote() {
-  return <span aria-hidden>{UNAVAILABLE_LABEL} · </span>
+function UnavailableNote({ label = UNAVAILABLE_LABEL }: { label?: string }) {
+  return <span aria-hidden>{label} · </span>
 }
-const unavailableName = <span className="sr-only"> ({UNAVAILABLE_LABEL})</span>
+const unavailableName = (label = UNAVAILABLE_LABEL) => <span className="sr-only"> ({label})</span>
 
 /** Right-clicking anywhere on the card opens its menu, as on a track row. */
 function WithMenu({ menu, children }: { menu?: CardMenu; children: ReactNode }) {
@@ -119,6 +119,7 @@ function WithMenu({ menu, children }: { menu?: CardMenu; children: ReactNode }) 
 /** Artwork, a title and a subtitle, linking to a page. The whole card is the link. */
 function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag, download }: CardProps) {
   const menu = withPin(own, pin)
+  const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
   return (
     <WithMenu menu={menu}>
       <div
@@ -144,7 +145,7 @@ function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, rou
             )}
           >
             {title}
-            {unavailable && unavailableName}
+            {Boolean(unavailable) && unavailableName(unavailableLabel)}
           </Link>
           {download && <DownloadedBadge target={download} />}
           {menu && (!contextOnly || pin) && <MoreButton title={title} menu={menu} className="-my-1 -mr-1 size-6 [&_svg]:size-4" />}
@@ -153,7 +154,7 @@ function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, rou
           * Words, not a target: a press on them belongs to the card's link (its pseudo-element
           * covers the card). Faded, the line is a layer of its own and would take the press.
           */}
-        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{unavailable && <UnavailableNote />}{subtitle}</div>
+        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
       </div>
     </WithMenu>
   )
@@ -194,17 +195,20 @@ type AlbumCardProps = {
    */
   subtitle?: 'artist' | 'year' | 'artist-year'
   pin?: CardPin
+  /** Forces the album card grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
+  forceDimmed?: string
 }
 
 /**
  * An album that plays looks the same whether the server has all of it, part of it or none of it
  * yet: availability does not add a badge or count. It is dimmed only when nothing on it would play for this user.
  */
-export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'artist', pin }: AlbumCardProps) {
+export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'artist', pin, forceDimmed }: AlbumCardProps) {
   const viewer = useViewer()
-  const dimmed = albumPresentation(album, viewer) === 'dimmed'
+  const blockedReason = forceDimmed ?? (artistBlocked(album, viewer) ? ARTIST_BLOCKED_LABEL : undefined)
+  const dimmed = Boolean(blockedReason) || albumPresentation(album, viewer) === 'dimmed'
   const prefetch = usePrefetch({ kind: 'album', id: album.id })
-  const menu = useAlbumMenu(album, onPlay)
+  const menu = useAlbumMenu(album, dimmed ? undefined : onPlay)
   return (
     <Card
       to={`/album/${album.id}`}
@@ -216,9 +220,9 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
         : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ') : album.artistCredit}
       art={<Cover artwork={album.artwork} dimmed={dimmed} />}
       onPlay={dimmed ? undefined : onPlay}
-      want={dimmed && onWant ? { id: album.id, wanted, onChange: onWant } : undefined}
+      want={dimmed && !blockedReason && onWant ? { id: album.id, wanted, onChange: onWant } : undefined}
       dimmed={dimmed}
-      unavailable={dimmed}
+      unavailable={dimmed ? (blockedReason ?? true) : false}
       menu={menu}
       pin={pin}
       drag={{ kind: 'album', id: album.id, title: album.title }}
@@ -230,14 +234,15 @@ export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardP
   const prefetch = usePrefetch({ kind: 'artist', id: artist.id })
   const viewer = useViewer()
   const menus = useResultMenus()
+  const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   // A requester plays any artist; for others, one with nothing in their library has little that plays.
-  const dimmed = !artist.inLibrary && !canFetch(viewer)
+  const dimmed = blocked || (!artist.inLibrary && !canFetch(viewer))
   return (
     <Card
       to={`/artist/${artist.id}`}
       prefetch={prefetch}
       title={artist.name}
-      subtitle="Artist"
+      subtitle={blocked ? 'Artist · Blocked' : 'Artist'}
       round
       dimmed={dimmed}
       pin={pin}
@@ -379,7 +384,7 @@ type CollectionRowProps = {
   art: ReactNode
   dimmed?: boolean
   /** Nothing on it plays for this user, as on a card. */
-  unavailable?: boolean
+  unavailable?: boolean | string
   prefetch?: PrefetchHandlers
   drag?: CollectionDrag
   /** The card's play button, over the artwork. */
@@ -395,6 +400,7 @@ type CollectionRowProps = {
  */
 export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, prefetch, drag, onPlay, menu: own, pin, download }: CollectionRowProps) {
   const menu = withPin(own, pin)
+  const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
   return (
     <WithMenu menu={menu}>
       <div className="group/card relative flex h-14 items-center gap-3 rounded-md px-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 data-[state=open]:bg-accent/60">
@@ -411,9 +417,9 @@ export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, p
           onDragEnd={drag && endTrackDrag}
           className="min-w-0 flex-1 outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
         >
-          <div dir="auto" className={cn('truncate text-sm font-medium', dimmed && 'text-muted-foreground')}>{title}{unavailable && unavailableName}</div>
+          <div dir="auto" className={cn('truncate text-sm font-medium', dimmed && 'text-muted-foreground')}>{title}{Boolean(unavailable) && unavailableName(unavailableLabel)}</div>
           {/* Words, not a target, as on a card: a press on them belongs to the row's link. */}
-          <div className={cn('pointer-events-none truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{unavailable && <UnavailableNote />}{subtitle}</div>
+          <div className={cn('pointer-events-none truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
         </Link>
         {download && <DownloadedBadge target={download} />}
         {menu && <MoreButton title={title} menu={menu} className="size-8 [&_svg]:size-4" />}
@@ -426,8 +432,9 @@ export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, p
 export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummary; onPlay?: () => void; className?: string; pin?: CardPin }) {
   const viewer = useViewer()
   const prefetch = usePrefetch({ kind: 'album', id: album.id })
-  const menu = useAlbumMenu(album, onPlay)
-  const dimmed = albumPresentation(album, viewer) === 'dimmed'
+  const blockedReason = artistBlocked(album, viewer) ? ARTIST_BLOCKED_LABEL : undefined
+  const dimmed = Boolean(blockedReason) || albumPresentation(album, viewer) === 'dimmed'
+  const menu = useAlbumMenu(album, dimmed ? undefined : onPlay)
   const subtitle = ['Album', album.artistCredit, album.year].filter(Boolean).join(' · ')
   return (
     <CollectionRow
@@ -436,7 +443,7 @@ export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummar
       download={{ kind: 'album', summary: album }}
       subtitle={subtitle}
       dimmed={dimmed}
-      unavailable={dimmed}
+      unavailable={dimmed ? (blockedReason ?? true) : false}
       prefetch={prefetch}
       onPlay={dimmed ? undefined : onPlay}
       menu={menu}

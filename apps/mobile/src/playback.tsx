@@ -1,7 +1,7 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artistBlocked, artworkUrl, createInitialSession, followsJam, isPlayable, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
+  type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice, type Viewer,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
@@ -507,11 +507,19 @@ function useSnapshot(): SessionClientSnapshot {
   return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, runtime?.client.getSnapshot ?? idleSnapshot);
 }
 
-function createActions(runtime: Runtime | null, canPlay: (track: TrackSummary) => boolean) {
+function createActions(
+  runtime: Runtime | null,
+  canPlay: (track: TrackSummary) => boolean,
+  viewerOf: () => Viewer | null | undefined,
+) {
   const send = (command: SessionCommand) => runtime?.client.dispatch(command);
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
+  const keepBlocked = (track: TrackSummary) => {
+    const viewer = viewerOf();
+    return artistBlocked(track, viewer) && isPlayable(track, viewer ? { ...viewer, blockedArtistIds: [] } : null);
+  };
   const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last') => {
-    const { seeds } = playableSeeds(tracks, 0, canPlay);
+    const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined);
     if (seeds.length) send({ type: 'enqueue', tracks: seeds, placement });
   };
   /**
@@ -546,13 +554,15 @@ function createActions(runtime: Runtime | null, canPlay: (track: TrackSummary) =
     return commands.every(item => Boolean(send(item)));
   };
   const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context }: PlayOptions) => {
-    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay);
+    const byName = start !== undefined && !shuffle;
+    if (byName && (!tracks[start] || !canPlay(tracks[start]!))) return null;
+    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay, keepBlocked);
     if (!seeds.length) return null;
     return {
       type: 'playTracks', tracks: seeds, seed: randomSeed(), shuffle, context: context ?? null,
       startIndex: shuffle && start === undefined ? undefined : startIndex,
       // A row names its song; a header's Play or Shuffle can skip an unavailable first song.
-      startedFrom: start === undefined || shuffle ? 'collection' : 'song',
+      startedFrom: byName ? 'song' : 'collection',
     } satisfies SessionCommand;
   };
   const radioCommand = ({ tracks, context }: RadioResponse, shuffle?: boolean): CarPlayStartCommand => ({
@@ -674,8 +684,8 @@ export function usePlaybackState() {
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
   const track = useTrack(current?.trackId, current?.albumId);
-  const { canPlay } = useAvailability();
-  const actions = useMemo(() => createActions(runtime, canPlay), [canPlay, runtime]);
+  const { canPlay, viewer } = useAvailability();
+  const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
   const device = runtime?.device;
   const rows = useMemo(() => {
     const self: DeviceInfo = {
@@ -871,10 +881,10 @@ export function useCurrentTrackState(trackId: string | undefined): 'playing' | '
  */
 export function usePlaybackActions(): PlaybackActions {
   const runtime = useContext(RuntimeContext);
-  const { canPlay } = useAvailability();
-  const playable = useRef(canPlay);
-  playable.current = canPlay;
-  return useMemo(() => createActions(runtime, track => playable.current(track)), [runtime]);
+  const { canPlay, viewer } = useAvailability();
+  const live = useRef({ canPlay, viewer });
+  live.current = { canPlay, viewer };
+  return useMemo(() => createActions(runtime, track => live.current.canPlay(track), () => live.current.viewer), [runtime]);
 }
 
 /**

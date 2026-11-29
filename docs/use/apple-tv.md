@@ -22,7 +22,7 @@ The tabs are in the sidebar at the left, as in Apple's own apps: **Search**, **H
 - **Library** has your albums, artists, playlists and songs.
 - **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone.
 
-Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed.
+Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
 
 ## Playing music
 

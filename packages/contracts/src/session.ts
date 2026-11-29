@@ -68,6 +68,11 @@ export const QueueEntry = z.object({
    * otherwise, and from older servers.
    */
   addedBy: Id.optional(),
+  /**
+   * The user blocked an artist of this track. The entry stays visible in the queue and
+   * autoplay grayed out, refuses to play, and is skipped automatically when playback reaches it.
+   */
+  blocked: z.boolean().optional(),
 })
 export type QueueEntry = z.infer<typeof QueueEntry>
 
@@ -82,6 +87,8 @@ export const QueueSeed = z.object({
   state: z.enum(['ready', 'preparing']).optional(),
   /** Set by the server only (see `QueueEntry.addedBy`); the server drops it from what clients send. */
   addedBy: Id.optional(),
+  /** Set by the server when an artist of this track is blocked by the user. */
+  blocked: z.boolean().optional(),
 })
 export type QueueSeed = z.infer<typeof QueueSeed>
 
@@ -515,6 +522,11 @@ export const ServerSessionCommand = z.discriminatedUnion('type', [
    * ready current entry as it is.
    */
   z.object({ type: z.literal('setEntryState'), trackId: Id, state: QueueEntryState }),
+  /**
+   * Marks entries of the named tracks blocked or unblocked when the user blocks or unblocks
+   * an artist. Blocking the current entry skips straight to the next playable entry.
+   */
+  z.object({ type: z.literal('setBlockedTracks'), trackIds: z.array(Id), blocked: z.boolean() }),
   /**
    * The catalog rows of tracks changed: every entry holding `trackId` takes the track id
    * `id` (where the row was merged into another; the same id otherwise) and `durationMs`.
@@ -989,6 +1001,8 @@ export const queryKeys = {
   history: () => ['history'] as const,
   replay: () => ['history', 'replay'] as const,
   wants: () => ['wants'] as const,
+  /** The user's blocked artists (`GET /me/blocked-artists`). */
+  blockedArtists: () => ['blocked-artists'] as const,
   search: () => ['search'] as const,
   settings: () => ['settings'] as const,
   scrobbling: () => ['scrobbling'] as const,
