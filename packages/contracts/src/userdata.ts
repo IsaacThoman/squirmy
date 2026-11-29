@@ -350,15 +350,29 @@ export type HistoryItem = z.infer<typeof HistoryItem>
 export const HistoryPage = page(HistoryItem)
 export type HistoryPage = z.infer<typeof HistoryPage>
 
+/** The song or album a Similar songs mix was made from. */
+export const MixSeed = z.object({ type: z.enum(['track', 'album']), id: Id })
+export type MixSeed = z.infer<typeof MixSeed>
+
 /**
- * A mix made for the user (Home's Made for you): a few artists they play who belong together,
- * by the artists' genres, similar-artist data and what the user plays side by side, with
- * songs they love and songs like them. Made once a day, so a mix stays the same all day; its
- * id stays the same from day to day (it is a slot, "Mix 1"), while its songs change.
+ * A mix made for the user. Two kinds share this shape and `GET /mixes/:id`:
+ *
+ * - Home's Made for you: a few artists they play who belong together, by the artists' genres,
+ *   similar-artist data and what the user plays side by side, with songs they love and songs
+ *   like them. Its id is a slot ("Mix 1").
+ * - Similar songs, from a song (`GET /mixes/track/:id`) or an album (`GET /mixes/album/:id`):
+ *   the song (or the album's best-known song), then songs that sound like it and share its
+ *   genres. Its id belongs to the user and the seed.
+ *
+ * Either is made at most once a (UTC) day, so it stays the same all day; its id stays the same
+ * from day to day while its songs change.
  */
 export const MixSummary = z.object({
   id: Id,
-  /** "Mix 1 · Indie, Folk": the slot and the mix's leading genres, or its first artists without genres. */
+  /**
+   * "Mix 1 · Indie, Folk": the slot and the mix's leading genres, or its first artists without
+   * genres. A Similar songs mix is "Similar to ‹song or album title›".
+   */
   name: z.string(),
   /** Its leading artists: "Mira Vale, Low Tide and more". */
   description: z.string(),
@@ -368,13 +382,21 @@ export const MixSummary = z.object({
   durationMs: z.number().int(),
   /** When its songs were picked. */
   generatedAt: IsoDateTime,
+  /** What a Similar songs mix was made from; null (or absent, from older servers) for Home's mixes. */
+  seed: MixSeed.nullish(),
 })
 export type MixSummary = z.infer<typeof MixSummary>
 
 /**
  * `GET /mixes/:id`: the mix with its songs in play order, only those the user can play now.
  * Play it with `playTracks` and the context `{ type: 'mix', id, title: name }`. Another
- * user's mix, or one gone since, is 404.
+ * user's mix, or one gone since, is 404. A song's mix last made on an earlier day is made
+ * again first.
+ *
+ * `GET /mixes/track/:id`, `GET /mixes/album/:id`: the user's Similar songs mix of a track or
+ * an album, made on the first open of the day and stored. 404 for an unknown one; 409
+ * `not_playable` for a track the user cannot start (the rule a radio applies), or an album with
+ * no track they can.
  */
 export const MixDetail = MixSummary.extend({ tracks: z.array(TrackSummary) })
 export type MixDetail = z.infer<typeof MixDetail>
