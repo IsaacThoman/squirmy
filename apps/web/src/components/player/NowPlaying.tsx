@@ -91,8 +91,8 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
       <div className="now-playing-art relative flex min-h-0 min-w-0 items-center justify-center [container-type:size]">
         {player.state.current
           // A right-click (or a long press) on the artwork opens the song's menu, as on a row.
-          ? <SongContextMenu track={player.state.current.track} onNavigate={onClose}><div><Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" /></div></SongContextMenu>
-          : <Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-xl shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />}
+          ? <SongContextMenu track={player.state.current.track} onNavigate={onClose}><div><Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-cover-lg shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" /></div></SongContextMenu>
+          : <Cover artwork={artwork} size={1200} crossfade className="size-[min(100cqw,100cqh,34rem)] rounded-cover-lg shadow-[0_32px_80px_-24px_rgb(0_0_0/0.6)]" />}
       </div>
       {visualizer && pane === 'art' && player.state.current && (
         <div className="pointer-events-none absolute inset-x-6 bottom-4 mx-auto max-w-md rounded-xl border border-white/10 bg-background/75 px-3 backdrop-blur-md">
