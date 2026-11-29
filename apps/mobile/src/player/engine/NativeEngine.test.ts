@@ -42,6 +42,9 @@ class FakeNative implements SquirmyAudio {
   setGain(gain: number) {
     this.calls.push(['setGain', gain]);
   }
+  setRate(rate: number) {
+    this.calls.push(['setRate', rate]);
+  }
   stop() {
     this.calls.push(['stop']);
     this.loaded = this.preloaded = null;
@@ -61,6 +64,9 @@ class FakeNative implements SquirmyAudio {
   }
   setFade(level: number) {
     this.calls.push(['setFade', level]);
+  }
+  probeCodecs() {
+    return ['flac', 'aac'];
   }
   prefetch(cacheKey: string, url: string) {
     this.calls.push(['prefetch', cacheKey, url]);
@@ -135,18 +141,13 @@ describe('NativeEngine', () => {
     expect(native.preloaded).toMatchObject({ entryId: 'b', albumRun: true });
     engine.preload({ entryId: 'c', url: 'https://music.test/stream/c', gain: 1 });
     expect(native.preloaded).toMatchObject({ entryId: 'c', albumRun: false });
-    engine.setFade!(0.25);
-    engine.setFade!(Number.NaN);
+    engine.setFade(0.25);
+    engine.setFade(Number.NaN);
     expect(native.calls.filter(([name]) => name === 'setCrossfade' || name === 'setFade')).toEqual([['setCrossfade', 6], ['setFade', 0.25], ['setFade', 1]]);
-    // A build without them: no crossfade, and the client puts the fade in the gains as before.
-    const older = new NativeEngine({ native: { ...native, setCrossfade: undefined, setFade: undefined, addListener: native.addListener.bind(native) } as never });
-    expect(older.crossfade).toBe(false);
-    expect(older.setFade).toBeUndefined();
   });
 
-  it('hands over the songs\' timing and Smart transitions, which an older build may not have', () => {
+  it('hands over the songs\' timing and Smart transitions', () => {
     const { native, engine } = setup();
-    expect(engine.smartTransitions).toBe(true);
     engine.setSmartTransitions(true);
     expect(native.calls.at(-1)).toEqual(['setSmartTransitions', true]);
     const timing = { bpm: 120, beatOffsetMs: 40, audibleStartMs: 300, audibleEndMs: 179_000, introEndMs: 2000, outroStartMs: 170_000 };
@@ -154,20 +155,14 @@ describe('NativeEngine', () => {
     expect(native.preloaded).toMatchObject({ timing: { audibleStartMs: 300, audibleEndMs: 179_000, introEndMs: 2000, outroStartMs: 170_000 } });
     engine.preload({ entryId: 'c', url: 'https://music.test/stream/c', gain: 1 });
     expect(native.preloaded).toMatchObject({ timing: null });
-    const older = new NativeEngine({ native: { ...native, setSmartTransitions: undefined, addListener: native.addListener.bind(native) } as never });
-    expect(older.smartTransitions).toBe(false);
-    older.setSmartTransitions(true);
   });
 
-  it('hands the equalizer to the native engine, which an older build may not have', () => {
+  it('hands the equalizer to the native engine', () => {
     const { native, engine } = setup();
     expect(engine.equalizer).toBe(true);
     engine.setEqualizer({ bandsDb: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -6 });
     engine.setEqualizer(null);
     expect(native.calls).toEqual([['setEqualizer', { bandsDb: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -6 }], ['setEqualizer', null]]);
-    const older = new NativeEngine({ native: { ...native, setEqualizer: undefined, addListener: native.addListener.bind(native) } as never });
-    expect(older.equalizer).toBe(false);
-    older.setEqualizer(null);
   });
 
   it('loads originals through the file reader and transcodes through the stream decoder', () => {
