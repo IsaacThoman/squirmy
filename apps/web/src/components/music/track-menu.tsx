@@ -32,8 +32,8 @@ export type TrackMenuOptions = {
   queued?: { index: number; count: number }
   /**
    * What the listener may do, in someone's jam (`useJamRights`): Play next and Add to queue
-   * wait for its queue policy, a queued song's moves are the host's, and so are the radios,
-   * which replace what plays. Everything, when left out.
+   * wait for its queue policy, and a queued song's moves and Start radio are the host's.
+   * Everything, when left out.
    */
   rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
   /** Artists blocked by the viewer, to offer Block / Unblock artist. */
@@ -49,7 +49,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
 
 /**
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
- * screen its whole title and credit, then play next, queue, playlists, the radios, saving it (the heart), the Wantlist, its album and artists.
+ * screen its whole title and credit, then play next, queue, playlists, radio, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
 export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
@@ -88,8 +88,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
       ],
     }] : []),
     { label: 'Start radio', icon: <Radio />, onSelect: () => act('radio'), disabled: noRadio },
-    // Leans on how the song sounds (the server's sonic analysis) more than on who made it.
-    { label: 'Songs that sound like this', icon: <AudioWaveform />, onSelect: () => act('sonic-radio'), disabled: noRadio },
+    { label: 'Similar songs', icon: <AudioWaveform />, onSelect: () => act('similar-songs'), disabled: unavailable },
     ...(canShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => act('share') }] : []),
     { kind: 'separator' },
     librarySaveEntry(track, () => act('like')),

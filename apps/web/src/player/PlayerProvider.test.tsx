@@ -40,24 +40,6 @@ describe('PlayerProvider', () => {
     expect(within(player).queryByText('Starting radio…')).toBeNull()
   })
 
-  it('starts a radio of songs that sound like a song', async () => {
-    const { services, api, socket } = fakeServices()
-    const song = blueHour.discs[0].tracks[0]
-    const related = blueHour.discs[0].tracks[1]
-    const radio = {
-      context: { type: 'radio' as const, id: `sonic:${song.id}`, title: null },
-      tracks: [{ trackId: related.id, durationMs: related.durationMs }],
-    }
-    const sonic = vi.fn(async () => radio)
-    Object.assign(api.radio, { sonic })
-    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: `More options for ${song.title}` }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Songs that sound like this' }))
-    await waitFor(() => expect(socket.session.current?.trackId).toBe(related.id))
-    expect(sonic).toHaveBeenCalledWith(song.id)
-    expect(socket.session.context).toEqual(radio.context)
-  })
-
   it('plays an album through the session, never sending what cannot play', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)

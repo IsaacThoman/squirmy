@@ -32,7 +32,7 @@ export type SeedSound = {
 const NEIGHBOURS = 40
 /** The neighbours' share of the library: a radio's related tracks should be the close ones. */
 const NEIGHBOUR_SHARE = 0.05
-/** The sonic radio gathers more of them and lets fewer of them count. */
+/** `mode: 'sonic'` (Similar songs, the sonic radio) gathers more of them and lets fewer of them count. */
 const SOUND_NEIGHBOURS = 120
 const SOUND_NEIGHBOUR_SHARE = 0.1
 

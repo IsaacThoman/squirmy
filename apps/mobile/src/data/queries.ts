@@ -3,7 +3,7 @@ import { searchPageItems } from '@squirmy/client-core';
 import { ApiError } from '@squirmy/client-core';
 import {
   queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
-  type UserSettings,
+  type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -61,10 +61,30 @@ export function useHome(enabled = true) {
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
 }
 
-/** A mix made for the user, from Home's Made for you. Under Home's key, so a new day's mixes refresh it too. */
+/** A mix by its id, from Home's Made for you or Jump back in. Under Home's key for refreshes. */
 export function useMix(id: string, enabled = true) {
   const prime = usePrime();
   return useApiQuery(queryKeys.mix(id), async api => prime(await api.radio.mix(id), mix => mix.tracks), { enabled });
+}
+
+/** Opens a song or album's mix and keeps it available by its playback context id too. */
+export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabled?: boolean } = {}) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  return useQuery({
+    queryKey: queryKeys.similarMix(type, id),
+    enabled: enabled && Boolean(api),
+    queryFn: async ({ signal }) => {
+      const mix = await (type === 'track' ? api!.radio.trackMix(id) : api!.radio.albumMix(id));
+      if (!signal.aborted) {
+        // A request from a closed page or account must not write to the active cache.
+        queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+        prime(mix, value => value.tracks);
+      }
+      return mix;
+    },
+  });
 }
 
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order. */
