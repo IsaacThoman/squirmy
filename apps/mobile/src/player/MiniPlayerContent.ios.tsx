@@ -79,7 +79,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
                   subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.muted }]} />
               </Pressable>
             </RNHostView>
-            {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : 'laptopcomputer.and.iphone'} label={deviceLabel}
+            {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : output.icon} label={deviceLabel}
               size={20} color={remote || detached ? colors.accent : colors.muted} onPress={onDevices} />}
             {!compact && track && <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected}
               size={20} color={heartColor(heart, colors, colors.muted)} onPress={preview ? undefined : toggleLiked} />}

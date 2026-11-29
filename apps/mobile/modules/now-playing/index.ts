@@ -47,6 +47,8 @@ type NowPlayingModule = {
   holdBackgroundTime?: (hold: boolean) => Promise<void>;
   /** Where the sound goes now. Missing in an app built before it was added. */
   currentOutputs?: () => AudioOutput[];
+  /** Whether this system has the SF Symbol. Missing in an app built before it was added. */
+  hasSymbol?: (name: string) => boolean;
   addListener(event: 'onRemoteCommand', listener: (command: RemoteCommand) => void): EventSubscription;
   addListener(event: 'onInterruption', listener: (interruption: AudioInterruption) => void): EventSubscription;
   addListener(event: 'onRouteChange', listener: (change: AudioRouteChange) => void): EventSubscription;
