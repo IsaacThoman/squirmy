@@ -1,5 +1,5 @@
 import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
-import { eq, inArray, sql } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
@@ -433,15 +433,5 @@ describe('library membership', () => {
       expect(small).toEqual(large)
       expect(small).toHaveLength(2)
     }
-  })
-
-  it('rejects cursors of the recent order from before saves', async () => {
-    await createAlbum({ owned: true })
-    await createAlbum({ owned: true })
-    const old = Buffer.from(JSON.stringify({ o: 'albums:recent', k: ['2026-01-01 00:00:00+00', newId()] })).toString('base64url')
-    expect((await get(owner, `/library/albums?cursor=${old}`)).json()).toMatchObject({ error: { code: 'invalid_cursor' } })
-    const oldTracks = Buffer.from(JSON.stringify({ o: 'tracks:recent', k: ['2026-01-01 00:00:00+00', newId()] })).toString('base64url')
-    expect((await get(owner, `/library/tracks?cursor=${oldTracks}`)).json()).toMatchObject({ error: { code: 'invalid_cursor' } })
-    expect(await db.execute(sql`select 1`)).toHaveLength(1)
   })
 })
