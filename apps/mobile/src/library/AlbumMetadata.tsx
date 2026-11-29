@@ -63,7 +63,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
 // Beside the cover: Apple Music's album header, a title 3 over body-sized lines in the page's
 // secondary colour. The artist is a link without the accent: the line reads as one block.
 const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
-  metadata: { flex: 1, alignSelf: 'auto', alignItems: 'flex-start', gap: 2 },
+  // Stretched, so a long title wraps within the column instead of running past the screen's edge.
+  metadata: { flex: 1, alignSelf: 'auto', alignItems: 'stretch', gap: 2 },
   title: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '600', textAlign: 'left' },
   artist: { color: colors.muted, fontSize: 17, lineHeight: 22, fontWeight: '400', textAlign: 'left' },
   artistLink: { color: colors.muted, fontWeight: '400' },
