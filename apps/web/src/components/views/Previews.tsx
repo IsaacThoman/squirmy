@@ -1,6 +1,6 @@
 import type { AlbumSummary, ArtistSummary } from '@squirmy/contracts'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
-import { CollectionHeader } from '@/components/music/CollectionHeader'
+import { CollectionHeader, HeaderCaps } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { RailSkeleton, TrackRowsSkeleton } from '@/components/music/Skeletons'
 import { albumTypeLabel } from '@/lib/catalog'
@@ -17,13 +17,13 @@ export function AlbumPreview({ album }: { album: AlbumSummary }) {
   return (
     <div role="status" aria-label={`Loading ${album.title}`}>
       <CollectionHeader
-        kind={albumTypeLabel(album.type)}
         title={album.title}
-        tint={album.artwork?.color}
+        backdrop={album.artwork}
         art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={album.availability === 'none'} />}
         byline={<ArtistLinks credit={album} />}
         // A summary that knows no songs yet often has them on the page itself: "0 songs" would be wrong a moment later.
-        meta={[album.year ? String(album.year) : null, album.trackCount > 0 && plural(album.trackCount, 'song')]}
+        meta={[album.type !== 'album' && albumTypeLabel(album.type), album.year ? String(album.year) : null]}
+        details={album.trackCount > 0 && <HeaderCaps>{plural(album.trackCount, 'song')}</HeaderCaps>}
       />
       <div className="px-(--gutter) pb-10"><TrackRowsSkeleton rows={Math.min(Math.max(album.trackCount, 4), 12)} /></div>
     </div>

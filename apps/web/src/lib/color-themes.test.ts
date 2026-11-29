@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { AMBIENT_WASH, ambientBehind } from './ambient'
+import { AMBIENT_WASH, ambientBehind, ARTWORK_TEXT, BACKDROP_BAND, backdropColor, heldPixel } from './ambient'
 import { contrastRatio, flattenHex, lightness, mixHex, normalizeHex } from './color'
 import {
   COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, headerTints, NON_TEXT_CONTRAST, paletteVariables,
@@ -245,6 +245,44 @@ describe('contrast of text drawn in derived colors', () => {
       const worst = Math.min(...covers.map(cover => contrastRatio(color, ambientBehind(cover, palette.background, appearance, AMBIENT_WASH.top))))
       expect(worst, role).toBeGreaterThanOrEqual(READABLE)
     }
+  })
+
+  describe('an album page\'s backdrop', () => {
+    const luminance = (color: string) => {
+      const [r, g, b] = [1, 3, 5].map(at => Number.parseInt(color.slice(at, at + 2), 16) / 255).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+    }
+    const toHex = (rgb: number[]) => `#${rgb.map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+    // Every cover's color, and every gray, as the backdrop holds it: the band's edge is the worst case.
+    // Held colors are whole bytes, so they land within a rounding of the edge.
+    const backdrops = (appearance: 'light' | 'dark') => [
+      ...covers.map(cover => backdropColor(cover, appearance)),
+      ...Array.from({ length: 52 }, (_, step) => toHex(heldPixel([step * 5, step * 5, step * 5], appearance))),
+    ]
+
+    it.each(THEME_APPEARANCES)('%s: is held in its band of brightness', appearance => {
+      for (const color of backdrops(appearance)) {
+        if (appearance === 'dark') expect(luminance(color), color).toBeLessThanOrEqual(BACKDROP_BAND.dark + 0.005)
+        else expect(luminance(color), color).toBeGreaterThanOrEqual(BACKDROP_BAND.light - 0.005)
+      }
+    })
+
+    it.each(THEME_APPEARANCES)('%s: its text reads at 7:1 and its muted text at 4.5:1 over any cover', appearance => {
+      const { text, muted } = ARTWORK_TEXT[appearance]
+      const all = backdrops(appearance)
+      expect(Math.min(...all.map(color => contrastRatio(text, color))), 'text').toBeGreaterThanOrEqual(7)
+      expect(Math.min(...all.map(color => contrastRatio(flattenHex(muted, color), color))), 'muted text').toBeGreaterThanOrEqual(READABLE)
+    })
+
+    it.each(palettes)('%s: fades into a page inside its band, and its heart stands out at 3:1', (_name, palette, appearance) => {
+      // The backdrop fades into the page under the header, so the page must keep the text readable too.
+      const all = [...backdrops(appearance), palette.background]
+      const { text, muted } = ARTWORK_TEXT[appearance]
+      expect(Math.min(...all.map(color => contrastRatio(flattenHex(muted, color), color))), 'muted text').toBeGreaterThanOrEqual(READABLE)
+      expect(Math.min(...all.map(color => contrastRatio(text, color))), 'text').toBeGreaterThanOrEqual(7)
+      // A saved album's heart keeps the theme's action color.
+      expect(Math.min(...all.map(color => contrastRatio(palette.action, color))), 'heart').toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+    })
   })
 
   it.each(palettes)('%s: the explicit badge, the page color on muted text, reads at 4.5:1', (_name, palette) => {
