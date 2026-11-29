@@ -246,6 +246,35 @@ await step('queue', async () => {
   await queue.getByRole('button', { name: 'Close queue' }).click()
 })
 
+await step('the Now Playing queue', async () => {
+  await page.getByRole('button', { name: 'Open Now Playing' }).first().click()
+  await page.getByRole('button', { name: 'Show queue' }).click()
+  const pane = page.locator('#now-playing-queue')
+  await pane.getByRole('button', { name: /^Play / }).first().waitFor()
+  // Narrow (the queue in place of the artwork), beside the artwork, and a large screen.
+  for (const viewport of [{ width: 800, height: 900 }, { width: 1440, height: 900 }, { width: 2000, height: 1330 }]) {
+    await page.setViewportSize(viewport)
+    // Past the pane's 240 ms column transition.
+    await page.waitForTimeout(500)
+    const layout = await pane.evaluate(element => {
+      const width = node => Math.round(node.getBoundingClientRect().width)
+      const queue = element.firstElementChild
+      const rows = [...element.querySelectorAll('li')].map(row => ({
+        width: width(row),
+        heart: Boolean(row.querySelector('button[aria-label^="Save "], button[aria-label^="Remove "][aria-label$=" from library"]')),
+        menu: Boolean(row.querySelector('button[aria-label^="More options for "]')),
+      }))
+      return { pane: width(element), queue: width(queue), rows }
+    })
+    // The queue fills its pane up to its 36rem measure, and so do its rows, with their heart and menu.
+    const wide = layout.queue >= Math.min(layout.pane, 576) - 1 && layout.rows.length > 0 && layout.rows.every(row => row.width === layout.queue)
+    check(`the queue's rows fill the pane at ${viewport.width} wide`, wide, `pane ${layout.pane}, queue ${layout.queue}, rows ${[...new Set(layout.rows.map(row => row.width))].join('/')}`)
+    check(`every queue row has its heart and menu at ${viewport.width} wide`, layout.rows.every(row => row.heart && row.menu), `${layout.rows.filter(row => !row.heart || !row.menu).length} without`)
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('button', { name: 'Close Now Playing' }).click()
+})
+
 await step('likes', async () => {
   // The playing song's heart, in the player, named after the song: the album page's is "Save to library".
   await page.getByRole('region', { name: 'Player' }).getByRole('button', { name: /^Save .+ to library$/ }).first().click()
