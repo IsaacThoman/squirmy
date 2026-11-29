@@ -139,6 +139,7 @@ function useFixtureLibrary(): LibraryActions {
     newSmartPlaylist: () => {},
     showRatings: false,
     setRating: async () => {},
+    setArtistBlocked: async () => {},
   }), [wanted])
 }
 

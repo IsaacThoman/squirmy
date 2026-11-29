@@ -1,4 +1,4 @@
-import { ApiError } from '@squirmy/client-core'
+import { ApiError, artistBlocked } from '@squirmy/client-core'
 import type { PlaybackDescriptor, QueueEntry } from '@squirmy/contracts'
 import { downloadedTrack, type OfflineDownloadStore } from '@/lib/offline-downloads'
 
@@ -13,6 +13,7 @@ export class OfflinePlayback {
 
   private readonly store: OfflineDownloadStore | undefined
   private allowsExplicit = true
+  private blockedArtistIds: string[] = []
 
   constructor(store?: OfflineDownloadStore) {
     this.store = store
@@ -22,6 +23,10 @@ export class OfflinePlayback {
     this.allowsExplicit = allowed
   }
 
+  setBlockedArtists(ids: readonly string[] | undefined) {
+    this.blockedArtistIds = ids ? [...ids] : []
+  }
+
   async resolve(
     entry: Pick<QueueEntry, 'trackId' | 'albumId'>,
     remote: () => Promise<PlaybackDescriptor>,
@@ -29,6 +34,9 @@ export class OfflinePlayback {
   ): Promise<PlaybackDescriptor> {
     const epoch = this.epoch
     const item = this.store && downloadedTrack(this.store.getIndex(), entry.trackId, entry.albumId)
+    if (item && artistBlocked(item.track, { role: 'member', canAcquire: false, blockedArtistIds: this.blockedArtistIds })) {
+      throw new ApiError(403, 'artist_blocked', 'You blocked this artist.')
+    }
     if (item && (!item.track.explicit || this.allowsExplicit)) {
       const blob = await this.store?.audio(item).catch(() => undefined)
       if (epoch !== this.epoch) throw new Error('Playback was stopped')

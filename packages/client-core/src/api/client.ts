@@ -608,6 +608,9 @@ export function createApiClient(options: ApiClientOptions) {
       wants: (query: Partial<PageQuery> = {}) => get('/me/wants', WantPage, query),
       want: (type: WantEntityType, entityId: string) => send('PUT', `/me/wants/${type}/${id(entityId)}`, Ok),
       unwant: (type: WantEntityType, entityId: string) => send('DELETE', `/me/wants/${type}/${id(entityId)}`, Ok),
+      blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
+      blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
+      unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
     },
     sessions: {
       session: () => get('/me/session', SessionSnapshot),

@@ -260,12 +260,13 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   const resolved = await resolveMerged('artists', artistIds)
   const ids = [...new Set(resolved.values())]
   if (ids.length === 0) return []
-  const rows = await db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; inLibrary: boolean }>(sql`
+  const rows = await db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; inLibrary: boolean; blocked: boolean }>(sql`
     select a.id, a.mbid, a.name,
       art.id as "artworkId", art.color as "artworkColor", art.thumbhash as "artworkThumbhash",
       (${userId ? sql`${saved('artist', 'a.id', userId)} or ` : sql``}exists (
         select 1 from album_artists aa where aa.artist_id = a.id and ${inLibraryAlbum('aa.album_id', userId)}
-      )) as "inLibrary"
+      )) as "inLibrary",
+      ${userId ? sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)` : sql`false`} as blocked
     from artists a left join assets art on art.id = a.image_asset_id and ${servable('art')}
       -- A placeholder (Various Artists) is no one: a picture a store or search gave it
       -- (Deezer's is a photo of two people) is not shown. One from the user's folders is.
@@ -274,6 +275,9 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   const byId = new Map(rows.map((row) => [row.id, row]))
   return artistIds.flatMap((input) => {
     const row = byId.get(resolved.get(input) ?? '')
-    return row ? [{ id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: row.inLibrary }] : []
+    return row ? [{
+      id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: row.inLibrary,
+      ...(userId ? { blocked: row.blocked } : {}),
+    }] : []
   })
 }

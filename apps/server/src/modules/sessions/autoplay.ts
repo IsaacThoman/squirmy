@@ -31,10 +31,11 @@ type AutoplaySession = {
  */
 export function autoplayRequest(session: AutoplaySession): { seeds: string[]; exclude: string[] } | null {
   const { current } = session
-  if (!session.autoplay || !current || session.autoplayQueue.length) return null
+  if (!session.autoplay || !current || session.autoplayQueue.some(entry => entry.state !== 'failed' && !entry.blocked)) return null
   const ahead = [...session.history, current, ...session.queue]
-  const seeds = ahead.slice(-AUTOPLAY_SEEDS).map(entry => entry.trackId)
-  const exclude = [...session.history.slice(-AUTOPLAY_EXCLUDE_PLAYED), current, ...session.queue.slice(-AUTOPLAY_EXCLUDE)]
+  const playableAhead = ahead.filter(entry => !entry.blocked)
+  const seeds = (playableAhead.length ? playableAhead : ahead).slice(-AUTOPLAY_SEEDS).map(entry => entry.trackId)
+  const exclude = [...session.history.slice(-AUTOPLAY_EXCLUDE_PLAYED), current, ...session.queue.slice(-AUTOPLAY_EXCLUDE), ...session.autoplayQueue]
     .map(entry => entry.trackId)
   return { seeds, exclude: [...new Set(exclude)] }
 }

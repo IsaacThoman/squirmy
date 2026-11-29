@@ -1,5 +1,5 @@
 import { cachedInLibrary, heartFields, heartRollback } from '@squirmy/client-core'
-import { queryKeys, type CreatePlaylistRequest, type EntityFields, type Page, type PlaylistSummary, type TrackSummary, type WantItem } from '@squirmy/contracts'
+import { queryKeys, type ArtistDetail, type CreatePlaylistRequest, type EntityFields, type Page, type PlaylistSummary, type TrackSummary, type User, type WantItem } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
@@ -167,6 +167,38 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     onError: (_error, { track }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { rating: track.rating ?? null } }]),
   })
   const { mutateAsync: setRating } = rate
+  const block = useMutation({
+    mutationFn: ({ artist, blocked }: { artist: { id: string; name: string }; blocked: boolean }) =>
+      (blocked ? api.userdata.blockArtist(artist.id) : api.userdata.unblockArtist(artist.id)),
+    onMutate: ({ artist, blocked }) => {
+      const previousMe = queryClient.getQueryData<User>(queryKeys.me())
+      const previousArtist = queryClient.getQueryData<ArtistDetail>(queryKeys.artist(artist.id))
+      queryClient.setQueryData<User>(queryKeys.me(), current => {
+        if (!current) return current
+        const next = blocked
+          ? [artist.id, ...(current.blockedArtistIds ?? []).filter(id => id !== artist.id)]
+          : (current.blockedArtistIds ?? []).filter(id => id !== artist.id)
+        return { ...current, blockedArtistIds: next }
+      })
+      queryClient.setQueryData<ArtistDetail>(queryKeys.artist(artist.id), current => current && {
+        ...current,
+        blocked,
+        ...(blocked ? { radio: false } : {}),
+      })
+      return { previousMe, previousArtist }
+    },
+    onError: (_error, { artist }, context) => {
+      if (context?.previousMe) queryClient.setQueryData(queryKeys.me(), context.previousMe)
+      if (context?.previousArtist) queryClient.setQueryData(queryKeys.artist(artist.id), context.previousArtist)
+    },
+    onSettled: (_data, _error, { artist }) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.me(), exact: true }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.blockedArtists() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.artist(artist.id) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
+    ]),
+  })
+  const { mutateAsync: setArtistBlocked } = block
   const createSmart = useMutation({
     mutationFn: (request: CreatePlaylistRequest) => api.userdata.createPlaylist(request),
     onSuccess: async (playlist) => {
@@ -219,7 +251,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     newSmartPlaylist: () => setSmartDraft(true),
     showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating])
+    setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
+  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked])
 
   return (
     <LibraryContext value={actions}>

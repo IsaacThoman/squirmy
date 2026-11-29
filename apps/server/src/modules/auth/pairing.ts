@@ -15,7 +15,7 @@ import { hashToken, randomToken, sign } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
 import { addressKey } from '../../lib/proxy.js'
 import { limiter } from './routes.js'
-import { createSession, toUser } from './service.js'
+import { createSession, toCurrentUser } from './service.js'
 
 const lifetimeMs = 10 * 60_000
 const initialInterval = 5
@@ -119,7 +119,7 @@ export async function tvPairingRoutes(app: FastifyInstance) {
           clientKind: kind, userAgent: row.userAgent ?? undefined, method: kind === 'speaker' ? 'speaker_pairing' : 'tv_pairing',
         })
         await tx.delete(tvPairings).where(eq(tvPairings.id, row.id))
-        return { status: 'approved', session: { user: toUser(user), token } }
+        return { status: 'approved', session: { user: await toCurrentUser(user, tx), token } }
       })
     })
   }, { prefix: '/auth/tv-pairing' })

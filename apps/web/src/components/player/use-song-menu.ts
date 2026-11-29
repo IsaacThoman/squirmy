@@ -54,5 +54,6 @@ export function useSongMenuEntries({ track, unavailable = false, queued, onNavig
     queued: queued && { index: queued.index, count: queued.count },
     extraMenu: [...download, ...(extraMenu ?? [])],
     rights,
+    blockedArtistIds: viewer?.blockedArtistIds,
   })
 }

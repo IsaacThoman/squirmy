@@ -24,6 +24,7 @@ export async function becauseYouListened(userId: string, day: string): Promise<B
     join artists a on a.id = ${playArtist('r')}
     where p.user_id = ${userId} and ${completedPlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
       and a.merged_into_id is null and not ${placeholderArtist('a')}
+      and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
     group by a.id order by count(*) desc, max(p.started_at) desc, a.id limit ${SEED_CHOICES}`)
   if (top.length === 0) return null
   const dayNumber = Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000)
@@ -34,7 +35,9 @@ export async function becauseYouListened(userId: string, day: string): Promise<B
     if (similar.length < MIN_ARTISTS) continue
     const withMusic = await db.execute<{ id: string }>(sql`
       select s.id from unnest(${uuidArray(similar.map((one) => one.artistId))}) with ordinality s(id, n)
-      where s.id <> ${seed} and exists (
+      where s.id <> ${seed}
+        and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = s.id)
+        and exists (
         select 1 from album_artists aa join media_files mf on mf.album_id = aa.album_id
         where aa.artist_id = s.id and mf.missing_since is null and mf.recording_id is not null
       )

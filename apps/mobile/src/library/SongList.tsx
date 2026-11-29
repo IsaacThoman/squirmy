@@ -50,6 +50,8 @@ export type SongListProps = {
   album?: { id: string; artistCredit: string };
   /** The artist whose page the list is on: its menu has no "Go to artist" for them. */
   artist?: string;
+  /** Forces every row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
+  forceUnavailable?: string;
 };
 
 const rowHeight = 58;
@@ -62,11 +64,11 @@ export function SongList(props: SongListProps) {
 
 /** The rows of a long list, for a virtualized list to render. */
 export function useSongListItems(props: SongListProps): SongListItems {
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, onUnavailable } = props;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const { run } = useTrackActionRunner();
   const opens = Boolean(onUnavailable);
-  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, opens }), [album, artist, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} handlers={handlers} run={run} />, [handlers, run]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
@@ -124,11 +126,13 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
   const heart = heartButton(liked, track.title, useLikeFailure('track', track.id));
   const playing = useCurrentTrackState(track.id);
   const current = playing !== null;
-  const playable = useCanPlay(track);
+  const canPlayTrack = useCanPlay(track);
+  const playable = !item.forceUnavailable && canPlayTrack;
   const { offline } = useRealtime();
   const mark = downloadSymbol(useTrackDownload(track.id));
   const loading = useTrackLoading(track.id);
   const viewer = useViewer();
+  const reason = item.forceUnavailable ?? unavailableReason(track, offline, viewer);
   // Only an album's track list shows each song's length, as on web.
   const numbered = typeof number === 'number';
   const spoken = numbered ? spokenDuration(track.durationMs) : null;
@@ -155,7 +159,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
     <View style={[styles.songRow, current && styles.songCurrent]}>
       <Pressable accessibilityRole="button"
         accessibilityLabel={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
-          spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${unavailableReason(track, offline, viewer)}`}`}
+          spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`}
         style={({ pressed }) => [styles.songInfo, pressed && styles.pressed]}
         onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu} onLongPress={onMenu}
         accessibilityActions={playable ? [{ name: 'playNext', label: 'Play next' }] : undefined}
