@@ -1,14 +1,14 @@
 import type { SearchItem } from '@squirmy/client-core'
 import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { ListMusic, MicVocal, Play, Radio, Share2 } from 'lucide-react'
+import { Ban, ListMusic, MicVocal, Play, Radio, Share2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import type { MenuEntry } from '@/components/ui/menu'
 import { albumMenuEntries } from './album-menu'
 import { librarySaveEntry } from './library-save-entry'
-import { albumPresentation, isPlayable } from '@/lib/catalog'
+import { albumPresentation, artistBlocked, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -43,12 +43,19 @@ export function useResultMenus() {
   return (item: Exclude<SearchItem, { type: 'track' }>): MenuEntry[] => {
     if (item.type === 'artist') {
       const { artist } = item
+      const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
       const save = artist.liked === undefined ? [] : [librarySaveEntry({ liked: artist.liked }, () => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked))]
       return [
-        { label: 'Start radio', icon: <Radio />, onSelect: () => controls.startRadio({ type: 'artist', id: artist.id }) },
+        { label: 'Start radio', icon: <Radio />, disabled: blocked, onSelect: () => controls.startRadio({ type: 'artist', id: artist.id }) },
         ...save,
         { kind: 'separator' },
         { label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) },
+        {
+          label: blocked ? 'Unblock artist' : 'Block artist',
+          icon: <Ban />,
+          onSelect: () => library.setArtistBlocked({ id: artist.id, name: artist.name }, !blocked),
+          done: blocked ? 'Artist unblocked' : 'Artist blocked',
+        },
       ]
     }
     if (item.type === 'playlist') {
@@ -80,8 +87,10 @@ export function useResultMenus() {
       liked: album.liked,
       onToggleSaved: () => library.setSaved({ type: 'album', id: album.id, title: album.title }, !album.liked),
       // The Wantlist is for music that does not play, while the server has it on.
-      want: library.wantlistEnabled && !plays ? { wanted, onToggle: want } : undefined,
+      want: library.wantlistEnabled && !plays && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
       onGoToArtist: artist => navigate(`/artist/${artist.id}`),
+      blockedArtistIds: viewer?.blockedArtistIds,
+      onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
       onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
     })
   }

@@ -1,5 +1,5 @@
 import type { AlbumDetail, AlbumSummary, ArtistDetail, HistoryItem, HomeSection, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, artistAvailabilityNote, canFetch, formatReleaseDate, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { albumNote, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -26,6 +26,7 @@ import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, play
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { createThemedStyles, useColors } from '../theme';
+import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
 import { CollectionGridRow } from './BrowseControls';
@@ -600,6 +601,22 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   </DetailPage>;
 }
 
+function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () => void }) {
+  const colors = useColors();
+  const styles = useStyles();
+  return <View style={styles.blockedBanner} accessibilityRole="summary">
+    <View style={styles.blockedBannerHeader}>
+      <Icon name="nosign" size={18} color={colors.muted} />
+      <Text style={styles.blockedBannerTitle}>You’ve blocked this artist</Text>
+    </View>
+    <Text style={styles.blockedBannerBody}>Songs by {name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Unblock ${name}`} onPress={() => { tapFeedback(); onUnblock(); }}
+      style={({ pressed }) => [styles.blockedBannerButton, pressed && styles.pressed]}>
+      <Text style={styles.blockedBannerButtonText}>Unblock artist</Text>
+    </Pressable>
+  </View>;
+}
+
 export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
   const styles = useStyles();
   const api = useSignedInApi();
@@ -607,7 +624,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailability();
   const likeFailure = useLikeFailure('artist', id);
-  const { setLiked } = useLibraryActions();
+  const { setLiked, setArtistBlocked } = useLibraryActions();
   const starts = useStartGuard();
   const kept = useDownloadedArtist(id);
   const download = useDownloadActions();
@@ -618,6 +635,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const title = data?.name ?? '';
   const liked = useLiked('artist', id, data?.liked);
   const placeholder = artist.isPlaceholderData && !saved;
+  const blocked = Boolean(data?.blocked) || isArtistBlocked(id, viewer);
   const startDownload = () => {
     setDownloadError(null);
     starts.run('download', () => download.artist(id).then(started => {
@@ -632,7 +650,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
       announce(message);
     }));
   };
-  const hasOwnedMusic = Boolean(!placeholder && data && (data.inLibrary || data.ownedReleaseCount
+  const hasOwnedMusic = Boolean(!placeholder && !blocked && data && (data.inLibrary || data.ownedReleaseCount
     || data.albums.some(album => album.ownedTrackCount > 0)
     || data.appearsOn?.some(album => album.ownedTrackCount > 0) || data.topTracks.some(track => track.availability === 'server')
     || data.sections?.some(section => section.key === appearsOnKey && section.total > section.items.length)));
@@ -642,11 +660,12 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const top = data.topTracks;
   const context: PlaybackContext = { type: 'artist', id: data.id, title: data.name };
   const play = (shuffle?: boolean, start?: number) => {
+    if (blocked) return;
     tapFeedback();
     actions.playTracks(top, { start, shuffle, context });
   };
   const radio = () => {
-    if (!api) return;
+    if (!api || blocked) return;
     tapFeedback();
     radioFailures.drop('radio');
     starts.run('radio', () => api.radio.artist(data.id).then(actions.playRadio, () => {
@@ -656,35 +675,43 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   };
   const startingRadio = starts.pending('radio');
   const radioFailed = radioFailures.failures.has('radio');
+  const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
+  const moreMenu = !offline ? [{
+    title: blocked ? 'Unblock artist' : 'Block artist',
+    icon: 'nosign',
+    onPress: toggleBlocked,
+  }] : [];
 
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
-  return <DetailPage item={artistCollection(data, link)} tint={data.image?.color ?? null} title={data.name}
+  return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={data.image?.color ?? null} title={data.name}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
-    info={['Artist', data.disambiguation, ...data.genres.slice(0, 2), !placeholder && artistAvailabilityNote(data, viewer)].filter(Boolean).join('  ·  ')}
+    info={[blocked ? 'Artist · Blocked' : 'Artist', data.disambiguation, ...data.genres.slice(0, 2), !placeholder && artistAvailabilityNote(data, viewer)].filter(Boolean).join('  ·  ')}
     status={<>
       {radioFailed && <FailureLine message={`${radioFailure}.`} />}
       {downloadError && !kept && <FailureLine message={downloadError} />}
       {control.status}
     </>}
     nav={[
-      startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav,
+      !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
       // The heart saves (follows) the artist, which puts it in the library. The placeholder
       // does not know whether the artist is saved.
       !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
       // Only when the server says a radio starts for this user (for a requester, from what it
       // can fetch too); an older server does not say, and then the library decides.
-      !placeholder && (data.radio ?? (data.inLibrary || canFetch(viewer))) && !offline && {
+      !placeholder && !blocked && (data.radio ?? (data.inLibrary || canFetch(viewer))) && !offline && {
         icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', busy: startingRadio, failed: radioFailed, onPress: radio,
         label: startingRadio ? `Starting a radio for ${data.name}` : radioFailed ? `${radioFailure}, ${data.name}` : `Start a radio for ${data.name}` },
+      moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
       { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => share(data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset}>
+    {blocked && <BlockedArtistBanner name={data.name} onUnblock={() => void setArtistBlocked(data.id, false, data.name)} />}
     {kept && !saved && kept.tracks.length > 0 && <TrackSection title="Downloaded Songs"
       onSeeAll={kept.tracks.length > songLimit ? () => onOpen(link('songs', `downloaded-artist~${id}`)) : undefined}>
-      <SongList tracks={kept.tracks.slice(0, songLimit)} artist={data.id} onTrackMenu={track => onTrackMenu(track)}
+      <SongList tracks={kept.tracks.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onTrackMenu={track => onTrackMenu(track)}
         onPlay={start => actions.playTracks(kept.tracks, { start, context })} />
     </TrackSection>}
-    {placeholder ? <ActivityIndicator style={styles.more} accessibilityLabel="Loading" /> : <ArtistBody artist={data} downloadedId={saved ? id : undefined} link={link} onOpen={onOpen}
+    {placeholder ? <ActivityIndicator style={styles.more} accessibilityLabel="Loading" /> : <ArtistBody artist={data} blocked={blocked} downloadedId={saved ? id : undefined} link={link} onOpen={onOpen}
       onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
   </DetailPage>;
 }
@@ -694,8 +721,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
  * artists, then About. Each rail stops at `railLimit` tiles, with "See all" for the rest: a
  * long discography (thousands of releases for a composer) mounted in full froze the app.
  */
-function ArtistBody({ artist, downloadedId, link, onOpen, onPlay, onTrackMenu }: {
-  downloadedId?: string; artist: ArtistDetail; onPlay: (start: number) => void;
+function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTrackMenu }: {
+  downloadedId?: string; artist: ArtistDetail; blocked: boolean; onPlay: (start: number) => void;
 } & Pick<PageProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const styles = useStyles();
   const top = artist.topTracks;
@@ -703,14 +730,14 @@ function ArtistBody({ artist, downloadedId, link, onOpen, onPlay, onTrackMenu }:
   return <>
     {top.length > 0 && <TrackSection title={downloadedId ? 'Downloaded Songs' : 'Top Songs'}
       onSeeAll={top.length > songLimit ? () => onOpen(link('songs', downloadedId ? `downloaded-artist~${downloadedId}` : songsId('top', artist.id))) : undefined}>
-      <SongList tracks={top.slice(0, songLimit)} artist={artist.id} onPlay={onPlay} onTrackMenu={track => onTrackMenu(track)} />
+      <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onPlay={onPlay} onTrackMenu={track => onTrackMenu(track)} />
     </TrackSection>}
     {groups.map(group => <View key={group.key} style={styles.section}>
       <SectionTitle title={group.title}
         onPress={(group.paged ? group.total : group.albums.length) > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
-      {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail). */}
-      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id))} />
+      {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
+      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id, blocked))} />
     </View>)}
     {artist.similar.length > 0 && <View style={styles.section}>
       <SectionTitle title="Similar Artists" />
@@ -733,8 +760,9 @@ function ArtistBody({ artist, downloadedId, link, onOpen, onPlay, onTrackMenu }:
  * year and who made it (web says both too). The year leads, as in `releaseSubtitle`, so a long
  * credit cut short does not take it.
  */
-function releaseCollection(album: AlbumSummary, group: string, link: PageProps['link'], artistId: string) {
-  return besideArtist(albumCollection(album, link, group === appearsOnKey ? [album.year, album.artistCredit].filter(Boolean).join(' · ') : releaseSubtitle(album)), artistId);
+function releaseCollection(album: AlbumSummary, group: string, link: PageProps['link'], artistId: string, blocked = false) {
+  const item = besideArtist(albumCollection(album, link, group === appearsOnKey ? [album.year, album.artistCredit].filter(Boolean).join(' · ') : releaseSubtitle(album)), artistId);
+  return blocked ? { ...item, dim: true } : item;
 }
 
 /** The id of a page of one discography heading, `<artist>~<heading>`. */
@@ -753,18 +781,24 @@ const splitId = (id: string) => {
 export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const [artistId, key] = splitId(id);
   const artist = useArtist(artistId);
+  const { viewer } = useAvailability();
+  const { setArtistBlocked } = useLibraryActions();
+  const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
   const paged = isArtistSectionKey(key) && Boolean(artist.data?.sections);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
-  const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId)), [albums, artistId, key, link]);
+  const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData;
   return <CollectionGridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} items={items} onBack={onBack}
     bottomInset={bottomInset}
     onEndReached={paged ? releases.loadMore : undefined} loadingMore={paged && releases.isFetchingNextPage}
-    header={loading ? <QueryState query={{ ...artist, isPending: artist.isPending || artist.isPlaceholderData }} what="these releases" />
-      : paged && !releases.data ? <QueryState query={releases} what="these releases" />
-        : !albums.length && <EmptyState icon="square.stack" title="Nothing here" description="This artist has no releases under this heading." />} />;
+    header={<>
+      {blocked && <BlockedArtistBanner name={artist.data?.name ?? 'this artist'} onUnblock={() => void setArtistBlocked(artistId, false, artist.data?.name)} />}
+      {loading ? <QueryState query={{ ...artist, isPending: artist.isPending || artist.isPlaceholderData }} what="these releases" />
+        : paged && !releases.data ? <QueryState query={releases} what="these releases" />
+          : !albums.length && <EmptyState icon="square.stack" title="Nothing here" description="This artist has no releases under this heading." />}
+    </>} />;
 }
 
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
@@ -910,4 +944,16 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
+  blockedBanner: {
+    marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: 14,
+    backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, gap: 8,
+  },
+  blockedBannerHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  blockedBannerTitle: { color: colors.text, fontSize: 16, fontWeight: '700', flex: 1 },
+  blockedBannerBody: { color: colors.muted, fontSize: 14, lineHeight: 20 },
+  blockedBannerButton: {
+    alignSelf: 'flex-start', marginTop: 4, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, backgroundColor: colors.background,
+  },
+  blockedBannerButtonText: { color: colors.text, fontSize: 14, fontWeight: '600' },
 }));

@@ -28,6 +28,7 @@ import { db } from '../../database/client.js'
 import { mixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { completedPlay, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
 import { servable, trackSummaries } from '../catalog/summaries.js'
@@ -134,6 +135,7 @@ async function listenedArtists(userId: string): Promise<ListenedArtist[]> {
       coalesce(a.genres, '{}') as genres
     from (${listened}) l join artists a on a.id = l.artist_id
     where a.merged_into_id is null and not ${placeholderArtist('a')}
+      and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
     group by a.id order by score desc, a.id limit ${TOP_ARTISTS}`)
   if (rows.length === 0) return []
   const albumGenres = await db.execute<{ artistId: string; genre: string; plays: number }>(sql`
@@ -455,29 +457,33 @@ export async function saveMixes(userId: string, made: readonly MadeMix[]) {
 
 type MixRow = typeof mixes.$inferSelect
 
-/** Summaries of the stored mixes, in the order of the rows. */
-async function summaries(rows: MixRow[]): Promise<MixSummary[]> {
+/** Summaries of the stored mixes, in the order of the rows. Blocked artists are kept out of their pictures and descriptions. */
+async function summaries(userId: string, rows: MixRow[]): Promise<MixSummary[]> {
   if (rows.length === 0) return []
+  const trackIds = [...new Set(rows.flatMap((row) => row.tracks.map((track) => track.id)))]
   const albumIds = [...new Set(rows.flatMap((row) => row.tracks.flatMap((track) => (track.albumId ? [track.albumId] : []))))]
   const artistIds = [...new Set(rows.flatMap((row) => row.artistIds))]
-  const [covers, names] = await Promise.all([
+  const [covers, names, blockedArtists, blockedTracks] = await Promise.all([
     db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
       select al.id as "albumId", art.id, art.color, art.thumbhash
       from albums al join assets art on art.id = al.artwork_asset_id and ${servable('art')}
-      where al.id = any(${uuidArray(albumIds)})`),
+      where al.id = any(${uuidArray(albumIds)})
+        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}`),
     db.execute<{ id: string; name: string }>(sql`
       select requested.id, coalesce(merged.name, a.name) as name from unnest(${uuidArray(artistIds)}) requested(id)
       join artists a on a.id = requested.id left join artists merged on merged.id = a.merged_into_id`),
+    blockedArtistIds(userId).then((ids) => new Set(ids)),
+    blockedRecordingsFor(userId, trackIds),
   ])
   const coverOf = new Map(covers.map(({ albumId, ...artwork }) => [albumId, artwork]))
   const nameOf = new Map(names.map((row) => [row.id, row.name]))
   return rows.map((row) => {
-    const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId ? [track.albumId] : [])))]
+    const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId && !blockedTracks.has(track.id) ? [track.albumId] : [])))]
       .flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
     return {
       id: row.id,
       name: `Mix ${row.position} · ${row.label}`,
-      description: artistLine(row.artistIds.flatMap((id) => nameOf.get(id) ?? [])),
+      description: artistLine(row.artistIds.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? [])),
       artworks,
       trackCount: row.tracks.length,
       durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
@@ -489,7 +495,7 @@ async function summaries(rows: MixRow[]): Promise<MixSummary[]> {
 /** The user's mixes, Mix 1 first, with the artists each was made from (most played first). */
 export async function listMixes(userId: string): Promise<{ mix: MixSummary; artistIds: string[] }[]> {
   const rows = await db.select().from(mixes).where(eq(mixes.userId, userId)).orderBy(asc(mixes.position))
-  const listed = await summaries(rows)
+  const listed = await summaries(userId, rows)
   return listed.map((mix, index) => ({ mix, artistIds: rows[index]!.artistIds }))
 }
 
@@ -497,7 +503,7 @@ export async function listMixes(userId: string): Promise<{ mix: MixSummary; arti
 export async function mixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
   if (ids.length === 0) return []
   const rows = await db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`))
-  const listed = await summaries(rows)
+  const listed = await summaries(userId, rows)
   const byId = new Map(listed.map((mix) => [mix.id, mix]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
@@ -506,7 +512,7 @@ export async function mixSummaries(userId: string, ids: readonly string[]): Prom
 export async function mixDetail(userId: string, id: string): Promise<MixDetail> {
   const [row] = await db.select().from(mixes).where(and(eq(mixes.id, id), eq(mixes.userId, userId)))
   if (!row) throw notFound('No such mix')
-  const [[summary], requester, allowsExplicit, tracks] = await Promise.all([summaries([row]), isRequester(userId), explicitAllowed(userId), trackSummaries(userId, row.tracks)])
+  const [[summary], requester, allowsExplicit, tracks] = await Promise.all([summaries(userId, [row]), isRequester(userId), explicitAllowed(userId), trackSummaries(userId, row.tracks)])
   const playing = tracks.filter((track) => playable(track, requester, allowsExplicit))
   return {
     ...summary!,

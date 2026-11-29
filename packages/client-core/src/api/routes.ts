@@ -148,6 +148,9 @@ export const apiRoutes = {
   'userdata.wants': 'GET /me/wants',
   'userdata.want': 'PUT /me/wants/:type/:id',
   'userdata.unwant': 'DELETE /me/wants/:type/:id',
+  'userdata.blockedArtists': 'GET /me/blocked-artists',
+  'userdata.blockArtist': 'PUT /me/blocked-artists/:id',
+  'userdata.unblockArtist': 'DELETE /me/blocked-artists/:id',
 
   'sessions.session': 'GET /me/session',
   'sessions.devices': 'GET /me/devices',

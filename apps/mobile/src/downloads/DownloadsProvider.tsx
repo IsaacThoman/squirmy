@@ -112,8 +112,12 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   const canAcquire = user?.canAcquire;
   // Left out by servers from before the setting, which play everything.
   const allowsExplicit = user?.allowsExplicit ?? true;
+  const blockedKey = (user?.blockedArtistIds ?? []).join(',');
   // Rebuilt only when what decides playability changes, not on every new user object.
-  const viewer = useMemo(() => role === undefined ? null : { role, canAcquire: canAcquire ?? false, allowsExplicit }, [allowsExplicit, canAcquire, role]);
+  const viewer = useMemo(
+    () => role === undefined ? null : { role, canAcquire: canAcquire ?? false, allowsExplicit, blockedArtistIds: blockedKey ? blockedKey.split(',') : [] },
+    [allowsExplicit, blockedKey, canAcquire, role],
+  );
   const fetches = canFetch(viewer);
 
   // Built once per account: rebuilding would cancel the downloads in flight and start them over.

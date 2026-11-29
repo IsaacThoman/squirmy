@@ -1232,6 +1232,17 @@ export const wants = pgTable('wants', {
   fulfilledAt: at('fulfilled_at'),
 }, (t) => [primaryKey({ columns: [t.userId, t.entityType, t.entityId] })])
 
+/** Artists a user has blocked: their songs show grayed out, refuse to play, and are skipped. */
+export const blockedArtists = pgTable('blocked_artists', {
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  artistId: uuid('artist_id').notNull().references(() => artists.id, { onDelete: 'cascade' }),
+  createdAt: createdAt(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.artistId] }),
+  index('blocked_artists_user_created').on(t.userId, t.createdAt),
+  index('blocked_artists_artist').on(t.artistId),
+])
+
 // ---------------------------------------------------------------------------
 // Acquisition providers: external services that can supply missing music.
 // ---------------------------------------------------------------------------

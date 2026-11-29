@@ -83,6 +83,18 @@ async function moveLibraryPins(tx: Transaction, type: 'album' | 'artist', from: 
   await tx.execute(sql`update library_pins set entity_id = ${into} where entity_type = ${type} and entity_id = ${from}`)
 }
 
+/** Re-points blocked artists (`blocked_artists`); where the user blocked both, the earlier block is kept. */
+async function moveBlockedArtists(tx: Transaction, from: string, into: string) {
+  await tx.execute(sql`
+    update blocked_artists t set created_at = f.created_at from blocked_artists f
+    where f.artist_id = ${from} and t.user_id = f.user_id and t.artist_id = ${into}
+      and f.created_at < t.created_at`)
+  await tx.execute(sql`
+    delete from blocked_artists f where f.artist_id = ${from}
+      and exists (select 1 from blocked_artists t where t.user_id = f.user_id and t.artist_id = ${into})`)
+  await tx.execute(sql`update blocked_artists set artist_id = ${into} where artist_id = ${from}`)
+}
+
 /** Re-points version picks (`version_picks`); where the user picked for both, the later pick is kept. */
 async function moveVersionPicks(tx: Transaction, type: 'album' | 'recording', from: string, into: string) {
   await tx.execute(sql`
@@ -233,6 +245,7 @@ export async function mergeArtist(fromId: string, intoId: string, executor: Exec
     for (const table of ['likes', 'ratings'] as const) await moveUserRows(tx, table, 'artist', fromId, into)
     await moveCollectionPlays(tx, 'artist', fromId, into)
     await moveLibraryPins(tx, 'artist', fromId, into)
+    await moveBlockedArtists(tx, fromId, into)
     await tx.execute(sql`
       update ${artists} a set image_asset_id = coalesce(a.image_asset_id, f.image_asset_id),
         disambiguation = coalesce(a.disambiguation, f.disambiguation),

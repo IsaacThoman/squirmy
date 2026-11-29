@@ -1,4 +1,4 @@
-import { ApiError, EXPLICIT_OFF_LABEL, explicitBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { ApiError, ARTIST_BLOCKED_LABEL, artistBlocked, EXPLICIT_OFF_LABEL, explicitBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   AcquisitionJob, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
@@ -397,9 +397,10 @@ export function unreferenced(rows: Iterable<DownloadRow>, collections: Iterable<
  * copy always can; with no connection nothing else can; otherwise client-core's rule decides
  * (`isPlayable`: what the server has, and what it fetches for this viewer).
  */
-export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null }, { offline, onDevice, viewer }: {
+export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, { offline, onDevice, viewer }: {
   offline: boolean; onDevice: (trackId: string) => boolean; viewer: Viewer | null | undefined;
 }): boolean {
+  if (artistBlocked(track, viewer)) return false;
   if (explicitBlocked(track, viewer)) return false;
   if (onDevice(track.id)) return true;
   if (offline) return false;
@@ -432,7 +433,8 @@ export function downloadSymbol(download: TrackDownload | undefined): string | nu
  * a viewer who has explicit content off says so; offline it is "Not downloaded" (it would play
  * with a connection), otherwise "Not available".
  */
-export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null }, offline: boolean, viewer: Viewer | null | undefined): string {
+export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, offline: boolean, viewer: Viewer | null | undefined): string {
+  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL;
   if (explicitBlocked(track, viewer)) return EXPLICIT_OFF_LABEL;
   return offline && isPlayable(track, viewer) ? NOT_DOWNLOADED_LABEL : UNAVAILABLE_LABEL;
 }

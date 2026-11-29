@@ -4,6 +4,7 @@ import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { albums, mediaFiles, recordings, users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 
 /**
@@ -90,30 +91,42 @@ export async function isRequester(userId: string): Promise<boolean> {
  * dropped when there is none.
  * `indexes[i]` is the position in `seeds` of the i-th kept seed.
  */
-export async function trustSeeds(userId: string, seeds: readonly QueueSeed[]): Promise<{ seeds: QueueSeed[]; indexes: number[] }> {
+export async function trustSeeds(
+  userId: string,
+  seeds: readonly QueueSeed[],
+  options: { keepBlocked?: boolean } = {},
+): Promise<{ seeds: QueueSeed[]; indexes: number[] }> {
   const albumIds = seeds.flatMap(seed => (seed.albumId ? [seed.albumId] : []))
   const [tracks, albumMap, allowsExplicit] = await Promise.all([
     lookupTracks(seeds.map(seed => seed.trackId)),
     albumIds.length ? followMerges(albums, albumIds) : new Map<string, string>(),
     explicitAllowed(userId),
   ])
-  const blocked = (track: TrackInfo) => track.explicit && !allowsExplicit
-  const clean = await cleanTracks([...tracks.values()].filter(blocked).map(track => track.id))
+  const explicitBlocked = (track: TrackInfo) => track.explicit && !allowsExplicit
+  const clean = await cleanTracks([...tracks.values()].filter(explicitBlocked).map(track => track.id))
+  const allTargets = [...new Set([...tracks.values(), ...[...clean.values()].flat()].map(track => track.id))]
   // Asked only when it matters, so a queue of owned tracks costs no extra query.
-  const fetchable = [...tracks.values(), ...[...clean.values()].flat()].some(track => track.availability === 'on_demand') && await isRequester(userId)
-  const plays = (track: TrackInfo) => !blocked(track) && (track.availability === 'server' || (track.availability === 'on_demand' && fetchable))
+  const [fetchable, artistBlocked] = await Promise.all([
+    [...tracks.values(), ...[...clean.values()].flat()].some(track => track.availability === 'on_demand') ? isRequester(userId) : Promise.resolve(false),
+    blockedRecordingsFor(userId, allTargets),
+  ])
+  const available = (track: TrackInfo) => !explicitBlocked(track) && (track.availability === 'server' || (track.availability === 'on_demand' && fetchable))
+  const plays = (track: TrackInfo) => available(track) && !artistBlocked.has(track.id)
   const trusted: QueueSeed[] = []
   const indexes: number[] = []
   for (const [index, seed] of seeds.entries()) {
     const original = tracks.get(seed.trackId)
-    const track = original && blocked(original) ? clean.get(original.id)?.find(plays) : original
-    if (!track || !plays(track)) continue
+    const track = original && explicitBlocked(original) ? clean.get(original.id)?.find(plays) : original
+    if (!track || !available(track)) continue
+    const blocked = artistBlocked.has(track.id)
+    if (blocked && !options.keepBlocked) continue
     trusted.push({
       trackId: track.id,
       // A clean version is on another release, so the explicit one's album is not its.
       albumId: track === original && seed.albumId ? albumMap.get(seed.albumId) ?? null : null,
       durationMs: track.durationMs,
       state: track.availability === 'server' ? 'ready' : 'preparing',
+      ...(blocked ? { blocked: true } : {}),
     })
     indexes.push(index)
   }

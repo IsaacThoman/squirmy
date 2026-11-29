@@ -42,7 +42,7 @@ const material: Record<string, AndroidSymbol> = {
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
   'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info_outline',
   'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
-  'music.note.square.stack.fill': 'library_music', 'pause.circle': 'pause_circle',
+  'music.note.square.stack.fill': 'library_music', 'nosign': 'block', 'pause.circle': 'pause_circle',
   'pencil': 'edit', 'person.2': 'group', 'person.2.fill': 'group',
   'person.crop.circle.badge.minus': 'group_remove', 'personalhotspot.slash': 'portable_wifi_off',
   'pin': 'push_pin', 'pin.fill': 'push_pin', 'pin.slash': 'wrong_location',

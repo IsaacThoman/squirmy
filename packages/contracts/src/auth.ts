@@ -29,6 +29,12 @@ export const User = z.object({
    * Older servers leave it out, and they play everything.
    */
   allowsExplicit: z.boolean().default(true),
+  /**
+   * Ids of artists this user has blocked (`PUT /me/blocked-artists/:id`). Songs by these
+   * artists show grayed out, refuse to play, and are skipped in queues and autoplay.
+   * Older servers leave it out.
+   */
+  blockedArtistIds: z.array(Id).default([]),
 })
 export type User = z.infer<typeof User>
 

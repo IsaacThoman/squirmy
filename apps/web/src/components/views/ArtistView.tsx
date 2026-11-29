@@ -1,5 +1,5 @@
 import { ARTIST_SECTION_KEYS, type AlbumSummary, type AlbumType, type ArtistDetail, type ArtistSection, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts'
-import { ChevronLeft, Disc3, ExternalLink, Radio } from 'lucide-react'
+import { Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal, Radio } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
@@ -15,8 +15,9 @@ import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
+import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
-import { artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistSectionKey } from '@/lib/catalog'
+import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistBlocked, isArtistSectionKey } from '@/lib/catalog'
 import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
@@ -38,11 +39,43 @@ function sectionsOf(artist: ArtistDetail): ArtistSection[] {
   ].filter(section => section.items.length).map(section => ({ ...section, title: '', total: section.items.length }))
 }
 
+/** Prominent notice shown at the top of a blocked artist's profile and release pages. */
+function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () => Promise<void> }) {
+  const [pending, setPending] = useState(false)
+  const unblock = async () => {
+    setPending(true)
+    try {
+      await onUnblock()
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div role="status" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-muted/60 px-4 py-3.5 sm:px-5">
+      <div className="flex min-w-0 items-start gap-3">
+        <span aria-hidden className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-background text-muted-foreground ring-1 ring-border">
+          <Ban className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">You’ve blocked this artist</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Songs by {name} won’t play and will be skipped in queues, mixes, and autoplay.
+          </p>
+        </div>
+      </div>
+      <Button variant="outline" size="sm" pending={pending} onClick={() => void unblock()} className="shrink-0">
+        Unblock artist
+      </Button>
+    </div>
+  )
+}
+
 export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPlayAlbum: (album: AlbumSummary) => void }) {
   const library = useLibrary()
   const viewer = useViewer()
   const controls = usePlayerControls()
   const radioStarting = useRadioStarting({ type: 'artist', id: artist.id })
+  const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   const context = { type: 'artist' as const, id: artist.id, title: artist.name }
   const actions = useTrackActions(artist.topTracks, context)
   const contributions = artist.composedOrProduced ?? []
@@ -54,11 +87,13 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
   const sections = sectionsOf(artist)
   const hasTop = artist.topTracks.length > 0
   const hasAbout = Boolean(artist.bio) || artist.genres.length > 0
+  const toggleBlocked = () => library.setArtistBlocked({ id: artist.id, name: artist.name }, !blocked)
 
   return (
     <div>
       <ArtistHeader
         artist={artist}
+        blocked={blocked}
         line={note ?? plural(total, 'release')}
         actions={(
           <PlayActions
@@ -67,26 +102,40 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
             onLike={() => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked)}
           >
             {/* The server says whether a radio starts for this viewer; an older one does not, and then the library decides. */}
-            {(artist.radio ?? (artist.inLibrary || canFetch(viewer))) && (
+            {!blocked && (artist.radio ?? (artist.inLibrary || canFetch(viewer))) && (
               <IconButton label={`Start ${artist.name} radio`} size="lg" aria-busy={radioStarting || undefined} onClick={() => controls.startRadio({ type: 'artist', id: artist.id })}>{radioStarting ? <Spinner label={null} className="text-current" /> : <Radio />}</IconButton>
             )}
+            <DropdownMenu
+              align="start"
+              entries={[
+                {
+                  label: blocked ? 'Unblock artist' : 'Block artist',
+                  icon: <Ban />,
+                  onSelect: toggleBlocked,
+                  done: blocked ? 'Artist unblocked' : 'Artist blocked',
+                },
+              ]}
+              trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
+            />
           </PlayActions>
         )}
       />
 
       {/* As in the iOS app: the songs, then the releases, and what is written about the artist last. */}
       <div className="@container flex flex-col gap-10 px-(--gutter) pb-10">
+        {blocked && <BlockedArtistBanner name={artist.name} onUnblock={() => library.setArtistBlocked({ id: artist.id, name: artist.name }, false)} />}
+
         {hasTop && (
           <section>
             <SectionHeader title="Top songs" />
-            <div className="-mx-2"><TrackList label="Top songs" tracks={artist.topTracks} variant="compact" header={false} {...actions} /></div>
+            <div className="-mx-2"><TrackList label="Top songs" tracks={artist.topTracks} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...actions} /></div>
           </section>
         )}
 
         {contributions.length > 0 && (
           <section>
             <SectionHeader title="Composed / Produced" />
-            <div className="-mx-2"><TrackList label="Composed / Produced" tracks={contributions} variant="compact" header={false} {...creditActions} /></div>
+            <div className="-mx-2"><TrackList label="Composed / Produced" tracks={contributions} variant="compact" header={false} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} {...creditActions} /></div>
           </section>
         )}
 
@@ -110,7 +159,8 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
                   album={album}
                   // A record of someone else's says whose it is.
                   subtitle={section.key === 'appears_on' ? 'artist-year' : 'year'}
-                  onPlay={() => onPlayAlbum(album)}
+                  onPlay={blocked ? undefined : () => onPlayAlbum(album)}
+                  forceDimmed={blocked ? ARTIST_BLOCKED_LABEL : undefined}
                   {...wants(album)}
                 />
               </RailItem>
@@ -176,13 +226,13 @@ function ArtistAbout({ artist }: { artist: ArtistDetail }) {
  * The top of an artist page. `line` says how much of them is in the library; a preview drawn from a
  * summary leaves it out. The disambiguation leads the line, so two artists of one name can be told apart.
  */
-export function ArtistHeader({ artist, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; line?: string; actions?: ReactNode }) {
+export function ArtistHeader({ artist, blocked = false, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; actions?: ReactNode }) {
   return (
     <CollectionHeader
-      kind={artist.inLibrary ? 'Artist · In your library' : 'Artist'}
+      kind={blocked ? 'Artist · Blocked' : artist.inLibrary ? 'Artist · In your library' : 'Artist'}
       title={artist.name}
       tint={artist.image?.color}
-      art={artist.image ? <Cover artwork={artist.image} round size={600} alt={artist.name} /> : <Monogram name={artist.name} className="text-6xl" />}
+      art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={600} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
       meta={[artist.disambiguation, line]}
       actions={actions}
     />
@@ -206,7 +256,10 @@ type ArtistReleasesViewProps = {
 
 /** Every release of one section of an artist page, a page at a time as it scrolls. */
 export function ArtistReleasesView({ artist, artistId, section, total, albums, onEndReached, moreFailure, onPlayAlbum }: ArtistReleasesViewProps) {
+  const library = useLibrary()
+  const viewer = useViewer()
   const wants = useAlbumWants()
+  const blocked = Boolean(artist?.blocked) || isArtistBlocked(artistId, viewer)
   const title = artistSectionTitle(section)
   return (
     <>
@@ -220,6 +273,7 @@ export function ArtistReleasesView({ artist, artistId, section, total, albums, o
         >
           <ChevronLeft className="size-4" />{artist?.name ?? 'Artist'}
         </Link>
+        {blocked && <BlockedArtistBanner name={artist?.name ?? 'this artist'} onUnblock={() => library.setArtistBlocked({ id: artistId, name: artist?.name ?? 'this artist' }, false)} />}
         {!albums
           ? <GridSkeleton />
           : albums.length
@@ -230,7 +284,13 @@ export function ArtistReleasesView({ artist, artistId, section, total, albums, o
                 getKey={album => album.id}
                 onEndReached={onEndReached}
                 renderItem={album => (
-                  <AlbumCard album={album} subtitle={section === 'appears_on' ? 'artist-year' : 'year'} onPlay={() => onPlayAlbum(album)} {...wants(album)} />
+                  <AlbumCard
+                    album={album}
+                    subtitle={section === 'appears_on' ? 'artist-year' : 'year'}
+                    onPlay={blocked ? undefined : () => onPlayAlbum(album)}
+                    forceDimmed={blocked ? ARTIST_BLOCKED_LABEL : undefined}
+                    {...wants(album)}
+                  />
                 )}
               />
             )

@@ -394,7 +394,7 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
     releaseCount: led.length,
     ownedReleaseCount: led.filter((row) => row.owned).length,
     similar,
-    radio,
+    radio: summary.blocked ? false : radio,
     ...(settled ? {} : { detailPending: true as const }),
   }
 }

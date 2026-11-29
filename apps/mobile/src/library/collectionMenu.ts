@@ -51,7 +51,7 @@ export function collectionActions(item: Collection, context: { offline: boolean;
 function ownActions(item: Collection, { offline, viewer }: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
   const open = { title: 'Open', icon: 'music.note.list', onPress: () => run.open(item.href) };
   if (item.kind === 'album') {
-    const plays = !offline && !item.dim && (!item.availability || albumPresentation({ availability: item.availability }, viewer) === 'normal');
+    const plays = !offline && !item.dim && albumPresentation({ availability: item.availability ?? 'full', artists: item.artists }, viewer) === 'normal';
     const artists = item.artists ?? [];
     const entries = albumActions({ plays, offline, artists, named: item.otherArtists }, {
       play: shuffle => run.playAlbum(item.key, shuffle),
