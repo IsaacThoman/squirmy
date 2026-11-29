@@ -150,6 +150,14 @@ describe('search page', () => {
     expect(await screen.findByRole('menuitem', { name: 'Remove from library' })).toBeInTheDocument()
   })
 
+  it('opens an album mix from its search result menu', async () => {
+    renderWithApp(<AppRoutes />, '/search?q=blue%20hour')
+    await userEvent.click(await screen.findByRole('button', { name: 'More options for Blue Hour' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Similar songs' }))
+    expect(await screen.findByRole('heading', { name: 'Similar to Blue Hour' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to Search' })).toBeInTheDocument()
+  })
+
   it('opens the best match with Enter from the field', async () => {
     renderWithApp(<><AppRoutes /><Where /></>, '/search?q=mira%20vale')
     await results()

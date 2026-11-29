@@ -77,6 +77,7 @@ export function useResultMenus() {
       playable: plays,
       onPlay: () => void playAlbum(album),
       onShuffle: () => void playAlbum(album, { shuffle: true }),
+      onSimilarSongs: () => void navigate(`/similar/album/${album.id}`),
       onEnqueue: placement => enqueue(album, placement),
       playlists: library.playlists,
       onAddToPlaylist: playlist => withTracks(album, tracks => {

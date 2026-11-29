@@ -628,17 +628,23 @@ describe('AppShell', () => {
       expect(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })).toBeInTheDocument()
     })
 
-    it('starts a radio of songs that sound like the one playing', async () => {
-      const { api } = await renderShell()
+    it.each([
+      { title: 'Amber', endpoint: 'trackMix', path: 'track', id: track('amber').id },
+      { title: 'Slow Motion', endpoint: 'albumMix', path: 'album', id: album('slow-motion').id },
+    ] as const)('opens the $title mix from a palette command while keeping what plays', async ({ title, endpoint, path, id }) => {
+      const { api, socket } = await renderShell()
       await press('k')
       await userEvent.type(await searchField(), 'amber')
       await userEvent.click(await screen.findByRole('option', { name: 'Amber Song · Lune Park' }))
+      await waitFor(() => expect(socket.session.current?.trackId).toBe(track('amber').id))
       await press('k')
-      await userEvent.type(await searchField(), '>sound like')
+      await userEvent.type(await searchField(), '>sonic')
       const commands = screen.getByRole('listbox', { name: 'Commands' })
-      expect(within(commands).getAllByRole('option')[0]).toHaveTextContent('Songs that sound like “Amber”')
-      await userEvent.keyboard('{Enter}')
-      await waitFor(() => expect(api.radio.sonic).toHaveBeenCalledWith(track('amber').id))
+      await userEvent.click(within(commands).getByRole('option', { name: `Similar to “${title}”` }))
+      expect(await screen.findByRole('heading', { name: `Similar to ${title}` })).toBeInTheDocument()
+      expect(where()).toBe(`/similar/${path}/${id}`)
+      expect(api.radio[endpoint]).toHaveBeenCalledWith(id)
+      expect(socket.commands.filter(command => command.type === 'playTracks')).toHaveLength(1)
     })
 
     it('shares the song playing, and offers no such command while sharing is off', async () => {

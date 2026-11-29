@@ -102,9 +102,11 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Webhooks, MQTT with Home Assistant discovery and scoped native API tokens
 - [x] Radio and autoplay (server, API, web and iOS, and Subsonic similar songs)
 - [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Because you listened to, Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
-- [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it, and the web app has **Songs that sound like this** ([sonic-analysis.md](./server/sonic-analysis.md))
-- [x] Sonic radio on iOS and Apple TV, with tempo and key in Track info on Apple TV
+- [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it ([sonic-analysis.md](./server/sonic-analysis.md))
+- [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
+- [x] **Similar songs** from a song or an album: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [ ] Remove `POST /radio/sonic/:id` once installed iOS and Apple TV builds open **Similar songs** instead
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Mood, decade and Deep cuts stations on Home with opening-song artwork (web, iOS, Apple TV and CarPlay)
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))

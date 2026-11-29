@@ -1,9 +1,9 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, HistoryItem, HomeSection, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { albumNote, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
 } from 'react-native-reanimated';
@@ -15,7 +15,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -25,7 +25,9 @@ import {
 import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
-import { createThemedStyles, useColors } from '../theme';
+import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
+import { useClaimEdgeColor } from '../edgeColor';
+import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
@@ -39,13 +41,15 @@ import {
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
 import { albumPlaylistSheet, useCollectionActions } from './collectionActions';
-import { albumActions, playActions } from './albumActions';
+import { albumActions, albumMixAvailable, playActions } from './albumActions';
+import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
 import { confirmQueued } from './queued';
 import { uniqueTracks } from './loadAll';
 import { useStartGuard } from './pending';
-import { displayFontScale, secondaryFontScale } from '../fontScale';
+import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
+import { albumQuality } from './albumQuality';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
 import { LongSongList, SongList, type SongListProps } from './SongList';
@@ -55,6 +59,8 @@ import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 
 const albumNavSize = 44;
+/** Space between Similar songs columns. */
+const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
 const listBatch = 14;
 const listWindow = 7;
@@ -87,6 +93,14 @@ type DetailProps = {
   children?: ReactNode;
   /** A long list of songs (`LongSongList`), drawn as it scrolls into view rather than all at once. */
   songs?: { props: SongListProps; footer?: ReactElement | false };
+  /**
+   * The cover whose colours fill the page behind everything (`ArtworkBackdrop`), still as it
+   * scrolls; the page's text takes the artwork palette. Without it the page is the app's
+   * background under the collection's tint. Not with `songs`, a native list it cannot go in.
+   */
+  backdrop?: Artwork | null;
+  /** Lines under the facts, such as the quality and the song count. With them the title block sits beside the cover. */
+  details?: ReactNode;
 };
 
 /**
@@ -94,13 +108,28 @@ type DetailProps = {
  * the play buttons, and the content below. Scrolling past the cover blurs the status bar;
  * the content scrolls on under the floating buttons, with no bar behind them.
  */
-function DetailPage({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onEndReached, bottomInset, children, songs,
+function DetailPage(props: DetailProps) {
+  // The backdrop's palette reaches everything on the page, the floating buttons included.
+  return props.backdrop !== undefined && !props.songs
+    ? <ArtworkSurface><DetailPageContent {...props} /></ArtworkSurface>
+    : <DetailPageContent {...props} />;
+}
+
+function DetailPageContent({
+  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onEndReached, bottomInset, children, songs, backdrop, details,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
+  // The backdrop is drawn inside the page's scroll view; a long list of songs is a native list it cannot go in.
+  const onArtwork = backdrop !== undefined && !songs;
+  const backdropColors = useBackdrop(backdrop);
+  // The screen's edges fade into the backdrop at the top and under the tab bar, not into black.
+  useClaimEdgeColor(onArtwork ? backdropColors.bottom : null);
+  // Beside the cover the title block gets a little under half the width; at accessibility
+  // text sizes that is too narrow for a word, so the block goes back under the cover.
+  const beside = details !== undefined && !isAccessibilitySize(fontScale);
   const scrollOffset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler(event => {
     scrollOffset.value = event.contentOffset.y;
@@ -111,21 +140,27 @@ function DetailPage({
   const edgeStyle = useAnimatedStyle(() => ({
     opacity: interpolate(scrollOffset.value, [albumNavSize, albumNavSize + 20], [0, 1], Extrapolation.CLAMP),
   }));
+  // The backdrop moves with the scroll view's content; this moves it back, on the UI thread in the same frame.
+  const backdropStyle = useAnimatedStyle(() => ({ transform: [{ translateY: scrollOffset.value }] }));
   // Fill whatever an overscroll shows above the header with its tint.
   const overscrollStyle = useAnimatedStyle(() => {
     const visible = -scrollOffset.value;
     return { transform: [{ translateY: visible > 0 ? visible + 1 : 0 }] };
   });
-  const artSize = Math.min(238, Math.floor(width * 0.60));
-  const artRadius = item.round ? artSize / 2 : 17;
-  const headerColor = tint ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
+  const artSize = beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
+  const artRadius = item.round ? artSize / 2 : beside ? radii.largeCover : radii.heroCover;
+  const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
+  // The shadow needs the cover's shape and an opaque fill to be drawn efficiently.
+  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }])}>
+    <CollectionCover item={item} size={artSize} radius={artRadius} />
+  </ZoomTarget>;
+  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
+    details={details && <View style={beside ? styles.besideDetails : styles.centeredDetails}>{details}</View>} />;
   const header = <>
-    <View style={[styles.header, { paddingTop: top + albumNavSize + 12 }]}>
-      {tint && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
+    <View style={[styles.header, { paddingTop: top + albumNavSize + (beside ? 18 : 12) }]}>
+      {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
         locations={[0, 1]} style={StyleSheet.absoluteFill} />}
-      {/* The shadow needs the cover's shape and an opaque fill to be drawn efficiently. */}
-      <ZoomTarget style={StyleSheet.flatten([styles.art, { borderRadius: artRadius }])}><CollectionCover item={item} size={artSize} radius={artRadius} /></ZoomTarget>
-      <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} />
+      {beside ? <View style={styles.besideRow}>{cover}{metadata}</View> : <>{cover}{metadata}</>}
       {buttons && buttons.length > 0 && <AlbumPlaybackButtons title={title} actions={buttons} />}
       {status}
     </View>
@@ -133,7 +168,8 @@ function DetailPage({
     {children}
   </>;
 
-  return <View style={styles.page}>
+  // Under the backdrop, its colour: should the backdrop trail a fast scroll by a frame, the edge it leaves shows the same colour.
+  return <View style={[styles.page, onArtwork && { backgroundColor: backdropColors.color }]}>
     {/* The native stack finds its content scroll view through the first child. */}
     {songs ? (
       <LongSongList songs={songs.props} header={header} footer={songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
@@ -141,12 +177,17 @@ function DetailPage({
     ) : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
+        {/* Inside the scroll view, which has to stay the first child, and held still against its scrolling. */}
+        {onArtwork && <Animated.View pointerEvents="none" style={[styles.backdrop, { height }, backdropStyle]}>
+          <ArtworkBackdrop artwork={backdrop} />
+        </Animated.View>}
         {header}
       </Animated.ScrollView>
     )}
-    <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />
+    {/* Over the backdrop an overscroll shows the backdrop itself. */}
+    {!onArtwork && <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />}
     <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>
-      <ScrollEdge solid={top} fade={scrollEdgeFade} />
+      <ScrollEdge solid={top} fade={scrollEdgeFade} color={onArtwork ? backdropColors.top : undefined} />
     </Animated.View>
     {/* No title here: the header's own, an accessibility header, names the page for VoiceOver. */}
     <View pointerEvents="box-none" style={[styles.nav, { top: top + 6 }]}>
@@ -265,6 +306,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // A pick the server refused says so on the Versions button and under the buttons for a few
   // seconds, as a radio that didn't start does; the menu opens again to try again.
   const versionFailures = useBriefFailures<true>();
+  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most once a day.
+  const similar = useSimilarMix({ type: 'album', id }, {
+    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+  });
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
@@ -310,6 +355,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       actions.enqueue(tracks, placement);
       confirmQueued(placement);
     },
+    openSimilar: albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
     addToPlaylist: () => onOpen(albumPlaylistSheet(data.id)),
     setSaved: saved => setLiked('album', data.id, saved, data.title),
     setWanted: want => setWanted('album', data.id, want, data.title),
@@ -332,9 +378,21 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const versions = album.data && !album.isPlaceholderData && !offline
     ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion) : false;
 
-  return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} title={data.title}
+  const quality = album.isPlaceholderData ? null : albumQuality(data);
+  const note = albumNote(data, viewer);
+  return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
-    info={[albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join('  ·  ')}
+    // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
+    info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
+    details={<>
+      {quality && <View style={styles.detailLine} accessible accessibilityLabel={audioQualityLabel(quality)}>
+        <Icon name="waveform" size={13} color={colors.muted} />
+        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{audioQualityLabel(quality)}</Text>
+      </View>}
+      {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
+      {tracks.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.songCount}
+        accessibilityLabel={songCount(tracks, data.durationMs)}>{songCount(tracks, data.durationMs).toUpperCase()}</Text>}
+    </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
       // The heart saves the album to the library. The placeholder does not know whether it is saved.
@@ -345,8 +403,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       { icon: 'ellipsis', label: `More options for ${data.title}`, menu },
     ]}
     onBack={onBack} bottomInset={bottomInset}>
-    {/* The songs first, as on web; then what the record's back says, and any description. */}
-    <TrackSection title="Tracklist" detail={tracks.length ? songCount(tracks, data.durationMs) : undefined}>
+    {/* The songs first, as on web; then what the record's back says, and any description. The header counts them. */}
+    <View style={styles.albumTracks}>
       {tracks.length ? <AlbumDiscs discs={data.discs} album={data} onPlay={start => play(undefined, start)} onTrackMenu={track => onTrackMenu(track)} />
         : awaiting && !overdue ? <View style={styles.lookingUp} accessible accessibilityLabel="Looking up the songs">
           <ActivityIndicator color={colors.muted} />
@@ -357,7 +415,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
             action={{ title: 'Check again', onPress: () => void checkNow(), busy: checking }} />
             : <EmptyState icon="music.note" title="No songs listed" description="The server doesn’t know this album’s songs yet."
               action={offline ? undefined : { title: 'Check again', onPress: () => void checkNow(), busy: checking }} />}
-    </TrackSection>
+    </View>
     <AlbumFooter album={data} />
     {data.description ? <ExpandableText text={data.description} lines={6} /> : null}
     {related.versions.length > 0 && <View style={styles.section}>
@@ -368,7 +426,45 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       <SectionTitle title={`More by ${leadData.name}`} onPress={() => onOpen(link('artist', leadData.id))} />
       <CollectionRail items={related.more.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
     </View>}
+    {similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
+      onTrackMenu={onTrackMenu} />}
   </DetailPage>;
+}
+
+/** Rows of a Similar songs column, and columns shown before See all. */
+const similarRows = 4;
+const similarColumns = 4;
+
+/**
+ * The end of an album page: the first songs of its Similar songs mix in columns of four rows
+ * that page sideways, as Apple Music's You Might Also Like, the next column peeking in. A song
+ * plays the whole mix from there; See all opens the mix. The mix opens on the album's own
+ * best-known song, which the page has just listed, so the columns start after it.
+ */
+function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
+  mix: MixDetail; albumId: string; onOpen: () => void; onTrackMenu: (track: TrackSummary) => void;
+}) {
+  const styles = useStyles();
+  const actions = usePlaybackActions();
+  const { width } = useWindowDimensions();
+  const shown = useMemo(() => mix.tracks.filter(track => track.album?.id !== albumId).slice(0, similarRows * similarColumns), [albumId, mix.tracks]);
+  if (!shown.length) return null;
+  const columns = chunk(shown, similarRows);
+  // One column fills the page but for a glimpse of the next; a single column takes the whole width.
+  const columnWidth = columns.length > 1 ? width - gutter * 2 - 24 : width - (gutter - 4) * 2;
+  const play = (track: TrackSummary) => {
+    tapFeedback();
+    actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context: { type: 'mix', id: mix.id, title: mix.name } });
+  };
+  return <View style={styles.section}>
+    <SectionTitle title="Similar songs" onPress={onOpen} />
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} decelerationRate="fast" snapToInterval={columnWidth + similarGap}
+      contentContainerStyle={styles.similarColumns}>
+      {columns.map((column, index) => <View key={index} style={{ width: columnWidth }}>
+        <SongList tracks={column} noSwipes onPlay={start => play(column[start]!)} onTrackMenu={onTrackMenu} />
+      </View>)}
+    </ScrollView>
+  </View>;
 }
 
 /**
@@ -805,7 +901,9 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
 export function SongsScreen(props: PageProps) {
   const [source, ref] = splitId(props.id);
   if (source === 'downloaded-artist') return <DownloadedArtistSongs artistId={ref} props={props} />;
-  if (source === 'mix') return <MixScreen mixId={ref} props={props} />;
+  if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
+  const seed = similarSongsSeed(source, ref);
+  if (seed) return <SimilarMixScreen seed={seed} props={props} />;
   return source === 'home' ? <HomeSongsScreen sectionId={ref} props={props} /> : <TopSongsScreen artistId={ref} props={props} />;
 }
 
@@ -819,9 +917,16 @@ function DownloadedArtistSongs({ artistId, props }: { artistId: string; props: P
     empty={{ title: 'No songs downloaded', description: 'Songs show up here as they download.' }} props={props} />;
 }
 
+function SavedMixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
+  return <MixScreen mix={useMix(mixId)} props={props} />;
+}
+
+function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) {
+  return <MixScreen mix={useSimilarMix(seed)} props={props} />;
+}
+
 /** A mix made for the user, read-only: Play and Shuffle, and its songs. */
-function MixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
-  const mix = useMix(mixId);
+function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
   if (!mix.data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const data = mix.data;
   return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}
@@ -922,7 +1027,19 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   overscrollFill: { position: 'absolute', bottom: '100%', height: '100%', left: 0, right: 0 },
   status: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   header: { alignItems: 'center', paddingHorizontal: gutter },
-  art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.surface, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
+  // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
+  art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
+  backdrop: { position: 'absolute', top: 0, left: 0, right: 0 },
+  besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+  besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
+  besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
+  centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
+  detailLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
+  // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
+  songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
+  albumTracks: { marginTop: 22, marginHorizontal: gutter - 4 },
+  similarColumns: { paddingHorizontal: gutter - 4, gap: similarGap },
   descriptionBlock: { marginHorizontal: gutter, marginTop: 18 },
   flush: { marginTop: 0 },
   description: { color: colors.muted, fontSize: 14, lineHeight: 21 },
@@ -945,7 +1062,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
   blockedBanner: {
-    marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: 14,
+    marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: radii.card,
     backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, gap: 8,
   },
   blockedBannerHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },

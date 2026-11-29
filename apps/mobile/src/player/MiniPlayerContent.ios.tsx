@@ -15,7 +15,7 @@ import { heartColor } from '../library/heart';
 import { usePlayerShown } from './visibility';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
-import { useColors } from '../theme';
+import { radii, useColors } from '../theme';
 
 const progressIntervalMs = 1000;
 /**
@@ -50,7 +50,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const size = miniCoverSize(compact, native);
   const { motion } = usePlayerTransition();
   // The cover crossfades to a new song's (`Cover`'s transition) as the titles land on it.
-  const cover = preview ? <View style={{ width: size, height: size }} /> : <Cover artwork={track?.album?.artwork} size={size} radius={8} />;
+  const cover = preview ? <View style={{ width: size, height: size }} /> : <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} />;
   // While Now Playing grows out of this bubble it draws the bubble's content itself. Stay barely
   // visible rather than hidden so the controls still take touches as the player settles back in.
   const visibility = useAnimatedStyle(() => ({

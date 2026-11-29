@@ -17,9 +17,9 @@ import {
   type SongRowItem,
 } from './rows';
 import { useTrackActionRunner, type TrackAction } from './trackActions';
-import { spokenDuration, trackDuration } from './duration';
+import { spokenDuration } from './duration';
 import { Cover, Icon } from '../ui';
-import { createThemedStyles, unavailableOpacity, useColors } from '../theme';
+import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 
 const swipeActionWidth = 78;
 
@@ -52,6 +52,8 @@ export type SongListProps = {
   artist?: string;
   /** Forces every row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string;
+  /** No swipe actions: the list sits in something that scrolls sideways, which a swipe has to move. The menu has the same actions. */
+  noSwipes?: boolean;
 };
 
 const rowHeight = 58;
@@ -59,7 +61,7 @@ const rowHeight = 58;
 export function SongList(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const { run } = useTrackActionRunner();
-  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} />);
+  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
 }
 
 /** The rows of a long list, for a virtualized list to render. */
@@ -116,8 +118,8 @@ function SwipeAction({ translation, icon, danger, onPress }: { translation: Shar
 
 const playNextAction: TrackAction = { id: 'next', title: 'Play next', icon: 'text.badge.plus' };
 
-const SongRow = memo(function SongRow({ item, handlers, run }: {
-  item: SongRowItem; handlers: SongRowHandlers; run: ReturnType<typeof useTrackActionRunner>['run'];
+const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
+  item: SongRowItem; handlers: SongRowHandlers; run: ReturnType<typeof useTrackActionRunner>['run']; noSwipes?: boolean;
 }) {
   const { track, number, index } = item;
   const colors = useColors();
@@ -133,7 +135,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
   const loading = useTrackLoading(track.id);
   const viewer = useViewer();
   const reason = item.forceUnavailable ?? unavailableReason(track, offline, viewer);
-  // Only an album's track list shows each song's length, as on web.
+  // Rows show no lengths, as Apple Music's don't: an album's header has its total. VoiceOver still says each song's.
   const numbered = typeof number === 'number';
   const spoken = numbered ? spokenDuration(track.durationMs) : null;
   const onPlay = () => handlers.play(index);
@@ -148,7 +150,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
     friction={1.8}
     overshootRight={false}
     rightThreshold={35}
-    enabled={swipe !== null}
+    enabled={swipe !== null && !noSwipes}
     renderRightActions={(_progress, translation, controls) => swipe && (
       <SwipeAction translation={translation} icon={swipe.icon} danger={swipe.danger} onPress={() => {
         swipe.run();
@@ -156,7 +158,7 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
       }} />
     )}
   >
-    <View style={[styles.songRow, current && styles.songCurrent]}>
+    <View style={styles.songRow}>
       <Pressable accessibilityRole="button"
         accessibilityLabel={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
           spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`}
@@ -166,12 +168,12 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
         onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'playNext') playNext(); }}>
         {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}
         {typeof number === 'number' ? <View style={[styles.songPosition, !playable && styles.unavailable]}>
-          {current && loading !== 'none' ? <ActivityIndicator size="small" color={colors.accent} />
-            : current ? <Icon name={playing === 'playing' ? 'waveform' : 'pause.fill'} size={17} color={colors.accent} /> : <Text style={styles.songNumber}>{number}</Text>}
-        </View> : <Cover artwork={track.album?.artwork} size={42} radius={8} style={!playable && styles.unavailable} />}
+          {current && loading !== 'none' ? <ActivityIndicator size="small" color={colors.nowPlaying} />
+            : current ? <Icon name="waveform" size={17} color={colors.nowPlaying} /> : <Text style={styles.songNumber}>{number}</Text>}
+        </View> : <Cover artwork={track.album?.artwork} size={42} radius={radii.rowCover} style={!playable && styles.unavailable} />}
         <View style={styles.flex}>
           <View style={styles.titleRow}>
-            <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, !playable && styles.fadedTitle, current && styles.currentTitle]}>{track.title}</Text>
+            <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, !playable && styles.fadedTitle]}>{track.title}</Text>
             {track.explicit && <Icon name="e.square.fill" size={12} color={playable ? colors.muted : colors.fadedCredit} />}
           </View>
           {/* On an album page a row by the album's artist has no second line, unless it has something else to say. */}
@@ -183,37 +185,33 @@ const SongRow = memo(function SongRow({ item, handlers, run }: {
             </Text>}
           </View>}
         </View>
-        {numbered && <Text style={[styles.duration, !playable && styles.fadedCredit]}>{trackDuration(track.durationMs)}</Text>}
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={heart.label} accessibilityState={{ selected: liked }}
         onPress={() => { tapFeedback(); run(track, { id: liked ? 'unlike' : 'like', title: '', icon: '' }); }} style={styles.rowIcon}>
         <Icon name={heart.icon} size={19} color={heartColor(heart, colors, colors.muted)} />
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={`More options for ${track.title}`} onPress={onMenu} style={styles.rowIcon}>
-        <Icon name="ellipsis" size={19} color={colors.muted} />
+        <Icon name="ellipsis" size={19} color={colors.text} />
       </Pressable>
     </View>
   </ReanimatedSwipeable>;
-}, (a, b) => a.handlers === b.handlers && a.run === b.run && sameRow(a.item, b.item));
+}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && sameRow(a.item, b.item));
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   flex: { flex: 1 },
   pressed: { opacity: 0.72 },
   unavailable: { opacity: unavailableOpacity },
-  rowTitle: { color: colors.text, fontWeight: '600', fontSize: 15, letterSpacing: -0.2 },
+  rowTitle: { color: colors.text, fontSize: 17 },
   titleText: { flexShrink: 1 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  rowSub: { color: colors.muted, fontSize: 12 },
+  rowSub: { color: colors.muted, fontSize: 15 },
   fadedTitle: { color: colors.fadedTitle },
   fadedCredit: { color: colors.fadedCredit },
   subtitle: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: 5, paddingRight: 2, minHeight: 58 },
-  songCurrent: { backgroundColor: colors.selection, borderRadius: 11 },
-  songInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 56, gap: 10 },
-  songPosition: { width: 25, alignItems: 'center', marginRight: 2 },
-  songNumber: { fontSize: 13, color: colors.quiet, fontVariant: ['tabular-nums'] },
-  duration: { fontSize: 13, color: colors.muted, fontVariant: ['tabular-nums'] },
-  currentTitle: { color: colors.accent },
+  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: 5, minHeight: 56 },
+  songInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 54, gap: 12 },
+  songPosition: { width: 26, alignItems: 'center' },
+  songNumber: { fontSize: 17, color: colors.muted, fontVariant: ['tabular-nums'] },
   rowSpinner: { transform: [{ scale: 0.6 }], width: 12, height: 12 },
   rowIcon: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
   swipeTray: { width: swipeActionWidth },

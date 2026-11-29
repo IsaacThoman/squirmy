@@ -4,8 +4,10 @@ import {
   Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Volume2, VolumeX, Maximize2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
+import { isPlayable } from '@/lib/catalog'
 import { isApple } from '@/lib/platform'
 import { useLibrary } from '@/player/library-context'
+import { useViewer } from '@/player/on-demand-context'
 import { labelDevice, useJamRights, usePlayer } from '@/player/player-context'
 import { toggleMute } from '@/components/player/mute'
 import type { SettingsSection } from '@/components/settings/settings-dialog'
@@ -14,6 +16,7 @@ import type { PaletteCommand } from './SearchDialog'
 
 const mod = isApple ? '⌘' : 'Ctrl+'
 const shift = isApple ? '⇧' : 'Shift+'
+const similarKeywords = ['similar', 'sonic', 'sound', 'mix']
 
 const settingsSections: { section: SettingsSection; label: string }[] = [
   { section: 'playback', label: 'Playback' },
@@ -31,7 +34,9 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   const library = useLibrary()
   const navigate = useNavigate()
   const rights = useJamRights()
+  const viewer = useViewer()
   const track = state.current?.track
+  const album = track?.album
   const none = !track
   const deviceId = state.activeDeviceId ?? state.thisDeviceId
   const nextRepeat = state.repeat === 'off' ? 'Repeat all' : state.repeat === 'all' ? 'Repeat one' : 'Turn off repeat'
@@ -56,10 +61,12 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
         run: () => void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked),
       },
       { id: 'radio', label: `Start radio from “${track.title}”`, icon: Radio, keywords: ['station', 'similar'], run: () => controls.startRadio({ type: 'track', id: track.id }) },
-      // The song menu's Songs that sound like this: a radio that keeps to the song's sound.
-      { id: 'sonic-radio', label: `Songs that sound like “${track.title}”`, icon: AudioWaveform, keywords: ['sonic', 'radio', 'similar sound'], run: () => controls.startRadio({ type: 'sonic', id: track.id }) },
+      { id: 'similar-track', label: `Similar to “${track.title}”`, icon: AudioWaveform, keywords: similarKeywords, disabled: !isPlayable(track, viewer), run: () => void navigate(`/similar/track/${track.id}`) },
       ...(library.sharingEnabled ? [{ id: 'share', label: `Share “${track.title}”…`, icon: Share2, keywords: ['public link', 'send'], run: () => library.share({ kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }) }] : []),
-      ...(track.album ? [{ id: 'go-album', label: `Go to “${track.album.title}”`, icon: Disc3, keywords: ['album of the song playing'], run: () => void navigate(`/album/${track.album!.id}`) }] : []),
+      ...(album ? [
+        { id: 'go-album', label: `Go to “${album.title}”`, icon: Disc3, keywords: ['album of the song playing'], run: () => void navigate(`/album/${album.id}`) },
+        { id: 'similar-album', label: `Similar to “${album.title}”`, icon: AudioWaveform, keywords: [...similarKeywords, 'album'], run: () => void navigate(`/similar/album/${album.id}`) },
+      ] : []),
       ...track.artists.map(artist => ({ id: `go-artist:${artist.id}`, label: `Go to ${artist.name}`, icon: MicVocal, keywords: ['artist of the song playing'], run: () => void navigate(`/artist/${artist.id}`) })),
     ] : []),
     // The session's sleep timer, where the server takes one: each length and end, and off.
@@ -89,5 +96,5 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   return rights.transport ? commands : commands.filter(command => !hostOnlyCommands.test(command.id))
 }
 
-/** The commands only a jam's host may run: playback, its modes, the radios, the sleep timer and clearing the queue. */
-const hostOnlyCommands = /^(play-pause|next|previous|shuffle|repeat|autoplay|radio|sonic-radio|clear-queue|sleep:.*)$/
+/** The commands only a jam's host may run: playback, its modes, radio, the sleep timer and clearing the queue. */
+const hostOnlyCommands = /^(play-pause|next|previous|shuffle|repeat|autoplay|radio|clear-queue|sleep:.*)$/

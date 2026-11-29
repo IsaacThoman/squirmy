@@ -25,9 +25,10 @@
  *    score less what following the previous track costs (`transitionCost`: a tempo jump, a
  *    clashing key, a jump in energy), so the order flows where the analysis knows enough.
  *
- * A sonic radio (`mode: 'sonic'`) is the same with the sound weighing far more
- * (`SONIC_RADIO_WEIGHT`) and more of the nearest tracks gathered. Without analysis of the
- * seeds it is an ordinary radio.
+ * `mode: 'sonic'` is the same with the sound weighing far more (`SONIC_RADIO_WEIGHT`) and
+ * more of the nearest tracks gathered: Similar songs mixes (similar-mixes.ts) are made with
+ * it, as is the sonic radio older apps still start. Without analysis of the seeds it is the
+ * ordinary ranking.
  *
  * For a user who may have tracks fetched (an admin, or `canAcquire`), tracks an acquisition
  * provider can supply (`on_demand`) from the artist, similar-artist, radio and liked pools
@@ -41,7 +42,7 @@
  * (`primary_artist_id`): rows from older imports and catalog stubs can lack credit rows.
  */
 import { canFetch } from '@squirmy/client-core'
-import type { QueueSeed } from '@squirmy/contracts'
+import type { QueueSeed, TrackSummary } from '@squirmy/contracts'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
@@ -60,7 +61,7 @@ export type SuggestRequest = {
   seeds: readonly string[]
   exclude: readonly string[]
   limit: number
-  /** `sonic`: tracks that sound like the seeds above all (the sonic radio). */
+  /** `sonic`: tracks that sound like the seeds above all (Similar songs, and the sonic radio). */
   mode?: 'default' | 'sonic'
 }
 
@@ -120,7 +121,7 @@ export const weights = {
   energyJump: -0.5,
 }
 
-/** The `sonic` weight of a sonic radio, where sounding alike is the point. */
+/** The `sonic` weight in `mode: 'sonic'`, where sounding alike is the point. */
 export const SONIC_RADIO_WEIGHT = 6
 
 /** Variety rules apply to any run of this many tracks. */
@@ -209,6 +210,14 @@ export async function isRequester(userId: string): Promise<boolean> {
   const [user] = await db.select({ role: users.role, canAcquire: users.canAcquire, disabledAt: users.disabledAt }).from(users).where(eq(users.id, userId))
   return Boolean(user && !user.disabledAt && canFetch(user))
 }
+
+/**
+ * Whether the user can start the track now, by the queue's rule: a file plays for everyone,
+ * `on_demand` only for a user who may have tracks fetched, and no explicit song for a user
+ * who has explicit content off. Blocked artists are the caller's to check.
+ */
+export const playable = (track: TrackSummary, requester: boolean, allowsExplicit: boolean) =>
+  (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
 
 /** Artists, album, year and genres of each recording, in the order given; missing ids are left out. */
 async function describe(ids: readonly string[]): Promise<Seed[]> {
@@ -584,7 +593,7 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
   profile.points = points
   const sonic = candidates.map((candidate) => similarity(sound, candidate.id))
   const known = sonic.filter((value) => value !== null)
-  // Unknown sound counts as average, except in a sonic radio, where sounding alike is the point.
+  // Unknown sound counts as average, except in `mode: 'sonic'`, where sounding alike is the point.
   const unknown = sonicMode || known.length === 0 ? 0 : known.reduce((sum, value) => sum + value, 0) / known.length
   const ranked = candidates
     .map((candidate, index) => ({ ...candidate, sonic: sonic[index] ?? unknown }))

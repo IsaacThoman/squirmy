@@ -33,6 +33,7 @@ import { serverMusicHref, type Page } from './library/links';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer, useCollectionActions } from './library/collectionActions';
 import { albumActions } from './library/albumActions';
+import { similarSongsId } from './library/similarSongs';
 import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import { ScrollEdge } from './ScrollEdge';
@@ -46,7 +47,7 @@ import { homeEmpty } from './library/homeEmpty';
 import { SongList, useSongListItems } from './library/SongList';
 import type { SongRowItem } from './library/rows';
 import { usePlaybackActions } from './playback';
-import { createThemedStyles, useColors } from './theme';
+import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 
 
@@ -293,7 +294,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
         cover: <CollectionCover item={item} size={size} />, href: item.href, dim: item.dim, pinned: item.pinned, actions: collectionActions(item),
       }))} />;
       case 'row': return <CollectionRow title={row.item.title} subtitle={row.item.subtitle} size={50} dim={row.item.dim} pinned={row.item.pinned}
-        cover={<CollectionCover item={row.item} size={50} radius={9} />} href={row.item.href} actions={collectionActions(row.item)} />;
+        cover={<CollectionCover item={row.item} size={50} radius={radii.rowCover} />} href={row.item.href} actions={collectionActions(row.item)} />;
     }
   }, [collectionActions, renderSong, size, styles]);
   // An empty library is an invitation: the server's music is a page away, and Search finds the rest.
@@ -497,6 +498,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
       }, {
         play: shuffle => { tapFeedback(); albumPlayer.play(album.id, shuffle); },
         enqueue: placement => albumPlayer.enqueue(album.id, album.title, placement),
+        openSimilar: () => onOpen(link('songs', similarSongsId('album', album.id))),
         addToPlaylist: () => onOpen(albumPlaylistSheet(album.id)),
         setSaved: saved => { tapFeedback(); setLiked('album', album.id, saved, album.title); },
         goToArtist: index => onOpen(link('artist', album.artists[index]!.id)),
@@ -594,7 +596,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
           const artwork = genreCovers[index]?.artwork;
           return {
             id: name, title: name, width: genreWidth, color: shade(artwork?.color),
-            cover: <Cover artwork={artwork} size={85} radius={8} />, onPress: () => onOpen(link('genre', name)),
+            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)),
           };
         })} />
       </View>
