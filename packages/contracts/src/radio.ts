@@ -43,7 +43,3 @@ export const StationSummary = z.object({
   artwork: Artwork.nullable(),
 })
 export type StationSummary = z.infer<typeof StationSummary>
-
-/** `GET /api/v1/radio/presets`. Decades with playable tracks on this server. */
-export const RadioPresets = z.object({ decades: z.array(RadioDecade) })
-export type RadioPresets = z.infer<typeof RadioPresets>

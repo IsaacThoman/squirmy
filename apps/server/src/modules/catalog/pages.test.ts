@@ -20,6 +20,9 @@ vi.mock('../enrichment/detail.js', () => ({
   ensureLyrics: vi.fn(async () => {}),
 }))
 
+/** The releases an artist page lists under one section. */
+const releases = (detail: ArtistDetail, key: string) => detail.sections.find((section) => section.key === key)?.items ?? []
+
 describe('catalog pages', () => {
   useTestDatabase()
   let app: FastifyInstance
@@ -158,10 +161,10 @@ describe('catalog pages', () => {
     expect(ensureArtistDetail).toHaveBeenCalledWith(artist.id)
     expect(detail).toMatchObject({ name: 'Orla', inLibrary: true, bio: 'Sings.', genres: ['Folk'], liked: false, similar: [] })
     expect(detail.image?.color).toBe('#abcdef')
-    expect(detail.albums.map((album) => album.title)).toEqual(['Newer', 'Older'])
-    expect(detail.albums.map((album) => album.availability)).toEqual(['none', 'full'])
+    expect(releases(detail, 'album').map((album) => album.title)).toEqual(['Newer', 'Older'])
+    expect(releases(detail, 'album').map((album) => album.availability)).toEqual(['none', 'full'])
     // Led by another artist: "Appears on".
-    expect(detail.appearsOn?.map((album) => album.title)).toEqual(['Split'])
+    expect(releases(detail, 'appears_on').map((album) => album.title)).toEqual(['Split'])
     expect(detail.topTracks.slice(0, 4).map((track) => track.id)).toEqual([
       second!.recordingId, first!.recordingId, third!.recordingId, newer.tracks[0]!.recordingId,
     ])
@@ -184,16 +187,14 @@ describe('catalog pages', () => {
     await db.insert(recordingArtists).values({ recordingId: feature.tracks[0]!.recordingId, position: 1, artistId: artist.id, creditedName: 'Weezy' })
 
     const detail = body(await get(`/artists/${artist.id}`), ArtistDetail)
-    expect(detail.sections!.map((section) => [section.key, section.title, section.total, section.items.length])).toEqual([
+    expect(detail.sections.map((section) => [section.key, section.title, section.total, section.items.length])).toEqual([
       ['album', 'Albums', 3, 3], ['mixtape', 'Mixtapes', 1, 1], ['single', 'Singles', ARTIST_SECTION_PREVIEW + 3, ARTIST_SECTION_PREVIEW],
       ['soundtrack', 'Soundtracks', 1, 1], ['appears_on', 'Appears on', 1, 1],
     ])
-    expect(detail.sections![0]!.items.map((album) => album.title)).toEqual(['Rebirth', 'Tha Carter', 'Help!'])
-    expect(detail.sections![2]!.items[0]!.title).toBe(`Single ${ARTIST_SECTION_PREVIEW + 2}`)
+    expect(detail.sections[0]!.items.map((album) => album.title)).toEqual(['Rebirth', 'Tha Carter', 'Help!'])
+    expect(detail.sections[2]!.items[0]!.title).toBe(`Single ${ARTIST_SECTION_PREVIEW + 2}`)
     expect(detail).toMatchObject({ releaseCount: ARTIST_SECTION_PREVIEW + 3 + 5, ownedReleaseCount: 1 })
-    // Older clients get the same previews.
-    expect(detail.albums).toHaveLength(3 + 1 + ARTIST_SECTION_PREVIEW + 1)
-    expect(detail.appearsOn!.map((album) => album.title)).toEqual(['Miami'])
+    expect(releases(detail, 'appears_on').map((album) => album.title)).toEqual(['Miami'])
 
     // "See all" pages the rest of a section, in the page's order, and stops.
     const first = body(await get(`/artists/${artist.id}/releases?section=single&limit=10`), AlbumPage)
@@ -259,7 +260,7 @@ describe('catalog pages', () => {
     await db.update(albums).set({ releaseDate: null }).where(eq(albums.id, undated.albumId))
     await db.update(albums).set({ releaseDate: null, year: null }).where(eq(albums.id, unknown.albumId))
     const detail = body(await get(`/artists/${artist.id}`), ArtistDetail)
-    expect(detail.albums.map((album) => album.title)).toEqual(['Undated', 'Dated', 'Unknown'])
+    expect(releases(detail, 'album').map((album) => album.title)).toEqual(['Undated', 'Dated', 'Unknown'])
   })
 
   it('lists an album the artist leads without credit rows', async () => {
@@ -267,7 +268,7 @@ describe('catalog pages', () => {
     const album = await createAlbum({ artist, title: 'Bare' })
     await db.delete(albumArtists).where(eq(albumArtists.albumId, album.albumId))
     const detail = body(await get(`/artists/${artist.id}`), ArtistDetail)
-    expect(detail.albums.map((one) => [one.id, one.artists])).toEqual([[album.albumId, [{ id: artist.id, name: artist.name }]]])
+    expect(releases(detail, 'album').map((one) => [one.id, one.artists])).toEqual([[album.albumId, [{ id: artist.id, name: artist.name }]]])
   })
 
   it('returns a track in an album context, and its lyrics', async () => {
@@ -322,8 +323,8 @@ describe('catalog pages', () => {
     const fresh = await signIn()
     const homeOf = async () => body(await app.inject({ url: '/api/v1/home', headers: fresh.headers }), HomeResponse).sections
 
-    // Only the server's music has content for a new user.
-    expect((await homeOf()).map((section) => section.id)).toEqual(['recently-added'])
+    // Only the server's music has content for a new user: what is on it, and stations from it.
+    expect((await homeOf()).map((section) => section.id)).toEqual(['stations', 'recently-added'])
 
     const played = await createAlbum({ owned: true, title: 'Played' })
     const liked = await createAlbum({ title: 'Liked' })
@@ -350,21 +351,21 @@ describe('catalog pages', () => {
     await db.insert(playlists).values({ id: newId(), ownerId: user.id, name: 'Theirs', isPublic: true })
 
     // The wantlist is off by default: Home leaves it out and does not refresh wants.
-    expect((await homeOf()).map((section) => section.id)).toEqual(['recently-played', 'most-played', 'playlists', 'recently-added'])
+    expect((await homeOf()).map((section) => section.id)).toEqual(['jump-back-in', 'stations', 'most-played', 'playlists', 'recently-added'])
     const ownedWant = async () => (await db.select({ fulfilledAt: wants.fulfilledAt }).from(wants)
       .where(and(eq(wants.userId, fresh.id), eq(wants.entityId, played.albumId))))[0]!.fulfilledAt
     expect(await ownedWant()).toBeNull()
     await updateServerSettings({ wantlistEnabled: true })
 
     const sections = await homeOf()
-    expect(sections.map((section) => section.id)).toEqual(['recently-played', 'most-played', 'playlists', 'recently-added', 'wantlist'])
+    expect(sections.map((section) => section.id)).toEqual(['jump-back-in', 'stations', 'most-played', 'playlists', 'recently-added', 'wantlist'])
     const byId = Object.fromEntries(sections.map((section) => [section.id, section]))
     expect(byId['recently-added']).toMatchObject({ kind: 'albums', title: 'New on this server' })
     // Recently added is the server's music: an album with files, not a hearted one without.
     const added = byId['recently-added']!.kind === 'albums' ? byId['recently-added']!.albums.map((album) => album.id) : []
     expect(added).toContain(played.albumId)
     expect(added).not.toContain(liked.albumId)
-    expect(byId['recently-played']).toMatchObject({ kind: 'albums', albums: [{ id: played.albumId }] })
+    expect(byId['jump-back-in']).toMatchObject({ kind: 'items', items: [{ kind: 'album', album: { id: played.albumId } }] })
     // The third track has only incomplete plays in the 90-day window.
     expect(byId['most-played']).toMatchObject({ kind: 'tracks', tracks: [{ id: played.tracks[1]!.recordingId }, { id: played.tracks[0]!.recordingId }] })
     expect(byId.playlists).toMatchObject({ kind: 'playlists', title: 'Your playlists', playlists: [{ name: 'Mine', trackCount: 1 }] })

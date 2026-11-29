@@ -64,7 +64,7 @@ export function createAccountStore(): AccountStore {
 let device: Promise<ClientDevice> | undefined;
 
 /** This install as the server sees it. The id is generated once and kept in the keychain. */
-export async function clientDevice(supportsTvDevices = false): Promise<ClientDevice> {
+export async function clientDevice(): Promise<ClientDevice> {
   device ??= (async () => {
     let id = await keychain.get(deviceKey);
     if (!id) {
@@ -72,12 +72,10 @@ export async function clientDevice(supportsTvDevices = false): Promise<ClientDev
       await keychain.set(deviceKey, id);
     }
     const name = (Device.deviceName || Device.modelName || (Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'Phone')).slice(0, 80);
-    // Older servers validate this enum during login and already accept `other`.
-    const kind = Platform.isTV ? 'other' : Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'other';
+    const kind = Platform.isTV ? 'tv' : Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'other';
     return { id, name, kind };
   })();
-  const identity = await device;
-  return Platform.isTV && supportsTvDevices ? { ...identity, kind: 'tv' } : identity;
+  return device;
 }
 
 

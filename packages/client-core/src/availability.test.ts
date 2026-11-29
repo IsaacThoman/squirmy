@@ -47,7 +47,7 @@ describe('explicit content', () => {
     expect(isPlayable({ availability: 'server', explicit: false }, off)).toBe(true)
     expect(isPlayable({ availability: 'server', explicit: null }, off)).toBe(true)
     expect(isPlayable({ availability: 'server', explicit: true }, { ...admin, allowsExplicit: true })).toBe(true)
-    // A server from before the setting says nothing, and nothing is kept back.
+    // A viewer that does not say keeps nothing back.
     expect(isPlayable({ availability: 'server', explicit: true }, admin)).toBe(true)
     expect(unavailableLabel({ explicit: true }, admin)).toBe(UNAVAILABLE_LABEL)
   })
@@ -112,8 +112,7 @@ describe('librarySave', () => {
 })
 
 describe('artistAvailabilityNote', () => {
-  const release = (availability: AlbumSummary['availability']) => ({ availability, trackCount: 10, ownedTrackCount: 0 }) as AlbumSummary
-  const counted = { albums: [], releaseCount: 1200, ownedReleaseCount: 3 }
+  const counted = { releaseCount: 1200, ownedReleaseCount: 3 }
 
   it('tells someone who may not fetch how much of the discography plays', () => {
     expect(artistAvailabilityNote(counted, member)).toBe('3 of 1,200 releases available')
@@ -123,13 +122,10 @@ describe('artistAvailabilityNote', () => {
   it('says nothing to a requester, or when everything plays', () => {
     expect(artistAvailabilityNote(counted, admin)).toBeNull()
     expect(artistAvailabilityNote(counted, fetcher)).toBeNull()
-    expect(artistAvailabilityNote({ albums: [], releaseCount: 4, ownedReleaseCount: 4 }, member)).toBeNull()
+    expect(artistAvailabilityNote({ releaseCount: 4, ownedReleaseCount: 4 }, member)).toBeNull()
   })
 
-  it('counts the albums sent when an older server leaves the counts out', () => {
-    const artist = { albums: [release('full'), release('on_demand'), release('none')] }
-    expect(artistReleaseCounts(artist, member)).toEqual({ total: 3, playing: 1 })
-    expect(artistReleaseCounts(artist, fetcher)).toEqual({ total: 3, playing: 2 })
-    expect(artistAvailabilityNote(artist, member)).toBe('1 of 3 releases available')
+  it('counts what the server counted', () => {
+    expect(artistReleaseCounts(counted)).toEqual({ total: 1200, playing: 3 })
   })
 })

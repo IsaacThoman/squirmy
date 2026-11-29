@@ -1,4 +1,4 @@
-import { radioMoods, type RadioPreset, type RadioPresetRequest, type RadioPresets, type RadioResponse, type StationSummary } from '@squirmy/contracts'
+import { radioMoods, type RadioPreset, type RadioPresetRequest, type RadioResponse, type StationSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
@@ -38,20 +38,6 @@ function moodFit(point: SonicPoint | undefined, mood: Mood, owned: boolean): num
   const dance = point.danceability === null ? 0.5 : 1 - Math.abs(point.danceability - target.danceability)
   const fit = 0.65 * energy + 0.25 * dance + 0.1 * tempo
   return tagged ? 1 + fit : fit >= 0.55 ? fit : null
-}
-
-export async function radioPresets(userId: string): Promise<RadioPresets> {
-  const allowed = await explicitAllowed(userId)
-  const rows = await db.execute<{ decade: number }>(sql`
-    select distinct (a.year / 10) * 10 as decade
-    from albums a
-    join media_files f on f.album_id = a.id and f.missing_since is null
-    join recordings r on r.id = f.recording_id and r.merged_into_id is null
-    where a.merged_into_id is null and a.year between 1000 and 9999
-      ${allowedRecordings(allowed)}
-      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
-    order by decade desc`)
-  return { decades: rows.map(row => row.decade) }
 }
 
 type PresetTrack = {

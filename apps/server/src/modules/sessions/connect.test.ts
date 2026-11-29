@@ -90,6 +90,9 @@ describe('sessions end to end', () => {
       durationMs: 200_000,
       bytes: null,
       normalization: null,
+      source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: null, bitDepth: null, channels: null, bytes: null, versionId: null },
+      transcodeReason: null,
+      timing: null,
     }
   }
 
@@ -218,7 +221,6 @@ describe('sessions end to end', () => {
   it('starts selections on their sending device and leaves remote playback alone on an unsolicited Play', async () => {
     const speaker = await device('carplay-speaker')
     const phone = await device('carplay-phone')
-    expect(phone.client.supportsPlayHere()).toBe(true)
     speaker.client.dispatch(playAlbum())
     await settled()
     const earlier = current(speaker)!

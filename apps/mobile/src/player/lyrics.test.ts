@@ -5,36 +5,18 @@ import {
 } from './lyrics';
 
 describe('lyricLines', () => {
-  it('reads timed lines in order, with repeated stamps and tags', () => {
-    const { lines, synced } = lyricLines({ plain: null, synced: '[ar:Someone]\n[00:12.50]First\n[00:05.00][00:30.25]Chorus\n[00:20.00]\n[01:02.123]Last' });
-    expect(synced).toBe(true);
-    expect(lines).toEqual([
-      { text: 'Chorus', startMs: 5000 },
-      { text: 'First', startMs: 12_500 },
-      { text: 'Chorus', startMs: 30_250 },
-      { text: 'Last', startMs: 62_123 },
-    ]);
-  });
-
-  it('applies the offset tag', () => {
-    expect(lyricLines({ plain: null, synced: '[offset:+500]\n[00:10.00]Line' }).lines[0]!.startMs).toBe(9500);
-  });
-
-  it('takes the server\'s lines, with word times and translations, over its own reading', () => {
+  it('takes the server\'s lines, with word times and translations, leaving out instrumental gaps', () => {
     const words = [{ startMs: 1000, endMs: 1400, text: 'Paper ' }, { startMs: 1400, endMs: 2000, text: 'boats' }];
-    const { lines } = lyricLines({ plain: null, synced: '[00:01.00]Paper boats', lines: [
+    const { lines, synced } = lyricLines({ plain: null, lines: [
       { startMs: 1000, text: 'Paper boats', words, translation: 'Kami no fune' },
       { startMs: 3000, text: '' },
     ] });
+    expect(synced).toBe(true);
     expect(lines).toEqual([{ startMs: 1000, text: 'Paper boats', words, translation: 'Kami no fune' }]);
   });
 
-  it('reads word stamps from an older server\'s LRC', () => {
-    expect(lyricLines({ plain: null, synced: '[00:01.00]<00:01.00>Paper <00:01.40>boats<00:02.00>' }).lines[0]!.words).toHaveLength(2);
-  });
-
   it('falls back to plain text', () => {
-    expect(lyricLines({ synced: null, plain: 'One\n\n  Two \n' })).toEqual({
+    expect(lyricLines({ lines: [], plain: 'One\n\n  Two \n' })).toEqual({
       synced: false, lines: [{ text: 'One', startMs: null }, { text: 'Two', startMs: null }],
     });
     expect(lyricLines(null)).toEqual({ synced: false, lines: [] });
@@ -42,7 +24,7 @@ describe('lyricLines', () => {
 });
 
 describe('activeLine', () => {
-  const { lines } = lyricLines({ plain: null, synced: '[00:05.00]A\n[00:10.00]B\n[00:15.00]C' });
+  const { lines } = lyricLines({ plain: null, lines: [{ startMs: 5000, text: 'A' }, { startMs: 10_000, text: 'B' }, { startMs: 15_000, text: 'C' }] });
   it('follows the position', () => {
     expect(activeLine(lines, 0)).toBe(-1);
     expect(activeLine(lines, 5000)).toBe(0);

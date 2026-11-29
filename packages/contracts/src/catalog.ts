@@ -67,9 +67,9 @@ export const ArtistSummary = z.object({
   liked: z.boolean().optional(),
   /**
    * True when the viewer blocked this artist (`PUT /me/blocked-artists/:id`): their songs
-   * show grayed out, refuse to play, and are skipped. Optional so older servers still parse.
+   * show grayed out, refuse to play, and are skipped. False without a viewer.
    */
-  blocked: z.boolean().optional(),
+  blocked: z.boolean(),
 })
 export type ArtistSummary = z.infer<typeof ArtistSummary>
 
@@ -96,14 +96,6 @@ export const AlbumSummary = z.object({
   liked: z.boolean().optional(),
 })
 export type AlbumSummary = z.infer<typeof AlbumSummary>
-
-/**
- * Why a track is in a user's library, the first that holds. `collection`: a file the server's
- * owner brought links it, shared by every user. `album`: it is on an album the user saved, and
- * leaves with that album. `saved`: the user saved (hearted) the track itself, the same as `liked`.
- */
-export const TrackLibrary = z.enum(['collection', 'album', 'saved'])
-export type TrackLibrary = z.infer<typeof TrackLibrary>
 
 export const CreditRole = z.enum([
   'composer', 'lyricist', 'conductor', 'arranger', 'producer', 'engineer', 'mixer', 'remixer', 'performer', 'ensemble',
@@ -151,20 +143,14 @@ export const TrackSummary = z.object({
   /**
    * True when the track is in the viewer's library: a collection file links it, the viewer
    * saved (hearted) it, or the viewer saved the album a present file of it belongs to.
-   * Shows membership only; the heart is `liked`. Optional so older servers still parse.
+   * Shows membership only; the heart is `liked`.
    */
-  inLibrary: z.boolean().optional(),
-  /**
-   * Why the track is in the viewer's library, or null when it is not (see `TrackLibrary`).
-   * Deprecated: kept for app builds that predate the single heart, which show an Add/Remove
-   * entry from it; current clients read `liked` and `inLibrary`. Optional for older servers.
-   */
-  library: TrackLibrary.nullable().optional(),
+  inLibrary: z.boolean(),
   /**
    * The viewer's star rating, 1 to 5, or null when they gave none (`PUT /me/ratings/track/:id`).
-   * Clients show it only for a viewer with `showRatings` on. Optional so older servers still parse.
+   * Clients show it only for a viewer with `showRatings` on.
    */
-  rating: z.number().int().min(1).max(5).nullable().optional(),
+  rating: z.number().int().min(1).max(5).nullable(),
 })
 export type TrackSummary = z.infer<typeof TrackSummary>
 
@@ -264,6 +250,13 @@ export type VersionPickType = z.infer<typeof VersionPickType>
 export const VersionPickRequest = z.object({ versionId: VersionId })
 export type VersionPickRequest = z.infer<typeof VersionPickRequest>
 
+/**
+ * Why an album is in a user's library. `collection`: a file the server's owner brought (scan,
+ * upload, inbox) belongs to it, shared by every user. `saved`: the user saved (hearted) it.
+ */
+export const AlbumLibrary = z.enum(['collection', 'saved'])
+export type AlbumLibrary = z.infer<typeof AlbumLibrary>
+
 export const AlbumDetail = AlbumSummary.extend({
   releaseDate: z.string().nullable(),
   genres: z.array(z.string()),
@@ -287,29 +280,29 @@ export const AlbumDetail = AlbumSummary.extend({
    * Why the album is in the viewer's library, or null when it is not. `collection`: a file
    * the server's owner brought (scan, upload, inbox) belongs to it, shared by every user.
    * `saved`: the viewer saved (hearted) it, the same as `liked`; a collection album the viewer
-   * also hearted reads `collection`. Optional for older servers.
+   * also hearted reads `collection`.
    */
-  library: z.enum(['collection', 'saved']).nullable().optional(),
+  library: AlbumLibrary.nullable(),
   /**
    * Other versions of this album: its other editions (a deluxe beside the standard
    * edition, the standard edition from a deluxe) and its lead artist's other rows of the
    * same release, at most 20, the standard edition first. The artist page lists each
-   * release once, so these are not in its discography. Optional for older servers.
+   * release once, so these are not in its discography.
    */
-  versions: z.array(AlbumSummary).optional(),
+  versions: z.array(AlbumSummary),
   /**
    * The editions of this album the server holds files of, one per quality tier (see
    * `AlbumVersion`), oldest edition first and best tier first within one. Clients show a
    * Versions control when there are two or more. Not to be confused with `versions`, which
-   * are other album rows. Optional for older servers.
+   * are other album rows.
    */
-  ownedVersions: z.array(AlbumVersion).optional(),
+  ownedVersions: z.array(AlbumVersion),
   /**
    * The version the viewer picked to play by default (`PUT /me/versions/album/:id`): the
    * track list is its edition's, and its files play. Null for Automatic: the album's own
-   * edition is listed and each song plays from its best copy. Optional for older servers.
+   * edition is listed and each song plays from its best copy.
    */
-  versionId: VersionId.nullable().optional(),
+  versionId: VersionId.nullable(),
 })
 export type AlbumDetail = z.infer<typeof AlbumDetail>
 
@@ -317,7 +310,7 @@ export type AlbumDetail = z.infer<typeof AlbumDetail>
  * The sections of an artist page, in the order clients show them. `album` holds studio
  * albums, and soundtracks too for an artist whose albums are mostly not soundtracks (The
  * Beatles' Help!); `mixtape` holds mixtapes and street albums, which keep `type: 'album'`
- * so older clients still parse them; `appears_on` holds releases led by other artists that
+ * (MusicBrainz has no type for them); `appears_on` holds releases led by other artists that
  * credit this one, on the release or on one of its tracks.
  */
 export const ARTIST_SECTION_KEYS = ['album', 'mixtape', 'ep', 'single', 'live', 'compilation', 'soundtrack', 'other', 'appears_on'] as const
@@ -333,12 +326,8 @@ export const ARTIST_SECTION_PREVIEW = 12
  * which pages `GET /artists/:id/releases?section=<key>`.
  */
 export const ArtistSection = z.object({
-  /**
-   * One of `ARTIST_SECTION_KEYS`. A plain string, so a key a later server adds does not
-   * fail an older client: it shows the section under `title`.
-   */
-  key: z.string(),
-  /** An English heading ("Albums", "Appears on"), for a key the client does not know. */
+  key: ArtistSectionKey,
+  /** An English heading ("Albums", "Appears on"). */
   title: z.string(),
   total: z.number().int().nonnegative(),
   items: z.array(AlbumSummary),
@@ -361,37 +350,23 @@ export const ArtistDetail = ArtistSummary.extend({
   topTracks: z.array(TrackSummary),
   composedOrProduced: z.array(TrackSummary).optional(),
   /**
-   * The artist's own releases (led by the artist), newest first, each release once: rows
-   * of one release (editions, store copies) show as the one that stands for it. Only the
-   * releases `sections` carries, so a large discography stays a small page: clients that
-   * know `sections` use it instead. Older clients group this by `type`.
+   * The page's release sections in display order, empty ones left out. Each release shows
+   * once: rows of one release (editions, store copies) show as the one that stands for it.
    */
-  albums: z.array(AlbumSummary),
-  /**
-   * Releases led by other artists that credit this one, newest first ("Appears on"); like
-   * `albums`, only the first page of that section. Absent from servers that predate it,
-   * which listed them in `albums`.
-   */
-  appearsOn: z.array(AlbumSummary).optional(),
-  /**
-   * The page's release sections in display order, empty ones left out. Absent from
-   * servers that predate it; clients then group `albums` by `type`.
-   */
-  sections: z.array(ArtistSection).optional(),
-  /** How many releases the artist leads (every section but `appears_on`). Optional for older servers. */
-  releaseCount: z.number().int().nonnegative().optional(),
+  sections: z.array(ArtistSection),
+  /** How many releases the artist leads (every section but `appears_on`). */
+  releaseCount: z.number().int().nonnegative(),
   /**
    * How many of those have a file on the server, which is what plays for a viewer who
-   * cannot fetch music ("12 of 40 releases available"). Optional for older servers.
+   * cannot fetch music ("12 of 40 releases available").
    */
-  ownedReleaseCount: z.number().int().nonnegative().optional(),
+  ownedReleaseCount: z.number().int().nonnegative(),
   similar: z.array(ArtistSummary),
   /**
    * Whether `POST /radio/artist/:id` starts a radio for the viewer: something of the artist
-   * plays for them (for a requester, fetched on demand included). Absent from servers that
-   * predate it; clients then fall back to `inLibrary`, or offer it to requesters.
+   * plays for them (for a requester, fetched on demand included).
    */
-  radio: z.boolean().optional(),
+  radio: z.boolean(),
   /**
    * As on `AlbumDetail`: the profile and discography are still being fetched. The page
    * shows what is known (a provider's discography first, then MusicBrainz's as it comes
@@ -436,9 +411,9 @@ export const Lyrics = z.object({
   source: z.string(),
   /**
    * `synced` read into lines, with each word's time and a line's translation when the lyrics
-   * have them. Optional: older servers send only `synced`, which clients then read themselves.
+   * have them. Empty without synced lyrics.
    */
-  lines: z.array(LyricLine).optional(),
+  lines: z.array(LyricLine),
 })
 export type Lyrics = z.infer<typeof Lyrics>
 
@@ -489,9 +464,9 @@ export const TrackSummariesResponse = z.object({
   /**
    * For each item of `tracks`, the id the request named. It differs from the item's `id`
    * when that track was merged into another, so a client can file the answer under the id
-   * it holds (a queue entry, a playlist item). Optional: older servers do not send it.
+   * it holds (a queue entry, a playlist item).
    */
-  requestedIds: z.array(Id).optional(),
+  requestedIds: z.array(Id),
 })
 export type TrackSummariesResponse = z.infer<typeof TrackSummariesResponse>
 

@@ -3,7 +3,7 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * Route containers for the music pages. Each one gathers its data with TanStack Query and
  * hands it to a view in components/views.
  */
-import { ApiError, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
+import { filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
@@ -17,7 +17,7 @@ import {
   useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { matchingPlaylists, useMergedSearch, useSearchPages } from '@/api/use-search'
+import { useMergedSearch, useSearchPages } from '@/api/use-search'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
 import { Page } from '@/components/layout/Page'
 import {
@@ -462,10 +462,6 @@ export function SearchPage() {
         failed: all.failed, catalogFailed: all.catalogFailed, unavailable: all.unavailable, retry: all.retry, retrying: all.retrying,
       }
     }
-    const olderServer = pages.error instanceof ApiError && (pages.error.status === 400 || pages.error.status === 404)
-    if (filter === 'playlist' && !pages.playlistSearchSupported && (pages.items || olderServer)) {
-      return { items: term ? matchingPlaylists(term, library.ownPlaylists) : [], stale: false, pending: false, failed: false, catalogFailed: false, unavailable: false, retry: () => {} }
-    }
     // Until the filter's own first page arrives, the mixed list's rows of that kind stand in.
     const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
     return {
@@ -473,7 +469,7 @@ export function SearchPage() {
       failed: pages.failed, catalogFailed: pages.catalogFailed, unavailable: false, retry: pages.retry, retrying: pages.loading,
       hasMore: pages.hasMore, loadMore: pages.loadMore, moreFailed: pages.moreFailed, moreError: pages.error,
     }
-  }, [all, pages, filter, term, library.ownPlaylists])
+  }, [all, pages, filter])
 
   const choose = (item: SearchItem) => {
     recents.add(item)
