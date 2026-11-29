@@ -82,8 +82,8 @@ export function SettingsScreen() {
         </SheetRows>
         <Text style={styles.note}>{qualityNote}</Text>
         <SheetRows>
-          <SheetRow title={adaptiveQualityLabel} icon="waveform.path" selected={settings.adaptiveQuality ?? true}
-            onPress={() => update({ adaptiveQuality: !(settings.adaptiveQuality ?? true) })} />
+          <SheetRow title={adaptiveQualityLabel} icon="waveform.path" selected={settings.adaptiveQuality}
+            onPress={() => update({ adaptiveQuality: !settings.adaptiveQuality })} />
         </SheetRows>
         <Text style={styles.note}>{adaptiveQualityNote}</Text>
         {screen.errors.playback && <Text style={[styles.note, styles.error]}>{screen.errors.playback}</Text>}
@@ -113,7 +113,7 @@ export function SettingsScreen() {
       {settings && <>
         <Text style={styles.heading}>Privacy</Text>
         <SheetRows>
-          <SheetRow title={shareActivityLabel} icon="headphones" selected={settings.shareActivity ?? false}
+          <SheetRow title={shareActivityLabel} icon="headphones" selected={settings.shareActivity}
             onPress={() => screen.setShareActivity(!settings.shareActivity)} />
         </SheetRows>
         <Text style={styles.note}>{shareActivityNote}</Text>

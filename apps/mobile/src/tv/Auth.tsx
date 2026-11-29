@@ -159,10 +159,10 @@ export function TvSignInScreen() {
   const [usePassword, setUsePassword] = useState(false);
   if (state.status !== 'signIn') return null;
   const { server } = state;
-  if (server.supportsTvPairing && !usePassword) {
+  if (!usePassword) {
     return <TvPairingScreen key={server.url} onPassword={server.passwordLogin === false ? undefined : () => setUsePassword(true)} />;
   }
-  return <TvPasswordSignIn onPair={server.supportsTvPairing ? () => setUsePassword(false) : undefined} />;
+  return <TvPasswordSignIn onPair={() => setUsePassword(false)} />;
 }
 
 function TvPasswordSignIn({ onPair }: { onPair?: () => void }) {

@@ -89,7 +89,7 @@ describe('library saves', () => {
     const changes = changed.mock.calls.flatMap(([target, list]) => (expect(target).toEqual({ user: mira.id }), list))
     expect(changes).toContainEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: true, library: 'saved' } })
     expect(changes).toContainEqual({ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { inLibrary: true } })
-    expect(changes).toContainEqual({ kind: 'patch', entity: 'track', id: track!.recordingId, fields: { liked: true, inLibrary: true, library: 'saved' } })
+    expect(changes).toContainEqual({ kind: 'patch', entity: 'track', id: track!.recordingId, fields: { liked: true, inLibrary: true } })
     changed.mockClear()
 
     for (let round = 0; round < 2; round++) {
@@ -97,7 +97,7 @@ describe('library saves', () => {
       body(await call(mira, { method: 'DELETE', url: `/me/likes/track/${track!.recordingId}` }), Ok)
     }
     expect(await saved(mira.id)).toEqual([])
-    expect(changed.mock.calls.at(-1)![1]).toEqual([{ kind: 'patch', entity: 'track', id: track!.recordingId, fields: { liked: false, inLibrary: false, library: null } }])
+    expect(changed.mock.calls.at(-1)![1]).toEqual([{ kind: 'patch', entity: 'track', id: track!.recordingId, fields: { liked: false, inLibrary: false } }])
     expect(changed.mock.calls.flatMap(([, list]) => list)).toContainEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: false, library: null } })
 
     const missing = '01900000-0000-7000-8000-000000000000'

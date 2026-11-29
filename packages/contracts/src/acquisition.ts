@@ -282,8 +282,7 @@ export const AcquisitionJob = z.object({
   error: z.string().nullable(),
   /** The import that received the delivery, once files arrived. */
   importId: Id.nullable(),
-  /** Optional for older servers. */
-  origin: AcquisitionOrigin.optional(),
+  origin: AcquisitionOrigin,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   completedAt: IsoDateTime.nullable(),

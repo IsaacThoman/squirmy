@@ -5,18 +5,18 @@ import { localLibrary } from './localLibrary';
 import { localMatch, localResults, localSearch, oneEditApart, type LocalLibrary } from './localSearch';
 
 const ref = (name: string) => ({ id: `artist-${name}`, name });
-const artist = (name: string, inLibrary = true): ArtistSummary => ({ id: `artist-${name}`, mbid: null, name, image: null, inLibrary });
+const artist = (name: string, inLibrary = true): ArtistSummary => ({ id: `artist-${name}`, mbid: null, name, image: null, inLibrary, blocked: false });
 const album = (title: string, by: string, extra: Partial<AlbumSummary> = {}): AlbumSummary => ({
   id: `album-${title}`, mbid: null, title, artistCredit: by, artists: [ref(by)], year: null, type: 'album', artwork: null,
   availability: 'full', trackCount: 1, ownedTrackCount: 1, ...extra,
 });
 const track = (title: string, by: string, extra: Partial<TrackSummary> = {}): TrackSummary => ({
   id: `track-${title}`, mbid: null, title, artistCredit: by, artists: [ref(by)], durationMs: 1000, album: null, disc: null, position: null,
-  availability: 'server', liked: false, explicit: null, hasLyrics: false, ...extra,
+  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, ...extra,
 });
 const playlist = (name: string): PlaylistSummary => ({
   id: `playlist-${name}`, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [],
-  updatedAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
 });
 const library = (parts: Partial<LocalLibrary>): LocalLibrary => ({ tracks: [], albums: [], artists: [], playlists: [], ...parts });
 const everything = () => true;
@@ -95,7 +95,7 @@ describe('localLibrary', () => {
   const page = <T,>(items: T[]) => ({ pages: [{ items, nextCursor: null }], pageParams: [undefined] });
   const albumPage = (title: string, library: AlbumDetail['library'], tracks: TrackSummary[]): AlbumDetail => ({
     ...album(title, 'Fixture'), releaseDate: null, genres: [], description: null, label: null, durationMs: 1, liked: false, wanted: false,
-    library, discs: [{ disc: 1, title: null, tracks }],
+    library, discs: [{ disc: 1, title: null, tracks }], versions: [], ownedVersions: [], versionId: null,
   });
   const queries = [
     { queryKey: ['library', 'items', 'recent'], data: page([{ kind: 'album', album: album('Listed', 'Fixture'), playedAt: null, pinned: false }]) },

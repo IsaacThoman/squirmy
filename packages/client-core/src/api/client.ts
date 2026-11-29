@@ -150,7 +150,6 @@ import {
   type RegisterRequest,
   RadioResponse,
   type RadioPresetRequest,
-  RadioPresets,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -529,7 +528,7 @@ export function createApiClient(options: ApiClientOptions) {
       collectionArtists: (query: Partial<LibraryQuery> = {}) => get('/collection/artists', ArtistPage, query),
       /** The server's songs. */
       collectionTracks: (query: Partial<LibraryQuery> = {}) => get('/collection/tracks', TrackPage, query),
-      /** Home's rails; apps of this release ask for `layout: 'personal'` with the device's time zone. */
+      /** Home's rails, ordered for the time of day in the device's time zone. */
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
       artist: (artistId: string) => get(`/artists/${id(artistId)}`, ArtistDetail),
       /** One section of an artist page, paged ("See all"). */
@@ -648,7 +647,6 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      presets: () => get('/radio/presets', RadioPresets),
       preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
       track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
       artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
@@ -658,8 +656,6 @@ export function createApiClient(options: ApiClientOptions) {
       trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
       albumMix: (albumId: string) => get(`/mixes/album/${id(albumId)}`, MixDetail),
-      /** A radio of tracks that sound like this one. Kept for older clients; current ones open `trackMix`. */
-      sonic: (trackId: string) => send('POST', `/radio/sonic/${id(trackId)}`, RadioResponse),
     },
     imports: {
       /** Your own imports, or every import for an admin, newest first. */

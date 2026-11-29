@@ -18,7 +18,7 @@ function track(n: number, availability: TrackSummary['availability'] = 'server')
   return {
     id: id(n), mbid: null, title: `Track ${n}`, artistCredit: 'Artist', artists: [], durationMs: 1000,
     album: { id: albumId, title: 'Album', artwork: { id: id(800), color: null, thumbhash: null } },
-    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false,
+    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
   };
 }
 
@@ -160,6 +160,7 @@ function descriptorFor(trackId: string, fileId = id(700), bytes: number | null =
     trackId, albumId, fileId, url: `/api/v1/stream/${fileId}?sig=x&download=1`, expiresAt: '2030-01-01T00:00:00.000Z',
     profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100,
     bitDepth: 16, durationMs: 1000, bytes, normalization: { trackGainDb: -4, albumGainDb: -5, trackPeak: 0.9, albumPeak: 0.95 },
+    source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, channels: 2, bytes, versionId: null }, transcodeReason: null, timing: null,
   };
 }
 
@@ -228,6 +229,7 @@ function setup({ account = 'a', online = true, canFetch = false } = {}) {
     artwork: { id: id(800), color: '#112233', thumbhash: null }, availability: 'full', trackCount: count, ownedTrackCount: count,
     releaseDate: null, genres: [], description: null, label: null, durationMs: count * 1000,
     discs: [{ disc: 1, title: null, tracks: Array.from({ length: count }, (_, n) => track(n + 1, availability(n + 1))) }], liked: false, wanted: false,
+    library: null, versions: [], ownedVersions: [], versionId: null,
   });
   const addAlbum = (count: number, availability?: Availability) => {
     const detail = album(count, availability);
@@ -245,7 +247,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-const artist = { id: id(901), mbid: null, name: 'Artist', image: null, inLibrary: true };
+const artist = { id: id(901), mbid: null, name: 'Artist', image: null, inLibrary: true, blocked: false };
 
 describe('artist downloads', () => {
   it('walks the full discography and keeps only the artist’s recordings on appearances', async () => {
@@ -257,7 +259,7 @@ describe('artist downloads', () => {
     ] }] };
     const detail: ArtistDetail = {
       ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: true,
-      topTracks: [], albums: [preview], similar: [], sections: [
+      topTracks: [], similar: [], releaseCount: 2, ownedReleaseCount: 2, radio: true, sections: [
         { key: 'album', title: 'Albums', total: 2, items: [preview] },
         { key: 'appears_on', title: 'Appears On', total: 1, items: [appearance] },
       ],
@@ -770,7 +772,7 @@ describe('DownloadManager removal and reconciliation', () => {
 describe('DownloadManager sync', () => {
   const playlist = (tracks: TrackSummary[]): PlaylistDetail => ({
     id: id(500), name: 'Mix', description: null, ownerId: id(1), ownerName: 'me', isPublic: false, trackCount: tracks.length,
-    durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
+    durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false, rules: null,
     items: tracks.map((item, n) => ({ itemId: id(600 + n), addedAt: '2026-01-01T00:00:00.000Z', track: item })),
   });
 
@@ -849,7 +851,7 @@ describe('DownloadManager sync', () => {
 });
 
 describe('DownloadManager lyrics', () => {
-  const lyricsFor = (trackId: string): Lyrics => ({ trackId, synced: '[00:01.00]Quiet tone', plain: 'Quiet tone', instrumental: false, source: 'lrclib' });
+  const lyricsFor = (trackId: string): Lyrics => ({ trackId, synced: '[00:01.00]Quiet tone', plain: 'Quiet tone', instrumental: false, source: 'lrclib', lines: [{ startMs: 1000, text: 'Quiet tone' }] });
   const withLyrics = (n: number) => ({ ...track(n), hasLyrics: true });
   const addSongs = (manager: DownloadManager, tracks: TrackSummary[]) => manager.addCollection(
     { id: playlistCollectionId(id(950)), kind: 'playlist', title: 'Mix', subtitle: 'Playlist', artworks: [] }, tracks);

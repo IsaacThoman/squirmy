@@ -51,7 +51,7 @@ describe('MQTT bridge', () => {
         peer.once('connect', resolve)
         peer.once('connect_error', reject)
       })
-      const hello = await socket.emitWithAck('session:hello', { device: { id: deviceId, name: 'Speaker', kind: 'web' }, canPlay: true })
+      const hello = await socket.emitWithAck('session:hello', { device: { id: deviceId, name: 'Speaker', kind: 'web' }, canPlay: true, detached: false })
       expect(hello.snapshot.state.playing).toBe(false)
       const ack = await socket.emitWithAck('session:command', {
         commandId: 'play-song', command: { type: 'playTracks', seed: 1, tracks: [{ trackId: tracks[0]!.recordingId, durationMs: tracks[0]!.durationMs }] },

@@ -91,14 +91,14 @@ describe('artist detail', () => {
     expect(page.similar.map((artist) => artist.id)).toContain(blur)
     // Each release once: a row that shares its release and type with another is not listed.
     const release = (album: { title: string; type: string }) => `${releaseKey(album.title)}|${album.type}`
-    expect(new Set(page.albums.map(release)).size).toBe(page.albums.length)
-    const total = page.sections!.reduce((sum, section) => sum + section.total, 0)
+    const led = page.sections.filter((section) => section.key !== 'appears_on').flatMap((section) => section.items)
+    expect(new Set(led.map(release)).size).toBe(led.length)
+    const total = page.sections.reduce((sum, section) => sum + section.total, 0)
     expect(total).toBeLessThanOrEqual(discography.length)
     expect(total).toBeGreaterThan(discography.length - 5)
-    // Sections carry their first releases, and older clients get the same in albums.
-    expect(page.sections!.every((section) => section.items.length === Math.min(section.total, ARTIST_SECTION_PREVIEW))).toBe(true)
-    expect(page.albums.length).toBe(page.sections!.filter((section) => section.key !== 'appears_on').reduce((sum, section) => sum + section.items.length, 0))
-    expect(page.releaseCount).toBe(page.sections!.filter((section) => section.key !== 'appears_on').reduce((sum, section) => sum + section.total, 0))
+    // Sections carry their first releases.
+    expect(page.sections.every((section) => section.items.length === Math.min(section.total, ARTIST_SECTION_PREVIEW))).toBe(true)
+    expect(page.releaseCount).toBe(page.sections.filter((section) => section.key !== 'appears_on').reduce((sum, section) => sum + section.total, 0))
     expect(page.topTracks[0]!.title).toBe(popular[0]!.title)
     expect(page.image).not.toBeNull()
   })
@@ -147,7 +147,7 @@ describe('artist detail', () => {
     expect(own.every((album) => album.artworkAssetId)).toBe(true)
     const [linked] = await db.select().from(externalIds).where(and(eq(externalIds.entityType, 'album'), eq(externalIds.entityId, own[0]!.id)))
     expect(linked).toMatchObject({ provider: 'deezer' })
-    expect((await artistDetail(userId, id)).albums.map((album) => album.title)).toEqual(expect.arrayContaining(own.map((album) => album.title)))
+    expect((await artistDetail(userId, id)).sections.flatMap((section) => section.items.map((album) => album.title))).toEqual(expect.arrayContaining(own.map((album) => album.title)))
 
     // Running again reuses the rows.
     await db.execute(sql`update artists set fetched_at = now() - interval '2 days' where id = ${id}`)
@@ -172,7 +172,7 @@ describe('artist detail', () => {
       throw new TypeError('fetch failed')
     })
     await expect(ensureArtistDetail(id)).resolves.toBe(true)
-    expect((await artistDetail(userId, id)).albums).toEqual([])
+    expect((await artistDetail(userId, id)).sections).toEqual([])
     vi.stubGlobal('fetch', fixtures)
 
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, wikidataEnabled: false, coverArtArchiveEnabled: false })

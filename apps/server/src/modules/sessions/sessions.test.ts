@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net'
-import { positionAt } from '@squirmy/client-core'
+import { applyQueueOps, positionAt } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, QUEUE_LIMIT,
   type ClientToServerEvents, type CommandAck, type PlaybackContext, type QueueSeed, type ServerToClientEvents, type SessionCommand, type SessionHelloAck,
@@ -83,19 +83,35 @@ function stoppedClock() {
 
 type Logged = [event: string, payload: unknown]
 
-/** A raw socket.io client that logs every session event and every ack, in arrival order. */
+/**
+ * A raw socket.io client that logs every session event and every ack, in arrival order. Queue
+ * operations are applied to the queue it holds, as a client does, and logged as the
+ * `session:queue` they amount to.
+ */
 class Peer {
   readonly log: Logged[] = []
   private serial = 0
+  private queue: SessionQueue | null = null
 
   constructor(readonly socket: Client, readonly deviceId: string) {
     for (const event of ['session:state', 'session:queue', 'session:signal', 'devices', 'invalidate', 'event'] as const) {
-      socket.on(event, (payload: unknown) => this.log.push([event, payload]))
+      socket.on(event, (payload: unknown) => {
+        if (event === 'session:queue') this.queue = (payload as { queue: SessionQueue }).queue
+        this.log.push([event, payload])
+      })
     }
+    socket.on('session:queueOps', ({ version, queueVersion, ops, lengths }) => {
+      const queue = this.queue && applyQueueOps(this.queue, ops, lengths)
+      if (!queue) throw new Error(`queue operations for version ${version} did not apply`)
+      this.queue = queue
+      this.log.push(['session:queue', { version, queueVersion, queue }])
+    })
   }
 
-  hello(canPlay = true): Promise<SessionHelloAck> {
-    return this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay })
+  async hello(canPlay = true): Promise<SessionHelloAck> {
+    const ack: SessionHelloAck = await this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay, detached: false })
+    this.queue = ack.snapshot.queue
+    return ack
   }
 
   /** Sends a command; the ack is logged from the socket.io callback, in order with events. */
@@ -451,11 +467,6 @@ describe('sessions', () => {
 
   describe('sleep timer', () => {
     const minutes = (count: number) => count * 60_000
-
-    it('says it takes one', async () => {
-      const a = await open('device-a-0040')
-      expect((await a.hello()).capabilities).toContain('sleepTimer')
-    })
 
     it('pauses the session when a timer set from another device runs out, on the device that plays', async () => {
       const clock = stoppedClock()
@@ -1250,7 +1261,7 @@ describe('sessions', () => {
     const report: SignalReport = {
       entryId: 'sig.0',
       trackId: album.tracks[0]!.recordingId,
-      source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 1000 },
+      source: { codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, channels: 2, bytes: 1000, versionId: null },
       delivery: { profile: 'original', transcoded: false, codec: 'flac', lossless: true, bitrate: 4_608_000, sampleRate: 96_000, bitDepth: 24, reason: null, local: false },
       normalization: { mode: 'auto', applied: 'album', gainDb: -2 },
     }
@@ -1264,7 +1275,6 @@ describe('sessions', () => {
 
     const c = await open('device-c-0017')
     const reply = await c.hello(false)
-    expect(reply.capabilities).toContain('signal')
     expect(reply.signal).toEqual({ ...report, deviceId: 'device-a-0017' })
     // Once the entry is no longer current, it describes nothing and is not handed out.
     await a.send({ type: 'next' })

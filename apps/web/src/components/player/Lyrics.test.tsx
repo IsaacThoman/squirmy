@@ -7,8 +7,9 @@ import { PositionClock, PositionContext } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import { LyricsPane } from './Lyrics'
 
-const synced: Lyrics = { trackId: '00000000-0000-4000-8300-000000000002', synced: '[00:01.00]One\n[00:02.00]Two\n[00:03.00]Three', plain: null, instrumental: false, source: 'LRCLIB' }
-const plain: Lyrics = { trackId: '00000000-0000-4000-8300-000000000001', synced: null, plain: 'Paper boats\nOn the water', instrumental: false, source: 'LRCLIB' }
+const synced: Lyrics = { trackId: '00000000-0000-4000-8300-000000000002', synced: '[00:01.00]One\n[00:02.00]Two\n[00:03.00]Three', plain: null, instrumental: false, source: 'LRCLIB',
+  lines: [{ startMs: 1000, text: 'One' }, { startMs: 2000, text: 'Two' }, { startMs: 3000, text: 'Three' }] }
+const plain: Lyrics = { trackId: '00000000-0000-4000-8300-000000000001', synced: null, plain: 'Paper boats\nOn the water', instrumental: false, source: 'LRCLIB', lines: [] }
 
 describe('LyricsPane', () => {
   it('says the lyrics are loading, not that there are none, while they are on their way', () => {

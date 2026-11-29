@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { AuthSession, PairingUserCode, PollTvPairing, SetupStatus, StartTvPairing, TvPairingPoll, TvPairingPreview } from './auth.js'
 
 describe('setup status', () => {
-  const status = { needsSetup: false, version: '1.0.0', serverName: 'Squirmy', registrationRequiresInvite: true }
-
-  it('hides the wantlist when a server from before the setting leaves it out', () => {
-    expect(SetupStatus.parse(status).wantlistEnabled).toBe(false)
-  })
+  const status = {
+    needsSetup: false, version: '1.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: false,
+    sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true,
+  }
 
   it('reports the wantlist as the server says', () => {
     expect(SetupStatus.parse({ ...status, wantlistEnabled: true }).wantlistEnabled).toBe(true)
     expect(SetupStatus.safeParse({ ...status, wantlistEnabled: 'on' }).success).toBe(false)
+  })
+
+  it('needs every field', () => {
+    const { wantlistEnabled: _, ...partial } = status
+    expect(SetupStatus.safeParse(partial).success).toBe(false)
   })
 })
 
@@ -38,11 +42,11 @@ describe('speaker pairing', () => {
     expect(StartTvPairing.parse({ device: { id: 'speaker-123', name: 'Living room', kind: 'speaker' } }).device.kind).toBe('speaker')
   })
 
-  it('reads a preview from a server that pairs only TVs as a TV', () => {
-    expect(TvPairingPreview.parse({ id: '00000000-0000-4000-8000-000000000000', deviceName: 'Den', ipAddress: '10.0.0.2' }).deviceKind).toBe('tv')
+  it('needs the kind of device a preview is of', () => {
+    expect(TvPairingPreview.safeParse({ id: '00000000-0000-4000-8000-000000000000', deviceName: 'Den', ipAddress: '10.0.0.2' }).success).toBe(false)
   })
 
-  it('reads a sign-in method an older client does not know as none', () => {
+  it('reads a sign-in method the client does not know as none', () => {
     const session = {
       id: '00000000-0000-4000-8000-000000000000', current: false, clientKind: 'speaker', deviceName: 'Den', userAgent: null,
       createdAt: '2026-11-28T00:00:00.000Z', lastSeenAt: '2026-11-28T00:00:00.000Z', expiresAt: '2027-05-28T00:00:00.000Z',

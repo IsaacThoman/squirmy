@@ -20,10 +20,10 @@ export function formatRelative(iso: string, now = Date.now()): string {
 /**
  * " · Active 3 hours ago" for a device last seen (epoch ms) a while ago: what tells apart
  * two devices of the same name, such as a tab left open on another computer. Nothing for
- * one in use now, or from a server that does not say.
+ * one in use now.
  */
-export function formatIdle(lastSeenAt: number | undefined, now = Date.now()): string {
-  if (lastSeenAt === undefined || now - lastSeenAt < 5 * 60_000) return ''
+export function formatIdle(lastSeenAt: number, now = Date.now()): string {
+  if (now - lastSeenAt < 5 * 60_000) return ''
   return ` · Active ${formatRelative(new Date(lastSeenAt).toISOString(), now)}`
 }
 

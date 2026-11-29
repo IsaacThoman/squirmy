@@ -15,7 +15,7 @@ import { useTrackStore } from './library';
 
 const pageSize = 60;
 const searchDelayMs = 250;
-const emptyResults: SearchResults = { artists: [], albums: [], tracks: [], provider: null };
+const emptyResults: SearchResults = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] };
 
 /** A query against the signed-in server. Disabled while signed out. */
 function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean } = {}) {
@@ -57,7 +57,7 @@ function timeZone(): string | undefined {
 
 export function useHome(enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.home(), async api => prime(await api.catalog.home({ layout: 'personal', stations: 'true', tz: timeZone() }),
+  return useApiQuery(queryKeys.home(), async api => prime(await api.catalog.home({ tz: timeZone() }),
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
 }
 

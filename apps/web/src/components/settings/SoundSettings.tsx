@@ -82,7 +82,7 @@ function AdaptiveQualitySetting() {
   return (
     <>
       <Row htmlFor="adaptive-quality" label="Adaptive quality" description="Lowers streaming quality after repeated buffering and raises it again when playback is stable.">
-        <Switch id="adaptive-quality" checked={settings.adaptiveQuality ?? true} disabled={update.isPending} onCheckedChange={adaptiveQuality => update.mutate(adaptiveQuality)} />
+        <Switch id="adaptive-quality" checked={settings.adaptiveQuality} disabled={update.isPending} onCheckedChange={adaptiveQuality => update.mutate(adaptiveQuality)} />
       </Row>
       <FormError message={update.error ? `Couldn’t save adaptive quality. ${errorMessage(update.error)}` : undefined} />
     </>
