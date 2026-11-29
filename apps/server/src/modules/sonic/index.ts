@@ -8,7 +8,7 @@ import { sweepSonic } from './sweep.js'
 export { analyzeSoon } from './sweep.js'
 
 export { fileTimings, sonicNeighbours, sonicPoints, sonicProgress, type SonicPoint } from './profile.js'
-export { camelot, keyDistance, keyName, parseKey, type MusicalKey } from './keys.js'
+export { keyDistance } from './keys.js'
 export { centroid, distance, neighbourhood, sonicIndex, vectorOf, type Neighbourhood, type SonicIndex } from './vectors.js'
 
 /** Starts a sweep at once when analysis is switched on, rather than within ten minutes. */
