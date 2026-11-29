@@ -3,8 +3,9 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
 import { useCurrentDurationMs, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
-import { colors, tv } from '../theme';
+import { tv } from '../theme';
 import { elapsedLeft, progressOf, seekSettleMs, seekStep, steppedPosition } from './model';
+import { ink } from './SongWords';
 
 const barWidth = 1920 - tv.gutter * 2;
 const barHeight = 14;
@@ -126,10 +127,11 @@ const styles = StyleSheet.create({
   bar: { height: barHeight, borderRadius: barHeight / 2, backgroundColor: 'rgba(255,255,255,0.2)', overflow: 'hidden' },
   fill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.32)' },
   fillFocused: { backgroundColor: 'rgba(255,255,255,0.72)' },
-  playhead: { position: 'absolute', top: 14 - 3, width: 3, height: barHeight + 6, borderRadius: 1.5, backgroundColor: colors.text },
-  playheadMoving: { backgroundColor: colors.accent },
+  playhead: { position: 'absolute', top: 14 - 3, width: 3, height: barHeight + 6, borderRadius: 1.5, backgroundColor: ink.text },
+  // Moved by the remote and not yet played from: taller, as the system's is while scrubbing.
+  playheadMoving: { top: 14 - 9, height: barHeight + 18 },
   times: { height: 34, marginTop: 10 },
-  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 25, fontWeight: '600', color: colors.secondary, fontVariant: ['tabular-nums'] },
+  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 25, fontWeight: '600', color: ink.muted, fontVariant: ['tabular-nums'] },
   remaining: { right: 0, textAlign: 'right' },
-  timeFocused: { color: colors.text },
+  timeFocused: { color: ink.text },
 });

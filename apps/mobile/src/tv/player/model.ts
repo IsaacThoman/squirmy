@@ -133,15 +133,23 @@ export function canIdle({ playing, panel, failed }: { playing: boolean; panel: P
   return playing && !failed && panel !== 'queue';
 }
 
+/** The width of the 1920 × 1080 canvas tvOS lays apps out on. */
+const screenWidth = 1920;
+/** With a panel open the cover playing moves to the left, beside it. */
+export const sideLeft = 148;
+/** Between the cover moved aside and the panel beside it. */
+const panelGap = 168;
+
 /**
- * A colour from the cover lightened toward white by `white` (0 to 1), for type over the backdrop:
- * the system's music app tints its titles with the artwork's palette rather than plain white.
- * Null for a cover without a colour.
+ * Where the cover playing sits in each layout: the carousel's covers are the system's music
+ * app's 524 pt; Focused shows one, a little larger. Centred, or at `sideLeft` beside an open
+ * panel, which starts `panelLeft` from the screen's left edge.
  */
-export function inkFrom(color: string | null | undefined, white: number): string | null {
-  const match = /^#([0-9a-f]{6})$/i.exec(color ?? '');
-  if (!match) return null;
-  const value = parseInt(match[1]!, 16);
-  const channel = (shift: number) => Math.round(((value >> shift) & 255) * (1 - white) + 255 * white).toString(16).padStart(2, '0');
-  return `#${channel(16)}${channel(8)}${channel(0)}`;
+export function coverGeometry(layout: 'single' | 'carousel') {
+  const size = layout === 'single' ? 540 : 524;
+  const centreLeft = (screenWidth - size) / 2;
+  return { size, centreLeft, toSide: sideLeft - centreLeft, panelLeft: sideLeft + size + panelGap };
 }
+
+/** Focused allows a long title this wide before it is cut off, wider than the cover under it. */
+export const singleTitleWidth = 960;

@@ -12,7 +12,7 @@ import { whereItPlays } from '../../player/session';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
-import { colors, type } from '../theme';
+import { colors, tvRadii, type } from '../theme';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 760;
@@ -138,7 +138,7 @@ function Row({ title, subtitle, icon, active, busy, disabled, preferred, onPress
           <Text numberOfLines={1} style={[styles.rowTitle, { color: ink }]}>{title}</Text>
           {subtitle ? <Text numberOfLines={2} style={[styles.rowSubtitle, focused && styles.rowSubtitleFocused]}>{busy ? 'One moment…' : subtitle}</Text> : null}
         </View>
-        {active && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.accent} />}
+        {active && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.text} />}
       </>;
     }}
   </Focusable>;
@@ -160,23 +160,25 @@ function SeparateDevice({ device }: { device: DeviceInfo }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(40,36,54,0.35)' },
+  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: tvRadii.panel, overflow: 'hidden' },
+  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
+  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
   content: { padding: 44, paddingBottom: 60 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
   rows: { marginTop: 34, marginHorizontal: -20, gap: 6 },
   airplay: { marginTop: 24, paddingTop: 18, borderTopWidth: 1, borderColor: colors.hairline },
   airplayRows: { marginHorizontal: -20 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 20, paddingVertical: 16, borderRadius: 22 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 20, paddingVertical: 16, borderRadius: tvRadii.row },
   rowFocused: { backgroundColor: colors.focused },
   icon: { width: 68, height: 68, borderRadius: 34, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },
   iconFocused: { backgroundColor: 'rgba(0,0,0,0.08)' },
-  iconActive: { backgroundColor: colors.accent },
+  // The device playing: a white disc with a dark symbol, as the system's audio picker marks it.
+  iconActive: { backgroundColor: colors.text },
   words: { flex: 1, gap: 2 },
   rowTitle: { ...type.callout, fontWeight: '600', color: colors.text },
   rowSubtitle: { ...type.caption, color: colors.secondary },
-  rowSubtitleFocused: { color: 'rgba(17,16,24,0.62)' },
+  rowSubtitleFocused: { color: colors.onFocusedSecondary },
   volume: { flexDirection: 'row', alignItems: 'center', gap: 20, marginTop: 30, paddingTop: 30, borderTopWidth: 1, borderColor: colors.hairline },
   volumeWords: { flex: 1, gap: 2 },
   percent: { ...type.callout, fontVariant: ['tabular-nums'], minWidth: 80, textAlign: 'center' },

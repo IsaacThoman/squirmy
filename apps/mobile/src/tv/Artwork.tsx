@@ -24,6 +24,8 @@ type Props = {
   dim?: boolean;
   /** The color behind the icon of something without artwork. */
   color?: string;
+  /** A change of cover crossfades from the last one, with no placeholder between (Now Playing's cover). */
+  crossfade?: boolean;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -31,7 +33,7 @@ type Props = {
  * A cover from the server. On Apple TV it is the system's own focused image: when the
  * `Focusable` around it is focused it lifts, tilts with the remote and catches the light.
  */
-export function Artwork({ artwork, size, height = size, circle = false, radius = tvRadii.tile, focusEffect = true, icon = 'music.note', dim, color, style }: Props) {
+export function Artwork({ artwork, size, height = size, circle = false, radius = tvRadii.tile, focusEffect = true, icon = 'music.note', dim, color, crossfade = false, style }: Props) {
   const image = useArtworkImage(artwork, Math.max(size, height) * 1.2);
   const uri = image?.source && typeof image.source === 'object' && 'uri' in image.source ? image.source.uri : undefined;
   const frame = { width: size, height, borderRadius: circle ? size / 2 : radius };
@@ -41,12 +43,13 @@ export function Artwork({ artwork, size, height = size, circle = false, radius =
   </View>;
   if (NativeArtwork) {
     return <View style={[frame, dim && styles.dim, style]}>
-      <NativeArtwork style={StyleSheet.absoluteFill} uri={uri} circle={circle} cornerRadius={radius} placeholderColor={placeholderColor} focusEffect={focusEffect} />
+      <NativeArtwork style={StyleSheet.absoluteFill} uri={uri} circle={circle} cornerRadius={radius} placeholderColor={placeholderColor} focusEffect={focusEffect}
+        crossfade={crossfade} />
       {empty}
     </View>;
   }
   return <View style={[frame, styles.clip, { backgroundColor: placeholderColor }, dim && styles.dim, style]}>
-    {uri && <Image source={image!.source} placeholder={image!.placeholder} contentFit="cover" cachePolicy="memory-disk" transition={160}
+    {uri && <Image source={image!.source} placeholder={image!.placeholder} contentFit="cover" cachePolicy="memory-disk" transition={crossfade ? 450 : 160}
       style={StyleSheet.absoluteFill} />}
     {empty}
   </View>;

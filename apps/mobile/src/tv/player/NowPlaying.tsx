@@ -10,21 +10,25 @@ import { Button } from '../Button';
 import { TabRoot } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
-import { Carousel, coverSize, sideLeft, type Inks } from './Carousel';
-import { Modes, Panels } from './Controls';
+import { Carousel } from './Carousel';
+import { Modes, Transport } from './Controls';
+import { useNowPlayingLayout } from './layoutSetting';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, inkFrom, statusLine, togglePanel, type Panel, type Slot } from './model';
+import { canIdle, carouselSlots, containerTitle, coverGeometry, statusLine, togglePanel, type Panel, type Slot } from './model';
 import { Scrubber } from './Scrubber';
+import { Single } from './Single';
+import { ink } from './SongWords';
 import { QualityBadge } from './TrackInfo';
 import { UpNext } from './UpNext';
 import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
 
 /**
- * Now Playing, a tab of its own as in the system's music app: the covers of the songs around the
- * one playing over a backdrop made from its colours, the transport under them, and the lyrics or
- * the queue beside the cover on request. Left alone while music plays, the controls fade and
- * leave the covers. When another device plays, this is its remote: the same screen, saying where.
+ * Now Playing, a tab of its own as in the system's music app: the cover of the song playing over
+ * a backdrop made from its colours, alone (Focused) or between the songs around it (Carousel),
+ * the transport under it, and the lyrics or the queue beside the cover on request. Left alone
+ * while music plays, the controls fade and leave the cover. When another device plays, this is
+ * its remote: the same screen, saying where.
  */
 export function NowPlayingScreen() {
   const { current } = usePlaybackState();
@@ -44,8 +48,8 @@ function Playing() {
   const { history, queue: upNext, autoplayQueue } = queue;
   const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, queue: upNext, autoplayQueue }),
     [autoplay, autoplayQueue, current, history, upNext]);
-  const color = track?.album?.artwork?.color;
-  const inks = useMemo<Inks>(() => ({ title: inkFrom(color, 0.84) ?? colors.text, artist: inkFrom(color, 0.52) ?? colors.secondary }), [color]);
+  const [layout, setLayout] = useNowPlayingLayout();
+  const geometry = coverGeometry(layout);
 
   // The cover moves aside for a panel; the panel fades in beside it.
   const aside = useRef(new Animated.Value(0)).current;
@@ -67,25 +71,26 @@ function Playing() {
 
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
-  const toSide = aside.interpolate({ inputRange: [0, 1], outputRange: [0, sideLeft - (1920 - coverSize) / 2] });
+  const toSide = aside.interpolate({ inputRange: [0, 1], outputRange: [0, geometry.toSide] });
   return <View style={styles.screen}>
     <Ambience artwork={track?.album?.artwork} />
     <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
       <Animated.Text numberOfLines={1} style={[styles.container, {
-        color: inks.title,
         // A panel takes the top of the screen; the line gives way to it, as in the system's lyrics.
         opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
         transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
       }]}>
         {containerTitle(session.context, track?.album?.title)}
       </Animated.Text>
-      <Carousel slots={slots} aside={aside} settled={settled} inks={inks} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
+      {layout === 'carousel'
+        ? <Carousel slots={slots} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
+        : current && <Single entry={current} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onPlayPause={actions.playPause} />}
       <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
         <Status remote={elsewhere} where={where} detached={detached} />
         <QualityBadge signal={signal} />
       </Animated.View>
     </Animated.View>
-    {panel !== 'none' && <PanelView key={panel}>
+    {panel !== 'none' && <PanelView key={panel} left={geometry.panelLeft}>
       {panel === 'lyrics' ? <Lyrics track={track} live={focused} /> : <UpNext />}
     </PanelView>}
     <View style={styles.controls}>
@@ -97,7 +102,8 @@ function Playing() {
         <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
       </Animated.View>
       <Animated.View style={{ opacity: controls }}>
-        <Panels panel={panel} onPanel={onPanel} outputIcon={output.icon} elsewhere={elsewhere || detached} awake={awake} />
+        <Transport playing={session.playing} panel={panel} onPanel={onPanel} layout={layout} onLayout={setLayout}
+          outputIcon={output.icon} elsewhere={elsewhere || detached} actions={actions} awake={awake} />
       </Animated.View>
     </View>
   </View>;
@@ -144,13 +150,13 @@ function useIdleShift(idle: boolean) {
   return { x, y };
 }
 
-/** The lyrics or the queue, fading in to the right of the cover. */
-function PanelView({ children }: { children: ReactNode }) {
+/** The lyrics or the queue, fading in to the right of the cover, from `left`. */
+function PanelView({ left, children }: { left: number; children: ReactNode }) {
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(appear, { toValue: 1, duration: 380, delay: 120, useNativeDriver: true }).start();
   }, [appear]);
-  return <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }) }] }]}>
+  return <Animated.View style={[styles.panel, { left, opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }) }] }]}>
     {children}
   </Animated.View>;
 }
@@ -165,7 +171,7 @@ const Status = memo(function Status({ remote, where, detached }: { remote: boole
   const line = statusLine({ notice, slow: loading === 'slow', remote, where, detached });
   if (!line) return null;
   return <View accessibilityLiveRegion="polite" style={styles.statusLine}>
-    {line.tone === 'quiet' && remote && <Icon name="airplay.audio" size={26} color={colors.secondary} />}
+    {line.tone === 'quiet' && remote && <Icon name="airplay.audio" size={26} color={ink.muted} />}
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
     </Text>
@@ -178,7 +184,7 @@ function NothingPlaying() {
   return <View style={styles.screen}>
     <Ambience artwork={null} />
     <View style={styles.nothing}>
-      <Icon name="music.note" size={110} color={colors.secondary} />
+      <Icon name="music.note" size={110} color={ink.muted} />
       <Text style={styles.nothingTitle}>Not Playing</Text>
       <Text style={styles.nothingDetail}>Choose an album, a playlist or a song, and it plays here.</Text>
       <Button label="Go to Home" icon="house.fill" hasTVPreferredFocus onPress={() => router.navigate('/(tabs)/(home)' as Href)} />
@@ -188,16 +194,16 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500' },
+  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500', color: ink.text },
   status: { position: 'absolute', top: 808, left: (1920 - 640) / 2, width: 640, alignItems: 'center' },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  statusText: { ...type.callout, fontSize: 27, color: colors.secondary, textAlign: 'center' },
-  notice: { color: colors.accent, fontWeight: '600' },
-  statusDetail: { color: colors.secondary, fontWeight: '500' },
-  panel: { position: 'absolute', top: 40, bottom: 300, left: sideLeft + coverSize + 168, right: 180 },
+  statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
+  notice: { color: ink.text, fontWeight: '600' },
+  statusDetail: { color: ink.muted, fontWeight: '500' },
+  panel: { position: 'absolute', top: 40, bottom: 300, right: 180 },
   controls: { position: 'absolute', left: 0, right: 0, top: 803 },
   scrubber: { marginTop: 17, marginBottom: 16 },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
   nothingTitle: { ...type.title1 },
-  nothingDetail: { ...type.body, color: colors.secondary, textAlign: 'center', marginBottom: 20 },
+  nothingDetail: { ...type.body, color: ink.muted, textAlign: 'center', marginBottom: 20 },
 });
