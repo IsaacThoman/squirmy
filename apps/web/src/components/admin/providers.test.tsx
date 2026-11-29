@@ -15,7 +15,7 @@ const provider: AcquisitionProvider = {
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0,
 }
-const policy: AcquisitionPolicy = { preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
   status: 'failed', error: 'The provider failed: gone', importId: null, createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
@@ -34,6 +34,20 @@ function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]
 }
 
 describe('providers admin', () => {
+  it('enables Subsonic discovery and validates the client wait independently of the provider timeout', async () => {
+    const props = renderProviders({ policy: { ...policy, subsonicOnDemand: true } })
+    const wait = screen.getByLabelText('Subsonic playback wait')
+    await userEvent.clear(wait)
+    await userEvent.type(wait, '121{Enter}')
+    expect(wait).toHaveAttribute('aria-invalid', 'true')
+    expect(props.onSavePolicy).not.toHaveBeenCalled()
+    await userEvent.clear(wait)
+    await userEvent.type(wait, '10{Enter}')
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ subsonicStreamWaitSeconds: 10 })
+    await userEvent.click(screen.getByRole('switch', { name: 'On-demand music in Subsonic clients' }))
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ subsonicOnDemand: false })
+  })
+
   it('shows what the cache holds against its limit, and describes the limit as eviction', () => {
     const GB = 1024 ** 3
     renderProviders({ usage: { cachedFiles: 110, cachedBytes: 6 * GB, pinnedBytes: 2 * GB, limitBytes: 5 * GB } })

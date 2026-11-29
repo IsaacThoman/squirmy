@@ -56,9 +56,10 @@ A smart playlist plays and shuffles from its **⋯** menu like any playlist. Its
 
 ## Home
 
-Home shows the rows the server sends, in its order. A row with nothing in it is left out, so a new listener sees **New on this server** and a few more rows as they listen.
+Home shows the rows the server sends, in its order. A row with nothing in it is left out. New listeners can start with **Stations** and **New on this server**.
 
 - **Jump back in**: the albums, playlists, artists, **Liked Songs**, mixes and radios you last played from, newest first, each once. A song played from Search, Home or your history counts for its album; songs a radio or a mix played count for the radio or the mix. Playing a radio's card starts that radio again.
+- **Stations** plays radio by mood, decade, or **Deep cuts**, which favors less-played songs and overlooked tracks from saved artists. Select a station to start it. Its card shows the opening song’s album cover when available. Home only shows stations with music you can play.
 - **Made for you**: up to six mixes, each a few artists you play that belong together (by their genres, by similar-artist data, by what you play in the same sittings, and by how alike they sound once the server has [analysed](../server/sonic-analysis.md#how-mixes-use-it) them), with your favourite songs by them and songs like them, ordered so tempo, key and energy flow from one song to the next. They are named after their slot and their leading genres, such as **Mix 1 · Indie Folk, Folk**, and made again each morning, so a mix stays the same all day. Open one for its page: **⋯** plays it, shuffles it, queues it or adds it to a playlist (a mix changes every day; a playlist made from it does not). Mixes need some listening first; until then the row is not there.
 - **Because you listened to** an artist you played a lot this month: similar artists with music on your server.
 - **Your top artists**: the artists you played most over the past 30 days.
@@ -67,8 +68,6 @@ Home shows the rows the server sends, in its order. A row with nothing in it is 
 - **Your playlists**, **New releases** by artists you saved or who are credited on albums in your library, **New on this server** (the albums most recently added to the server, whoever added them) and your [wantlist](./wantlist.md) (when it is turned on).
 
 From **Made for you** to **Most played**, the rows that hold what you usually play at this time of day (morning, afternoon, evening or night, where your device is) come first, and so does that mix within **Made for you**. Nothing on the page says so. Only plays that reached half the song or four minutes count towards mixes, top artists, Rediscover and Most played ([Listening history](../server/playback.md#listening-history)).
-
-Choose **Radio presets** from Home or from Search before you type. Pick a mood, a decade found in your server’s collection, or **Deep cuts** for less-played songs and overlooked tracks from saved artists.
 
 ## Search
 

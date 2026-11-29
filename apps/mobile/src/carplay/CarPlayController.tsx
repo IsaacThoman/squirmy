@@ -196,8 +196,9 @@ function ConnectedController() {
             playing = actions.playQueueEntryHere(action.entryId, action.track);
             break;
           case 'radio':
-            if (api) {
-              const radio = await api.radio[action.seed](action.id);
+          case 'station':
+            if (api && !live.current.offline) {
+              const radio = await (action.type === 'station' ? api.radio.preset(action.preset) : api.radio[action.seed](action.id));
               if (ready() && !live.current.offline) playing = live.current.actions.playRadioHere(radio);
             }
             break;

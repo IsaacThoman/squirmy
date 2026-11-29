@@ -57,7 +57,7 @@ function timeZone(): string | undefined {
 
 export function useHome(enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.home(), async api => prime(await api.catalog.home({ layout: 'personal', tz: timeZone() }),
+  return useApiQuery(queryKeys.home(), async api => prime(await api.catalog.home({ layout: 'personal', stations: 'true', tz: timeZone() }),
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
 }
 

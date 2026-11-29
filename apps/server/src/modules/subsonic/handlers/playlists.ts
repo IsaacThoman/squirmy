@@ -12,7 +12,11 @@ import { sql } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
 import { isoTime, uuidArray } from '../../catalog/sql.js'
 import { resolveMerged } from '../../catalog/redirects.js'
-import { trackAvailability } from '../../catalog/availability.js'
+import { onDemandRecordings } from '../../acquisition/coverage.js'
+import { trackExplicit } from '../../catalog/credits.js'
+import { explicitAllowed } from '../../catalog/explicit.js'
+import { onDemandPolicy } from '../on-demand.js'
+import type { SubsonicUser } from '../auth.js'
 import { usernameKey } from '../../auth/service.js'
 import {
   addPlaylistItems, createPlaylist, deletePlaylist, playlistFull, replacePlaylistItems, updatePlaylist, type PlaylistItemSlot,
@@ -21,7 +25,7 @@ import { playlistVisibleTo } from '../../userdata/playlist-access.js'
 import { dailySeed, smartTracks, type SmartTrackRow } from '../../userdata/smart.js'
 import { coverArtId, expectId, playlistId } from '../ids.js'
 import { ErrorCode, invalidParameter, missingParameter, notAuthorized, notFound, SubsonicError, type Context, type Handler, type Payload } from '../protocol.js'
-import { songs } from '../songs.js'
+import { fileForSong, songs } from '../songs.js'
 import { seconds, servableArt } from '../sql.js'
 
 type PlaylistRow = {
@@ -112,13 +116,35 @@ function toPlaylist(row: PlaylistRow, userId: string): Payload {
 }
 
 /** Every item in order, with whether the server can play it (what Subsonic clients see). */
-async function playlistItems(id: string) {
-  const items = await db.execute<{ itemId: string; recordingId: string; albumId: string | null }>(sql`
-    select id as "itemId", recording_id as "recordingId", album_id as "albumId" from playlist_items
-    where playlist_id = ${id} order by position, playlist_items.id`)
-  const resolved = await resolveMerged('recordings', items.map((item) => item.recordingId))
-  const availability = await trackAvailability([...resolved.values()])
-  return items.map((item) => ({ ...item, visible: availability.get(resolved.get(item.recordingId) ?? '') === 'server' }))
+async function playlistItems(ids: string[], user: SubsonicUser, includeOnDemand: boolean) {
+  const items = await db.execute<{ playlistId: string; itemId: string; recordingId: string; albumId: string | null }>(sql`
+    select playlist_id as "playlistId", id as "itemId", recording_id as "recordingId", album_id as "albumId"
+    from playlist_items where playlist_id = any(${uuidArray(ids)}) order by playlist_id, position, id`)
+  if (!items.length) return []
+  const [resolved, albums, allowed] = await Promise.all([
+    resolveMerged('recordings', items.map((item) => item.recordingId)),
+    resolveMerged('albums', items.flatMap((item) => item.albumId ? [item.albumId] : [])),
+    explicitAllowed(user.id),
+  ])
+  // The advisory and duration follow the same preferred file as the displayed song.
+  // Keeping the item id here preserves duplicate slots when an index is removed.
+  const slots = await db.execute<{ item: string; recording: string; owned: boolean; durationMs: number; explicit: boolean }>(sql`
+    select slot.item, r.id as recording, f.id is not null as owned,
+      coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
+      ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false)`} as explicit
+    from unnest(${uuidArray(items.map((item) => item.itemId))},
+      ${uuidArray(items.map((item) => resolved.get(item.recordingId) ?? null))},
+      ${uuidArray(items.map((item) => albums.get(item.albumId ?? '') ?? null))}) as slot(item, recording, album)
+    join recordings r on r.id = slot.recording
+    left join lateral (${fileForSong(user.id, sql`r.id`, sql`slot.album`)}) f on true`)
+  const covered = includeOnDemand
+    ? await onDemandRecordings(slots.filter((slot) => !slot.owned && !slot.explicit).map((slot) => slot.recording))
+    : new Set<string>()
+  const byItem = new Map(slots.map((slot) => [slot.item, slot]))
+  return items.map((item) => {
+    const slot = byItem.get(item.itemId)
+    return { ...item, durationMs: slot?.durationMs ?? 0, visible: !!slot && !slot.explicit && (slot.owned || covered.has(slot.recording)) }
+  })
 }
 
 async function readPlaylist(userId: string, value: string): Promise<PlaylistRow> {
@@ -127,7 +153,8 @@ async function readPlaylist(userId: string, value: string): Promise<PlaylistRow>
   return row
 }
 
-async function playlistWithSongs(userId: string, id: string): Promise<Payload> {
+async function playlistWithSongs(user: SubsonicUser, id: string): Promise<Payload> {
+  const userId = user.id
   const [row] = await playlistRows(userId, { ids: [id] })
   if (!row) throw notFound('Playlist')
   if (row.rules) {
@@ -135,8 +162,10 @@ async function playlistWithSongs(userId: string, id: string): Promise<Payload> {
     const stats = await smartRowStats(tracks)
     return { ...toPlaylist({ ...row, ...stats, artworkId: row.customArt ?? stats.artworkId }, userId), entry: await songs(userId, tracks.map((track) => ({ id: track.id, albumId: track.albumId }))) }
   }
-  const items = (await playlistItems(id)).filter((item) => item.visible)
-  return { ...toPlaylist(row, userId), entry: await songs(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId }))) }
+  const includeOnDemand = !!await onDemandPolicy(user)
+  const items = (await playlistItems([id], user, includeOnDemand)).filter((item) => item.visible)
+  const entry = await songs(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })), includeOnDemand)
+  return { ...toPlaylist(row, userId), songCount: entry.length, duration: seconds(items.reduce((sum, item) => sum + item.durationMs, 0)), entry }
 }
 
 /**
@@ -182,7 +211,7 @@ async function createOrOverwrite({ user, params }: Context): Promise<Payload> {
     const name = params.string('name')
     if (name) await updatePlaylist(user.id, row.id, { name: playlistName(name) })
     // Tracks already in the playlist keep their items, and with them when they were added.
-    const items = await playlistItems(row.id)
+    const items = await playlistItems([row.id], user, !!await onDemandPolicy(user))
     const reusable = new Map<string, string[]>()
     for (const item of items.filter((candidate) => candidate.visible)) {
       const list = reusable.get(item.recordingId) ?? []
@@ -194,13 +223,13 @@ async function createOrOverwrite({ user, params }: Context): Promise<Payload> {
       return itemId ? { itemId } : { trackId }
     })
     await replacePlaylistItems(user.id, row.id, mergeVisible(items, visible), items.map((item) => item.itemId))
-    return { playlist: await playlistWithSongs(user.id, row.id) }
+    return { playlist: await playlistWithSongs(user, row.id) }
   }
   const name = params.string('name')
   if (!name) throw missingParameter('name')
   const created = await createPlaylist(user.id, { name: playlistName(name) })
   if (tracks.length > 0) await addPlaylistItems(user.id, created.id, tracks.map((trackId) => ({ trackId })))
-  return { playlist: await playlistWithSongs(user.id, created.id) }
+  return { playlist: await playlistWithSongs(user, created.id) }
 }
 
 async function updatePlaylistHandler({ user, params }: Context): Promise<Payload> {
@@ -228,7 +257,7 @@ async function updatePlaylistHandler({ user, params }: Context): Promise<Payload
   if (!removed.size && added.length) {
     await addPlaylistItems(user.id, row.id, added.map((trackId) => ({ trackId })))
   } else if (removed.size) {
-    const items = await playlistItems(row.id)
+    const items = await playlistItems([row.id], user, !!await onDemandPolicy(user))
     const visible = items.filter((item) => item.visible)
     if ([...removed].some((index) => index >= visible.length)) throw invalidParameter('songIndexToRemove')
     const removedIds = new Set(visible.filter((_, index) => removed.has(index)).map((item) => item.itemId))
@@ -249,9 +278,25 @@ export const playlistEndpoints: Record<string, Handler> = {
       ownerId = owner.id
     }
     const rows = await withSmartStats(await playlistRows(user.id, { ownerId }))
+    const regular = rows.filter((row) => !row.rules)
+    const includeOnDemand = regular.length > 0 && !!await onDemandPolicy(user)
+    if (regular.length && (includeOnDemand || !await explicitAllowed(user.id))) {
+      const byId = new Map(regular.map((row) => [row.id, row]))
+      const items = await playlistItems([...byId.keys()], user, includeOnDemand)
+      for (const row of regular) {
+        row.songCount = 0
+        row.durationMs = 0
+      }
+      for (const item of items) {
+        if (!item.visible) continue
+        const row = byId.get(item.playlistId)!
+        row.songCount++
+        row.durationMs = Number(row.durationMs) + item.durationMs
+      }
+    }
     return { playlists: { playlist: rows.map((row) => toPlaylist(row, user.id)) } }
   },
-  getPlaylist: async ({ user, params }) => ({ playlist: await playlistWithSongs(user.id, expectId(params.required('id'), 'playlist').id) }),
+  getPlaylist: async ({ user, params }) => ({ playlist: await playlistWithSongs(user, expectId(params.required('id'), 'playlist').id) }),
   createPlaylist: createOrOverwrite,
   updatePlaylist: updatePlaylistHandler,
   deletePlaylist: async ({ user, params }) => {

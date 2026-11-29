@@ -90,8 +90,14 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   </>;
 }
 
-export function CollectionTile({ href, ...props }: CollectionButtonProps) {
-  return <ZoomLink href={href}><TileButton {...props} /></ZoomLink>;
+type TileActionProps = LinkedButtonProps<CollectionButtonProps> & { busy?: boolean; disabled?: boolean };
+
+export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
+  if ('href' in props) {
+    const { href, ...tile } = props;
+    return <ZoomLink href={href}><TileButton {...tile} /></ZoomLink>;
+  }
+  return <TileButton {...props} />;
 }
 
 /** A menu of `actions` under `title`, for a long press: `open` is undefined when there are none. */
@@ -108,10 +114,11 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
   return pinned ? <View style={styles.pinnedLine}><Icon name="pin.fill" size={10} color={colors.accent} />{text}</View> : text;
 }
 
-function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, busy, disabled }: TileActionProps) {
   const styles = useStyles();
   const menu = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
+    disabled={disabled} accessibilityState={{ busy, disabled }}
     style={({ pressed }) => [{ width: size }, pressed && styles.pressed]}>
     <View style={dim && styles.dim}>{cover}</View>
     <Text numberOfLines={4} style={[styles.collectionTitle, { marginTop: 7 }, dim && styles.fadedTitle]}>{title}</Text>

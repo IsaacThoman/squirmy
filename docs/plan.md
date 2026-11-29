@@ -145,13 +145,13 @@ A device is listed only while its socket is connected, so a paused phone that iO
 - **Artist pages:** image, bio, top tracks, and the full discography with owned albums lit.
 - **Album pages:** track list with per-track availability.
 - **Wantlist.** Gray items can be wanted; a matching import completes them. Off unless the admin turns it on (`wantlistEnabled`): with a provider that can fetch anything it is noise.
-- **Home:** made of your own listening, never editorial picks: where you were listening (Jump back in), daily mixes of artists you play that belong together (Made for you), artists like one you play a lot, your top artists of the month, songs you have not played in a while (Rediscover), what you played most, your playlists, new releases from your own artists (no karaoke or tribute acts), what is new on the server, and the wantlist when it is on. What you usually play at this time of day comes first, unannounced.
+- **Home:** made of your own listening, never editorial picks: where you were listening (Jump back in), daily mixes of artists you play that belong together (Made for you), artists like one you play a lot, your top artists of the month, songs you have not played in a while (Rediscover), what you played most, playable radio stations, your playlists, new releases from your own artists (no karaoke or tribute acts), what is new on the server, and the wantlist when it is on. What you usually play at this time of day comes first, unannounced.
 - **Library:** Your albums, artists, playlists and Liked Songs appear together, recently played first: what you last started playback from (its Play, Shuffle or a song on its page, on any device), then the rest by when it was added. On the web, Playlists, Albums, Artists and Songs narrow it to one kind.
 
 ## OpenSubsonic
 
 - **A second router at `/rest`** over the same services. First-party apps keep the native API.
-- **Owned music only.** Gray items never appear, and playlists skip unowned tracks.
+- **Library sync uses local files.** An optional acquisition policy lets authorized users discover and play covered catalog music in Subsonic searches, artist and album pages, and playlists.
 - **Separate credentials.** Classic Subsonic auth needs a recoverable password, so users generate revocable app passwords, stored encrypted. The `apiKey` extension is supported too.
 - **XML and JSON responses,** plus synthesized folder browsing for older clients.
 - **Mappings:** star ↔ likes, scrobble ↔ plays, `replayGain`, `musicBrainzId` and `isrc` on songs, lyrics by song ID, play queue ↔ session queue.

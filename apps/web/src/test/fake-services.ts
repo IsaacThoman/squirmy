@@ -214,7 +214,7 @@ export const uploadFiles: UploadFile[] = libraryTracks.slice(0, 2).map((track, i
   codec: 'flac', bytes: 10 * 1024 ** 2, durationMs: track.durationMs, uploadedAt: uploadAlbum.uploadedAt,
 }))
 
-const policy: AcquisitionPolicy = { preferLossless: true, maxFileBytes: 5e8, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 5e8, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 
 const stats: LibraryStats = { artists: 9, albums: 12, tracks: 118, files: 120, bytes: 4e8, durationMs: 3e7, matched: 100, unmatched: 8, inReview: 12, pending: 0, missing: 0 }
 
@@ -396,6 +396,10 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       trackPlayback: vi.fn(async () => ({ url: '/api/v1/share/stream?key=k', expiresAt: '2026-11-27T21:00:00.000Z', mime: 'audio/mpeg', preview: true, durationMs: 30_000 })),
     },
     radio: {
+      preset: vi.fn<ApiClient['radio']['preset']>(async () => ({
+        context: { type: 'radio', id: 'preset:deep-cuts', title: 'Deep cuts' },
+        tracks: libraryTracks.slice(0, 3).map(item => ({ trackId: item.id, durationMs: item.durationMs })),
+      })),
       mix: vi.fn(async (id: string) => found(mixDetail(id))),
       track: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `track:${id}`, title: null }, tracks: [{ trackId: id, durationMs: 1000 }] })),
       sonic: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `sonic:${id}`, title: null }, tracks: [{ trackId: id, durationMs: 1000 }] })),

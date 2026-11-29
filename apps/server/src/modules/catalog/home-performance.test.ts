@@ -79,7 +79,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('home performance', () => {
     const started = performance.now()
     await makeHomePicks(user.id)
     report.push(`picks run: ${Math.round(performance.now() - started)} ms`)
-    for (const url of ['/api/v1/home?layout=personal&tz=Europe/Berlin', '/api/v1/home']) {
+    for (const url of ['/api/v1/home?layout=personal&stations=true&tz=Europe/Berlin', '/api/v1/home']) {
       const times: number[] = []
       for (let run = 0; run < 5; run++) {
         const at = performance.now()

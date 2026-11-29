@@ -1,6 +1,6 @@
 import { releaseSubtitle, type Viewer } from '@squirmy/client-core';
 import type {
-  AlbumSummary, ArtistSummary, Artwork, HomeItem, HomeResponse, LibraryItem, PlaybackContext, PlaylistSummary, QueueEntry, TrackSummary,
+  AlbumSummary, ArtistSummary, Artwork, HomeItem, HomeResponse, LibraryItem, PlaybackContext, PlaylistSummary, QueueEntry, RadioPresetRequest, StationSummary, TrackSummary,
 } from '@squirmy/contracts';
 import { NOT_DOWNLOADED_LABEL, unavailableReason } from '../downloads/model';
 import { pendingQueueRow, queueRow } from '../player/session';
@@ -56,6 +56,7 @@ type PlayAction = {
 export type BrowseAction = PlayAction
   | { type: 'open'; route: BrowseRoute }
   | { type: 'radio'; seed: 'artist' | 'track'; id: string }
+  | { type: 'station'; preset: RadioPresetRequest }
   | { type: 'queue'; entryId: string; track: TrackSummary }
   | { type: 'run'; run: () => void | Promise<void> };
 
@@ -235,6 +236,13 @@ function trackRows(
   });
 }
 
+function stationRow(station: StationSummary, id: string, ui: BrowsePresentation): Row {
+  return {
+    item: { id, title: station.title, detail: 'Station', icon: 'antenna.radiowaves.left.and.right', enabled: !ui.offline },
+    artwork: station.artwork, action: { type: 'station', preset: { ...station.preset, startTrackId: station.startTrackId } },
+  };
+}
+
 function homeItemRow(item: HomeItem, idFor: (id: string) => string, ui: BrowsePresentation): Row {
   switch (item.kind) {
     case 'album': return albumRow(item.album, idFor(`album:${item.album.id}`), ui);
@@ -245,6 +253,7 @@ function homeItemRow(item: HomeItem, idFor: (id: string) => string, ui: BrowsePr
       const { id, name, description, artworks } = item.mix;
       return routeRow({ type: 'mix', id, title: name }, idFor(`mix:${id}`), description, 'music.note.list', artworks[0], ui);
     }
+    case 'station': return stationRow(item.station, idFor(item.station.id), ui);
     case 'radio': {
       const { id, seed, title, subtitle, artwork } = item.radio;
       return {
@@ -264,6 +273,7 @@ export function homePage(home: HomeResponse, ui: BrowsePresentation): BrowsePage
       case 'albums': rows = section.albums.map(album => albumRow(album, idFor(album.id), ui)); break;
       case 'artists': rows = section.artists.map(artist => artistRow(artist, idFor(artist.id), ui)); break;
       case 'playlists': rows = section.playlists.map(playlist => playlistRow(playlist, idFor(playlist.id), ui)); break;
+      case 'stations': rows = section.stations.map(station => stationRow(station, idFor(station.id), ui)); break;
       case 'tracks': rows = trackRows(idFor('song'), section.tracks, { type: 'other', id: section.id, title: section.title }, ui); break;
     }
     return rows.length ? [{ id: section.id, title: section.title, rows }] : [];
