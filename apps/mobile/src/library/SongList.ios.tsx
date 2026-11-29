@@ -56,7 +56,7 @@ const quick = {
 
 type Run = ReturnType<typeof useTrackActionRunner>['run'];
 /** `inset`: the row's distance from each side of the list, which its swipe actions reach past. */
-type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number };
+type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; noSwipes?: boolean };
 /** A row of the list that is not a song: the page's header, the footer. */
 const plainRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
 
@@ -91,7 +91,7 @@ export function SongList(props: SongListProps) {
       <List modifiers={[...listModifiers, ...list.modifiers, environment({ key: 'editMode', value: playlist?.editing ? 'active' : 'inactive' })]}>
         <List.ForEach data={rows} keyExtractor={songRowKey} recycling={false}
           onMove={playlist && tracks.length > 1 ? onMove : undefined}>
-          {({ item }) => <SongRow item={item} run={run} handlers={handlers} />}
+          {({ item }) => <SongRow item={item} run={run} handlers={handlers} noSwipes={props.noSwipes} />}
         </List.ForEach>
       </List>
     </Host>
@@ -182,7 +182,7 @@ const SongListItem = memo(function SongListItem(props: RowProps) {
   </Host>;
 }, sameRowProps);
 
-const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowProps) {
+const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes }: RowProps) {
   const { track, number, playlist, showArtist, album, artist } = item;
   const colors = useColors();
   const liked = useLiked('track', track.id, track.liked);
@@ -277,23 +277,23 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0 }: RowPro
           color={heartColor(heart, colors, colors.muted)} onPress={() => perform(liked ? quick.unlike : quick.like)} />
         <TrackActionsMenu actions={actions} onRun={perform} color={colors.text} label={`More options for ${track.title}`} />
       </HStack>
-      {playable && !current && <SwipeActions.Actions edge="leading">
+      {playable && !current && !noSwipes && <SwipeActions.Actions edge="leading">
         <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
           onPress={() => perform(quick.next)} />
       </SwipeActions.Actions>}
-      <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+      {!noSwipes && <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
         {playlist && <Button label="Remove from playlist" systemImage="trash" role="destructive" modifiers={[swipeLabelStyle]}
           onPress={() => handlers.remove(playlist.itemId)} />}
         {playable && !current && <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
           onPress={() => perform(quick.next)} />}
         {playable && <Button label={quick.last.title} systemImage="text.line.last.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#3D826D')]}
           onPress={() => perform(quick.last)} />}
-      </SwipeActions.Actions>
+      </SwipeActions.Actions>}
     </SwipeActions>
   );
 }, sameRowProps);
 
 function sameRowProps(a: RowProps, b: RowProps) {
-  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && sameRow(a.item, b.item);
+  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.noSwipes === b.noSwipes && sameRow(a.item, b.item);
 }
 
