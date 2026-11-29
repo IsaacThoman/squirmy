@@ -1,12 +1,12 @@
 import type { User } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  accountKey, AccountStore, otherAccountsBytes, parseAccounts, usageLine, type AccountBackend, type LegacyAccount,
+  accountKey, AccountStore, otherAccountsBytes, parseAccounts, usageLine, type AccountBackend,
 } from './accounts';
 import type { Server } from './server';
 
-const home: Server = { url: 'https://music.home', name: 'Home', version: '1.0.0', registrationRequiresInvite: true, wantlistEnabled: false };
-const club: Server = { url: 'http://192.168.1.20:4747', name: 'Club', version: '1.2.0', registrationRequiresInvite: false, wantlistEnabled: true };
+const home: Server = { url: 'https://music.home', name: 'Home', version: '1.0.0', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false };
+const club: Server = { url: 'http://192.168.1.20:4747', name: 'Club', version: '1.2.0', registrationRequiresInvite: false, wantlistEnabled: true, sharingEnabled: true };
 
 function user(id: string, username = id): User {
   return { id, username, displayName: null, role: 'member', canAcquire: false } as unknown as User;
@@ -16,8 +16,6 @@ function user(id: string, username = id): User {
 class FakeBackend implements AccountBackend {
   list: string | null = null;
   readonly tokens = new Map<string, string>();
-  legacyAccount: LegacyAccount | null = null;
-  readonly calls: string[] = [];
   async read() {
     return this.list;
   }
@@ -33,16 +31,6 @@ class FakeBackend implements AccountBackend {
   async removeToken(id: string) {
     this.tokens.delete(id);
   }
-  async legacy() {
-    return this.legacyAccount;
-  }
-  async removeLegacy() {
-    this.calls.push('removeLegacy');
-    this.legacyAccount = null;
-  }
-  async forgetStray() {
-    this.calls.push('forgetStray');
-  }
 }
 
 function store(backend = new FakeBackend(), now = { value: 1000 }) {
@@ -53,48 +41,20 @@ function store(backend = new FakeBackend(), now = { value: 1000 }) {
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('AccountStore', () => {
-  it('starts at Connect on a fresh install, and drops a token an earlier install left in the keychain', async () => {
-    const { store: accounts, backend } = store();
+  it('starts at Connect on a fresh install', async () => {
+    const { store: accounts } = store();
     expect(await accounts.load()).toEqual({ server: null, token: null, user: null });
-    expect(backend.calls).toEqual(['forgetStray']);
     expect(accounts.getSnapshot()).toEqual([]);
   });
 
-  it('moves the single account of an earlier version into the list, token and all', async () => {
-    const backend = new FakeBackend();
-    backend.legacyAccount = { server: home, user: user('u1', 'ada'), token: 'secret' };
-    const { store: accounts } = store(backend);
-    expect(await accounts.load()).toEqual({ server: home, token: 'secret', user: user('u1', 'ada') });
-    expect(backend.tokens).toEqual(new Map([['id-1', 'secret']]));
-    expect(backend.calls).toEqual(['removeLegacy']);
-    expect(parseAccounts(backend.list)).toEqual({
-      accounts: [{ key: accountKey(home.url, 'u1'), id: 'id-1', server: home, user: user('u1', 'ada'), usedAt: 1000 }],
-      current: accountKey(home.url, 'u1'),
-      pending: null,
-    });
-    // The next launch reads the list, as the earlier record is gone.
-    const again = store(backend).store;
-    expect(await again.load()).toEqual({ server: home, token: 'secret', user: user('u1', 'ada') });
-    expect(again.getSnapshot()).toMatchObject([{ key: accountKey(home.url, 'u1'), signedIn: true, current: true }]);
-  });
-
-  it('keeps an earlier version’s server without a session as the sign-in to open', async () => {
-    const backend = new FakeBackend();
-    backend.legacyAccount = { server: { ...home, registrationRequiresInvite: undefined, wantlistEnabled: undefined } as unknown as Server, user: null, token: null };
-    const { store: accounts } = store(backend);
-    // Servers saved before those settings were known are assumed to need an invite, and to have no wantlist.
-    expect(await accounts.load()).toEqual({ server: home, token: null, user: null });
-    expect(parseAccounts(backend.list)).toEqual({ accounts: [], current: null, pending: home });
-  });
-
-  it('hands back an earlier version’s token saved without its user, for the server to name', async () => {
-    const backend = new FakeBackend();
-    backend.legacyAccount = { server: home, user: null, token: 'old' };
-    const { store: accounts } = store(backend);
-    expect(await accounts.load()).toEqual({ server: home, token: 'old', user: null });
-    accounts.follow({ status: 'signedIn', server: home, token: 'old', user: user('u1') });
+  it('opens the account in use at the next launch, with its token', async () => {
+    const { store: accounts, backend } = store();
+    await accounts.load();
+    accounts.follow({ status: 'signedIn', server: home, token: 't1', user: user('u1', 'ada') });
     await settle();
-    expect(backend.tokens.get('id-1')).toBe('old');
+    const again = store(backend).store;
+    expect(await again.load()).toEqual({ server: home, token: 't1', user: user('u1', 'ada') });
+    expect(again.getSnapshot()).toMatchObject([{ key: accountKey(home.url, 'u1'), signedIn: true, current: true }]);
   });
 
   it('keeps every account signed in to, with its own token, and the one in use first', async () => {

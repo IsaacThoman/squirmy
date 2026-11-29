@@ -14,11 +14,6 @@ describe('saved session halves', () => {
     expect(joinSaved({ session: state }, { queue: half, tracks: [] })).toEqual({ session, tracks: [] });
   });
 
-  it('reads a session saved whole by an earlier version', () => {
-    const whole = { session: saved(), tracks: [] };
-    expect(joinSaved(whole, null)).toBe(whole);
-  });
-
   it('has nothing to restore without both halves', () => {
     expect(joinSaved(null, { queue: queue(), tracks: [] })).toBeNull();
     expect(joinSaved({ session: splitSaved(saved()).state }, null)).toBeNull();
