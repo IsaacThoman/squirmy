@@ -1,3 +1,5 @@
+import { createMockProvider } from '@squirmy/adapter-mock'
+import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
@@ -73,6 +75,8 @@ describe('on-demand Subsonic search', () => {
     expect(first.song.map((song: { title: string }) => song.title)).not.toContain('Signal 1')
     expect(search.mock.calls.map(([, options]) => [options.limit, options.offset])).toEqual([[50, 0], [50, 50]])
 
+    expect(search.mock.calls[1]?.[1].types).toEqual(['track'])
+
     const missing = first.song[2].id as string
     await recordMisses(db, providerId, 'recording', [missing.slice(3)], 'fixture miss')
     const expected = first.song.filter((song: { id: string }) => song.id !== missing)
@@ -94,4 +98,32 @@ describe('on-demand Subsonic search', () => {
     const result = (await client.call('search3', { query: 'signal' })).searchResult3
     expect(result.song.map((song: { id: string }) => song.id)).toEqual([ownedId])
   })
+  it('finds a symbol-only catalog artist without running local text search', async () => {
+    vi.spyOn(deezerProvider, 'search').mockResolvedValue({
+      artists: [{ ...artist, id: '789', name: '!!!', imageUrl: null }], albums: [], tracks: [],
+    })
+    const { searchResult3 } = await client.call('search3', { query: '!!!', albumCount: 0, songCount: 0 })
+    expect(searchResult3.artist).toMatchObject([{ name: '!!!', albumCount: 0 }])
+  })
+
+  it('finds playable catalog songs on the first search with a must-resolve provider', async () => {
+    const secret = 'test-secret'
+    const mock = createMockProvider({ secret, coverage: 'must_resolve' })
+    try {
+      await db.update(acquisitionProviders).set({
+        baseUrl: await mock.listen(), coverageOverride: 'must_resolve',
+      }).where(eq(acquisitionProviders.id, providerId))
+      invalidateProviders()
+      vi.spyOn(deezerProvider, 'search').mockResolvedValue({
+        artists: [], albums: [],
+        tracks: [{ ...tracks[2]!, id: '987654', title: 'Cold Search Song' }],
+      })
+      const { searchResult3 } = await client.json('search3', { query: 'cold search song', artistCount: 0, albumCount: 0 })
+      expect(searchResult3.song).toMatchObject([{ title: 'Cold Search Song' }])
+      expect(mock.resolved).toHaveLength(1)
+    } finally {
+      await mock.close()
+    }
+  })
+
 })

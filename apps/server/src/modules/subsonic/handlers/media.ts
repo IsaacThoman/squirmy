@@ -73,7 +73,7 @@ async function stream(context: Context): Promise<typeof sent> {
 async function download(context: Context): Promise<typeof sent> {
   const { params, reply } = context
   const recordingId = await resolve('track', expectId(params.required('id'), 'track').id)
-  const file = await playableFile(context, recordingId, true)
+  const file = await playableFile(context, recordingId)
   if (!file) return sent
   const response = await openStream(file, 'original', { ...rangeHeaders(context), download: true })
   reply.code(response.status).headers(response.headers)
