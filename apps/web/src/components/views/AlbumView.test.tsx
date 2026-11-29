@@ -1,10 +1,10 @@
-import { ApiError } from '@squirmy/client-core'
+import { ApiError, songCountLabel } from '@squirmy/client-core'
 import type { AlbumDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, artistDetail, summary } from '@/fixtures/catalog'
+import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
 import { users } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -502,6 +502,44 @@ describe('album page', () => {
     expect(within(versions).getByRole('link', { name: 'BLUE HOUR???' })).toHaveAttribute('href', `/album/${deluxe.id}`)
     const more = screen.getByRole('region', { name: /^More by / })
     expect(within(more).queryByRole('link', { name: 'BLUE HOUR???' })).toBeNull()
+  })
+
+  it('sits its header on the cover\'s colors, with its genre, year, quality and song count', async () => {
+    const { services, api } = fakeServices()
+    api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    const header = (await screen.findByRole('heading', { name: 'Blue Hour', level: 1 })).closest('header')!
+    expect(header.querySelector('[data-slot="artwork-backdrop"]')).not.toBeNull()
+    // "Album" goes without saying on an album's page.
+    expect(within(header).queryByText('Album')).toBeNull()
+    expect(within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))).toBeInTheDocument()
+    expect(within(header).getByText('Hi-Res Lossless')).toBeInTheDocument()
+    const tracks = blueHour.discs.flatMap(disc => disc.tracks)
+    expect(within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))).toHaveClass('uppercase')
+  })
+
+  it('ends with its Similar songs, which play the mix from a song and open it in full', async () => {
+    const { services, api, socket } = fakeServices()
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    const similar = await screen.findByRole('region', { name: 'Similar songs' })
+    expect(api.radio.albumMix).toHaveBeenCalledWith(blueHour.id)
+    const mix = similarMixDetail('album', blueHour.id)!
+    // The mix opens on the album's own best-known song, which the page has just listed.
+    const others = mix.tracks.filter(track => track.album?.id !== blueHour.id)
+    expect(within(similar).getAllByRole('button', { name: /^Play / }).map(button => button.getAttribute('aria-label'))).toEqual(others.map(track => `Play ${track.title}`))
+    expect(within(similar).getByRole('link', { name: 'See all' })).toHaveAttribute('href', `/similar/album/${blueHour.id}`)
+    await userEvent.click(within(similar).getByRole('button', { name: `Play ${others[1]!.title}` }))
+    await waitFor(() => expect(socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({
+      startIndex: mix.tracks.indexOf(others[1]!), context: { type: 'mix', id: mix.id },
+    }))
+  })
+
+  it('asks for no Similar songs where none of the album plays', async () => {
+    const { services, api } = fakeServices({ user: robin })
+    renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
+    await screen.findByRole('list', { name: 'Low Tide tracks' })
+    expect(api.radio.albumMix).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Similar songs' })).toBeNull()
   })
 
   it('shows no song count in the preview while it knows none', async () => {
