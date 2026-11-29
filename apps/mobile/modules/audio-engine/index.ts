@@ -23,7 +23,7 @@ export type NativeItem = {
   decoder: 'file' | 'stream';
   /** For a preload: it continues the loaded item's album in album order, so it is never crossfaded into. */
   albumRun: boolean;
-  /** Its timing, for crossfades; null when the server has not analysed it. Ignored by builds before it. */
+  /** Its timing, for crossfades; null when the server has not analysed it. */
   timing: NativeTiming | null;
 };
 
@@ -43,6 +43,7 @@ export type NativeStatus = {
   positionMs: number;
   /** Asked to play and not paused since, which includes loading and buffering to play. */
   playing: boolean;
+  /** The sound goes to AirPlay. iOS and tvOS only. */
   airPlay?: boolean;
 };
 
@@ -53,26 +54,26 @@ export type SquirmyAudio = {
   pause(): void;
   seek(positionMs: number): void;
   setGain(gain: number): void;
-  setRate?(rate: number): void;
+  setRate(rate: number): void;
   stop(): void;
   /** While true and nothing is loaded, plays silence so iOS keeps the app running. */
   holdAudioSession(hold: boolean): void;
-  /** The equalizer's curve, or null for none; heard after the lead. Missing in builds before it. */
-  setEqualizer?(curve: NativeEqualizer | null): void;
-  /** How long the next item overlaps the loaded one's end, in seconds; 0 for none. Missing in builds before it. */
-  setCrossfade?(seconds: number): void;
-  /** Crossfades follow the items' outro and intro (Smart transitions). Missing in builds before it. */
-  setSmartTransitions?(on: boolean): void;
-  /** A level from 0 to 1 over everything that plays (the sleep timer's fade). Missing in builds before it. */
-  setFade?(level: number): void;
+  /** The equalizer's curve, or null for none; heard after the lead. */
+  setEqualizer(curve: NativeEqualizer | null): void;
+  /** How long the next item overlaps the loaded one's end, in seconds; 0 for none. */
+  setCrossfade(seconds: number): void;
+  /** Crossfades follow the items' outro and intro (Smart transitions). */
+  setSmartTransitions(on: boolean): void;
+  /** A level from 0 to 1 over everything that plays (the sleep timer's fade). */
+  setFade(level: number): void;
   /** Synchronous, with the position read from the clock now. */
   getStatus(): NativeStatus;
   /**
    * The codecs to send in `/tracks/:id/playback`, such as `['flac', 'alac', 'aac', 'mp3', 'wav',
    * 'aiff', 'opus']`: Opus only when this device decodes it, decided once per run.
    */
-  probeCodecs?(): string[];
-  /** A TestFlight build, which shows the engine setting as development builds do. */
+  probeCodecs(): string[];
+  /** A TestFlight build, which shows the engine setting as development builds do. iOS and tvOS only. */
   readonly isTestFlight?: boolean;
   /**
    * Downloads `url` under `cacheKey` without playing it, unless it is downloading already; an
@@ -94,5 +95,5 @@ export type SquirmyAudio = {
 
 export type NativeCacheComplete = { cacheKey: string; uri: string; bytes: number };
 
-/** iOS and tvOS only; `null` elsewhere, and in an app built before it was added. */
+/** iOS, tvOS and Android; `null` elsewhere and where the app runs without its native modules (Expo Go). */
 export default requireOptionalNativeModule<SquirmyAudio>('SquirmyAudioEngine');

@@ -511,8 +511,6 @@ export type SessionCommand = z.infer<typeof SessionCommand>
  */
 export const UNDO_LIMIT = 20
 export const UNDO_KEEP_MS = 15 * 60_000
-/** The commands `undo` can undo. */
-export const UNDOABLE_COMMANDS = ['removeFromQueue', 'enqueue', 'moveInQueue', 'clearQueue'] as const satisfies readonly SessionCommand['type'][]
 
 /** Commands only the server issues. They go through the same reducer. */
 export const ServerSessionCommand = z.discriminatedUnion('type', [

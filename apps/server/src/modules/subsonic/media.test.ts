@@ -15,6 +15,7 @@ import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { albums, artists, assets, lyrics, mediaFiles, transcodes } from '../../database/schema.js'
 import { startJobs } from '../../jobs/index.js'
+import { sign } from '../../lib/crypto.js'
 import { runFfprobe } from '../../lib/ffmpeg.js'
 import { newPublicId } from '../../lib/ids.js'
 import { makeTone, writeHostileInputs } from '../../test/audio.js'
@@ -422,6 +423,10 @@ describe('subsonic media', () => {
       expect(Number(audio.format.duration)).toBeCloseTo(3.5, 0)
       expect((await get('getTranscodeStream', { ...params, mediaId: mp3.id, transcodeParams })).statusCode).toBe(400)
       expect((await get('getTranscodeStream', { ...params, transcodeParams: transcodeParams + 'x' })).statusCode).toBe(400)
+      // Signed over the file alone, without the recording and the source it was negotiated for.
+      const [profile, expires, fileId] = transcodeParams.split('.')
+      const fileOnly = `${profile}.${expires}.${fileId}`
+      expect((await get('getTranscodeStream', { ...params, transcodeParams: `${fileOnly}.${sign('subsonic-transcode', `${userId}:${fileOnly}`)}` })).statusCode).toBe(400)
 
       const fallback = await decisionFor({
         ...jsonBody,

@@ -70,11 +70,6 @@ const timing = {
   detailWaitMs: 10 * 60_000,
 }
 
-/** Overrides the placement timings in tests. */
-export function configurePlacement(options: Partial<typeof timing>) {
-  Object.assign(timing, options)
-}
-
 export type PlaceOptions = {
   /**
    * The check made while the import still identifies: only files usable now (see verify.ts),
