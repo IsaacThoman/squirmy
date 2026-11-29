@@ -59,5 +59,5 @@ type AppIntentsModule = {
   addListener(event: 'onRequest', listener: (request: IntentRequest) => void): EventSubscription;
 };
 
-/** iOS only; `null` on the TV, other platforms, and in an app built before it was added. */
+/** iOS only; `null` on the TV, other platforms and where the app runs without its native modules (Expo Go). */
 export default requireOptionalNativeModule<AppIntentsModule>('SquirmyAppIntents');
