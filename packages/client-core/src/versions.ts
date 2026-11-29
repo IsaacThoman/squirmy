@@ -1,12 +1,29 @@
-import type { AlbumDetail, AlbumVersion, TrackVersion, VersionQuality } from '@squirmy/contracts'
+import type { AlbumDetail, AlbumVersion, AudioTier, TrackVersion, VersionQuality } from '@squirmy/contracts'
 import { plural } from './format.js'
-import { audioQualityLabel, codecLabel, formatBitrate, formatSampleRate } from './signal.js'
+import { audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioQuality } from './signal.js'
 
 /**
  * Labels for the versions of an album or a song the server holds (an edition in one quality
  * tier, `AlbumVersion`), worded alike on every client: the Versions control of an album page
  * and the versions in Track info.
  */
+
+const tierRank: Record<AudioTier, number> = { lossy: 0, lossless: 1, hi_res_lossless: 2 }
+
+/**
+ * "Lossless" or "Hi-Res Lossless" under an album's title, as Apple Music badges an album: the
+ * tier of the version that plays. A picked version says its own; Automatic plays each song from
+ * its best copy, so it says the best tier held for the whole edition, and nothing when no
+ * lossless version has every song. Lossy, the ordinary case, has no badge.
+ */
+export function albumQuality(album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>): AudioQuality | null {
+  const versions = album.ownedVersions ?? []
+  const picked = album.versionId ? versions.find(version => version.id === album.versionId) : undefined
+  const candidates = picked ? [picked] : versions.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
+  let best: AudioTier = 'lossy'
+  for (const version of candidates) if (tierRank[version.quality.tier] > tierRank[best]) best = version.quality.tier
+  return best === 'lossy' ? null : best
+}
 
 /** Whether the album page shows a Versions control: the server holds two versions or more. */
 export function hasVersions(album: Pick<AlbumDetail, 'ownedVersions'>): boolean {
