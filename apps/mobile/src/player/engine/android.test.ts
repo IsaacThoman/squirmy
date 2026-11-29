@@ -57,7 +57,7 @@ describe('Android playback', () => {
     engine.dispose?.();
   });
 
-  it('uses the classic Android player on older builds', async () => {
+  it('uses the classic Android player without the native module (Expo Go)', async () => {
     fake.current.native = null;
     const { createPlayerEngine, ExpoAudioEngine, playbackRequest, runningEngine } = await import('./index');
     expect(runningEngine()).toBe('classic');

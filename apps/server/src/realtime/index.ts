@@ -10,7 +10,7 @@ import { authenticateToken } from '../modules/auth/service.js'
 import { smartPlaylistInvalidations } from '../modules/userdata/smart-refresh.js'
 import type { Realtime, RealtimeServer, RealtimeSocket, RealtimeTarget } from './types.js'
 
-export type { Realtime, RealtimeServer, RealtimeSocket, RealtimeTarget, SocketData } from './types.js'
+export type { Realtime, RealtimeServer } from './types.js'
 
 type QueryKey = readonly unknown[]
 

@@ -6,9 +6,6 @@ export type SavedState = Omit<SavedSession, 'queue'>;
 /** The large half (up to 5,000 entries per list), saved only when it changed, with the summaries its entries show. */
 export type SavedQueue = { queue: SessionQueue; tracks: TrackSummary[] };
 
-/** What a run before the session was saved in halves left: both in one item. */
-type SavedWhole = { session: SavedSession; tracks: TrackSummary[] };
-
 export function splitSaved(session: SavedSession): { state: SavedState; queue: SessionQueue } {
   const { queue, ...state } = session;
   return { state, queue };
@@ -16,12 +13,10 @@ export function splitSaved(session: SavedSession): { state: SavedState; queue: S
 
 /** The saved session, or null when there is none or its halves are missing. */
 export function joinSaved(
-  state: { session: SavedState | SavedSession } | null,
+  state: { session: SavedState } | null,
   queue: SavedQueue | null,
 ): { session: SavedSession; tracks: TrackSummary[] } | null {
-  if (!state) return null;
-  if ('queue' in state.session) return state as SavedWhole;
-  if (!queue) return null;
+  if (!state || !queue) return null;
   return { session: { ...state.session, queue: queue.queue }, tracks: queue.tracks };
 }
 

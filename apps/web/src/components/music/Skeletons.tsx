@@ -38,7 +38,7 @@ export function TrackRowsSkeleton({ rows = 8, art }: { rows?: number; art?: bool
     <div aria-hidden className="flex flex-col">
       {Array.from({ length: rows }, (_, row) => (
         <div key={row} className={cn('flex items-center gap-3', art ? 'h-11 compact:h-9' : 'h-10')}>
-          {art ? <Skeleton className="size-8 shrink-0 rounded-[5px] compact:size-7" /> : <div className="flex w-8 shrink-0 justify-center"><Skeleton className="h-3 w-4" /></div>}
+          {art ? <Skeleton className="size-8 shrink-0 rounded-cover-sm compact:size-7" /> : <div className="flex w-8 shrink-0 justify-center"><Skeleton className="h-3 w-4" /></div>}
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <Skeleton className="h-3 w-[min(16rem,60%)]" />
             {art && <Skeleton className="h-2.5 w-[min(9rem,35%)]" />}
