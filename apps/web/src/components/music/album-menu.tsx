@@ -1,5 +1,5 @@
 import type { ArtistRef, PlaylistSummary } from '@squirmy/contracts'
-import { Ban, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Shuffle } from 'lucide-react'
+import { AudioWaveform, Ban, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Shuffle } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import { librarySaveEntry, wantEntry } from './library-save-entry'
 
@@ -11,6 +11,7 @@ export type AlbumMenuOptions = {
   onPlay?: () => void
   /** Beside Play, as in the iOS app's menus. */
   onShuffle?: () => void
+  onSimilarSongs: () => void
   /** Waits for the album's songs when it has to fetch them; a failure is said on the entry. */
   onEnqueue: (placement: 'next' | 'last') => void | Promise<unknown>
   /** The user's own playlists; `null` is a new one. */
@@ -36,11 +37,12 @@ export type AlbumMenuOptions = {
 }
 
 /**
- * An album's menu, the same on its page and on its cards, wherever they are: play or shuffle it, queue it,
- * add it to a playlist, the one library entry, the Wantlist for what does not play, and its artists.
+ * An album's menu, the same on its page and on its cards, wherever they are: play or shuffle it, its
+ * Similar songs, queue it, add it to a playlist, the one library entry, the Wantlist for what does not
+ * play, and its artists.
  */
 export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
-  const { artists, playable, onPlay, onShuffle, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, onGoToArtist, blockedArtistIds, onToggleBlockArtist, onShare } = options
+  const { artists, playable, onPlay, onShuffle, onSimilarSongs, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, onGoToArtist, blockedArtistIds, onToggleBlockArtist, onShare } = options
   const blockedSet = new Set(blockedArtistIds ?? [])
   const blockEntries: MenuEntry[] = onToggleBlockArtist
     ? artists.map(artist => {
@@ -57,6 +59,7 @@ export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
   return [
     ...(onPlay ? [{ label: 'Play', icon: <Play />, disabled: !playable, onSelect: onPlay }] : []),
     ...(onShuffle ? [{ label: 'Shuffle', icon: <Shuffle />, disabled: !playable, onSelect: onShuffle }] : []),
+    { label: 'Similar songs', icon: <AudioWaveform />, disabled: !playable, onSelect: onSimilarSongs },
     // The queue may be out of sight: the entry says it worked.
     { label: 'Play next', icon: <ListStart />, disabled: !playable, onSelect: () => onEnqueue('next'), done: 'Playing next' },
     { label: 'Add to queue', icon: <ListEnd />, disabled: !playable, onSelect: () => onEnqueue('last'), done: 'Added to queue' },

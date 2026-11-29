@@ -14,7 +14,8 @@ import { createAlbum, createArtist } from '../../test/factories.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import type { SonicPoint } from '../sonic/index.js'
 import { resetSonicIndex } from '../sonic/vectors.js'
-import { artistLine, cluster, genreLabel, interleave, listMixes, makeMixes, saveMixes, sequenceCost, smoothOrder } from './mixes.js'
+import { artistLine, sequenceCost, smoothOrder } from './mix-shared.js'
+import { cluster, genreLabel, interleave, listMixes, makeMixes, saveMixes } from './mixes.js'
 import { artistSoundAffinity, pairKey } from './sonic.js'
 
 vi.mock('../acquisition/coverage.js', () => ({

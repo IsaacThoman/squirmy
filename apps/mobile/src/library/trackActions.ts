@@ -87,14 +87,12 @@ export function useTrackActionRunner(inSheet = false) {
       case 'download': return void manager?.addTrack(track);
       case 'retryDownload': return void manager?.retry();
       case 'removeDownload': return void manager?.removeTrack(track.id);
-      case 'radio':
-      case 'sonicRadio': {
+      case 'radio': {
         // The menu has closed by the time the server answers, so the player says it is on its
         // way until it plays, and a failure shows there too.
         if (!api) return undefined;
-        const start = action.id === 'radio' ? api.radio.track : api.radio.sonic;
         let starting: number | null = null;
-        if (radioStarts.run('radio', () => start(track.id).then(radio => {
+        if (radioStarts.run('radio', () => api.radio.track(track.id).then(radio => {
           if (starting !== null) playbackStatus.withdraw(starting);
           actions.playRadio(radio);
         }, () => playbackStatus.report({ message: `Couldn’t start a radio from “${track.title}”` })))) {

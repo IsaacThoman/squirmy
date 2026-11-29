@@ -4,7 +4,7 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * hands it to a view in components/views.
  */
 import { ApiError, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
-import type { HomeSection, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
+import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
 import { Compass, Download, Folder, Image, Layers, Users } from 'lucide-react'
@@ -14,7 +14,7 @@ import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
   isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenres, useHome, useLibraryList, useLibraryMatches,
-  useLikedTracks, useMix, usePlaylist, usePlaylists, useWants,
+  useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { matchingPlaylists, useMergedSearch, useSearchPages } from '@/api/use-search'
@@ -139,10 +139,19 @@ const isEmptySection = (section: HomeSection) => {
   }
 }
 
-/** `/mix/:id`: a mix made for the user, read-only, from Home's Made for you. */
+/** `/mix/:id`: a mix made for the user, read-only, from Home's Made for you or Jump back in. */
 export function MixPage() {
-  const id = useParams().id ?? ''
-  const query = useMix(id)
+  const query = useMix(useParams().id ?? '')
+  return <LoadedMix query={query} />
+}
+
+/** `/similar/track/:id`, `/similar/album/:id`: a song's or album's Similar songs, made on the first open of the day. */
+export function SimilarMixPage({ type }: { type: MixSeed['type'] }) {
+  const query = useSimilarMix(type, useParams().id ?? '')
+  return <LoadedMix query={query} />
+}
+
+function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
   const controls = usePlayerControls()
   const library = useLibrary()
   const viewer = useViewer()

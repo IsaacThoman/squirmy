@@ -434,13 +434,22 @@ describe('Library', () => {
       await userEvent.click(within(grid).getByRole('button', { name: 'More options for Blue Hour' }))
       // The one library entry waits for the album, which says it is saved.
       expect(await screen.findByRole('menuitem', { name: 'Remove from library' })).toBeEnabled()
-      expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Add to playlist', 'Remove from library', 'Share…', 'Go to Mira Vale', 'Block artist'])
+      expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Play', 'Shuffle', 'Similar songs', 'Play next', 'Add to queue', 'Add to playlist', 'Remove from library', 'Share…', 'Go to Mira Vale', 'Block artist'])
       await userEvent.keyboard('{Escape}')
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
 
       fireEvent.contextMenu(within(grid).getByRole('link', { name: 'Glass City' }))
       expect(await screen.findByRole('menuitem', { name: 'Save to library' })).toBeEnabled()
-      expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Add to playlist', 'Save to library', 'Share…', 'Go to North Index', 'Block artist'])
+      expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Play', 'Shuffle', 'Similar songs', 'Play next', 'Add to queue', 'Add to playlist', 'Save to library', 'Share…', 'Go to North Index', 'Block artist'])
+    })
+
+    it('opens a similar mix from an album card', async () => {
+      await renderLibrary('/library?filter=albums')
+      const grid = await main().findByRole('list', { name: 'Albums' })
+      fireEvent.contextMenu(within(grid).getByRole('link', { name: 'Blue Hour' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Similar songs' }))
+      expect(await screen.findByRole('heading', { name: 'Similar to Blue Hour' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Back to Library' })).toBeInTheDocument()
     })
 
     it('queue an album and save it from the menu', async () => {

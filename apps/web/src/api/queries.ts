@@ -1,7 +1,7 @@
 import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
 import { ApiError, type ApiClient } from '@squirmy/client-core'
-import { Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type Page, type SearchResults, type TrackSummary, type UploaderFilter } from '@squirmy/contracts'
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useQuery, type InfiniteData, type InfiniteQueryObserverResult } from '@tanstack/react-query'
+import { Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixSeed, type Page, type SearchResults, type TrackSummary, type UploaderFilter } from '@squirmy/contracts'
+import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
 import { useCallback, useRef } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
@@ -59,6 +59,21 @@ export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.m
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
 export function useMix(id: string) {
   return useQuery(mixQuery(useApi(), id))
+}
+
+export function useSimilarMix(type: MixSeed['type'], id: string) {
+  const api = useApi()
+  const queryClient = useQueryClient()
+  return useQuery({
+    queryKey: queryKeys.similarMix(type, id),
+    queryFn: ({ signal }) => byId(id, async () => {
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id))
+      // Playback and drops refer to the resulting mix by its own id.
+      // A request that outlives sign-out must not put the old user's mix back in the cache.
+      if (!signal.aborted) queryClient.setQueryData(queryKeys.mix(mix.id), mix)
+      return mix
+    }),
+  })
 }
 
 export const albumQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.album(id), queryFn: () => byId(id, () => api.catalog.album(id)) })

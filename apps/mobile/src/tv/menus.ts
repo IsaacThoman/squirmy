@@ -63,7 +63,7 @@ export function useAddToPlaylist() {
 
 /**
  * A song's context menu, the phone's song menu in the system's glass menu: play, queue, the
- * heart, the stars (for a user who shows ratings), the radios, its album and artist, a playlist,
+ * heart, the stars (for a user who shows ratings), radio, similar songs, its album and artist, a playlist,
  * and removing it from the playlist it is in.
  */
 export function useTrackMenu(track: TrackSummary | undefined, options: TrackActionOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
@@ -91,7 +91,7 @@ export function useTrackMenu(track: TrackSummary | undefined, options: TrackActi
 }
 
 /**
- * The menu of a tile: an album's (play, queue, a playlist, its artists) or Open for anything
+ * The menu of a tile: an album's (play, queue, similar songs, a playlist, its artists) or Open for anything
  * else, as on the phone, with the playlists as a submenu.
  */
 export function useCollectionMenu() {

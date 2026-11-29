@@ -7,9 +7,10 @@ import { loadFailure } from '../../data/errors';
 import { useLibraryActions, useLiked } from '../../data/library';
 import { useAlbum, useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
-import { albumActions } from '../../library/albumActions';
+import { albumActions, albumMixAvailable } from '../../library/albumActions';
 import { pageHref } from '../../library/links';
 import { albumCollection, albumTypeLabels, useCollectionDim } from '../../library/shared';
+import { similarSongsId } from '../../library/similarSongs';
 import { usePlaybackActions } from '../../playback';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
@@ -62,6 +63,7 @@ export function AlbumPage({ id }: { id: string }) {
   }, {
     play,
     enqueue: placement => actions.enqueue(tracks, placement),
+    openSimilar: albumMixAvailable(data, viewer) ? () => openPage('songs', similarSongsId('album', data.id)) : undefined,
     addToPlaylist: addRow,
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.

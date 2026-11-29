@@ -36,6 +36,47 @@ const remaster = {
 }
 
 describe('album page', () => {
+  it('opens a similar mix from the album menu without starting playback', async () => {
+    const { services, api, socket } = fakeServices()
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await userEvent.click(await albumMenuItem('Similar songs'))
+    expect(await screen.findByRole('heading', { name: 'Similar to Blue Hour' })).toBeInTheDocument()
+    expect(api.radio.albumMix).toHaveBeenCalledWith(blueHour.id)
+    expect(socket.session.current).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Back to album' }))
+    expect(await screen.findByRole('heading', { name: 'Blue Hour' })).toBeInTheDocument()
+  })
+
+  it('opens a song mix as a Jam guest and applies the host’s rules when asked to play it', async () => {
+    const { services, api, socket } = fakeServices()
+    socket.serverSet(session => ({
+      ...session, jam: { id: 'abcdefghijklmnopqrstuv', hostUserId: robin.id, queuePolicy: 'host', startedAt: 0, role: 'member', members: [] },
+    }))
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    const track = blueHour.discs[0]!.tracks[0]!
+    await userEvent.click(await screen.findByRole('button', { name: `More options for ${track.title}` }))
+    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Similar songs' }))
+    expect(await screen.findByRole('heading', { name: 'Similar to Night Swimming' })).toBeInTheDocument()
+    expect(api.radio.trackMix).toHaveBeenCalledWith(track.id)
+    expect(api.radio.track).not.toHaveBeenCalled()
+    expect(socket.session.current).toBeNull()
+
+    await userEvent.click(await albumMenuItem('Play'))
+    expect(await screen.findByText(/Only the host can choose what plays/)).toBeInTheDocument()
+    expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
+  })
+
+  it('disables similar mixes for songs and albums the listener cannot play', async () => {
+    const { services } = fakeServices({ user: robin })
+    renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
+    expect(await albumMenuItem('Similar songs')).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.keyboard('{Escape}')
+    const track = lowTide.discs[0]!.tracks[0]!
+    await userEvent.click(await screen.findByRole('button', { name: `More options for ${track.title}` }))
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('shows track credits and shared work headings without changing playback order', async () => {
     const { services, api, socket } = fakeServices()
     const disc = blueHour.discs[0]

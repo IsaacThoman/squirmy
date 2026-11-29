@@ -281,7 +281,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       switch (seed.type) {
         case 'preset': return api.radio.preset(seed.preset)
         case 'artist': return api.radio.artist(seed.id)
-        case 'sonic': return api.radio.sonic(seed.id)
         case 'track': return api.radio.track(seed.id)
       }
     },
