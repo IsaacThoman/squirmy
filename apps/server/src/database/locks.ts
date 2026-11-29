@@ -42,8 +42,7 @@ export type SessionLock = { release(): Promise<void> }
 
 /**
  * Takes the lock for `key` without waiting: null when this or another process holds it.
- * Keys are hashed with `hashtext`, as the locks taken before this module were, so a
- * process of the previous version and one of this version still exclude each other.
+ * Keys are hashed with `hashtext`, as every advisory lock key in the server is.
  */
 export async function trySessionLock(key: string): Promise<SessionLock | null> {
   if (held.has(key)) return null
