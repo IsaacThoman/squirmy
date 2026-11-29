@@ -1,5 +1,6 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail } from '@squirmy/contracts'
-import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
+import type { AlbumDetail, AlbumSummary, ArtistDetail, MixDetail } from '@squirmy/contracts'
+import { albumQuality, audioQualityLabel, songCountLabel } from '@squirmy/client-core'
+import { AudioLines, MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { TRACK_LIST_POLL_FOR_MS } from '@/api/queries'
@@ -8,10 +9,11 @@ import { TagEditor } from '@/components/admin/TagEditor'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
-import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { Rail, RailItem } from '@/components/music/Rail'
+import { SimilarSongs } from '@/components/music/SimilarSongs'
 import { TrackRowsSkeleton } from '@/components/music/Skeletons'
 import { TrackList } from '@/components/music/TrackList'
 import { VersionsMenu } from '@/components/music/VersionsMenu'
@@ -22,7 +24,7 @@ import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
-import { formatReleaseDate, formatTotalDuration, plural } from '@/lib/format'
+import { formatReleaseDate } from '@/lib/format'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -39,6 +41,8 @@ type AlbumViewProps = {
   album: AlbumDetail
   /** The lead artist's page, once loaded: other versions of the album and more by them follow the songs. */
   artist?: ArtistDetail
+  /** The album's Similar songs mix, once loaded: its first songs end the page. */
+  similar?: MixDetail
   onPlayAlbum?: (album: AlbumSummary) => void
   /**
    * Asks the server for the album again, from the "still looking" state, and keeps asking for
@@ -52,7 +56,7 @@ type AlbumViewProps = {
  * the library), the menu (which plays or shuffles it), and the full track list. Nothing says what is on the server; a member who may not
  * fetch music sees gray rows and, for a partial album, one line of how much plays.
  */
-export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewProps) {
+export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: AlbumViewProps) {
   const navigate = useNavigate()
   const library = useLibrary()
   const viewer = useViewer()
@@ -95,17 +99,13 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
   return (
     <div>
       <CollectionHeader
-        kind={albumTypeLabel(album.type)}
         title={album.title}
-        tint={album.artwork?.color}
+        backdrop={album.artwork}
         art={<Cover artwork={album.artwork} size={600} alt={`${album.title} cover`} dimmed={dimmed} />}
         byline={<><ArtistLinks credit={album} /><DownloadedBadge target={target} /></>}
-        meta={[
-          album.year ? String(album.year) : null,
-          // The songs listed, as the iOS app counts them: `trackCount` can run ahead of the list while it fills in.
-          tracks.length > 0 && `${plural(tracks.length, 'song')}, ${formatTotalDuration(album.durationMs)}`,
-          note,
-        ]}
+        // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
+        meta={[album.type !== 'album' && albumTypeLabel(album.type), album.genres[0], album.year ? String(album.year) : null]}
+        details={<AlbumDetails album={album} songs={tracks.length} note={note} />}
         actions={(
           <PlayActions
             id={album.id}
@@ -175,10 +175,11 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
           {album.description && <p className="text-pretty text-sm leading-relaxed text-muted-foreground">{album.description}</p>}
         </footer>
 
-        {(versions.length > 0 || more.length > 0) && (
+        {(versions.length > 0 || (more.length > 0 && artist) || similar) && (
           <div className="mt-10 flex flex-col gap-8">
             {versions.length > 0 && <AlbumRail title="Other versions" albums={versions} onPlayAlbum={onPlayAlbum} />}
             {more.length > 0 && artist && <AlbumRail title={`More by ${artist.name}`} href={`/artist/${artist.id}`} albums={more} onPlayAlbum={onPlayAlbum} />}
+            {similar && <SimilarSongs mix={similar} albumId={album.id} />}
           </div>
         )}
       </div>
@@ -191,6 +192,27 @@ export function AlbumView({ album, artist, onPlayAlbum, onRefresh }: AlbumViewPr
         />
       )}
     </div>
+  )
+}
+
+/**
+ * Under an album's title, as on iOS: its quality where it is lossless, why it does not all play,
+ * and how many songs it has and how long they last, in small capitals.
+ */
+function AlbumDetails({ album, songs, note }: { album: AlbumDetail; songs: number; note: string | null }) {
+  const quality = albumQuality(album)
+  return (
+    <>
+      {quality && (
+        <p className="flex items-center gap-1 text-sm text-muted-foreground">
+          <AudioLines aria-hidden className="size-3.5" />
+          {audioQualityLabel(quality)}
+        </p>
+      )}
+      {note && <p className="text-sm text-muted-foreground">{note}</p>}
+      {/* The songs listed, as the iOS app counts them: `trackCount` can run ahead of the list while it fills in. */}
+      {songs > 0 && <HeaderCaps>{songCountLabel(songs, { durationMs: album.durationMs })}</HeaderCaps>}
+    </>
   )
 }
 
