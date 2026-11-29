@@ -63,17 +63,8 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
  */
 async function restore(queryClient: QueryClient, store: AccountStore): Promise<AuthEvent> {
   const stored = await store.load();
-  if (!stored.server || !stored.token) return { type: 'restored', ...stored };
-  if (stored.user) {
-    await restoreCache(queryClient, accountKey(stored.server.url, stored.user.id));
-    return { type: 'restored', ...stored };
-  }
-  // A session saved without its user (by an early version) has to ask the server once.
-  try {
-    return { type: 'restored', ...stored, user: await apiFor(stored.server.url, stored.token, requestTimeoutMs).auth.me() };
-  } catch (error) {
-    return { type: 'restored', server: stored.server, token: null, user: null, expired: error instanceof ApiError && error.status === 401 };
-  }
+  if (stored.token) await restoreCache(queryClient, accountKey(stored.server.url, stored.user.id));
+  return { type: 'restored', ...stored };
 }
 
 type AccountContextValue = {
@@ -354,7 +345,7 @@ export function useWantlistEnabled(): boolean {
 /** Whether the signed-in server lets members make public share links. Off, Share sends the name only. */
 export function useSharingEnabled(): boolean {
   const { state } = useAccount();
-  return state.status === 'signedIn' && state.server.sharingEnabled === true;
+  return state.status === 'signedIn' && state.server.sharingEnabled;
 }
 
 /** The server's root URL, or an empty string before one is chosen. */
