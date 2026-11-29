@@ -7,7 +7,7 @@ import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, us
 import { useNavigate } from 'react-router'
 import { useScrollContainer } from '@/components/layout/scroll-context'
 import { ExplicitBadge, Spinner } from '@/components/ui/feedback'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { type MenuEntry } from '@/components/ui/menu'
 import { isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { dragBadge, draggedTracks, endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT, useDensity } from '@/lib/density'
@@ -21,7 +21,7 @@ import { Equalizer } from './Equalizer'
 import { SaveHeart } from './LibrarySave'
 import { PrefetchLink } from './PrefetchLink'
 import { onControl, SelectionContext, useSelected } from './selection'
-import { songsLabel, trackCreditEntries, trackMenuEntries } from './track-menu'
+import { songsLabel, trackMenuEntries } from './track-menu'
 import { usePickedTracks, useTrackSelection, type TrackBatch } from './track-selection'
 import { useTrackRowMenu } from './TrackRowMenu'
 import { useVirtualRows } from './use-virtual-rows'
@@ -230,7 +230,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   const dropSide = reorder?.target?.index === index ? reorder.target.side : undefined
 
   const album = variant === 'album'
-  const credits = album ? trackCreditEntries(track, navigate) : []
   // Over artwork the button and the markers are white; in the number column they take the text's colors.
   const playButton = (overArt: boolean) => !unavailable && (
     <button
@@ -260,12 +259,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       <span title={track.title} className={cn('truncate text-sm font-medium', unavailable && 'text-faded-foreground')}>{movementName ?? track.title}</span>
       <DownloadedBadge track={track} />
       {track.explicit && <ExplicitBadge />}
-      {credits.length > 0 && (
-        <DropdownMenu
-          entries={credits}
-          trigger={<button type="button" aria-label={`Credits for ${track.title}`} className="shrink-0 rounded-sm px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11">Credits</button>}
-        />
-      )}
       {unavailable && <span className="sr-only">({unavailableText})</span>}
       {selected && <span className="sr-only">(selected)</span>}
     </div>
