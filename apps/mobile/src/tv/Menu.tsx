@@ -15,8 +15,8 @@ type Props = {
 
 /**
  * The system's context menu for the focusable thing inside: hold the click on it and the glass
- * menu opens beside it, as across tvOS. Without the native view (an older build) the children
- * show alone.
+ * menu opens beside it, as across tvOS. Without the native view (outside a tvOS build) the
+ * children show alone.
  */
 export function Menu({ actions, onAction, title, children }: Props) {
   if (!NativeMenu) return <>{children}</>;

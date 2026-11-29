@@ -860,11 +860,6 @@ export function useIsPlaying(): boolean {
   return useSessionValue(snapshot => snapshot.session.playing);
 }
 
-/** Whether `trackId` is the current entry's track. */
-export function useIsCurrentTrack(trackId: string | undefined): boolean {
-  return useSessionValue(snapshot => Boolean(trackId) && snapshot.session.current?.trackId === trackId);
-}
-
 /** `playing` or `paused` while `trackId` is the current entry's track, otherwise null. */
 export function useCurrentTrackState(trackId: string | undefined): 'playing' | 'paused' | null {
   return useSessionValue(({ session }) => !trackId || session.current?.trackId !== trackId ? null : session.playing ? 'playing' : 'paused');
