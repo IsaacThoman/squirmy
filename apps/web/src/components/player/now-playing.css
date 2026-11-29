@@ -98,7 +98,12 @@
     width: calc((100cqw - var(--pane-gap)) / 2);
   }
 
+  /*
+   * The pane is a flex column, where auto margins shrink an item to its content. The queue's
+   * rows are positioned (virtualized) and give it none, so the width is set, not left to them.
+   */
   .now-playing-queue > * {
+    width: 100%;
     max-width: 36rem;
     margin-inline: auto;
   }
