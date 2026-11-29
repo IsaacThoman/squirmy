@@ -6,6 +6,7 @@ import { recordings, users } from '../../database/schema.js'
 import { forbidden } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
 import { editionFreeTitle } from '../search/keys.js'
+import { assertFileNotBlocked } from './blocked.js'
 import { trackExplicit } from './credits.js'
 import { uuidArray } from './sql.js'
 import { trackSummaries } from './summaries.js'
@@ -118,11 +119,16 @@ export async function fileExplicit(file: { tags: { explicit?: boolean } | null; 
 }
 
 /**
- * Refuses an explicit file to a user who does not allow explicit content, with 403
- * `explicit_not_allowed`: the playback descriptor and the stream routes, behind the queue's
- * own filter, so a stale queue, an older app or a saved link cannot play one.
+ * Refuses an explicit file to a user who does not allow explicit content (`explicit_not_allowed`),
+ * or a file by a blocked artist (`artist_blocked`), with 403: the playback descriptor and the
+ * stream routes, behind the queue's own filter, so a stale queue, an older app or a saved link
+ * cannot play one.
  */
-export async function assertFileAllowed(userId: string, file: { tags: { explicit?: boolean } | null; recordingId: string | null }): Promise<void> {
+export async function assertFileAllowed(
+  userId: string,
+  file: { tags: { explicit?: boolean } | null; recordingId: string | null; albumId?: string | null },
+): Promise<void> {
+  await assertFileNotBlocked(userId, file)
   if (await fileExplicit(file) && !await explicitAllowed(userId)) {
     throw forbidden('Explicit content is turned off for this account', 'explicit_not_allowed')
   }

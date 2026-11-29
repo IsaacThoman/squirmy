@@ -1,4 +1,4 @@
-import { albumTypeLabel, artistAvailabilityNote, canFetch, plural } from '@squirmy/client-core';
+import { albumTypeLabel, artistAvailabilityNote, canFetch, isArtistBlocked, plural } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -63,24 +63,28 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   const { canPlay, offline, viewer } = useAvailability();
   const liked = useLiked('artist', artist.id, artist.liked);
   const likeFailure = useLikeFailure('artist', artist.id);
-  const { setLiked } = useLibraryActions();
+  const { setLiked, setArtistBlocked } = useLibraryActions();
   const starts = useStartGuard();
   const { tab, open } = useNavigate();
   const menu = useCollectionMenu();
   const dim = useCollectionDim();
   const link = useCallback((page: Parameters<typeof pageHref>[1], to: string) => pageHref(tab, page, to), [tab]);
   const scroll = useRef(new Animated.Value(0)).current;
+  const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer);
   const top = artist.topTracks;
   const groups = useMemo(() => releaseGroups(artist), [artist]);
   const latest = useMemo(() => latestRelease(groups), [groups]);
   const row = useMemo(() => topRow(latest, top), [latest, top]);
   const context = useMemo((): PlaybackContext => ({ type: 'artist', id: artist.id, title: artist.name }), [artist.id, artist.name]);
-  const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(top, { start, shuffle, context }), [actions, context, top]);
-  const playable = top.some(canPlay);
+  const play = useCallback((shuffle: boolean, start?: number) => {
+    if (blocked) return;
+    actions.playTracks(top, { start, shuffle, context });
+  }, [actions, blocked, context, top]);
+  const playable = !blocked && top.some(canPlay);
   // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
-  const radioOffered = !placeholder && !offline && (artist.radio ?? (artist.inLibrary || canFetch(viewer)));
+  const radioOffered = !placeholder && !offline && !blocked && (artist.radio ?? (artist.inLibrary || canFetch(viewer)));
   const radio = () => {
-    if (!api) return;
+    if (!api || blocked) return;
     starts.run('radio', () => {
       const starting = playbackStatus.report(radioStartingNotice);
       return api.radio.artist(artist.id).then(answer => {
@@ -90,7 +94,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
     });
   };
   const heart = heartButton(liked, artist.name, likeFailure);
-  const facts = [artist.disambiguation, ...artist.genres.slice(0, 2), !placeholder && artistAvailabilityNote(artist, viewer)].filter(Boolean).join(' · ');
+  const facts = [blocked ? 'Blocked' : null, artist.disambiguation, ...artist.genres.slice(0, 2), !placeholder && artistAvailabilityNote(artist, viewer)].filter(Boolean).join(' · ');
   const hasImage = Boolean(artist.image);
 
   return <View style={styles.page}>
@@ -113,13 +117,28 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
             : <SystemButton label="Start radio" icon="dot.radiowaves.left.and.right" prominent onPress={radio} />)}
           {!placeholder && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined}
             accessibilityLabel={heart.label} onPress={() => setLiked('artist', artist.id, !liked, artist.name)} />}
+          {!placeholder && !offline && !blocked && (
+            <SystemButton icon="nosign" accessibilityLabel={`Block ${artist.name}`} onPress={() => void setArtistBlocked(artist.id, true, artist.name)} />
+          )}
         </View>
       </View>
+      {blocked && (
+        <View style={styles.blockedBanner}>
+          <View style={styles.blockedText}>
+            <Text style={styles.blockedTitle}>You’ve blocked this artist</Text>
+            <Text style={styles.blockedBody}>Songs by {artist.name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+          </View>
+          <SystemButton label="Unblock artist" icon="nosign" prominent onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
+        </View>
+      )}
       {placeholder ? <ActivityIndicator style={styles.loading} color={colors.secondary} /> : <>
-        {row.length > 0 && <TopRow items={row} top={top} onPlay={start => play(false, start)}
+        {row.length > 0 && <TopRow items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
           onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} link={link} />}
         {groups.map(group => {
-          const items = group.albums.slice(0, shelfLimit).map(album => dim(releaseTile(album, group.key, link, artist.id)));
+          const items = group.albums.slice(0, shelfLimit).map(album => {
+            const tile = dim(releaseTile(album, group.key, link, artist.id));
+            return blocked ? { ...tile, dim: true } : tile;
+          });
           const more = (group.paged ? group.total : group.albums.length) > items.length;
           return <Shelf<Collection | null> key={group.key} title={group.title} items={more ? [...items, null] : items}
             keyOf={item => item?.key ?? 'see-all'}
@@ -159,8 +178,8 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
 }
 
 /** The newest release beside the top songs, two to a column, as one row that scrolls sideways. */
-function TopRow({ items, top, onPlay, onSeeAll, onOpenAlbum, link }: {
-  items: TopRowItem[]; top: readonly TrackSummary[]; onPlay: (start: number) => void; onSeeAll: () => void;
+function TopRow({ items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
+  items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
   onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
 }) {
   const { toggleIfCurrent } = usePlaybackActions();
@@ -168,15 +187,15 @@ function TopRow({ items, top, onPlay, onSeeAll, onOpenAlbum, link }: {
     switch (item.kind) {
       case 'latest': return <View>
         <Text style={styles.rowTitle}>Latest Release</Text>
-        <LatestCard album={item.album} collection={albumCollection(item.album, link)} onPress={() => onOpenAlbum(item.album.id)} />
+        <LatestCard album={item.album} collection={blocked ? { ...albumCollection(item.album, link), dim: true } : albumCollection(item.album, link)} onPress={() => onOpenAlbum(item.album.id)} />
       </View>;
       case 'songs': return <View>
         <Text style={styles.rowTitle}>{item.first ? 'Top Songs' : ' '}</Text>
         <View style={styles.songColumn}>
-          {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth}
+          {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked}
             subtitle={track.album ? track.album.title : track.artistCredit}
             // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
-            onPress={() => { if (!toggleIfCurrent(track.id)) onPlay(item.start + index); }} />)}
+            onPress={() => { if (!blocked && !toggleIfCurrent(track.id)) onPlay(item.start + index); }} />)}
         </View>
       </View>;
       case 'all': return <View>
@@ -184,7 +203,7 @@ function TopRow({ items, top, onPlay, onSeeAll, onOpenAlbum, link }: {
         <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
       </View>;
     }
-  }, [link, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
+  }, [blocked, link, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
   return <View style={styles.topRow}>
     <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />
@@ -248,4 +267,11 @@ const styles = StyleSheet.create({
   aboutCard: { maxWidth: 1300, padding: 32, borderRadius: 18, backgroundColor: colors.platter },
   aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
   bio: { ...type.body, color: colors.text, lineHeight: 42 },
+  blockedBanner: {
+    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: 20,
+    backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,
+  },
+  blockedText: { flex: 1, gap: 6 },
+  blockedTitle: { ...type.headline, color: colors.text },
+  blockedBody: { ...type.body, color: colors.secondary },
 });

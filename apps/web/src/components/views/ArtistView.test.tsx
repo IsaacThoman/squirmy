@@ -229,4 +229,74 @@ describe('the artist page', () => {
     expect(await screen.findByRole('menuitem', { name: 'Remove from library' })).toBeEnabled()
     expect(screen.getByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
   })
+
+  it('shows the blocked artist banner, grays out all music and releases, and unblocks on click', async () => {
+    const contributed = album('slow-motion').discs[0].tracks[0]
+    let blocked = true
+    const { fake } = await renderPage(
+      artist => ({
+        ...artist,
+        blocked: true,
+        radio: false,
+        composedOrProduced: [contributed],
+        sections: [
+          { key: 'album', title: 'Albums', total: 1, items: [blueHour] },
+          { key: 'appears_on', title: 'Appears on', total: 1, items: [slowMotion] },
+        ],
+      }),
+      {
+        setup: fake => {
+          fake.api.auth.me.mockImplementation(async () => ({ ...currentUser, blockedArtistIds: blocked ? [id] : [] }))
+          fake.api.catalog.artist.mockImplementation(async () => ({
+            ...artistDetail(id)!,
+            blocked,
+            radio: !blocked,
+            composedOrProduced: [contributed],
+            sections: [
+              { key: 'album', title: 'Albums', total: 1, items: [blueHour] },
+              { key: 'appears_on', title: 'Appears on', total: 1, items: [slowMotion] },
+            ],
+          }))
+          fake.api.userdata.unblockArtist.mockImplementation(async () => {
+            blocked = false
+            return { ok: true as const }
+          })
+        },
+      },
+    )
+    await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
+    // Prominent banner with Unblock button and no radio button.
+    expect(screen.getByText('You’ve blocked this artist')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Start Mira Vale radio' })).toBeNull()
+
+    // Every song (Top songs and Composed / Produced) is grayed out with no play button.
+    const topSongs = screen.getByRole('list', { name: 'Top songs' })
+    expect(within(topSongs).queryAllByRole('button', { name: /^Play / })).toHaveLength(0)
+    expect(within(topSongs).getAllByTitle('Artist blocked').length).toBeGreaterThan(0)
+    const composed = screen.getByRole('list', { name: 'Composed / Produced' })
+    expect(within(composed).queryAllByRole('button', { name: /^Play / })).toHaveLength(0)
+    expect(within(composed).getByTitle('Artist blocked')).toBeInTheDocument()
+
+    // Every album (including Appears on) is grayed out with no play button.
+    const albums = screen.getByRole('region', { name: 'Albums' })
+    expect(within(albums).queryByRole('button', { name: 'Play Blue Hour' })).toBeNull()
+    expect(within(albums).getByRole('link', { name: 'Blue Hour (Artist blocked)' })).toBeInTheDocument()
+    const appearsOn = screen.getByRole('region', { name: 'Appears on' })
+    expect(within(appearsOn).queryByRole('button', { name: 'Play Slow Motion' })).toBeNull()
+    expect(within(appearsOn).getByRole('link', { name: 'Slow Motion (Artist blocked)' })).toBeInTheDocument()
+
+    // Clicking Unblock artist restores the profile.
+    await userEvent.click(screen.getByRole('button', { name: 'Unblock artist' }))
+    await waitFor(() => expect(fake.api.userdata.unblockArtist).toHaveBeenCalledWith(id))
+    await waitFor(() => expect(screen.queryByText('You’ve blocked this artist')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Start Mira Vale radio' })).toBeInTheDocument()
+  })
+
+  it('lets a user block an artist from the profile menu', async () => {
+    const { fake } = await renderPage(artist => artist)
+    await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Block artist' }))
+    await waitFor(() => expect(fake.api.userdata.blockArtist).toHaveBeenCalledWith(id))
+  })
 })

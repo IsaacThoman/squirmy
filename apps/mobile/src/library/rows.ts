@@ -24,6 +24,8 @@ export type SongRowItem = {
   kind?: string;
   /** Pressed while it can't play, the row opens the song's album (`SongListProps.onUnavailable`). */
   opens?: boolean;
+  /** Forces the row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
+  forceUnavailable?: string;
 };
 
 /** What a row does when pressed. One object per list, which never changes, so no row redraws for it. */
@@ -68,7 +70,7 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames'> & {
+export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
   /** The list has `onUnavailable`. */
   opens?: boolean;
 }): SongRowItem[] {
@@ -87,6 +89,7 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
       artist,
       kind,
       opens: opens && Boolean(track.album),
+      forceUnavailable,
     };
   });
 }
@@ -132,5 +135,5 @@ export function pressVerb(current: 'playing' | 'paused' | null): string {
 export function sameRow(a: SongRowItem, b: SongRowItem) {
   return a === b || (a.key === b.key && a.track === b.track && a.index === b.index && a.number === b.number
     && a.playlist?.itemId === b.playlist?.itemId && a.playlist?.id === b.playlist?.id && a.showArtist === b.showArtist && a.album === b.album && a.artist === b.artist && a.kind === b.kind
-    && a.opens === b.opens && a.addedByName === b.addedByName);
+    && a.opens === b.opens && a.addedByName === b.addedByName && a.forceUnavailable === b.forceUnavailable);
 }

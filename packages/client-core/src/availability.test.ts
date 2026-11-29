@@ -1,8 +1,8 @@
 import type { AlbumSummary, TrackAvailability } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  albumNote, albumPresentation, artistAvailabilityNote, artistReleaseCounts, canFetch, EXPLICIT_OFF_LABEL, explicitBlocked, isPlayable, librarySave, UNAVAILABLE_LABEL,
-  unavailableLabel, type Viewer,
+  albumNote, albumPresentation, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, EXPLICIT_OFF_LABEL, explicitBlocked,
+  isArtistBlocked, isPlayable, librarySave, UNAVAILABLE_LABEL, unavailableLabel, type Viewer,
 } from './availability.js'
 
 const admin: Viewer = { role: 'admin', canAcquire: false }
@@ -50,6 +50,29 @@ describe('explicit content', () => {
     // A server from before the setting says nothing, and nothing is kept back.
     expect(isPlayable({ availability: 'server', explicit: true }, admin)).toBe(true)
     expect(unavailableLabel({ explicit: true }, admin)).toBe(UNAVAILABLE_LABEL)
+  })
+})
+
+describe('blocked artists', () => {
+  const blockedId = '01900000-0000-7000-8000-000000000001'
+  const otherId = '01900000-0000-7000-8000-000000000002'
+  const blocking: Viewer = { ...admin, blockedArtistIds: [blockedId] }
+
+  it('refuses tracks and dims albums crediting a blocked artist, whatever their availability', () => {
+    const track = { availability: 'server' as const, artists: [{ id: otherId }, { id: blockedId }] }
+    expect(isArtistBlocked(blockedId, blocking)).toBe(true)
+    expect(isArtistBlocked(otherId, blocking)).toBe(false)
+    expect(artistBlocked(track, blocking)).toBe(true)
+    expect(isPlayable(track, blocking)).toBe(false)
+    expect(unavailableLabel(track, blocking)).toBe(ARTIST_BLOCKED_LABEL)
+    expect(albumPresentation({ availability: 'full', artists: [{ id: blockedId }] }, blocking)).toBe('dimmed')
+  })
+
+  it('leaves tracks and albums by other artists playable', () => {
+    const track = { availability: 'server' as const, artists: [{ id: otherId }] }
+    expect(artistBlocked(track, blocking)).toBe(false)
+    expect(isPlayable(track, blocking)).toBe(true)
+    expect(albumPresentation({ availability: 'full', artists: [{ id: otherId }] }, blocking)).toBe('normal')
   })
 })
 

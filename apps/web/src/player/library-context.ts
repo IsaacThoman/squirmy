@@ -47,6 +47,8 @@ export type LibraryActions = {
   showRatings: boolean
   /** Sets the user's 1 to 5 stars for a song, 0 to remove them. Shows at once, goes back if the server refuses. */
   setRating: (track: TrackSummary, rating: number) => Promise<void>
+  /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
+  setArtistBlocked: (artist: { id: string; name: string }, blocked: boolean) => Promise<void>
 }
 
 export const LibraryContext = createContext<LibraryActions | null>(null)

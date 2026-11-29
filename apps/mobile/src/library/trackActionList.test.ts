@@ -33,11 +33,11 @@ describe('trackActions', () => {
   });
 
   it('offers everything for a playable track on the server', () => {
-    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist']);
+    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist']);
   });
 
   it('offers Share after the radio while the server allows links, online only', () => {
-    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'share', 'album', 'artist']);
+    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'share', 'album', 'artist', 'blockArtist']);
     // A gray song can be shared too: the page shows it as not available.
     expect(ids(track({ availability: 'none' }), state({ sharing: true, playable: false }))).toContain('share');
     expect(ids(track(), state({ sharing: true, offline: true }))).not.toContain('share');
@@ -62,9 +62,9 @@ describe('trackActions', () => {
   });
 
   it('offers the current track only Play while paused, and never Play next', () => {
-    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'info']);
+    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist', 'info']);
     expect(trackActions(track(), state({ current: 'paused' }))[0]?.title).toBe('Play');
-    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'info']);
+    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'radio', 'sonicRadio', 'album', 'artist', 'blockArtist', 'info']);
   });
 
   it('offers Track info for the current track only, as a sheet', () => {
@@ -91,8 +91,8 @@ describe('trackActions', () => {
     expect(entry({ playable: false, wanted: true, wantFailure: false }, true)[1]).toEqual({ id: 'unwant', title: 'Couldn’t remove from wantlist. Try again', icon: 'exclamationmark.circle' });
   });
 
-  it('lets a gray track only be saved, wanted and opened', () => {
-    expect(ids(track({ availability: 'none' }), state({ playable: false }))).toEqual(['like', 'want', 'album', 'artist']);
+  it('lets a gray track only be saved, wanted, opened, and its artist blocked', () => {
+    expect(ids(track({ availability: 'none' }), state({ playable: false }))).toEqual(['like', 'want', 'album', 'artist', 'blockArtist']);
   });
 
   it('starts a radio only from a song the server plays for this user', () => {
@@ -113,7 +113,14 @@ describe('trackActions', () => {
   });
 
   it('offers no wantlist when the server has it off', () => {
-    expect(ids(track({ availability: 'none' }), state({ playable: false, wantlist: false }))).toEqual(['like', 'album', 'artist']);
+    expect(ids(track({ availability: 'none' }), state({ playable: false, wantlist: false }))).toEqual(['like', 'album', 'artist', 'blockArtist']);
+  });
+
+  it('offers Unblock artist when the track artist is blocked', () => {
+    const viewer = { role: 'member' as const, canAcquire: false, blockedArtistIds: ['ar'] };
+    const blocked = trackActions(track(), state({ playable: false, viewer }));
+    expect(blocked.find(action => action.id === 'unblockArtist')).toMatchObject({ title: 'Unblock artist', artistRef: { id: 'ar', name: 'Artist' } });
+    expect(blocked.some(action => action.id === 'blockArtist')).toBe(false);
   });
 
   it('leaves out what needs the server while offline', () => {

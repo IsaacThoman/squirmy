@@ -46,6 +46,7 @@ import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
 import { artistRadioTracks } from '../enrichment/detail.js'
@@ -472,7 +473,16 @@ function fits(placed: Placed, recent: Placed[], level: (typeof levels)[number]):
  */
 type Ranked = Pick<Candidate, 'id' | 'albumId' | 'artistIds' | 'primaryArtistId' | 'owned' | 'related' | 'score'>
 
-function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Profile, 'points' | 'artists'>, limit: number): T[] {
+type PickOptions = {
+  /** Recordings by blocked artists: kept in the list (grayed out and skipped), never crowding out playable music. */
+  blocked?: ReadonlySet<string>
+  /** Require the first pick to be unblocked when any unblocked candidate exists. */
+  requirePlayableFirst?: boolean
+}
+
+function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Profile, 'points' | 'artists'>, limit: number, options: PickOptions = {}): T[] {
+  const blocked = options.blocked ?? new Set<string>()
+  const maxBlocked = Math.floor(limit / 2)
   const placedOf = (candidate: T): Placed => ({
     id: candidate.id,
     artistId: candidate.primaryArtistId ?? candidate.artistIds[0] ?? null,
@@ -482,14 +492,19 @@ function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Pr
   const sequence = [...history]
   const left = [...ranked]
   const chosen: T[] = []
+  let blockedChosen = 0
   while (chosen.length < limit && left.length > 0) {
     const recent = sequence.slice(-(WINDOW - 1))
     const previous = profile.points.get(sequence.at(-1)?.id ?? '')
     const value = (candidate: T) => candidate.score - transitionCost(previous, profile.points.get(candidate.id), weights)
+    const hasPlayableLeft = blocked.size > 0 && left.some((candidate) => !blocked.has(candidate.id))
+    const allowBlocked = !hasPlayableLeft || (!(options.requirePlayableFirst && chosen.length === 0) && blockedChosen < maxBlocked)
     let index = -1
     for (const step of steps) {
       if (!step.related && chosen.length >= FILL_UP_TO) continue
-      const allowed = (candidate: T) => candidate.related === step.related && fits(placedOf(candidate), recent, step.level)
+      const allowed = (candidate: T) => candidate.related === step.related
+        && (allowBlocked || !blocked.has(candidate.id))
+        && fits(placedOf(candidate), recent, step.level)
       const best = bestOf(left, (candidate) => allowed(candidate), value)
       index = best.index
       if (index < 0) continue
@@ -502,6 +517,7 @@ function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Pr
     if (index < 0) break
     const [next] = left.splice(index, 1)
     chosen.push(next!)
+    if (blocked.has(next!.id)) blockedChosen += 1
     sequence.push(placedOf(next!))
   }
   return chosen
@@ -561,7 +577,11 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     return rows.map((candidate) => ({ ...candidate, owned, coListened: near.get(candidate.id) ?? 0 }))
   }))
   const candidates = found.flat()
-  profile.points = await sonicPoints([...seeds.map((seed) => seed.id), ...candidates.map((candidate) => candidate.id)])
+  const [points, blocked] = await Promise.all([
+    sonicPoints([...seeds.map((seed) => seed.id), ...candidates.map((candidate) => candidate.id)]),
+    blockedRecordingsFor(request.userId, candidates.map((candidate) => candidate.id)),
+  ])
+  profile.points = points
   const sonic = candidates.map((candidate) => similarity(sound, candidate.id))
   const known = sonic.filter((value) => value !== null)
   // Unknown sound counts as average, except in a sonic radio, where sounding alike is the point.
@@ -570,15 +590,21 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     .map((candidate, index) => ({ ...candidate, sonic: sonic[index] ?? unknown }))
     .map((candidate) => ({ ...candidate, ...score(candidate, profile, random) }))
     .sort((a, b) => b.score - a.score)
-  return pick(ranked, history, profile, request.limit).map((candidate) => ({
+  return pick(ranked, history, profile, request.limit, { blocked }).map((candidate) => ({
     trackId: candidate.id,
     albumId: candidate.albumId,
     durationMs: candidate.durationMs,
     state: candidate.owned ? 'ready' : 'preparing',
+    ...(blocked.has(candidate.id) ? { blocked: true } : {}),
   }))
 }
 
 /** Every preset candidate is already on theme. Use the same sliding variety window as seed radios. */
-export function pickPresetTracks<T extends Omit<Ranked, 'artistIds' | 'related'>>(ranked: T[], points: Map<string, SonicPoint>, limit: number): T[] {
-  return pick(ranked.map(track => ({ ...track, artistIds: [], related: true })), [], { points, artists: new Set() }, limit)
+export function pickPresetTracks<T extends Omit<Ranked, 'artistIds' | 'related'>>(
+  ranked: T[],
+  points: Map<string, SonicPoint>,
+  limit: number,
+  options: PickOptions = {},
+): T[] {
+  return pick(ranked.map(track => ({ ...track, artistIds: [], related: true })), [], { points, artists: new Set() }, limit, options)
 }

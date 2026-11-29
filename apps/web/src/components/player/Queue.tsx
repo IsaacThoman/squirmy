@@ -18,7 +18,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Switch } from '@/components/ui/switch'
 import { draggedMusic } from '@/lib/drag'
 import { dropIndex } from '@/lib/reorder'
-import { explicitBlocked, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
+import { ARTIST_BLOCKED_LABEL, artistBlocked, explicitBlocked, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { useViewer } from '@/player/on-demand-context'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/api/errors'
@@ -328,9 +328,10 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   // Built and mounted when it opens, from its button or a right-click, as a track list row's.
   const { rowProps, trigger, renderMenu } = useTrackRowMenu({ longPress })
   const viewer = useViewer()
-  // An explicit song queued before explicit content was turned off is gray too: the server refuses it.
-  const failed = readsUnavailable(entry, outage) || explicitBlocked(track, viewer)
-  const failedText = readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
+  // An explicit song queued before explicit content was turned off, or a song by a blocked artist, is gray too: the server refuses it.
+  const blocked = Boolean(entry.blocked) || artistBlocked(track, viewer)
+  const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer)
+  const failedText = blocked ? ARTIST_BLOCKED_LABEL : readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
   const loading = current && (waiting || entry.state === 'preparing')
   // Picking a song to play is the host's, in someone's jam.
   const onPlay = failed || !rights.transport ? undefined : play

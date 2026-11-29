@@ -145,7 +145,7 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
   const { now } = context
   switch (command.type) {
     case 'play': {
-      if (!s.current || s.current.state === 'failed') return advance(s, context, 'manual')
+      if (!s.current || !isPlayable(s.current)) return advance(s, context, 'manual')
       if (s.playing) return s
       const atEnd = s.current.durationMs > 0 && s.positionMs >= s.current.durationMs
       return { ...s, playing: true, positionMs: atEnd ? 0 : s.positionMs, anchorAt: now }
@@ -172,7 +172,12 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       const entries = command.tracks.map(seed => toEntry(seed, context.nextId()))
       const shuffle = command.shuffle ?? s.shuffle
       const order = shuffle ? shuffleEntries(entries, command.seed) : entries
-      const start = command.startIndex === undefined ? order[0]! : entries[Math.min(command.startIndex, entries.length - 1)]!
+      const requested = command.startIndex === undefined ? order.find(isPlayable) : entries[Math.min(command.startIndex, entries.length - 1)]
+      const requestedAt = requested ? order.indexOf(requested) : -1
+      const start = requested && isPlayable(requested)
+        ? requested
+        : (requestedAt >= 0 ? order.slice(requestedAt).find(isPlayable) : undefined) ?? order.find(isPlayable)
+      if (!start) return s
       const at = order.indexOf(start)
       const upcoming = shuffle ? [...order.slice(at + 1), ...order.slice(0, at)] : order.slice(at + 1)
       return {
@@ -226,7 +231,7 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       // Only the server keeps what an edit replaced; its answer brings the change.
       return s
     case 'transfer': {
-      const playing = (command.play ?? s.playing) && s.current !== null && s.current.state !== 'failed'
+      const playing = (command.play ?? s.playing) && s.current !== null && isPlayable(s.current)
       if (command.deviceId === s.activeDeviceId && playing === s.playing) return s
       return { ...reanchor(s, now), activeDeviceId: command.deviceId, playing, stalled: isPreparing(s.current) }
     }
@@ -254,6 +259,8 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
     }
     case 'setEntryState':
       return setEntryState(s, command.trackId, command.state, context)
+    case 'setBlockedTracks':
+      return setBlockedTracks(s, command.trackIds, command.blocked, context)
     case 'updateTracks':
       return updateTracks(s, command)
     case 'setAutoplayQueue': {
@@ -387,7 +394,7 @@ function jump(s: Session, entryId: string, now: number): Session {
   const inQueue = s.queue.findIndex(item => item.id === entryId)
   const inAutoplay = inQueue < 0 ? s.autoplayQueue.findIndex(item => item.id === entryId) : -1
   const entry = inQueue >= 0 ? s.queue[inQueue] : s.autoplayQueue[inAutoplay]
-  if (!entry || entry.state === 'failed') return s
+  if (!entry || !isPlayable(entry)) return s
   const skipped = inQueue >= 0 ? s.queue.slice(0, inQueue) : s.queue
   const kept = skipped.filter(item => item.queued)
   const passed = skipped.filter(item => !item.queued && isPlayable(item))
@@ -530,6 +537,29 @@ function setEntryState(s: Session, trackId: string, state: QueueEntry['state'], 
   return next
 }
 
+function setBlockedTracks(s: Session, trackIds: readonly string[], blocked: boolean, context: Context): Session {
+  if (!trackIds.length) return s
+  const ids = new Set(trackIds)
+  const update = (entry: QueueEntry): QueueEntry => {
+    if (!ids.has(entry.trackId) || Boolean(entry.blocked) === blocked) return entry
+    if (blocked) return { ...entry, blocked: true }
+    const { blocked: _blocked, ...rest } = entry
+    return rest
+  }
+  const current = s.current && update(s.current)
+  const next: Session = {
+    ...s,
+    current,
+    queue: mapEntries(s.queue, update),
+    history: mapEntries(s.history, update),
+    autoplayQueue: mapEntries(s.autoplayQueue, update),
+    playedInCycle: mapEntries(s.playedInCycle, update),
+  }
+  if (current === s.current && !queueChanged(s, next)) return s
+  if (blocked && current && current !== s.current) return advance(next, context, 'failed')
+  return next
+}
+
 function startEntry(s: Session, entry: QueueEntry, now: number, playing: boolean): Session {
   const finished = s.current && isPlayable(s.current) ? s.current : null
   return {
@@ -554,11 +584,15 @@ function capPosition(entry: QueueEntry, positionMs: number): number {
 
 function toEntry(seed: QueueSeed, id: string): QueueEntry {
   const entry: QueueEntry = { id, trackId: seed.trackId, albumId: seed.albumId ?? null, durationMs: seed.durationMs, state: seed.state ?? 'ready' }
-  return seed.addedBy === undefined ? entry : { ...entry, addedBy: seed.addedBy }
+  return {
+    ...entry,
+    ...(seed.addedBy !== undefined ? { addedBy: seed.addedBy } : {}),
+    ...(seed.blocked ? { blocked: true } : {}),
+  }
 }
 
 function isPlayable(entry: QueueEntry): boolean {
-  return entry.state !== 'failed'
+  return entry.state !== 'failed' && !entry.blocked
 }
 
 function isPreparing(entry: QueueEntry | null): boolean {

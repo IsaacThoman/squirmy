@@ -1,6 +1,6 @@
 import { creditGroups } from '@squirmy/client-core'
 import type { TrackSummary } from '@squirmy/contracts'
-import { ArrowDown, ArrowUp, AudioWaveform, Check, Disc3, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
+import { ArrowDown, ArrowUp, AudioWaveform, Ban, Check, Disc3, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import type { JamRights } from '@/player/player-context'
 import { librarySaveEntry, wantEntry } from './library-save-entry'
@@ -36,6 +36,8 @@ export type TrackMenuOptions = {
    * which replace what plays. Everything, when left out.
    */
   rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
+  /** Artists blocked by the viewer, to offer Block / Unblock artist. */
+  blockedArtistIds?: readonly string[]
 }
 
 export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptions['navigate']): MenuEntry[] {
@@ -49,7 +51,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
  * screen its whole title and credit, then play next, queue, playlists, the radios, saving it (the heart), the Wantlist, its album and artists.
  */
-export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights }: TrackMenuOptions): MenuEntry[] {
+export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
   const unmovable = queued && rights?.reorder === false
   const playNext: MenuEntry[] = unmovable || (queued && queued.index === 0) ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unqueueable }]
@@ -58,6 +60,17 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
     : queued.index < queued.count - 1 ? [{ label: 'Move to end', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Moved to end', disabled: unqueueable }] : []
   const noRadio = unavailable || rights?.transport === false
   const credits = trackCreditEntries(track, navigate)
+  const blockedSet = new Set(blockedArtistIds ?? [])
+  const blockEntries: MenuEntry[] = track.artists.map(artist => {
+    const blocked = blockedSet.has(artist.id)
+    const many = track.artists.length > 1
+    return {
+      label: blocked ? (many ? `Unblock ${artist.name}` : 'Unblock artist') : (many ? `Block ${artist.name}` : 'Block artist'),
+      icon: <Ban />,
+      onSelect: () => act(blocked ? `unblock-artist:${artist.id}` : `block-artist:${artist.id}`),
+      done: blocked ? 'Artist unblocked' : 'Artist blocked',
+    }
+  })
   return [
     // On a touch screen the menu opens with the song's whole title and credit, which its row cuts short.
     { kind: 'header', label: track.title, detail: track.artistCredit },
@@ -86,6 +99,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
     { kind: 'separator' },
     ...(track.album && !onAlbumPage ? [{ label: 'Go to album', icon: <Disc3 />, onSelect: () => navigate(`/album/${track.album!.id}`) }] : []),
     ...track.artists.map(artist => ({ label: track.artists.length > 1 ? `Go to ${artist.name}` : 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) })),
+    ...blockEntries,
     ...(credits.length ? [{ kind: 'submenu' as const, label: 'Credits', icon: <Users />, items: credits }] : []),
     ...(extraMenu ?? []),
     ...(reorder ? [

@@ -335,3 +335,8 @@ export function useScrobbling() {
   const api = useApi()
   return useQuery({ queryKey: queryKeys.scrobbling(), queryFn: () => api.scrobble.status() })
 }
+
+export function useBlockedArtists(enabled = true) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.blockedArtists(), queryFn: () => api.userdata.blockedArtists({ limit: 200 }), enabled })
+}
