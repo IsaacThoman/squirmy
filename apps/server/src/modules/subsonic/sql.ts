@@ -69,6 +69,18 @@ export function libraryAlbum(album: string, userId: string, rootId?: string | nu
  * files rather than the albums table, so search stubs in the catalog cost nothing.
  */
 export function libraryAlbumIds(userId: string, rootId?: string | null): SQL {
+  if (!rootId) {
+    // Across folders, an album is in the library when a collection file counts or a
+    // saved album has any present file. Both can use their own indexes.
+    return sql`
+      select f.album_id from media_files f
+      where f.album_id is not null and ${collectionFile('f')} and ${collectionCounts(userId)}
+      union
+      select saved.entity_id from likes saved
+      where saved.user_id = ${userId} and saved.entity_type = 'album' and ${hasPresentFile('album_id', 'saved.entity_id')}`
+  }
+  // Within a folder, a saved track can qualify as its album's only library file there
+  // when a collection file on the same album lives in another folder.
   return sql`select candidate.album_id from (
       select distinct f.album_id from media_files f where f.album_id is not null and ${libraryFile('f', userId, rootId)}
     ) candidate

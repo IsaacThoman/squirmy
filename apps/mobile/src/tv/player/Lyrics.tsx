@@ -5,8 +5,8 @@ import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, T
 import { useReducedMotion } from 'react-native-reanimated';
 import { loadFailure } from '../../data/errors';
 import { useLyrics } from '../../data/queries';
-import { usePlaybackActions, usePositionEvery } from '../../playback';
-import { activeLine, lyricCredits, lyricLines, type LyricLine } from '../../player/lyrics';
+import { useActiveLyricLine, usePlaybackActions } from '../../playback';
+import { lyricCredits, lyricLines, type LyricLine } from '../../player/lyrics';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { ink } from './ink';
@@ -38,8 +38,7 @@ export const Lyrics = memo(function Lyrics({ track, live }: { track: TrackSummar
 function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; credit: string | null; live: boolean }) {
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shown, setShown] = useState({ translation: true, romanized: false });
-  const position = usePositionEvery(200, live);
-  const active = activeLine(lines, position);
+  const active = useActiveLyricLine(lines, 200, live);
   const { seek } = usePlaybackActions();
   const reduceMotion = useReducedMotion();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
