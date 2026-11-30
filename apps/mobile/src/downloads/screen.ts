@@ -72,10 +72,10 @@ export function useDownloadsScreen() {
   const rows = summary?.collections ?? [];
   const items = (kind: CollectionRow['kind'][]) => rows.filter(row => kind.includes(row.kind)).sort((a, b) => a.title.localeCompare(b.title))
     .flatMap(row => itemOf(row) ?? []);
-  const songs: DownloadItem[] = (manager?.collectionRow(songsId)?.trackIds ?? []).flatMap(trackId => {
+  const songs: DownloadItem[] = (manager?.collectionTracks(songsId) ?? []).flatMap(track => {
+    const trackId = track.id;
     const download = manager?.track(trackId);
-    const track = manager?.collectionTracks(songsId).find(item => item.id === trackId);
-    if (!download || !track) return [];
+    if (!download) return [];
     const detail = download.state === 'done' ? formatBytes(download.bytes)
       : download.state === 'failed' ? download.unavailable ? UNAVAILABLE_LABEL : 'Couldn’t be downloaded'
         : download.state === 'downloading' ? `Downloading ${Math.round(download.progress * 100)}%` : 'Waiting to download';
