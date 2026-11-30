@@ -1,17 +1,15 @@
 import { audioQualityLabel, signalQuality, type TrackInfoSection } from '@squirmy/client-core';
-import { queryKeys, type SignalPath } from '@squirmy/contracts';
-import { useQuery } from '@tanstack/react-query';
+import type { SignalPath } from '@squirmy/contracts';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, StyleSheet, Text, View } from 'react-native';
-import { useSignedInApi } from '../../account/AccountProvider';
-import { useTrackVersions } from '../../data/queries';
+import { useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
 import { useVersionPick } from '../../library/useVersionPick';
 import { usePlaybackState } from '../../playback';
-import { trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
+import { analysisLine, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
@@ -39,15 +37,7 @@ export function TrackInfoScreen() {
     playing: signal?.trackId === current?.trackId ? signal?.source.versionId ?? undefined : undefined,
   });
   const router = useRouter();
-  const api = useSignedInApi();
-  const trackId = track?.id;
-  const sonic = useQuery({
-    queryKey: [...queryKeys.track(trackId ?? ''), 'sonic'],
-    queryFn: () => api!.catalog.sonic(trackId!),
-    enabled: Boolean(api && trackId),
-    retry: false,
-  }).data;
-  const analysis = [sonic?.bpm != null ? `${Math.round(sonic.bpm)} BPM` : null, sonic?.key].filter(Boolean).join(' · ');
+  const analysis = analysisLine(useTrackSonic(track?.id).data);
   useMenuKey(useIsFocused(), () => router.back());
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
