@@ -1,6 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { useRef, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
+import { loadFailureMessage } from '../data/errors';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
 import { ArtworkSurface } from './ink';
@@ -50,16 +51,41 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
   </View>;
 }
 
-/** Waiting for a page, or why it could not load, with Try again. */
-export function PageState({ loading, message, onRetry }: { loading?: boolean; message?: string; onRetry?: () => void }) {
+/**
+ * Waiting for a page, or why it could not load: what (`title`, "Couldn’t load this album"), why,
+ * and Try again where trying again can help.
+ */
+export function PageState({ loading, title, message, onRetry }: { loading?: boolean; title?: string; message?: string; onRetry?: () => void }) {
   return <View style={styles.state}>
     <Backdrop />
     {loading
       ? <ActivityIndicator size="large" color={colors.secondary} />
       : <>
-        {message ? <Text style={styles.message}>{message}</Text> : null}
+        {title || message ? <View style={styles.words}>
+          {title ? <Text style={type.title3}>{title}</Text> : null}
+          {message ? <Text style={styles.message}>{message}</Text> : null}
+        </View> : null}
         {onRetry && <Button label="Try again" icon="arrow.clockwise" onPress={onRetry} hasTVPreferredFocus />}
       </>}
+  </View>;
+}
+
+type Loadable = { isError: boolean; error: unknown; refetch: () => unknown };
+
+/** A page whose data has not arrived: loading, or the failure as the phone's `QueryState` words it. */
+export function QueryPageState({ query, what }: { query: Loadable; what: string }) {
+  if (!query.isError) return <PageState loading />;
+  const failure = loadFailureMessage(query.error, what);
+  return <PageState title={failure.title} message={failure.description} onRetry={failure.retry ? () => void query.refetch() : undefined} />;
+}
+
+/** The same failure inside a page, under its title: a list that could not load. */
+export function InlineFailure({ query, what }: { query: Loadable; what: string }) {
+  const failure = loadFailureMessage(query.error, what);
+  return <View style={styles.inline}>
+    <Text style={type.headline}>{failure.title}</Text>
+    <Text style={styles.inlineMessage}>{failure.description}</Text>
+    {failure.retry && <Button label="Try again" icon="arrow.clockwise" onPress={() => void query.refetch()} hasTVPreferredFocus style={styles.inlineRetry} />}
   </View>;
 }
 
@@ -78,7 +104,11 @@ const styles = StyleSheet.create({
   scroll: { flex: 1, overflow: 'visible' },
   content: { paddingBottom: 120 },
   state: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 36, backgroundColor: colors.background },
-  message: { ...type.title3, color: colors.secondary, textAlign: 'center', maxWidth: 1100 },
+  words: { alignItems: 'center', gap: 14 },
+  message: { ...type.body, color: colors.secondary, textAlign: 'center', maxWidth: 1100 },
+  inline: { alignItems: 'flex-start', gap: 10, marginTop: 24 },
+  inlineMessage: { ...type.body, color: colors.secondary },
+  inlineRetry: { marginTop: 22 },
   empty: { alignItems: 'center', justifyContent: 'center', gap: 18, paddingVertical: 160, paddingHorizontal: tv.gutter },
   emptyDescription: { ...type.body, color: colors.secondary, textAlign: 'center', maxWidth: 1000 },
 });

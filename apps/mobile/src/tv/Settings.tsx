@@ -11,7 +11,6 @@ import {
   adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   qualityOptions, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
-import { loadFailure } from '../data/errors';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
@@ -24,7 +23,7 @@ import { limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
-import { Backdrop, PageState } from './Page';
+import { Backdrop, PageState, QueryPageState } from './Page';
 import {
   appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue, tvQualityNote,
   type Choice, type DeviceChoice,
@@ -269,7 +268,7 @@ export function TvSettingsChoiceScreen() {
   if (choice === 'cache') return <TvCacheLimitScreen />;
   if (isDeviceChoice(choice)) return <TvDeviceChoiceScreen choice={choice} />;
   if (!isChoice(choice)) return <PageState message="There’s no such setting." />;
-  if (!settings.data) return settings.isError ? <PageState message={loadFailure(settings.error).description} onRetry={() => void settings.refetch()} /> : <PageState loading />;
+  if (!settings.data) return <QueryPageState query={settings} what="your settings" />;
   const spec = choiceSpec(choice, {
     normalization: normalizationOptions, target: targetOptions, quality: qualityOptions,
     normalizationNote: normalizationNote(boosts), targetNote: targetNote(boosts),

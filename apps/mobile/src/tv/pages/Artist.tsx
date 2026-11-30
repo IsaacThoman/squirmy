@@ -7,7 +7,6 @@ import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'r
 import { useSignedInApi } from '../../account/AccountProvider';
 import { releaseGroups } from '../../data/artists';
 import { useArtworkImage } from '../../data/artwork';
-import { loadFailure } from '../../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
@@ -24,7 +23,7 @@ import { CollectionLockup } from '../CollectionLockup';
 import { Focusable } from '../Focusable';
 import { Menu } from '../Menu';
 import { useCollectionMenu } from '../menus';
-import { Backdrop, PageState } from '../Page';
+import { Backdrop, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
 import { Shelf } from '../Shelf';
@@ -50,10 +49,7 @@ const topRowHeight = compactCardHeight * 2 + rowGap;
  */
 export function ArtistPage({ id }: { id: string }) {
   const artist = useArtist(id);
-  if (!artist.data) {
-    if (artist.isError) return <PageState message={loadFailure(artist.error).description} onRetry={() => void artist.refetch()} />;
-    return <PageState loading />;
-  }
+  if (!artist.data) return <QueryPageState query={artist} what="this artist" />;
   return <ArtistBody artist={artist.data} placeholder={artist.isPlaceholderData} />;
 }
 
@@ -132,7 +128,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         </View>
       )}
       {placeholder ? <ActivityIndicator style={styles.loading} color={colors.secondary} /> : <>
-        {row.length > 0 && <TopRow items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
+        {row.length > 0 && <TopRow artistId={artist.id} items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
           onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} link={link} />}
         {groups.map(group => {
           const items = group.albums.slice(0, shelfLimit).map(album => {
@@ -178,11 +174,13 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
 }
 
 /** The newest release beside the top songs, two to a column, as one row that scrolls sideways. */
-function TopRow({ items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
-  items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
+function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
+  artistId: string; items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
   onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
 }) {
   const { toggleIfCurrent } = usePlaybackActions();
+  // On the artist's own page their songs' menus offer neither Go to artist nor Block artist for them.
+  const menuOptions = useMemo(() => ({ artist: artistId }), [artistId]);
   const render = useCallback(({ item }: { item: TopRowItem }) => {
     switch (item.kind) {
       case 'latest': return <View>
@@ -192,7 +190,7 @@ function TopRow({ items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
       case 'songs': return <View>
         <Text style={styles.rowTitle}>{item.first ? 'Top Songs' : ' '}</Text>
         <View style={styles.songColumn}>
-          {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked}
+          {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
             subtitle={track.album ? track.album.title : track.artistCredit}
             // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
             onPress={() => { if (!blocked && !toggleIfCurrent(track.id)) onPlay(item.start + index); }} />)}
@@ -203,7 +201,7 @@ function TopRow({ items, top, blocked, onPlay, onSeeAll, onOpenAlbum, link }: {
         <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
       </View>;
     }
-  }, [blocked, link, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
+  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
   return <View style={styles.topRow}>
     <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />
