@@ -52,11 +52,12 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex').s
 const lower = (value: string | null | undefined) => value?.trim().toLowerCase() || null
 /** One credit is the other with more names after it. */
 const sameArtist = (a: string, b: string) => a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `)
+const albumNameKey = (artist: string, title: string) => `name:${textKey(artist)}|${title}`
 
 /** The key an album's files share: release group id, else album artist and title. */
 export function albumKey(file: Pick<ColdFile, 'releaseGroupMbid' | 'albumArtist' | 'album'>): string | null {
   if (file.releaseGroupMbid) return `mbid:${file.releaseGroupMbid}`
-  return file.album ? `name:${textKey(file.albumArtist)}|${titleKey(file.album)}` : null
+  return file.album ? albumNameKey(file.albumArtist, titleKey(file.album)) : null
 }
 
 /** A short stable id for the album a file is on, used in offer ids. Null for a file without an album. */
@@ -97,8 +98,52 @@ async function* walk(root: string, relDir = ''): AsyncGenerator<{ absolute: stri
   }
 }
 
+type IndexedFile = { file: ColdFile; artist: string; album: string | null; order: number }
+type ScanResult = { files: number; read: number }
+
+function addToIndex<T>(index: Map<string, T[]>, key: string, value: T): void {
+  const bucket = index.get(key)
+  if (bucket) bucket.push(value)
+  else index.set(key, [value])
+}
+
+/** Lookup buckets hold the files from one scan, in the same order as its path index. */
+function lookups(files: Iterable<ColdFile>) {
+  const recordings = new Map<string, IndexedFile[]>()
+  const isrcs = new Map<string, IndexedFile[]>()
+  const titles = new Map<string, IndexedFile[]>()
+  const albums = new Map<string, ColdFile[]>()
+  const albumIds = new Map<string, ColdFile[]>()
+  const ids = new Map<string, string>()
+  let order = 0
+  for (const file of files) {
+    const album = file.album ? titleKey(file.album) : null
+    const indexed = { file, artist: textKey(file.artist), album, order: order++ }
+    if (file.recordingMbid) addToIndex(recordings, file.recordingMbid, indexed)
+    for (const isrc of file.isrcs) addToIndex(isrcs, isrc, indexed)
+    addToIndex(titles, titleKey(file.title), indexed)
+
+    const group = file.releaseGroupMbid ? `mbid:${file.releaseGroupMbid}` : null
+    const name = album === null ? null : albumNameKey(file.albumArtist, album)
+    if (group) addToIndex(albums, group, file)
+    if (name) addToIndex(albums, name, file)
+    const key = group ?? name
+    if (key) {
+      let id = ids.get(key)
+      if (!id) {
+        id = hash(key)
+        ids.set(key, id)
+      }
+      addToIndex(albumIds, id, file)
+    }
+  }
+  return { recordings, isrcs, titles, albums, albumIds }
+}
+
 export class ColdIndex {
   private files = new Map<string, ColdFile>()
+  private lookup = lookups([])
+  private scanning: Promise<ScanResult> | null = null
 
   constructor(readonly root: string) {}
 
@@ -115,7 +160,13 @@ export class ColdIndex {
    * Walks the folder, reading tags of new and changed files and forgetting vanished ones.
    * Unchanged files (same size and modification time) are not read again.
    */
-  async scan(): Promise<{ files: number; read: number }> {
+  scan(): Promise<ScanResult> {
+    this.scanning ??= this.scanFolder().finally(() => { this.scanning = null })
+    return this.scanning
+  }
+
+  private async scanFolder(): Promise<ScanResult> {
+    const files = new Map(this.files)
     const seen = new Set<string>()
     let read = 0
     for await (const { absolute, relPath } of walk(this.root)) {
@@ -123,64 +174,72 @@ export class ColdIndex {
       if (!info) continue
       const id = hash(relPath)
       seen.add(id)
-      const known = this.files.get(id)
+      const known = files.get(id)
       if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) continue
       const file = await readFile(absolute, relPath, info.size, info.mtimeMs)
       read += 1
-      if (file) this.files.set(id, file)
-      else this.files.delete(id)
+      if (file) files.set(id, file)
+      else files.delete(id)
     }
-    for (const id of this.files.keys()) if (!seen.has(id)) this.files.delete(id)
-    return { files: this.files.size, read }
+    for (const id of files.keys()) if (!seen.has(id)) files.delete(id)
+    if (read > 0 || files.size !== this.files.size) {
+      // While I/O is in flight, resolve and fetch keep using the last complete scan.
+      const lookup = lookups(files.values())
+      this.files = files
+      this.lookup = lookup
+    }
+    return { files: files.size, read }
   }
 
   /** The file that is this recording, by the rules at the top of this file. */
   matchRecording(query: ProviderRecordingQuery): ColdFile | null {
-    const files = this.all()
     const mbid = lower(query.mbid)
     if (mbid) {
-      const found = best(files.filter((file) => file.recordingMbid === mbid), query.durationMs)
+      const found = best(this.lookup.recordings.get(mbid) ?? [], query.durationMs)
       if (found) return found
     }
-    const isrcs = new Set(query.isrcs.map((isrc) => isrc.trim().toUpperCase()))
-    if (isrcs.size > 0) {
-      const found = best(files.filter((file) => file.isrcs.some((isrc) => isrcs.has(isrc))), query.durationMs)
+    if (query.isrcs.length > 0) {
+      const matches = new Set(query.isrcs.flatMap((isrc) => this.lookup.isrcs.get(isrc.trim().toUpperCase()) ?? []))
+      const found = best(matches, query.durationMs)
       if (found) return found
     }
     const title = titleKey(query.title)
     const artist = textKey(query.artist)
     if (!title || !artist) return null
-    const named = files.filter((file) => titleKey(file.title) === title && sameArtist(textKey(file.artist), artist))
-    if (query.durationMs !== null) {
-      return best(named.filter((file) => file.durationMs !== null && Math.abs(file.durationMs - query.durationMs!) <= DURATION_TOLERANCE_MS), query.durationMs)
+    const named = (this.lookup.titles.get(title) ?? []).filter((entry) => sameArtist(entry.artist, artist))
+    const duration = query.durationMs
+    if (duration !== null) {
+      return best(named.filter(({ file }) => file.durationMs !== null && Math.abs(file.durationMs - duration) <= DURATION_TOLERANCE_MS), duration)
     }
     const album = query.album ? titleKey(query.album.title) : null
-    const onAlbum = album ? named.filter((file) => file.album !== null && titleKey(file.album) === album) : []
+    const onAlbum = album ? named.filter((entry) => entry.album === album) : []
     if (onAlbum.length > 0) return best(onAlbum, null)
-    return named.length === 1 ? named[0]! : null
+    return named.length === 1 ? named[0]!.file : null
   }
 
   /** The files of an album, in disc and track order. Empty when it is not here. */
   matchAlbum(query: ProviderAlbumQuery): ColdFile[] {
-    const files = this.all()
     const mbid = lower(query.mbid)
-    let found = mbid ? files.filter((file) => file.releaseGroupMbid === mbid) : []
-    if (found.length === 0) {
-      const key = `name:${textKey(query.artist)}|${titleKey(query.title)}`
-      found = files.filter((file) => albumKey({ ...file, releaseGroupMbid: null }) === key)
-    }
-    return found.sort((a, b) => a.disc - b.disc || (a.track ?? 0) - (b.track ?? 0) || a.relPath.localeCompare(b.relPath))
+    const group = mbid ? this.lookup.albums.get(`mbid:${mbid}`) : undefined
+    return albumOrder(group ?? this.lookup.albums.get(albumNameKey(query.artist, titleKey(query.title))))
   }
 
   /** The files of the album with this {@link albumId}, in the order `matchAlbum` gives. */
   albumFiles(id: string): ColdFile[] {
-    return this.all().filter((file) => albumId(file) === id)
-      .sort((a, b) => a.disc - b.disc || (a.track ?? 0) - (b.track ?? 0) || a.relPath.localeCompare(b.relPath))
+    return albumOrder(this.lookup.albumIds.get(id))
   }
 }
 
+function albumOrder(files: readonly ColdFile[] = []): ColdFile[] {
+  return [...files].sort((a, b) => a.disc - b.disc || (a.track ?? 0) - (b.track ?? 0) || a.relPath.localeCompare(b.relPath))
+}
+
 /** Closest length first, then lossless, then the higher bitrate. */
-function best(files: ColdFile[], durationMs: number | null): ColdFile | null {
+function best(files: Iterable<IndexedFile>, durationMs: number | null): ColdFile | null {
   const distance = (file: ColdFile) => durationMs === null || file.durationMs === null ? 0 : Math.abs(file.durationMs - durationMs)
-  return [...files].sort((a, b) => distance(a) - distance(b) || Number(b.lossless) - Number(a.lossless) || (b.bitrate ?? 0) - (a.bitrate ?? 0))[0] ?? null
+  const compare = (a: IndexedFile, b: IndexedFile) => distance(a.file) - distance(b.file)
+    || Number(b.file.lossless) - Number(a.file.lossless) || (b.file.bitrate ?? 0) - (a.file.bitrate ?? 0) || a.order - b.order
+  let chosen: IndexedFile | undefined
+  for (const file of files) if (!chosen || compare(file, chosen) < 0) chosen = file
+  return chosen?.file ?? null
 }

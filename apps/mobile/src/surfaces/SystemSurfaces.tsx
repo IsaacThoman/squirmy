@@ -1,6 +1,4 @@
 import { ApiError } from '@squirmy/client-core';
-import { queryKeys, type HomeResponse } from '@squirmy/contracts';
-import { skipToken, useQuery } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
@@ -8,6 +6,7 @@ import { scheduleOnUI } from 'react-native-worklets';
 import AppIntents, { type IntentRequest } from '../../modules/app-intents';
 import { useAccount, useServerUrl, useSignedInApi } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
+import { useHome } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useAvailability, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
 import { pageHref } from '../library/links';
@@ -50,7 +49,8 @@ function Surfaces({ native }: { native: Native }) {
   const playback = usePlaybackState();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
-  const home = useQuery<HomeResponse>({ queryKey: queryKeys.home(), queryFn: skipToken }).data;
+  // Share Home's fetcher so a refresh from an active screen can still use it.
+  const home = useHome(false).data;
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.

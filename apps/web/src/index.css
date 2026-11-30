@@ -53,6 +53,12 @@
   /* How strongly an album's color tints its page, and what cover shadows are made of. */
   --album-tint: 0.16;
   --shadow-color: 270deg 30% 20%;
+  /*
+   * The theme's action color as the page has it. A custom property is computed where it is set,
+   * so this stays the theme's under a page on a cover's colors, which makes `--primary` white
+   * (lib/backdrop.ts): Liked Songs' tile keeps the theme's color there.
+   */
+  --theme-primary: var(--primary);
 }
 
 .dark {
@@ -124,7 +130,8 @@
    * fill would take the color of what is behind it, and fell under 4.5:1 on tinted strips.
    */
   --color-primary-hover: color-mix(in srgb, var(--primary) 88%, var(--foreground));
-  --color-faded-foreground: color-mix(in oklab, var(--muted-foreground) 75%, var(--background));
+  /* Over a cover's backdrop the artwork palette sets its own gray (`artworkVariables`, lib/backdrop.ts). */
+  --color-faded-foreground: var(--faded-foreground, color-mix(in oklab, var(--muted-foreground) 75%, var(--background)));
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -273,22 +280,6 @@
   );
 }
 .dark .album-tint { --header-tint: var(--tint-dark, var(--tint, var(--background))); }
-
-/*
- * An album header's backdrop (ArtworkBackdrop.tsx): it covers the header and fades into the page
- * at its foot. A cover's few dozen pixels, scaled up smoothly, are the blur.
- */
-.artwork-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  mask-image: linear-gradient(to bottom, #000 0%, #000 55%, transparent 100%);
-}
-
-.artwork-backdrop canvas {
-  image-rendering: auto;
-}
 
 @utility equalizer-bar {
   transform-origin: bottom;
