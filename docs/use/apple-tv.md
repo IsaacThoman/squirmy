@@ -64,6 +64,8 @@ The Apple TV is one of your devices, like your phone and your browser, and they 
 
 **Scrobbling** shows whether ListenBrainz and Last.fm are connected, and turns a connected service on or off; hold the click on one to disconnect it. Connecting needs a sign-in page or a token, so connect them in Squirmy on your iPhone or in the web app ([scrobbling](../server/scrobbling.md)). **About** has the app's version and the server's (**Development build** for one run from source), for bug reports.
 
+Under **Now Playing**, **Return to Now Playing** sets how long the Apple TV waits without the remote before it goes back to Now Playing while music plays: 30 or 45 seconds, 1, 2 (to begin with) or 5 minutes, or **Never**. Paused music, the search keyboard, the sidebar, a menu or a panel that is open keep it where it is. Now Playing opens as you left it, and the page you were on is still there in its tab. This setting belongs to this Apple TV.
+
 Under **Storage**, **Streaming Cache** sets the device-wide limit (**Off**, 1, 2, 5 or 10 GB). **Used by This Profile** shows the space taken by the signed-in profile. **Clear Streaming Cache** says how many songs it holds and asks before emptying that profile’s cache. Apple TV may also reclaim this space when it needs it.
 
 ## Build from source
