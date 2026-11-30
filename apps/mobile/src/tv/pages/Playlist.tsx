@@ -1,8 +1,7 @@
-import { songCountLabel } from '@squirmy/client-core';
 import type { HistoryItem, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
-import { Alert, StyleSheet, View } from 'react-native';
+import { Alert } from 'react-native';
 import { useAccount, type Api } from '../../account/AccountProvider';
 import { isNotFound } from '../../data/errors';
 import { usePlaylistActions, usePlaylistFailure } from '../../data/library';
@@ -13,15 +12,14 @@ import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyHistory, emptyPlaylist } from '../../library/listEmpty';
+import { addedByNames, playlistEditsItems, playlistInfoLabel } from '../../library/playlistPage';
+import { reportQueued } from '../../library/queued';
+import { songCount } from '../../library/songCount';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
-import { queuedNotice } from '../../library/trackActionList';
-import { playbackStatus } from '../../player/usePlaybackStatus';
-import { SystemButton } from '../Button';
-import type { MenuAction } from '../Menu';
 import { PageState, QueryPageState } from '../Page';
 import { CollectionArt, type ArtKind } from './CollectionArt';
-import { artSize, ListEmptyMessage, TrackListPage } from './TrackListPage';
+import { artSize, ListButtons, ListEmptyMessage, TrackListPage } from './TrackListPage';
 
 /** Liked Songs, listening history, or a playlist. */
 export function PlaylistPage({ id }: { id: string }) {
@@ -34,11 +32,6 @@ const likedPage = (api: Api, cursor: string, limit: number) => api.userdata.like
 const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.history({ cursor, limit });
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
-/** Play and Shuffle beside the queue entries, so a menu reaches what the buttons do not. */
-const queueActions: MenuAction[] = [
-  { id: 'next', title: 'Play next', image: 'text.line.first.and.arrowtriangle.forward' },
-  { id: 'last', title: 'Add to queue', image: 'text.line.last.and.arrowtriangle.forward' },
-];
 const likedContext: PlaybackContext = { type: 'liked', id: null, title: 'Liked Songs' };
 const historyContext: PlaybackContext = { type: 'history', id: null, title: 'Recently Played' };
 
@@ -67,17 +60,20 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
   latest.current = play;
   const onPlay = useCallback((index: number) => latest.current(false, index), []);
   const playable = tracks.some(canPlay);
-  const count = tracks.length ? songCountLabel(tracks.length, { complete, durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), separator: ', ' }) : null;
+  // Queueing, like playing, takes the whole list, loading the rest of it first.
+  const enqueue = (placement: 'next' | 'last') => playAll.run(undefined, false, all => {
+    actions.enqueue(all, placement);
+    reportQueued(title, placement);
+  });
   return <TrackListPage
     art={<CollectionArt artworks={[]} special={special} size={artSize} />}
     // Built-in lists have no cover: they sit on their tile's gradient, as on the phone.
     backdrop={collectionBackdrop({ special })}
     title={title}
-    facts={[facts, count].filter(Boolean).join(' · ')}
-    buttons={tracks.length > 0 && <>
-      <SystemButton label={playAll.busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
-      <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
-    </>}
+    facts={facts}
+    count={tracks.length ? songCount(tracks, undefined, complete) : null}
+    buttons={tracks.length > 0 && <ListButtons title={title} songs playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue}
+      busy={playAll.busy === 'play' || playAll.busy === 'shuffle' ? playAll.busy : null} />}
     description={playAll.failed ? playAllFailure : null}
     tracks={tracks}
     onPlay={onPlay}
@@ -107,8 +103,9 @@ function HistoryPage() {
 }
 
 /**
- * One of the user's playlists, or someone's public one. Your own playlist's songs can be
- * removed from their menus, and More deletes it.
+ * One of the user's playlists, someone's public one, or one shared with you to work on. Its
+ * owner and collaborators with edit rights remove songs from their menus; More queues it, and
+ * for its owner deletes it.
  */
 function UserPlaylistPage({ id }: { id: string }) {
   const { state } = useAccount();
@@ -124,13 +121,16 @@ function UserPlaylistPage({ id }: { id: string }) {
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   const keys = useMemo(() => items?.map(item => item.itemId), [items]);
-  const mine = Boolean(data) && state.status === 'signedIn' && data!.ownerId === state.user.id && !offline;
+  const viewer = state.status === 'signedIn' ? state.user.id : null;
+  const mine = Boolean(data) && data!.ownerId === viewer && !offline;
+  // The owner, or a collaborator with edit rights, removes songs from their menus, as on the phone.
+  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: true, offline });
+  const addedBy = useMemo(() => data && addedByNames(data), [data]);
   const context = useMemo((): PlaybackContext => ({ type: 'playlist', id, title: data?.name ?? '' }), [data?.name, id]);
   const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context }), [actions, context, tracks]);
   const onPlay = useCallback((index: number) => play(false, index), [play]);
-  // A smart playlist's songs come from its rules: none are removed by hand.
   const smart = Boolean(data?.smart);
-  const rowMenu = useCallback((index: number) => (mine && !smart && keys?.[index] ? { playlist: { id, itemId: keys[index]! } } : undefined), [id, keys, mine, smart]);
+  const rowMenu = useCallback((index: number) => (editsItems && keys?.[index] ? { playlist: { id, itemId: keys[index]! } } : undefined), [editsItems, id, keys]);
 
   if (!data) {
     if (isNotFound(playlist.error)) return <PageState title="Couldn’t load this playlist" message="This playlist was deleted." />;
@@ -142,40 +142,27 @@ function UserPlaylistPage({ id }: { id: string }) {
     // The page waits for the server, so a refusal is told here, on the playlist still there.
     { text: 'Delete Playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => router.back(), () => undefined) },
   ]);
-  const more: MenuAction[] = [
-    ...(playable ? queueActions : []),
-    ...(mine ? [{ id: 'delete', title: 'Delete Playlist', image: 'trash', destructive: true }] : []),
-  ];
-  const onMore = (choice: string) => {
-    if (choice === 'delete') return remove();
-    if (choice === 'next' || choice === 'last') {
-      actions.enqueue(tracks.filter(canPlay), choice);
-      playbackStatus.report(queuedNotice(data.name, choice));
-    }
+  // The ⋯ menu, as the phone's: queue the playlist (`playActions`), and for its owner delete it.
+  const enqueue = (placement: 'next' | 'last') => {
+    actions.enqueue(tracks, placement);
+    reportQueued(data.name, placement);
   };
-  const count = tracks.length ? songCountLabel(tracks.length, { durationMs: data.durationMs, separator: ', ' }) : null;
+  const more = mine ? [{ title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
 
   return <TrackListPage
     art={<CollectionArt artworks={data.artworks} size={artSize} />}
     backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    facts={[smart ? 'Smart Playlist' : 'Playlist', count].filter(Boolean).join(' · ')}
-    buttons={<>
-      {tracks.length > 0 && <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />}
-      {tracks.length > 0 && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />}
-      <View style={styles.spacer} />
-      {more.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.name}`} menu={{ actions: more, onAction: onMore }} />}
-    </>}
+    facts={playlistInfoLabel(data)}
+    count={tracks.length ? songCount(tracks, data.durationMs) : null}
+    buttons={<ListButtons title={data.name} songs={tracks.length > 0} playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} more={more} />}
     description={failure ?? data.description}
     tracks={tracks}
     keys={keys}
+    addedBy={addedBy}
     rowMenu={rowMenu}
     onPlay={onPlay}
     empty={<ListEmptyMessage {...emptyPlaylist(smart)} />}
   />;
 }
-
-const styles = StyleSheet.create({
-  spacer: { flex: 1 },
-});

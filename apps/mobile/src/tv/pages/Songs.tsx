@@ -1,18 +1,18 @@
-import { songCountLabel } from '@squirmy/client-core';
 import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement } from 'react';
 import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyHomeSongs, emptyMix, emptyTopSongs, type ListEmpty } from '../../library/listEmpty';
+import { reportQueued } from '../../library/queued';
 import { similarSongsSeed } from '../../library/similarSongs';
+import { songCount } from '../../library/songCount';
 import type { TrackActionOptions } from '../../library/trackActions';
 import { usePlaybackActions } from '../../playback';
-import { SystemButton } from '../Button';
 import { PageState, QueryPageState } from '../Page';
 import { CollectionArt } from './CollectionArt';
-import { splitId } from './pageIds';
-import { artSize, ListEmptyMessage, TrackListPage } from './TrackListPage';
+import { splitId } from '../../library/pageIds';
+import { artSize, ListButtons, ListEmptyMessage, TrackListPage } from './TrackListPage';
 
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
 export function SongsPage({ id }: { id: string }) {
@@ -80,11 +80,12 @@ function SongList({ title, credit, tracks, context, art, backdrop, empty, rowMen
   const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context }), [actions, context, tracks]);
   const onPlay = useCallback((index: number) => play(false, index), [play]);
   const playable = tracks.some(canPlay);
+  const enqueue = (placement: 'next' | 'last') => {
+    actions.enqueue(tracks, placement);
+    reportQueued(title, placement);
+  };
   return <TrackListPage art={art} backdrop={backdrop} title={title} credit={credit}
-    facts={tracks.length ? songCountLabel(tracks.length, { durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), separator: ', ' }) : undefined}
-    buttons={tracks.length > 0 && <>
-      <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
-      <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
-    </>}
+    count={tracks.length ? songCount(tracks) : null}
+    buttons={tracks.length > 0 && <ListButtons title={title} songs playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} />}
     tracks={tracks} rowMenu={rowMenu} onPlay={onPlay} empty={<ListEmptyMessage {...empty} />} />;
 }

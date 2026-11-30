@@ -44,6 +44,8 @@ import {
 import { useRealtime, useScanProgress } from './data/realtime';
 import { useStationPlayback, type StationPlayback } from './library/stationPlayback';
 import { homeEmpty } from './library/homeEmpty';
+import { homeSeeAll, homeSongLimit } from './library/homeSeeAll';
+import { pinnedFirst, playlistsShown } from './library/playlistFolders';
 import { SongList, useSongListItems } from './library/SongList';
 import type { SongRowItem } from './library/rows';
 import { usePlaybackActions } from './playback';
@@ -77,16 +79,14 @@ function sectionSize(section: HomeSection) {
   }
 }
 
-const homeSongLimit = 5;
-
 function HomeRail({ section, link, onOpen, onTrackMenu, stations }: { section: HomeSection; stations: StationPlayback } & Pick<BrowseProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const styles = useStyles();
   const actions = usePlaybackActions();
   // A song row shows its first five; the rest are a page away, since Play plays them all.
   // New on this server (`recently-added`) is the server's music, all of it On this server.
-  const seeAll = section.id === 'recently-played' ? () => onOpen(link('playlist', 'recent'))
-    : section.id === 'recently-added' ? () => { tapFeedback(); onOpen(serverMusicHref('home')); }
-      : section.kind === 'tracks' && section.tracks.length > homeSongLimit ? () => onOpen(link('songs', `home~${section.id}`)) : undefined;
+  const target = homeSeeAll(section);
+  const seeAll = target === 'server' ? () => { tapFeedback(); onOpen(serverMusicHref('home')); }
+    : target ? () => onOpen(link(target.page, target.id)) : undefined;
   return <View style={styles.homeSection}>
     <SectionTitle title={section.title} onPress={seeAll} />
     {section.kind === 'albums' && <CollectionRail items={section.albums.map(album => albumCollection(album, link))}
@@ -198,7 +198,6 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
   const playlistScope = category === 'Playlists';
   const folders = usePlaylistFolders(playlistScope);
   const currentFolder = folders.data?.find(folder => folder.id === folderId);
-  const folderIds = useMemo(() => new Set(folders.data?.map(folder => folder.id)), [folders.data]);
   const sort = sortOptions[sortName];
   const columns = gridColumns(width, fontScale);
   const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
@@ -248,13 +247,11 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
         return allItems.filter(item => (item.kind === 'playlist' || item.kind === 'liked')
           && matches(query, item.title, item.subtitle)).map(collectionDim);
       }
-      const nested = playlists.items.filter(playlist => currentFolder ? playlist.folderId === currentFolder.id
-        : query.trim() || !playlist.folderId || !folderIds.has(playlist.folderId));
+      const nested = playlistsShown(playlists.items, { folder: currentFolder, folders: folders.data, searching: Boolean(query.trim()) });
       const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
-      return [...(currentFolder ? [] : [likedCollection(link)]), ...nested.map(playlist => playlistCollection(playlist, link))]
+      return pinnedFirst([...(currentFolder ? [] : [likedCollection(link)]), ...nested.map(playlist => playlistCollection(playlist, link))]
         .filter(item => matches(query, item.title, item.subtitle))
-        .map(item => ({ ...collectionDim(item), pinned: pins.has(item.key) }))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+        .map(collectionDim), pins);
     }
     const categoryMatches = (item: Collection) => category === 'All' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
     if (!searching) return allItems.filter(item => categoryMatches(item) && matches(query, item.title, item.subtitle)).map(collectionDim);
@@ -265,7 +262,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
       ...(matched?.albums ?? []).map(album => albumCollection(album, link)),
       ...(matched?.artists ?? []).map(artist => artistCollection(artist, link)),
     ].filter(categoryMatches).map(collectionDim);
-  }, [allItems, category, link, matched, collectionDim, offline, playlists.data, playlists.items, query, searching, server, showSongs, playlistScope, currentFolder, folderIds]);
+  }, [allItems, category, link, matched, collectionDim, offline, playlists.data, playlists.items, query, searching, server, showSongs, playlistScope, currentFolder, folders.data]);
   const tracks = useMemo(() => {
     if (searching) return category === 'All' || showSongs ? matched?.tracks ?? [] : [];
     return showSongs ? songs.items.filter(track => matches(query, track.title, track.artistCredit, track.album?.title ?? '')) : [];

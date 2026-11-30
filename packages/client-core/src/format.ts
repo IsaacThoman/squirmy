@@ -43,13 +43,12 @@ export function plural(count: number, one: string, many = `${one}s`): string {
 /**
  * How many songs a list has and how long they last, for a list that loads a page at a time:
  * `1,234 songs · 3 hr` once every page is in, `60+ songs` until then (a total from the pages
- * loaded so far would undercount both). `separator` joins the two (`, ` on web).
+ * loaded so far would undercount both). Every app words it so, the phone and the TV in small
+ * capitals ("12 SONGS · 48 MIN").
  */
-export function songCountLabel(count: number, { complete = true, durationMs, separator = ' · ' }: {
-  complete?: boolean; durationMs: number; separator?: string
-}): string {
+export function songCountLabel(count: number, { complete = true, durationMs }: { complete?: boolean; durationMs: number }): string {
   if (!complete) return `${count.toLocaleString()}+ songs`
-  return `${plural(count, 'song')}${separator}${formatTotalDuration(durationMs)}`
+  return `${plural(count, 'song')} · ${formatTotalDuration(durationMs)}`
 }
 
 const byteUnits = ['B', 'KB', 'MB', 'GB', 'TB']
