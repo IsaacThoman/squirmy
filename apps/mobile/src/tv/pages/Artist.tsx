@@ -2,7 +2,7 @@ import { albumTypeLabel, artistAvailabilityNote, isArtistBlocked, plural } from 
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useSignedInApi } from '../../account/AccountProvider';
 import { releaseGroups } from '../../data/artists';
@@ -18,7 +18,6 @@ import { albumCollection, artistCollection, useCollectionDim, type Collection } 
 import { radioStartingNotice } from '../../library/trackActionList';
 import { usePlaybackActions } from '../../playback';
 import { playbackStatus } from '../../player/usePlaybackStatus';
-import { AboutCard } from '../AboutCard';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -29,7 +28,7 @@ import { Backdrop, PageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
 import { Shelf } from '../Shelf';
-import { colors, tv, tvRadii, type } from '../theme';
+import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from './pageIds';
 import { releaseTile } from './releaseTile';
@@ -148,7 +147,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         })}
         {artist.similar.length > 0 && <Shelf title="Similar Artists" items={artist.similar.map(similar => artistCollection(similar, link))}
           keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} size={220} />} />}
-        {artist.bio ? <AboutCard title="About" label={`About ${artist.name}`} text={artist.bio} style={styles.about} /> : null}
+        {artist.bio ? <About name={artist.name} bio={artist.bio} /> : null}
         {!top.length && !groups.length && !artist.similar.length && <Text style={styles.note}>
           {artist.detailPending ? 'Still gathering this artist’s music…' : 'The server has no music by this artist yet.'}
         </Text>}
@@ -173,7 +172,7 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
       <Image source={blurred.source} contentFit="cover" contentPosition="top" blurRadius={40} cachePolicy="memory-disk" style={StyleSheet.absoluteFill} />
       <View style={[StyleSheet.absoluteFill, styles.dimmer]} />
     </Animated.View>}
-    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(14,14,16,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
+    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(10,9,14,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
     <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)']} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 0 }} style={StyleSheet.absoluteFill} />
   </View>;
 }
@@ -228,6 +227,18 @@ function LatestCard({ album, collection, onPress }: { album: AlbumSummary; colle
   </Menu>;
 }
 
+/** The biography, a few lines of it; choosing it shows all of it, and again fewer. */
+function About({ name, bio }: { name: string; bio: string }) {
+  const [open, setOpen] = useState(false);
+  return <View style={styles.about}>
+    <Text style={styles.aboutTitle}>About</Text>
+    <Focusable accessibilityLabel={`About ${name}`} accessibilityHint={open ? 'Shows less' : 'Shows the whole biography'} onPress={() => setOpen(!open)}
+      scale={1.02} liftStyle={({ focused }) => [styles.aboutCard, focused && styles.aboutFocused]}>
+      <Text style={styles.bio} numberOfLines={open ? undefined : 4}>{bio}</Text>
+    </Focusable>
+  </View>;
+}
+
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   scroll: { flex: 1, overflow: 'visible' },
@@ -239,21 +250,25 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 28 },
   loading: { marginTop: 40 },
   note: { ...type.body, color: colors.secondary, marginHorizontal: tv.gutter, marginTop: 20 },
-  dimmer: { backgroundColor: 'rgba(14,14,16,0.45)' },
+  dimmer: { backgroundColor: 'rgba(10,9,14,0.45)' },
   topRow: { marginBottom: tv.shelfGap, marginTop: -20 },
   topRowContent: { paddingHorizontal: tv.gutter, gap: rowGap, paddingVertical: 20 },
   rowTitle: { ...type.section, marginBottom: 22 },
   songColumn: { gap: rowGap },
-  latestLift: { borderRadius: tvRadii.card },
-  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: tvRadii.card, overflow: 'hidden', backgroundColor: colors.platter },
+  latestLift: { borderRadius: 18 },
+  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: 18, overflow: 'hidden', backgroundColor: colors.platter },
   latestFocused: { backgroundColor: 'rgba(255,255,255,0.26)' },
   latestWords: { flex: 1, justifyContent: 'center', paddingHorizontal: 24, gap: 6 },
   latestYear: { ...type.caption },
   latestTitle: { ...type.headline, fontSize: 34 },
   latestFacts: { ...type.subhead },
   about: { marginHorizontal: tv.gutter, marginBottom: tv.shelfGap },
+  aboutTitle: { ...type.section, marginBottom: 22 },
+  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: 18, backgroundColor: colors.platter },
+  aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
+  bio: { ...type.body, color: colors.text, lineHeight: 42 },
   blockedBanner: {
-    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: tvRadii.card,
+    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: 20,
     backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,
   },
   blockedText: { flex: 1, gap: 6 },

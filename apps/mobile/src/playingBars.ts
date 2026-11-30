@@ -1,8 +1,8 @@
 /**
- * Apple Music's playing indicator, shared by the phone's SwiftUI bars (`native/PlayingBars.tsx`)
- * and the TV's (`tv/PlayingBars.tsx`): four bars, each bouncing between its own two heights at
- * its own pace, so together they never line up into a visible loop. Heights are in points at
- * the phone's body size; `seconds` is one way, from low to high.
+ * Apple Music's playing indicator, as the phone's SwiftUI bars (`native/PlayingBars.tsx`) draw
+ * it: four bars, each bouncing between its own two heights at its own pace, so together they
+ * never line up into a visible loop. Heights are in points at the phone's body size; `seconds`
+ * is one way, from low to high.
  */
 export const playingBars = [
   { rest: 6, low: 3, high: 12, seconds: 0.47 },
