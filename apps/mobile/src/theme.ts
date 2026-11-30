@@ -1,6 +1,6 @@
 import { createContext, createElement, useContext, type ReactNode } from 'react';
 import { Platform, useColorScheme } from 'react-native';
-import { artworkText } from './artworkText';
+import { artworkText } from '@squirmy/client-core';
 import { fadedArtOpacity, fadedText } from './faded';
 
 const base = {
@@ -62,7 +62,7 @@ const base = {
 
 type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
 
-/** Over a cover's backdrop: the plain palettes with the artwork text colours (`artworkText.ts`). */
+/** Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's `artworkText`). */
 const artwork = {
   dark: { ...base.dark, ...artworkText.dark },
   light: { ...base.light, ...artworkText.light },
