@@ -26,7 +26,9 @@ concurrency:
 jobs:
   build:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
-    name: Compile ${{ matrix.name }}
+    # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
+    # an app that compiles can still crash or deadlock as it starts.
+    name: Compile and launch ${{ matrix.name }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -35,9 +37,11 @@ jobs:
         include:
           - name: iOS
             platform: iOS
+            sdk: iphonesimulator
             tv: '0'
           - name: tvOS
             platform: tvOS
+            sdk: appletvsimulator
             tv: '1'
     env:
       EXPO_TV: ${{ matrix.tv }}
@@ -53,6 +57,11 @@ jobs:
           node-version: 24.18.1
           cache: npm
 
+      # It boots while the app compiles.
+      - name: Boot a ${{ matrix.name }} simulator
+        id: simulator
+        run: echo "udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})" >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies and build shared packages
         run: |
           npm ci
@@ -62,6 +71,7 @@ jobs:
         working-directory: apps/mobile
         run: npx expo prebuild --platform ios --clean
 
+      # Release, so the JavaScript is bundled in, for the simulator's architecture only.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
@@ -69,9 +79,14 @@ jobs:
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
             -configuration Release \
-            -destination "generic/platform=${{ matrix.platform }}" \
+            -destination "generic/platform=${{ matrix.platform }} Simulator" \
+            -derivedDataPath ios/build \
+            ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Open the app and check that it starts
+        run: bash .github/scripts/launch-check.sh run ${{ steps.simulator.outputs.udid }} apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:

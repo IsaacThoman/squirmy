@@ -71,6 +71,12 @@ public class AudioEngineModule: Module {
       Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
     }
 
+    // CI's launch smoke test opens the app with this argument; the app then starts the engine at
+    // once (`runLaunchCheck`). Launch arguments last for that launch only.
+    Constant("launchCheck") {
+      ProcessInfo.processInfo.arguments.contains("-SquirmyLaunchCheck")
+    }
+
     OnCreate { [weak self] in
       guard let self else { return }
       self.listener = SharedEngine.shared.addListener { [weak self] event in self?.forward(event) }
