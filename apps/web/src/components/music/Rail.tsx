@@ -28,10 +28,10 @@ export function Rail({ title, href, quiet, children }: RailProps) {
 
   const measure = useCallback(() => {
     if (!scroller) return
-    setEdges({
-      start: scroller.scrollLeft <= 1,
-      end: scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 1,
-    })
+    const left = scroller.scrollLeft
+    const start = left <= 1
+    const end = left + scroller.clientWidth >= scroller.scrollWidth - 1
+    setEdges(current => (current.start === start && current.end === end ? current : { start, end }))
   }, [scroller])
 
   useEffect(() => {
