@@ -15,7 +15,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -927,14 +927,27 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
 
 const noop = () => undefined;
 
-/** The albums of one genre, from the genre tiles on Search. */
+/**
+ * One genre, from the genre tiles on Search: albums of it recommended for the user (which may
+ * be on demand), then the user's own albums of it.
+ */
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
+  const styles = useStyles();
   const albums = useGenreAlbums(id);
+  const recommended = useGenreRecommendations(id);
   const items = useMemo(() => albums.items.map(album => albumCollection(album, link)), [albums.items, link]);
+  const picks = useMemo(() => (recommended.data ?? []).map(album => albumCollection(album, link)), [recommended.data, link]);
   return <CollectionGridPage title={id} items={items} onBack={onBack} bottomInset={bottomInset}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
-    header={!albums.data ? <QueryState query={albums} what={id} />
-      : !albums.items.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
+    header={<>
+      {picks.length > 0 && <View style={styles.genrePicks}>
+        <SectionTitle title="Recommended" />
+        <CollectionRail items={picks} />
+        {albums.items.length > 0 && <SectionTitle title="In your library" style={styles.genreLibraryTitle} />}
+      </View>}
+      {!albums.data ? <QueryState query={albums} what={id} />
+        : !albums.items.length && !picks.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />}
+    </>} />;
 }
 
 /** A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one discography heading. */
@@ -1030,6 +1043,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   section: { marginTop: 28 },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
+  // The rail and its headings reach the screen's edges, past the grid's gutters, as on the other pages.
+  genrePicks: { marginHorizontal: -gutter, marginBottom: 6 },
+  genreLibraryTitle: { marginTop: 28 },
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
