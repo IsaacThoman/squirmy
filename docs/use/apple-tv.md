@@ -45,7 +45,7 @@ An album page says what kind of release it is when it isn't an album (**Single**
 - Focus the progress bar and press left or right to skip back or ahead ten seconds a press, longer while held. Select plays and pauses.
 - The buttons above it turn on **Shuffle**, **Repeat** and **Autoplay**, heart the song and open its menu. The menu's **Track info** shows the song's file, how it reaches the device playing, and the volume normalization applied. When available, it also shows the song’s tempo in BPM and musical key. Press Menu or **Done** to close it.
 - The song's menu ends with **Sleep timer**: stop playing after 5 to 60 minutes, at the end of the song, or at the end of the album, playlist or queue, or **Turn off timer**. While one is set, a moon and the time left show at the start of that row. The timer is your session's, so one set on your phone stops the Apple TV too. See [Sleep timer](../server/playback.md#sleep-timer).
-- Under the song, **Lossless** or **Hi-Res Lossless** shows while the device playing gets a lossless file as it is.
+- Under the song, a small pill names the format the device playing receives: the codec of a lossless stream (**FLAC**, **ALAC**), or a lossy one's codec and bitrate (**AAC 256kbps**). A song converted on its way shows what it was converted to.
 - **Lyrics** shows the words beside the cover, the line being sung highlighted. Move focus up or down to read timed lyrics and press Select to jump to the focused line. After a few seconds without input, the lyrics follow the song again. **Up Next** shows the queue: select a song to play it, or hold the click to move it or remove it.
 
 ## Your phone and other devices
