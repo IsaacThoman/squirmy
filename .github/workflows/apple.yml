@@ -58,7 +58,7 @@ jobs:
           cache: npm
 
       # It boots while the app compiles.
-      - name: Boot a ${{ matrix.name }} simulator
+      - name: Boot a simulator
         id: simulator
         run: echo "udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})" >> "$GITHUB_OUTPUT"
 
