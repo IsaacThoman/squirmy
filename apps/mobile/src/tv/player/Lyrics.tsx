@@ -6,12 +6,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type Component
 import {
   AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, View, type ScrollViewProps,
 } from 'react-native';
-import { loadFailure } from '../../data/errors';
 import { useLyrics } from '../../data/queries';
 import { useActiveLyricLine, usePlaybackActions, useWordsStarted } from '../../playback';
 import {
   blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, writtenBy, type LyricLine, type LineLook,
 } from '../../player/lyrics';
+import { lyricsEmptyState } from '../../player/lyricsEmptyState';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { ink } from './ink';
@@ -258,17 +258,12 @@ function PlainLyrics({ lines, credit }: { lines: readonly LyricLine[]; credit: s
  * without lyrics, and a request waiting for the connection has failed for now, too.
  */
 function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
-  const failure = lyrics.isError || (lyrics.isPending && lyrics.fetchStatus === 'paused') ? loadFailure(lyrics.error) : null;
-  if (!lyrics.data?.instrumental && !failure && lyrics.isLoading) {
+  const empty = lyricsEmptyState(lyrics);
+  if (!empty) {
     return <View style={styles.empty} accessible accessibilityLabel="Loading lyrics">
       <ActivityIndicator size="large" color={ink.muted} />
     </View>;
   }
-  const empty: { icon: string; title: string; detail?: string; retry?: boolean } = lyrics.data?.instrumental
-    ? { icon: 'music.note', title: 'Instrumental' }
-    : failure ? { icon: failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle', title: 'Couldn’t load lyrics',
-      detail: failure.description, retry: failure.retry }
-      : { icon: 'quote.bubble', title: 'No lyrics available' };
   return <View style={styles.empty}>
     <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
