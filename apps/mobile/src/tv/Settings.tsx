@@ -29,6 +29,7 @@ import {
   type Choice, type DeviceChoice,
 } from './settingsModel';
 import { colors, tv, type } from './theme';
+import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSetting } from './idleReturn';
 import { TabRoot } from './Sidebar';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
@@ -125,6 +126,7 @@ export function TvSettingsScreen() {
   const [crossfade] = useCrossfadeSetting();
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
+  const [idleReturn] = useIdleReturnSetting();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const { settings } = screen;
@@ -204,6 +206,12 @@ export function TvSettingsScreen() {
           note={screen.settingsFailure.description} onNote={setNote} onPress={screen.settingsFailure.retry ?? undefined} />
         : <View style={styles.loading}><ActivityIndicator color={colors.secondary} /></View>}
     </Section>}
+
+    {/* This Apple TV's own, so it is there whether or not the account's settings have loaded. */}
+    <Section title="Now Playing">
+      <Row title={idleReturnLabel} value={optionLabel(idleReturnOptions, idleReturn)} chevron note={idleReturnNote} onNote={setNote}
+        onPress={() => open('idleReturn')} />
+    </Section>
 
     <Section title="Storage">
       <Row title="Streaming Cache" value={optionLabel(limitOptions, storage.limitBytes)} chevron onNote={setNote}
@@ -308,13 +316,19 @@ function TvCacheLimitScreen() {
 
 /**
  * A list of choices for a setting of this Apple TV's own: the equalizer's presets (the TV has
- * no band editor) or the crossfade's length. Choosing one applies it at once and goes back.
+ * no band editor), the crossfade's length, or how long before Now Playing comes back. Choosing
+ * one applies it at once and goes back.
  */
 function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const router = useRouter();
   const [equalizer, setEqualizer] = useEqualizerSetting();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
-  const spec = choice === 'equalizer'
+  const [idleReturn, setIdleReturn] = useIdleReturnSetting();
+  const spec = choice === 'idleReturn' ? {
+    title: idleReturnLabel, note: idleReturnNote, current: String(idleReturn),
+    options: idleReturnOptions.map(option => ({ value: String(option.value), label: option.label })),
+    choose: (value: string) => setIdleReturn(Number(value)),
+  } : choice === 'equalizer'
     ? {
       title: 'Equalizer', note: equalizerNote, current: equalizer.preset as string,
       // A custom curve set before (on a build that had the editor) still shows as chosen.
