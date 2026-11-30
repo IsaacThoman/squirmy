@@ -9,6 +9,9 @@ export type PlaybackStatus = PlaybackNotice & { id: number; lasting: boolean; ac
 /** A button beside the line that takes back what it says happened ("Removed … · Undo"). */
 export type StatusAction = { label: string; run: () => void };
 
+/** What the player says when a listener in someone else's listening session tries to change what plays or where. */
+export const HOST_CONTROLS_MESSAGE = 'Only the host controls playback.';
+
 /** What VoiceOver hears for a status: both lines. */
 export function spokenStatus({ message, detail }: PlaybackNotice): string {
   return detail ? `${message}. ${detail}` : message;
