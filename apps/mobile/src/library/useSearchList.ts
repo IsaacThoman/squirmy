@@ -36,8 +36,8 @@ export type SearchList = {
 };
 
 /**
- * The Search tab's list. All mixes every kind as the server ranks them: it waits for the
- * catalog's answer, or `catalogWaitMs` after the library's, keeping the last results on
+ * The Search tab's list. All mixes every kind as the server ranks them: it waits for both
+ * answers, or `catalogWaitMs` after the first, keeping the last results on
  * screen meanwhile, so rows do not reshuffle with every key. A kind pages further as the
  * list ends. Older servers fall back to matching the device’s loaded playlists. Offline,
  * the list comes from matching music held on the phone.
@@ -66,7 +66,8 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
 
   const [waited, setWaited] = useState<string | null>(null);
   useEffect(() => {
-    if (!library || catalog) return;
+    // One answer is in and the other is not: it waits for it only so long.
+    if (!library === !catalog) return;
     const timer = setTimeout(() => setWaited(term), catalogWaitMs);
     return () => clearTimeout(timer);
   }, [library, catalog, term]);
@@ -157,6 +158,15 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
 /** A listener per subscriber, told when this device's recently viewed results change. */
 const listeners = new Set<() => void>();
 const storage = () => (globalThis as { localStorage?: Storage }).localStorage;
+/**
+ * What storage holds under each key, read once: a render reads it from here rather than from
+ * storage (SQLite, synchronously) every time. Every write goes through `useRecentSearches`.
+ */
+const stored = new Map<string, string | null>();
+function read(key: string): string | null {
+  if (!stored.has(key)) stored.set(key, storage()?.getItem(key) ?? null);
+  return stored.get(key)!;
+}
 
 /**
  * Results opened or played from Search, kept on this device per server and
@@ -169,13 +179,15 @@ export function useRecentSearches() {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }, []);
-  const json = useSyncExternalStore(subscribe, () => (key ? storage()?.getItem(key) ?? null : null));
+  const json = useSyncExternalStore(subscribe, () => (key ? read(key) : null));
   const list = useMemo(() => parseRecentSearches(json), [json]);
   const write = useCallback((next: (list: RecentSearch[]) => RecentSearch[] | null) => {
     if (!key) return;
-    const value = next(parseRecentSearches(storage()?.getItem(key)));
-    if (value === null) storage()?.removeItem(key);
-    else storage()?.setItem(key, JSON.stringify(value));
+    const value = next(parseRecentSearches(read(key)));
+    const text = value === null ? null : JSON.stringify(value);
+    if (text === null) storage()?.removeItem(key);
+    else storage()?.setItem(key, text);
+    stored.set(key, text);
     for (const listener of listeners) listener();
   }, [key]);
   return {
