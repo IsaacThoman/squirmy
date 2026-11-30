@@ -36,16 +36,23 @@ final class SharedEngine {
   /// The engine, made now if it is the first time.
   var engine: Engine {
     lock.lock()
-    defer { lock.unlock() }
-    if let made { return made }
+    if let made {
+      lock.unlock()
+      return made
+    }
     let queue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive)
     let rate = AVAudioSession.sharedInstance().sampleRate
     let output = RendererOutput(sampleRate: rate > 0 ? rate : 48_000, queue: queue)
     let engine = Engine(output: output, factory: makeStore(), queue: queue)
     engine.listener = { [weak self] event in self?.dispatch(event) }
-    session = AudioSessionController(engine: engine) { [weak self] message in self?.dispatch(.log(message)) }
+    let session = AudioSessionController(engine: engine) { [weak self] message in self?.dispatch(.log(message)) }
+    self.session = session
     engine.session = session
     made = engine
+    lock.unlock()
+    // Its first report logs and moves the engine, which dispatch events under the lock: only
+    // once the lock is free, or the first use of the engine deadlocks the app at launch.
+    session.reportRoute()
     return engine
   }
 

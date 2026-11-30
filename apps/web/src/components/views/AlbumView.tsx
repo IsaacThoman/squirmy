@@ -1,6 +1,6 @@
 import type { AlbumDetail, AlbumSummary, ArtistDetail, MixDetail } from '@squirmy/contracts'
-import { albumQuality, audioQualityLabel, songCountLabel } from '@squirmy/client-core'
-import { AudioLines, MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
+import { albumFormat, songCountLabel } from '@squirmy/client-core'
+import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { TRACK_LIST_POLL_FOR_MS } from '@/api/queries'
@@ -11,6 +11,7 @@ import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
 import { CollectionHeader, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
+import { FormatPill } from '@/components/music/FormatPill'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SimilarSongs } from '@/components/music/SimilarSongs'
@@ -196,22 +197,16 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
 }
 
 /**
- * Under an album's title, as on iOS: its quality where it is lossless, why it does not all play,
- * and how many songs it has and how long they last, in small capitals.
+ * Under an album's title, as on iOS: why it does not all play, how many songs it has and how long
+ * they last, in small capitals, and the format of the version that plays in a pill.
  */
 function AlbumDetails({ album, songs, note }: { album: AlbumDetail; songs: number; note: string | null }) {
-  const quality = albumQuality(album)
   return (
     <>
-      {quality && (
-        <p className="flex items-center gap-1 text-sm text-muted-foreground">
-          <AudioLines aria-hidden className="size-3.5" />
-          {audioQualityLabel(quality)}
-        </p>
-      )}
       {note && <p className="text-sm text-muted-foreground">{note}</p>}
       {/* The songs listed, as the iOS app counts them: `trackCount` can run ahead of the list while it fills in. */}
       {songs > 0 && <HeaderCaps>{songCountLabel(songs, { durationMs: album.durationMs })}</HeaderCaps>}
+      <FormatPill format={albumFormat(album)} className="mt-1" />
     </>
   )
 }

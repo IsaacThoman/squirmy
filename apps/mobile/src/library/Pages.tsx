@@ -1,5 +1,5 @@
 import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -28,6 +28,7 @@ import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { useClaimEdgeColor } from '../edgeColor';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
+import { FormatPill } from '../FormatPill';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
@@ -374,19 +375,17 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const versions = album.data && !album.isPlaceholderData && !offline
     ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion) : false;
 
-  const quality = album.isPlaceholderData ? null : albumQuality(data);
+  const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
   return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
     details={<>
-      {quality && <View style={styles.detailLine} accessible accessibilityLabel={audioQualityLabel(quality)}>
-        <Icon name="waveform" size={13} color={colors.muted} />
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{audioQualityLabel(quality)}</Text>
-      </View>}
       {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
       {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
+      {/* On its own line under the count, at the start of the column beside the cover (in its middle under it). */}
+      {format && <View style={styles.formatRow}><FormatPill format={format} /></View>}
     </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
@@ -1009,7 +1008,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
   centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
-  detailLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  formatRow: { flexDirection: 'row', marginTop: 6 },
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },

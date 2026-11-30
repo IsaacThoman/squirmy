@@ -17,6 +17,12 @@ final class AudioSessionController: EngineSession {
     self.engine = engine
     self.log = log
     observe()
+  }
+
+  /// Tells the engine (and the log) the route it starts on. Separate from `init`, which runs
+  /// while whoever makes the engine holds its lock: logging and the engine's events take that
+  /// lock again, and on the same thread that is a deadlock.
+  func reportRoute() {
     report()
   }
 

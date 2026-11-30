@@ -132,6 +132,12 @@
   --color-primary-hover: color-mix(in srgb, var(--primary) 88%, var(--foreground));
   /* Over a cover's backdrop the artwork palette sets its own gray (`artworkVariables`, lib/backdrop.ts). */
   --color-faded-foreground: var(--faded-foreground, color-mix(in oklab, var(--muted-foreground) 75%, var(--background)));
+  /*
+   * The format pill (`FormatPill`): the text at client-core's `formatPillAlpha` (12% fill, 85%
+   * label). Over a cover's backdrop the artwork palette sets both (`artworkVariables`).
+   */
+  --color-format-pill: var(--format-pill, color-mix(in srgb, var(--foreground) 12%, transparent));
+  --color-format-pill-foreground: var(--format-pill-foreground, color-mix(in srgb, var(--foreground) 85%, transparent));
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
