@@ -6,7 +6,7 @@ import {
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
@@ -23,6 +23,8 @@ function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promi
   return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: Boolean(api) && options.enabled !== false });
 }
 
+const noItems: never[] = [];
+
 /** A cursor-paginated list. `items` flattens the pages loaded so far. */
 function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor: string | undefined) => Promise<Page<T>>, enabled = true) {
   const api = useSignedInApi();
@@ -33,7 +35,9 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
     getNextPageParam: last => last.nextCursor ?? undefined,
     enabled: Boolean(api) && enabled,
   });
-  const items = query.data?.pages.flatMap(page => page.items) ?? [];
+  // Flattened once per answer, so a list built from `items` is not built again on every render.
+  const pages = query.data?.pages;
+  const items = useMemo(() => pages?.flatMap(page => page.items) ?? (noItems as T[]), [pages]);
   return { ...query, items, loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); } };
 }
 
@@ -170,6 +174,16 @@ export function useAllPlaylists(enabled = true) {
     if (enabled && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [enabled, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   return { ...list, complete: Boolean(list.data) && !hasNextPage };
+}
+
+/**
+ * `value`, unless its request was dropped (`signal`) while it was being read: a search typed
+ * past is not kept (`prime`) for a query no one shows. TanStack Query drops a search's request
+ * when nothing shows it any more, as typing moves to the next query.
+ */
+function unlessDropped<T>(value: T, signal: AbortSignal): T {
+  if (signal.aborted) throw new ApiError(0, 'aborted', 'The search was dropped');
+  return value;
 }
 
 /** `enabled: false` for a screen that may not need the album, such as a song's add-to-playlist sheet. */
@@ -347,9 +361,10 @@ export function useSearch(text: string) {
   const prime = usePrime();
   const search = (scope: 'library' | 'catalog') => ({
     queryKey: [...queryKeys.search(), scope, q],
-    queryFn: async () => {
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       try {
-        return prime(await api!.search[scope]({ q, limit: 20, scope: 'server' }), foundTracks);
+        // Typing on drops this request (`signal`): what answers a query no longer shown is neither read nor kept.
+        return prime(unlessDropped(await api!.search[scope]({ q, limit: 20, scope: 'server' }, { signal }), signal), foundTracks);
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) return emptyResults;
         throw error;
@@ -383,10 +398,11 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
     queryKey: [...queryKeys.search(), 'pages', kind, q],
     enabled: Boolean(api && q && kind),
     initialPageParam: 0,
-    queryFn: async ({ pageParam: offset }): Promise<SearchPage> => {
+    queryFn: async ({ pageParam: offset, signal }): Promise<SearchPage> => {
       const params = { q, limit: searchPageSize, type: kind!, offset, scope: 'server' as const };
-      const [library, catalog] = await Promise.allSettled([api!.search.library(params), withCatalog ? api!.search.catalog(params) : null]);
+      const [library, catalog] = await Promise.allSettled([api!.search.library(params, { signal }), withCatalog ? api!.search.catalog(params, { signal }) : null]);
       if (library.status === 'rejected' && (catalog.status === 'rejected' || !withCatalog)) throw library.reason;
+      unlessDropped(null, signal);
       const value = (result: PromiseSettledResult<SearchResults | null>) => (result.status === 'fulfilled' && result.value ? prime(result.value, foundTracks) : null);
       const missing = catalog.status === 'rejected' && catalog.reason instanceof ApiError && catalog.reason.status === 404;
       return { offset, library: value(library), catalog: value(catalog), catalogFailed: catalog.status === 'rejected' && !missing };
@@ -420,7 +436,7 @@ export function useLibraryMatches(text: string) {
   const prime = usePrime();
   const query = useQuery({
     queryKey: [...queryKeys.search(), 'library', q, libraryMatchLimit],
-    queryFn: async () => prime(await api!.search.library({ q, limit: libraryMatchLimit }), results => results.tracks),
+    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
     enabled: Boolean(api) && [...q].length >= libraryMatchMinLength,
     placeholderData: keepPreviousData,
     staleTime: 60_000,

@@ -2,7 +2,7 @@ import { searchItemKey, type SearchItem } from '@squirmy/client-core';
 import type { AlbumDetail, AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { localLibrary } from './localLibrary';
-import { localMatch, localResults, localSearch, oneEditApart, type LocalLibrary } from './localSearch';
+import { localIndex, localMatch, localResults, localSearch, oneEditApart, searchLocalIndex, type LocalLibrary } from './localSearch';
 
 const ref = (name: string) => ({ id: `artist-${name}`, name });
 const artist = (name: string, inLibrary = true): ArtistSummary => ({ id: `artist-${name}`, mbid: null, name, image: null, inLibrary, blocked: false });
@@ -81,6 +81,19 @@ describe('localSearch', () => {
     const many = library({ tracks: Array.from({ length: 5 }, (_, n) => ({ ...track(`Tone ${n}`, 'Fixture') })) });
     expect(localSearch('tone', many, { plays: everything, limit: 2 })).toHaveLength(2);
     expect(localSearch('  ', kept, { plays: everything })).toEqual([]);
+  });
+
+  it('keeps the first copy of an item that matches, not one before it that does not', () => {
+    const older = { ...track('Karma Police', 'Radiohead'), title: 'Untitled' };
+    const copies = library({ tracks: [older, track('Karma Police', 'Radiohead')] });
+    expect(localSearch('karma', copies, { plays: everything }).map(item => item.type === 'track' && item.track.title)).toEqual(['Karma Police']);
+  });
+
+  it('answers every query from one index as it does from the library itself', () => {
+    const index = localIndex(kept);
+    for (const query of ['radiohead karma', 'radiohead', 'karma', 'police', 'ok computr', 'the clash', '']) {
+      expect(keys(searchLocalIndex(query, index, { plays: everything }))).toEqual(keys(localSearch(query, kept, { plays: everything })));
+    }
   });
 
   it('answers as the server’s library search does, for the Library', () => {
