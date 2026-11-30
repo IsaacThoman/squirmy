@@ -1,14 +1,15 @@
-import { songCountLabel } from '@squirmy/client-core';
-import type { HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement } from 'react';
 import { loadFailure } from '../../data/errors';
 import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { collectionBackdrop } from '../../library/shared';
 import { similarSongsSeed } from '../../library/similarSongs';
 import { usePlaybackActions } from '../../playback';
 import { SystemButton } from '../Button';
 import { PageState } from '../Page';
 import { CollectionArt } from './CollectionArt';
+import { songCountLine } from './collectionPage';
 import { splitId } from './pageIds';
 import { artSize, TrackListPage } from './TrackListPage';
 
@@ -37,8 +38,8 @@ function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
     return <PageState loading={!mix.isError} message={mix.isError ? loadFailure(mix.error).description : undefined}
       onRetry={mix.isError ? () => void mix.refetch() : undefined} />;
   }
-  return <SongList title={loaded.name} credit={loaded.description} tracks={loaded.tracks} context={context}
-    art={<CollectionArt artworks={loaded.artworks} size={artSize} />} />;
+  return <SongList title={loaded.name} facts={loaded.description} tracks={loaded.tracks} context={context}
+    art={<CollectionArt artworks={loaded.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
 }
 
 function TopSongs({ artistId }: { artistId: string }) {
@@ -52,7 +53,7 @@ function TopSongs({ artistId }: { artistId: string }) {
   }
   const data = artist.data;
   return <SongList title="Top Songs" credit={data.name} tracks={data.topTracks} context={context}
-    art={<CollectionArt artworks={[data.image]} circle size={artSize} />} tint={data.image?.color} />;
+    art={<CollectionArt artworks={[data.image]} circle size={artSize} />} backdrop={data.image ?? null} />;
 }
 
 function HomeSongs({ sectionId }: { sectionId: string }) {
@@ -63,20 +64,20 @@ function HomeSongs({ sectionId }: { sectionId: string }) {
     return <PageState loading={!home.data && !home.isError} message={home.isError ? loadFailure(home.error).description : home.data ? 'Nothing here yet.' : undefined}
       onRetry={home.isError ? () => void home.refetch() : undefined} />;
   }
+  const covers = section.tracks.slice(0, 8).flatMap(track => track.album?.artwork ? [track.album.artwork] : []);
   return <SongList title={section.title} credit="From Home" tracks={section.tracks} context={context}
-    art={<CollectionArt artworks={section.tracks.slice(0, 8).map(track => track.album?.artwork)} size={artSize} />} />;
+    art={<CollectionArt artworks={covers} size={artSize} />} backdrop={collectionBackdrop({ artworks: covers, special: 'playlist' })} />;
 }
 
-function SongList({ title, credit, tracks, context, art, tint }: {
-  title: string; credit: string; tracks: readonly TrackSummary[]; context: PlaybackContext; art: ReactElement; tint?: string | null;
+function SongList({ title, credit, facts, tracks, context, art, backdrop }: {
+  title: string; credit?: string; facts?: string; tracks: readonly TrackSummary[]; context: PlaybackContext; art: ReactElement; backdrop: Artwork | null;
 }) {
   const actions = usePlaybackActions();
   const { canPlay } = useAvailability();
   const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context }), [actions, context, tracks]);
   const onPlay = useCallback((index: number) => play(false, index), [play]);
   const playable = tracks.some(canPlay);
-  return <TrackListPage art={art} tint={tint} title={title} credit={credit}
-    facts={tracks.length ? songCountLabel(tracks.length, { durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), separator: ', ' }) : undefined}
+  return <TrackListPage art={art} backdrop={backdrop} title={title} credit={credit} facts={facts} count={songCountLine(tracks)}
     buttons={tracks.length > 0 && <>
       <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
       <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
