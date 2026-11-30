@@ -30,7 +30,7 @@ async function libraryCategory(ctx: Ctx, label: string, flings: number) {
   ctx.tab('library');
   await ctx.idle();
   if (ctx.has('cold')) ctx.forget('library', 'likes', 'playlists');
-  await ctx.measure('category', () => ctx.find.call('LibraryFilters', 'onChange', label));
+  await ctx.measure('category', () => ctx.find.call('TitleMenu', 'onChange', label));
   if (flings) await ctx.fling('fling', { count: flings });
 }
 
