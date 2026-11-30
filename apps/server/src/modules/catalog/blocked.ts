@@ -31,16 +31,27 @@ export async function isArtistBlockedFor(userId: string, artistId: string): Prom
   return Boolean(row?.blocked)
 }
 
-/** SQL: the recording leads with or credits an artist blocked by `userId`. */
-export function recordingByBlockedArtist(recordingId: SQL, primaryArtistId: SQL, userId: string): SQL {
-  return sql`(
-    exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = ${primaryArtistId})
-    or exists (
+function recordingArtistBlocks(recordingId: SQL, primaryArtistId: SQL, userId: string) {
+  return [
+    sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = ${primaryArtistId})`,
+    sql`exists (
       select 1 from recording_artists ra
       join blocked_artists ba on ba.user_id = ${userId} and ba.artist_id = ra.artist_id
       where ra.recording_id = ${recordingId}
-    )
-  )`
+    )`,
+  ] as const
+}
+
+/** SQL: the recording leads with or credits an artist blocked by `userId`. */
+export function recordingByBlockedArtist(recordingId: SQL, primaryArtistId: SQL, userId: string): SQL {
+  const [primary, credited] = recordingArtistBlocks(recordingId, primaryArtistId, userId)
+  return sql`(${primary} or ${credited})`
+}
+
+/** Separate negative predicates let Postgres anti-join the blocked artists on broad reads. */
+export function recordingWithoutBlockedArtists(recordingId: SQL, primaryArtistId: SQL, userId: string): SQL {
+  const [primary, credited] = recordingArtistBlocks(recordingId, primaryArtistId, userId)
+  return sql`(not ${primary} and not ${credited})`
 }
 
 /** SQL: the album leads with or credits an artist blocked by `userId`. */
