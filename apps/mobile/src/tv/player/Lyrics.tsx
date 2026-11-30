@@ -9,7 +9,7 @@ import { usePlaybackActions, usePositionEvery } from '../../playback';
 import { activeLine, lyricCredits, lyricLines, type LyricLine } from '../../player/lyrics';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
-import { colors } from '../theme';
+import { ink } from './ink';
 
 // The TV fork types this wrapper with the ScrollView class rather than its props.
 const TextScroll = TVTextScrollView as unknown as ComponentType<ScrollViewProps>;
@@ -160,7 +160,7 @@ function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
   const failure = lyrics.isError || (lyrics.isPending && lyrics.fetchStatus === 'paused') ? loadFailure(lyrics.error) : null;
   if (!lyrics.data?.instrumental && !failure && lyrics.isLoading) {
     return <View style={styles.empty} accessible accessibilityLabel="Loading lyrics">
-      <ActivityIndicator size="large" color={colors.secondary} />
+      <ActivityIndicator size="large" color={ink.muted} />
     </View>;
   }
   const empty: { icon: string; title: string; detail?: string; retry?: boolean } = lyrics.data?.instrumental
@@ -169,7 +169,7 @@ function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
       detail: failure.description, retry: failure.retry }
       : { icon: 'quote.bubble', title: 'No lyrics available' };
   return <View style={styles.empty}>
-    <Icon name={empty.icon} size={64} color={colors.secondary} />
+    <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
     {empty.detail ? <Text style={styles.emptyDetail}>{empty.detail}</Text> : null}
     {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={() => void lyrics.refetch()} />}
@@ -179,15 +179,15 @@ function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
 const styles = StyleSheet.create({
   panel: { flex: 1, overflow: 'hidden' },
   alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, padding: 12 },
-  alternate: { fontSize: 32, lineHeight: 42, fontWeight: '600', color: colors.secondary },
+  alternate: { fontSize: 32, lineHeight: 42, fontWeight: '600', color: ink.muted },
   synced: { paddingTop: leadIn, paddingBottom: 900, gap: 34 },
   lyricRow: { borderRadius: 18, paddingHorizontal: 14, marginHorizontal: -14 },
-  lyricFocused: { backgroundColor: colors.platter },
-  line: { fontSize: 62, lineHeight: 74, fontWeight: '800', color: colors.text, letterSpacing: -0.6 },
+  lyricFocused: { backgroundColor: ink.selection },
+  line: { fontSize: 62, lineHeight: 74, fontWeight: '800', color: ink.text, letterSpacing: -0.6 },
   plain: { paddingVertical: 20, gap: 18 },
-  plainLine: { fontSize: 44, lineHeight: 56, fontWeight: '700', color: colors.text },
-  credit: { fontSize: 27, fontWeight: '500', color: colors.secondary, marginTop: 30 },
+  plainLine: { fontSize: 44, lineHeight: 56, fontWeight: '700', color: ink.text },
+  credit: { fontSize: 27, fontWeight: '500', color: ink.muted, marginTop: 30 },
   empty: { flex: 1, alignItems: 'flex-start', justifyContent: 'center', gap: 20 },
-  emptyTitle: { fontSize: 48, fontWeight: '700', color: colors.text },
-  emptyDetail: { fontSize: 29, color: colors.secondary, maxWidth: 820 },
+  emptyTitle: { fontSize: 48, fontWeight: '700', color: ink.text },
+  emptyDetail: { fontSize: 29, color: ink.muted, maxWidth: 820 },
 });

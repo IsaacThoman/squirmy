@@ -22,7 +22,7 @@ The tabs are in the sidebar at the left, as in Apple's own apps: **Search**, **H
 - **Library** has your albums, artists, playlists and songs.
 - **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone.
 
-Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
+Select a cover to open its album, artist or playlist. Album, playlist and mix pages, **Liked Songs** and **Recently Played** sit on the colors of their cover. Songs that can't play right now are dimmed. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
 
 ## Playing music
 
@@ -34,7 +34,7 @@ Hold the click on a song or an album for its menu. A song's has **Play next**, *
 
 ## Now Playing
 
-**Now Playing** shows the cover of the song playing among the songs around it, over a backdrop made from its colors. Left alone, the controls fade away and leave the covers; press any direction to bring them back. While the controls are hidden during idle playback, the artwork and labels shift a few pixels about once a minute. With **Reduce Motion** on, they stay in place.
+**Now Playing** shows the cover of the song playing among the songs around it, over a backdrop made from its colors, which drift slowly while music plays and hold still while it is paused. Left alone, the controls fade away and leave the covers; press any direction to bring them back. While the controls are hidden during idle playback, the artwork and labels shift a few pixels about once a minute. With **Reduce Motion** on, they and the backdrop stay in place.
 
 - Focus the progress bar and press left or right to skip back or ahead ten seconds a press, longer while held. Select plays and pauses.
 - The buttons above it turn on **Shuffle**, **Repeat** and **Autoplay**, heart the song and open its menu. The menu's **Track info** shows the song's file, how it reaches the device playing, and the volume normalization applied. When available, it also shows the song’s tempo in BPM and musical key. Press Menu or **Done** to close it.

@@ -26,16 +26,17 @@ export const tv = {
 } as const;
 
 export const colors = {
-  /** The page behind everything, a violet-tinted charcoal that the gradient runs between. */
-  background: '#14121C',
-  backgroundTop: '#1E1A2C',
-  backgroundBottom: '#121116',
+  /** The page behind everything: the system's neutral near-black, with no tint of its own. */
+  background: '#0E0E10',
   /** A resting control or row: frosted white over the page. */
   platter: 'rgba(255,255,255,0.10)',
   platterStrong: 'rgba(255,255,255,0.18)',
   /** A focused control is white with dark ink, as across tvOS. */
   focused: '#FFFFFF',
-  onFocused: '#111018',
+  onFocused: '#111113',
+  /** Quieter ink on a focused (white) control, such as a setting's value. */
+  onFocusedSecondary: 'rgba(17,17,19,0.62)',
+  onFocusedTertiary: 'rgba(17,17,19,0.45)',
   text: '#FFFFFF',
   secondary: 'rgba(235,235,245,0.62)',
   tertiary: 'rgba(235,235,245,0.38)',
@@ -46,7 +47,7 @@ export const colors = {
   accent: '#CBC1FF',
   accentStrong: '#9C8CF2',
   danger: '#FF8F87',
-  placeholder: '#2A2733',
+  placeholder: '#242426',
   shadow: '#000000',
 } as const;
 

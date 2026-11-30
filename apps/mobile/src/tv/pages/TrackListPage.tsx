@@ -1,10 +1,11 @@
-import type { TrackSummary } from '@squirmy/contracts';
+import type { Artwork, TrackSummary } from '@squirmy/contracts';
 import { useCallback, type ReactElement, type ReactNode } from 'react';
 import { FlatList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { TrackActionOptions } from '../../library/trackActions';
-import { Backdrop } from '../Page';
+import { ArtworkBackdrop } from '../ArtworkBackdrop';
+import { artworkInk, ArtworkSurface } from '../ink';
 import { SongRow } from '../SongRow';
-import { colors, tv, type } from '../theme';
+import { tv, type } from '../theme';
 import { MoreSpinner } from './CollectionGrid';
 
 /** The cover's side, and where the songs begin beside it. */
@@ -14,7 +15,8 @@ const listLeft = tv.gutter + artSize + 20;
 type Props = {
   /** The large cover, which stays put on the left while the songs scroll beside it. */
   art: ReactElement;
-  tint?: string | null;
+  /** The cover whose colours the page sits on (`collectionBackdrop`), or null for the backdrop's own colour. */
+  backdrop: Artwork | null;
   title: string;
   /** Under the title, such as who made the playlist. */
   credit?: string;
@@ -35,18 +37,20 @@ type Props = {
 };
 
 /**
- * A list of songs with its cover, as the system's music app shows a playlist: the cover on the
- * left, and beside it the title, what it is, Play, Shuffle and More, then the songs, each with
- * its own cover. The songs are drawn as they scroll into view, so a list of thousands stays quick.
+ * A list of songs with its cover, as the system's music app shows a playlist, over the cover's
+ * colours: the cover on the left, and beside it the title, what it is, Play, Shuffle and More,
+ * then the songs, each with its own cover. The songs are drawn as they scroll into view, so a
+ * list of thousands stays quick.
  */
-export function TrackListPage({ art, tint, title, credit, facts, buttons, description, tracks, keys, rowMenu, onPlay, onEndReached, loadingMore = false, empty }: Props) {
+export function TrackListPage({ art, backdrop, title, credit, facts, buttons, description, tracks, keys, rowMenu, onPlay, onEndReached, loadingMore = false, empty }: Props) {
   const renderRow = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover
     subtitle={track.artistCredit} menu={rowMenu?.(index)} onPress={() => onPlay(index)} />, [onPlay, rowMenu]);
   const { height } = useWindowDimensions();
   const keyOf = useCallback((track: TrackSummary, index: number) => keys?.[index] ?? `${track.id}:${index}`, [keys]);
   return <View style={styles.page}>
-    <Backdrop tint={tint} />
+    <ArtworkBackdrop artwork={backdrop} />
     <View style={styles.art} pointerEvents="none">{art}</View>
+    <ArtworkSurface>
     {/* On the TV a vertical list sits in a focus guide of no size of its own, so it is given the screen's height rather than flex. */}
     <View style={styles.column}><FlatList
       data={tracks as TrackSummary[]}
@@ -71,19 +75,21 @@ export function TrackListPage({ art, tint, title, credit, facts, buttons, descri
       </View>}
       ListFooterComponent={<MoreSpinner loading={loadingMore} />}
     /></View>
+    </ArtworkSurface>
   </View>;
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: colors.background },
+  page: { flex: 1 },
   art: { position: 'absolute', left: tv.gutter, top: tv.gutter },
   column: { position: 'absolute', left: listLeft, right: 0, top: 0, bottom: 0 },
   list: { overflow: 'visible' },
   content: { paddingTop: tv.gutter + 20, paddingBottom: 120, paddingLeft: 30, paddingRight: tv.gutter - 30 },
   header: { paddingHorizontal: 30, marginBottom: 20 },
-  title: { ...type.largeTitle, fontSize: 64 },
-  credit: { ...type.title2, fontWeight: '500', color: colors.secondary, marginTop: 4 },
-  facts: { ...type.callout, color: colors.secondary, marginTop: 14 },
+  // Always over the cover's colours, so in the artwork ink.
+  title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },
+  credit: { ...type.title2, fontWeight: '500', color: artworkInk.secondary, marginTop: 4 },
+  facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 40 },
-  description: { ...type.callout, color: colors.secondary, marginTop: 28 },
+  description: { ...type.callout, color: artworkInk.secondary, marginTop: 28 },
 });

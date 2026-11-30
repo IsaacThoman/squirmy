@@ -69,11 +69,12 @@ export function progressOf(positionMs: number, durationMs: number): number {
 
 /**
  * Where the elapsed time sits under the scrubber: centred under the playhead, as the system's
- * music app draws it, but never past either end of the bar. `labelWidth` is the time's width.
+ * music app draws it, but never past the bar's start, nor over the time left at its end, which
+ * is `endWidth` wide. `labelWidth` is the elapsed time's width.
  */
-export function elapsedLeft(progress: number, barWidth: number, labelWidth: number): number {
+export function elapsedLeft(progress: number, barWidth: number, labelWidth: number, endWidth = 0): number {
   const centre = progress * barWidth - labelWidth / 2;
-  return Math.min(Math.max(0, centre), Math.max(0, barWidth - labelWidth));
+  return Math.min(Math.max(0, centre), Math.max(0, barWidth - labelWidth - endWidth));
 }
 
 /**
@@ -131,17 +132,4 @@ export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel
  */
 export function canIdle({ playing, panel, failed }: { playing: boolean; panel: Panel; failed: boolean }): boolean {
   return playing && !failed && panel !== 'queue';
-}
-
-/**
- * A colour from the cover lightened toward white by `white` (0 to 1), for type over the backdrop:
- * the system's music app tints its titles with the artwork's palette rather than plain white.
- * Null for a cover without a colour.
- */
-export function inkFrom(color: string | null | undefined, white: number): string | null {
-  const match = /^#([0-9a-f]{6})$/i.exec(color ?? '');
-  if (!match) return null;
-  const value = parseInt(match[1]!, 16);
-  const channel = (shift: number) => Math.round(((value >> shift) & 255) * (1 - white) + 255 * white).toString(16).padStart(2, '0');
-  return `#${channel(16)}${channel(8)}${channel(0)}`;
 }

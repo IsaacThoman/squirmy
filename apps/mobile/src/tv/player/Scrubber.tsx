@@ -4,6 +4,7 @@ import { Animated, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHand
 import { useCurrentDurationMs, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
 import { colors, tv } from '../theme';
+import { ink } from './ink';
 import { elapsedLeft, progressOf, seekSettleMs, seekStep, steppedPosition } from './model';
 
 const barWidth = 1920 - tv.gutter * 2;
@@ -113,7 +114,7 @@ export const Scrubber = memo(function Scrubber({ awake, disabled, live, hasTVPre
       </Animated.View>
       <View style={[styles.playhead, { left: progress * barWidth - 1.5 }, preview !== null && styles.playheadMoving]} />
       <View style={styles.times}>
-        <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth) }]}>{elapsed}</Text>
+        <Text style={[styles.time, focused && styles.timeFocused, { left: elapsedLeft(progress, barWidth, timeWidth, timeWidth) }]}>{elapsed}</Text>
         <Text style={[styles.time, styles.remaining, focused && styles.timeFocused]}>{duration > 0 ? formatRemaining(shown, duration) : ''}</Text>
       </View>
     </Pressable>
@@ -126,10 +127,10 @@ const styles = StyleSheet.create({
   bar: { height: barHeight, borderRadius: barHeight / 2, backgroundColor: 'rgba(255,255,255,0.2)', overflow: 'hidden' },
   fill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: 'rgba(255,255,255,0.32)' },
   fillFocused: { backgroundColor: 'rgba(255,255,255,0.72)' },
-  playhead: { position: 'absolute', top: 14 - 3, width: 3, height: barHeight + 6, borderRadius: 1.5, backgroundColor: colors.text },
+  playhead: { position: 'absolute', top: 14 - 3, width: 3, height: barHeight + 6, borderRadius: 1.5, backgroundColor: ink.text },
   playheadMoving: { backgroundColor: colors.accent },
   times: { height: 34, marginTop: 10 },
-  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 25, fontWeight: '600', color: colors.secondary, fontVariant: ['tabular-nums'] },
+  time: { position: 'absolute', top: 0, width: timeWidth, textAlign: 'center', fontSize: 25, fontWeight: '600', color: ink.muted, fontVariant: ['tabular-nums'] },
   remaining: { right: 0, textAlign: 'right' },
-  timeFocused: { color: colors.text },
+  timeFocused: { color: ink.text },
 });
