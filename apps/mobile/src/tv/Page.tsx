@@ -5,6 +5,7 @@ import { loadFailureMessage } from '../data/errors';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
 import { ArtworkSurface } from './ink';
+import { OfflineMark } from './OfflineMark';
 import { useTabScroll } from './screens/useTabScroll';
 import { SidebarPanel, SidebarPill } from './Sidebar';
 import { colors, tv, type } from './theme';
@@ -47,6 +48,7 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
       {top === tv.top && <SidebarPill />}
       {onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children}
     </ScrollView>
+    {onArtwork ? <ArtworkSurface><OfflineMark /></ArtworkSurface> : <OfflineMark />}
     {top === tv.top && <SidebarPanel />}
   </View>;
 }
