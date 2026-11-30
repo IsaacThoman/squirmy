@@ -3,6 +3,7 @@ import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
+import { displayFontScale } from '../fontScale';
 import { collectionLabel } from './collectionLabel';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink } from './ZoomLink';
@@ -19,6 +20,8 @@ export type SearchFieldProps = {
 
 export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; onPress: () => void };
 export type FilterProps<T extends string> = { options: readonly T[]; value: T; onChange: (option: T) => void };
+/** A page title that chooses what the page shows from `options`. `title` is usually `value`; in a playlist folder, the folder's name. */
+export type TitleMenuProps<T extends string> = FilterProps<T> & { title: string };
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
 export type RowAction = { title: string; icon: string; onPress: () => void; destructive?: boolean };
 /**
@@ -88,6 +91,23 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
       })))} />
     {menu.sheet}
   </>;
+}
+
+/** A page's large title that is also a menu of what the page shows, as on iOS. */
+export function LibraryTitle<T extends string>({ title, options, value, onChange }: TitleMenuProps<T>) {
+  const colors = useColors();
+  const styles = useStyles();
+  const menu = useMenuSheet();
+  return <View style={styles.titleSlot}>
+    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint="Chooses what the library shows"
+      onPress={() => menu.open('Show', options.map(option => ({
+        title: option, icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
+      })))} style={({ pressed }) => [styles.titleMenu, pressed && styles.pressed]}>
+      <Text maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={styles.pageTitle}>{title}</Text>
+      <Icon name="chevron.down" size={20} color={colors.accent} />
+    </Pressable>
+    {menu.sheet}
+  </View>;
 }
 
 export type TileActionProps = LinkedButtonProps<CollectionButtonProps> & { busy?: boolean; disabled?: boolean };
@@ -179,6 +199,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   fadedCredit: { color: colors.fadedCredit },
   flex: { flex: 1 },
   pressed: { opacity: 0.68 },
+  titleSlot: { flex: 1, alignItems: 'flex-start' },
+  titleMenu: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, flexShrink: 1 },
+  pageTitle: { color: colors.text, fontSize: 37, letterSpacing: -1.65, fontWeight: '800', flexShrink: 1 },
   button: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   glass: { borderRadius: 22, backgroundColor: colors.surface },
   buttonTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
