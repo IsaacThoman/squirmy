@@ -16,7 +16,7 @@ import { Carousel, coverSize, sideLeft, type CoverRef } from './Carousel';
 import { ink } from './ink';
 import { Modes, Panels } from './Controls';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, coverPick, statusLine, togglePanel, type Panel, type Slot } from './model';
+import { canIdle, carouselSlots, containerTitle, coverPick, statusLine, togglePanel, type Chrome, type Panel, type Slot } from './model';
 import { Scrubber } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
 import { useChrome } from './useChrome';
@@ -101,7 +101,7 @@ function Playing() {
     {/* Alone, the cover is in the middle, not above the buttons at the right: up from them leads to it. */}
     {panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
     {panel === 'lyrics' && <PanelView>
-      <Lyrics track={track} live={focused} />
+      <Lyrics track={track} live={focused} height={lyricsReach[chrome]} />
     </PanelView>}
     <View style={styles.controls}>
       <Animated.View style={{ opacity: controls }}>
@@ -121,6 +121,12 @@ function Playing() {
     </View>
   </View>;
 }
+
+/**
+ * How far down the screen the lyrics reach: to just above the controls while they show, above
+ * the progress bar alone after Menu, and near the bottom once everything but the covers has faded.
+ */
+const lyricsReach: Record<Chrome, number> = { shown: 790, menu: 880, idle: 1040 };
 
 const idleOffsets = [[3, 2], [-2, 4], [-4, -2], [2, -3]] as const;
 
@@ -216,7 +222,8 @@ const styles = StyleSheet.create({
   statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
   notice: { color: ink.text, fontWeight: '600' },
   statusDetail: { color: ink.muted, fontWeight: '500' },
-  panel: { position: 'absolute', top: 40, bottom: 300, left: sideLeft + coverSize + 168, right: 180 },
+  // From the top of the screen: the lyrics fade out at their own edges, down to `lyricsReach`.
+  panel: { position: 'absolute', top: 0, left: sideLeft + coverSize + 168, right: 180 },
   // Above the buttons at the right of the controls; a press up from them lands on it.
   toCover: { position: 'absolute', left: 1250, right: tv.gutter, top: 780, height: 16 },
   controls: { position: 'absolute', left: 0, right: 0, top: 803 },
