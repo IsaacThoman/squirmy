@@ -165,7 +165,6 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] W2. Gapless web playback through Media Source Extensions (Chromium; Firefox and Safari keep today's engine)
 - [x] W3. Limiter, equalizer and output device on the web
 - [x] W4. Crossfade on the web
-- [x] Web audio visualizer in Now Playing and full screen, with reduced-motion support
 
 ## Deferred
 
