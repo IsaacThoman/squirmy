@@ -112,6 +112,9 @@ export const artworkText = {
     // Links, the slider's fill and toggles that are on: white, as Apple's are over a cover, not the app's accent.
     accent: '#FFFFFF',
     onAccent: '#000000',
+    // The format pill ("FLAC", "AAC 256kbps"): the text at `formatPillAlpha`.
+    formatPill: '#FFFFFF1F',
+    formatPillLabel: '#FFFFFFD9',
   },
   light: {
     text: '#000000',
@@ -128,5 +131,15 @@ export const artworkText = {
     nowPlaying: '#000000',
     accent: '#000000',
     onAccent: '#FFFFFF',
+    formatPill: '#0000001F',
+    formatPillLabel: '#000000D9',
   },
 } as const satisfies Record<BackdropAppearance, Record<string, string>>
+
+/**
+ * The format pill's fill and label, as hex alpha over the text colour (`artworkText`'s
+ * `formatPill` and `formatPillLabel`; a page off the backdrop puts its own text under them). The
+ * label is 85%, not the muted 75%, which on the lightest dark backdrop drops under 4.5:1 over
+ * the fill (`backdrop.test.ts`).
+ */
+export const formatPillAlpha = { fill: '1F', label: 'D9' } as const

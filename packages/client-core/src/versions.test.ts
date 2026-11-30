@@ -1,6 +1,6 @@
 import type { AlbumVersion, AudioTier } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { albumQuality, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTitle } from './versions.js'
+import { albumFormat, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTitle } from './versions.js'
 
 const lp: AlbumVersion = {
   id: '00000000-0000-4000-8000-000000000101:hi_res_lossless', title: 'The Dark Side of the Moon', disambiguation: null,
@@ -38,28 +38,30 @@ describe('version labels', () => {
   })
 })
 
-describe('albumQuality', () => {
-  const version = (id: string, tier: AudioTier, owned = 10): AlbumVersion => ({
+describe('albumFormat', () => {
+  const version = (id: string, tier: AudioTier, owned = 10, bitrate: number | null = null): AlbumVersion => ({
     ...lp, id: `00000000-0000-4000-8000-00000000000${id}:${tier}`, trackCount: 10, ownedTrackCount: owned,
-    quality: { tier, codec: tier === 'lossy' ? 'mp3' : 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null },
+    quality: { tier, codec: tier === 'lossy' ? 'mp3' : 'flac', sampleRate: 44_100, bitDepth: 16, bitrate },
+  })
+  const label = (album: Parameters<typeof albumFormat>[0]) => albumFormat(album)?.label ?? null
+
+  it('says the best format held for every song', () => {
+    expect(label({ ownedVersions: [version('1', 'lossy', 10, 320_000), version('1', 'lossless')], versionId: null })).toBe('FLAC')
+    expect(label({ ownedVersions: [version('1', 'lossy', 10, 128_000), version('2', 'lossy', 10, 318_000)], versionId: null })).toBe('MP3 320kbps')
   })
 
-  it('says the best tier held for every song', () => {
-    expect(albumQuality({ ownedVersions: [version('1', 'lossy'), version('1', 'lossless')], versionId: null })).toBe('lossless')
-    expect(albumQuality({ ownedVersions: [version('1', 'hi_res_lossless'), version('2', 'lossless')], versionId: null })).toBe('hi_res_lossless')
-  })
-
-  it('leaves out a version missing songs', () => {
-    expect(albumQuality({ ownedVersions: [version('1', 'hi_res_lossless', 4), version('2', 'lossy')], versionId: null })).toBeNull()
+  it('leaves out a version missing songs while one has them all', () => {
+    expect(label({ ownedVersions: [version('1', 'hi_res_lossless', 4), version('2', 'lossy', 10, 192_000)], versionId: null })).toBe('MP3 192kbps')
+    expect(label({ ownedVersions: [version('1', 'lossy', 3, 128_000), version('2', 'lossless', 4)], versionId: null })).toBe('FLAC')
   })
 
   it('says the picked version', () => {
-    const lossy = version('2', 'lossy')
-    expect(albumQuality({ ownedVersions: [version('1', 'lossless'), lossy], versionId: lossy.id })).toBeNull()
+    const lossy = version('2', 'lossy', 10, 256_000)
+    expect(albumFormat({ ownedVersions: [version('1', 'lossless'), lossy], versionId: lossy.id })).toEqual({ label: 'MP3 256kbps', accessibilityLabel: 'MP3, 256 kilobits per second' })
   })
 
-  it('says nothing for lossy music or an album without versions', () => {
-    expect(albumQuality({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBeNull()
-    expect(albumQuality({ ownedVersions: [], versionId: null })).toBeNull()
+  it('says the codec alone without a bitrate, and nothing for an album without versions', () => {
+    expect(label({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBe('MP3')
+    expect(label({ ownedVersions: [], versionId: null })).toBeNull()
   })
 })

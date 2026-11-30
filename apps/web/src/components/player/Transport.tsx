@@ -80,7 +80,7 @@ type SeekBarProps = {
   disabled?: boolean
   /** The times go under the slider's ends instead of beside it. */
   stacked?: boolean
-  /** Between the stacked times: the quality badge in Now Playing. */
+  /** Between the stacked times: the format pill in Now Playing. */
   center?: ReactNode
   className?: string
 }
