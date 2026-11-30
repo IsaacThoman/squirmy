@@ -785,7 +785,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
   timeEnd: { transformOrigin: 'right top' },
-  timeCenter: { position: 'absolute', left: 0, right: 0, top: 1, alignItems: 'center' },
+  // The format pill, a little taller than the times, centred on their line.
+  timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
   primaryButton: { width: 66, height: 66 },
   primaryButtonCompact: { width: 56, height: 56 },
