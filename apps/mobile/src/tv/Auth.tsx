@@ -275,5 +275,5 @@ const styles = StyleSheet.create({
   qr: { width: 252, height: 252, backgroundColor: '#fff', borderRadius: 12 },
   code: { ...type.title2, fontVariant: ['tabular-nums'], letterSpacing: 5 },
   secondary: { flexDirection: 'row', justifyContent: 'center', gap: 28, marginTop: 40 },
-  placeholderFocused: { color: 'rgba(17,16,24,0.45)' },
+  placeholderFocused: { color: colors.onFocusedTertiary },
 });

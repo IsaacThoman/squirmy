@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 52, paddingHorizontal: 22, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.10)' },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
   panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-  blurFallback: { backgroundColor: 'rgba(40,36,52,0.55)' },
+  blurFallback: { backgroundColor: 'rgba(36,36,38,0.55)' },
   items: { paddingHorizontal: 13, paddingTop: 23, paddingBottom: 26, gap: 2 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 76, paddingHorizontal: 12, marginBottom: 14 },
   avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },
