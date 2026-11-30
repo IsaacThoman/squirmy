@@ -1,115 +1,90 @@
+import { artworkText, backdropColor, gradientPixels } from '@squirmy/client-core'
+import type { Artwork } from '@squirmy/contracts'
+import { rgbaToThumbHash } from 'thumbhash'
+import { mixHex } from './color'
 import type { ThemeAppearance } from './color-themes'
 
 /**
- * How Now Playing's ambient backdrop is held toward the page so the theme's text reads over any
- * cover: drawn at `opacity` over the background, after darkening by `shade` (black laid over it).
+ * A page over a cover's colours, as on iOS: an album, a playlist, a mix, Liked Songs, and Now
+ * Playing. The backdrop is client-core's (`backdropPixels`: the cover's ThumbHash twice as
+ * colourful, held in a band of brightness), and what is drawn over it takes the artwork palette
+ * (`artworkText`): white text at Apple's opacities, black in light appearance, and white (or
+ * black) where the theme has its action color.
  */
-export const AMBIENT_HOLD: Record<ThemeAppearance, { opacity: number; shade: number }> = {
-  light: { opacity: 0.5, shade: 0 },
-  dark: { opacity: 0.7, shade: 0.4 },
+
+/** A backdrop's colours fade from one cover's to the next's, and in and out, over this long, in ms. */
+export const BACKDROP_FADE_MS = 600
+
+/**
+ * The flat colour of a cover's backdrop: what shows before its picture is drawn, what the page's
+ * own surfaces (a bar over the page, a switch's thumb) are made of, and the backdrop of a cover
+ * with no color. Client-core's fallback stands in for that.
+ */
+export function backdropFlat(artwork: Artwork | null, appearance: ThemeAppearance): string {
+  return backdropColor(artwork?.color ?? '', appearance)
 }
 
-/** The theme's background over the backdrop, as shares of it from the top down (`wash` in now-playing.css). */
-export const AMBIENT_WASH = { top: 0.55, middle: 0.8 } as const
-
-/** How much more colorful than the cover the backdrop is, as CSS `saturate()` counts. */
-export const AMBIENT_SATURATION = 2
-
-type Rgb = [number, number, number]
-
-const hex = (value: string): Rgb => [1, 3, 5].map(at => Number.parseInt(value.slice(at, at + 2), 16)) as Rgb
-const toHex = (rgb: Rgb) => `#${rgb.map(channel => Math.round(Math.max(0, Math.min(255, channel))).toString(16).padStart(2, '0')).join('')}`
-const blend = (top: Rgb, bottom: Rgb, alpha: number): Rgb => top.map((channel, index) => channel * alpha + bottom[index]! * (1 - alpha)) as Rgb
-
-/** One color made `amount` times as colorful, by the matrix CSS `saturate()` uses. */
-function saturated([r, g, b]: Rgb, amount: number): Rgb {
-  return [
-    (0.213 + 0.787 * amount) * r + (0.715 - 0.715 * amount) * g + (0.072 - 0.072 * amount) * b,
-    (0.213 - 0.213 * amount) * r + (0.715 + 0.285 * amount) * g + (0.072 - 0.072 * amount) * b,
-    (0.213 - 0.213 * amount) * r + (0.715 - 0.715 * amount) * g + (0.072 + 0.928 * amount) * b,
-  ]
-}
-
-/** Makes RGBA pixels `amount` times as colorful, in place: the backdrop is drawn colorful once, so no filter runs per frame. */
-export function saturatePixels(rgba: Uint8ClampedArray | Uint8Array, amount = AMBIENT_SATURATION): void {
-  for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = saturated([rgba[at]!, rgba[at + 1]!, rgba[at + 2]!], amount)
-    rgba[at] = Math.max(0, Math.min(255, Math.round(r)))
-    rgba[at + 1] = Math.max(0, Math.min(255, Math.round(g)))
-    rgba[at + 2] = Math.max(0, Math.min(255, Math.round(b)))
+/**
+ * The tokens (`index.css`) as they are over a backdrop of `flat`'s colour: the theme's text,
+ * grays, action color, hover fills and hairlines give way to the artwork palette, so everything
+ * styled with the tokens follows. Destructive red, the sidebar's colors and menus (which open in
+ * a portal, on the theme's own surfaces) are left as they are.
+ */
+export function artworkVariables(appearance: ThemeAppearance, flat: string): Record<string, string> {
+  const palette = artworkText[appearance]
+  return {
+    '--background': flat,
+    '--foreground': palette.text,
+    '--card': palette.surface,
+    '--card-foreground': palette.text,
+    '--popover-foreground': palette.text,
+    '--primary': palette.accent,
+    '--primary-foreground': palette.onAccent,
+    '--secondary': palette.chip,
+    '--secondary-foreground': palette.text,
+    '--muted': palette.chip,
+    '--muted-foreground': palette.muted,
+    // A row's selection; its hover (`bg-accent/60`) and the playing row's fill (`/40`) are lighter.
+    '--accent': palette.selection,
+    '--accent-foreground': palette.text,
+    '--border': palette.stroke,
+    // A slider's track and a field's edge: the quieter text, 3:1 over any backdrop as the theme's input is on its page.
+    '--input': palette.quiet,
+    '--ring': palette.text,
+    '--faded-foreground': palette.fadedTitle,
+    // The action color is the text's here, so a pressed toggle (lyrics, the queue) is filled as well.
+    '--pressed-fill': palette.chip,
   }
 }
 
-/**
- * The color behind Now Playing's text where a cover of `cover`'s color spreads under it, `wash`
- * of the way down the backdrop's wash: what the contrast tests check the theme's text against.
- */
-export function ambientBehind(cover: string, background: string, appearance: ThemeAppearance, wash: number = AMBIENT_WASH.top): string {
-  const { opacity, shade } = AMBIENT_HOLD[appearance]
-  const page = hex(background)
-  const art = blend([0, 0, 0], saturated(hex(cover), AMBIENT_SATURATION).map(channel => Math.max(0, Math.min(255, channel))) as Rgb, shade)
-  return toHex(blend(page, blend(art, page, opacity), wash))
+/** The colours of the tiles of lists with no covers of their own, which their backdrops are made from. */
+export const PLAYLIST_GRADIENT = ['#49665F', '#324747', '#212F3B'] as const
+export const MIX_GRADIENT = ['#5E5A7A', '#3D3A56', '#252338'] as const
+
+/** Liked Songs' tile (`likedGradient` in CollectionArt.tsx) for a theme's action color. */
+export function likedGradientColors(action: string): string[] {
+  return [mixHex(action, '#ffffff', 0.28), mixHex(action, '#000000', 0.32), mixHex(action, '#000000', 0.62)]
 }
 
-/**
- * The band of brightness an album page's backdrop is held in, as relative luminance (as on iOS,
- * `apps/mobile/src/backdrop.ts`): a dark backdrop is never brighter than `dark`, a light one never
- * dimmer than `light`. White text keeps 7:1 or more over every pixel of a dark backdrop, and
- * black text over a light one; `ARTWORK_TEXT`'s muted text keeps 4.5:1 (color-themes.test.ts).
- */
-export const BACKDROP_BAND: Record<ThemeAppearance, number> = { dark: 0.085, light: 0.62 }
+const gradients = new Map<string, Artwork>()
 
 /**
- * Text over an album page's backdrop: white, or black in light appearance, at the opacities
- * Apple's pages use, rather than the theme's tinted grays, which would read as a second color
- * against the cover's. `hover` is a row or button's fill under the pointer, `border` a hairline.
+ * An artwork made of a tile's gradient, for a list with no cover (as iOS's `collectionBackdrop`):
+ * a ThumbHash of it, so it draws, blurred, as a cover would.
  */
-export const ARTWORK_TEXT: Record<ThemeAppearance, { text: string; muted: string; hover: string; border: string }> = {
-  dark: { text: '#ffffff', muted: '#ffffffbf', hover: '#ffffff1f', border: '#ffffff24' },
-  light: { text: '#000000', muted: '#000000a3', hover: '#00000012', border: '#0000001c' },
-}
-
-const toLinear = (channel: number) => {
-  const c = channel / 255
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-}
-const toEncoded = (linear: number) => {
-  const c = Math.min(1, Math.max(0, linear))
-  return Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055))
-}
-
-/**
- * One pixel moved into the band (`BACKDROP_BAND`), keeping its hue: darkened by scaling its light
- * down, or lightened by scaling its distance from white, in which luminance is linear too.
- */
-export function heldPixel([r, g, b]: Rgb, appearance: ThemeAppearance): Rgb {
-  const linear = [r, g, b].map(toLinear) as Rgb
-  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-  const band = BACKDROP_BAND[appearance]
-  if (appearance === 'dark') {
-    if (luminance <= band) return [r, g, b]
-    return linear.map(c => toEncoded(c * (band / luminance))) as Rgb
+export function gradientArtwork(colors: readonly string[]): Artwork {
+  const key = colors.join(',')
+  let artwork = gradients.get(key)
+  if (!artwork) {
+    const size = 16
+    const bytes = rgbaToThumbHash(size, size, gradientPixels(colors, size))
+    artwork = { id: `gradient:${key}`, color: colors[1] ?? colors[0] ?? null, thumbhash: btoa(String.fromCharCode(...bytes)) }
+    gradients.set(key, artwork)
   }
-  if (luminance >= band) return [r, g, b]
-  const keep = (1 - band) / (1 - luminance)
-  return linear.map(c => toEncoded(1 - (1 - c) * keep)) as Rgb
+  return artwork
 }
 
-/** Makes RGBA pixels an album page's backdrop, in place: as colorful as Now Playing's (`saturatePixels`), then held in the band. */
-export function backdropPixels(rgba: Uint8ClampedArray | Uint8Array, appearance: ThemeAppearance): void {
-  saturatePixels(rgba)
-  for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = heldPixel([rgba[at]!, rgba[at + 1]!, rgba[at + 2]!], appearance)
-    rgba[at] = r
-    rgba[at + 1] = g
-    rgba[at + 2] = b
-    // A cover with transparency still fills the header.
-    rgba[at + 3] = 255
-  }
-}
-
-/** A cover's color as its backdrop's: what shows before the backdrop is drawn, or for a cover with no picture to draw. */
-export function backdropColor(cover: string, appearance: ThemeAppearance): string {
-  const colorful = saturated(hex(cover), AMBIENT_SATURATION).map(channel => Math.round(Math.max(0, Math.min(255, channel)))) as Rgb
-  return toHex(heldPixel(colorful, appearance))
+/** The artwork a collection's page sits on: its first cover, else its tile's gradient. */
+export function collectionBackdrop(artworks: readonly Artwork[], gradient: readonly string[]): Artwork {
+  return artworks[0] ?? gradientArtwork(gradient)
 }
