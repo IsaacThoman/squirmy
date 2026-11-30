@@ -2,7 +2,8 @@ import type { Artwork } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { memo, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { backdropColor, backdropImage } from './backdrop';
+import { backdropColor } from '@squirmy/client-core';
+import { backdropImage } from './backdrop';
 import { fallbackTint } from './data/color';
 import { useAppearance } from './theme';
 
