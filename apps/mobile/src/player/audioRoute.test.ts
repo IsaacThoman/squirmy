@@ -63,4 +63,11 @@ describe('audioRoute', () => {
     // A system with none of a list's newer symbols: the one every supported iOS has.
     expect(route('BluetoothA2DPOutput', 'Isa’s AirPods Pro', () => false)).toBe('airpodspro');
   });
+
+  it('counts an Apple TV’s television as its own, and names AirPlay or Bluetooth', () => {
+    const every = () => true;
+    expect(audioRoute([{ type: 'HDMI', name: 'LG TV' }], every, true)).toBeNull();
+    expect(audioRoute([{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }], every, true)).toEqual({ icon: 'airpods.pro', name: 'Isa’s AirPods Pro' });
+    expect(audioRoute([{ type: 'AirPlay', name: 'Kitchen HomePod mini' }], every, true)?.name).toBe('Kitchen HomePod mini');
+  });
 });
