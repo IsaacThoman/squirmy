@@ -199,8 +199,9 @@ export const scenarios: Record<string, Scenario> = {
     await ctx.tap(await searchField(ctx));
     await ctx.gesture({ kind: 'type', text: 'love', perCharSeconds: 0.05 });
     await ctx.idle(600);
-    // The first fling also puts the keyboard away, as it does for a person.
-    await ctx.fling('fling', { count: 5 });
+    // Above the keyboard; the first fling also puts it away, as it does for a person.
+    const { width, height } = ctx.screen;
+    await ctx.fling('fling', { count: 5, at: { x: width / 2, y: height * 0.38 }, distance: height * 0.3 });
   },
 
   'player.open-close': async ctx => {
