@@ -1,6 +1,8 @@
+import { streamFormat } from '@squirmy/client-core'
 import { Minimize2 } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { Cover } from '@/components/music/Cover'
+import { FormatPill } from '@/components/music/FormatPill'
 import { IconButton } from '@/components/ui/icon-button'
 import { cn } from '@/lib/utils'
 import { hostControls, type Player } from '@/player/player-context'
@@ -10,7 +12,7 @@ import { SongContextMenu } from './SongMenu'
 import { SeekBar, TransportButtons } from './Transport'
 import { LEAN_BACK_IDLE_MS, useIdle } from './use-idle'
 
-type LeanBackProps = { player: Player; onExit: () => void; onNavigate: () => void }
+type LeanBackProps = { player: Player; onExit: () => void; onNavigate: () => void; onInfo: () => void }
 
 /**
  * Now Playing for watching from across the room, as on a TV: the cover large, the lyrics beside it
@@ -20,7 +22,7 @@ type LeanBackProps = { player: Player; onExit: () => void; onNavigate: () => voi
  * row ← and → move from button to button, as a TV remote expects. Escape leaves. A right-click on
  * the cover opens the song's menu, as in Now Playing.
  */
-export function LeanBack({ player, onExit, onNavigate }: LeanBackProps) {
+export function LeanBack({ player, onExit, onNavigate, onInfo }: LeanBackProps) {
   const { state, controls } = player
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
@@ -93,7 +95,7 @@ export function LeanBack({ player, onExit, onNavigate }: LeanBackProps) {
           idle && 'pointer-events-none translate-y-3 opacity-0',
         )}
       >
-        <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} className="mx-auto max-w-5xl" />
+        <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} className="mx-auto max-w-5xl" center={<FormatPill format={streamFormat(state.signal)} onOpen={onInfo} />} />
         <div ref={row} data-own-keys="" onKeyDown={onRowKeyDown} className="relative mx-auto mt-2 flex max-w-5xl items-center justify-center">
           <TransportButtons player={player} large disabled={!item || hostControls(player.state)} />
           <div className="absolute inset-y-0 right-0 flex items-center">

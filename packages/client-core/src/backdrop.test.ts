@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { artworkText, backdropBand, backdropColor, backdropPixel, backdropPixels, gradientPixels, type BackdropAppearance } from './backdrop.js'
+import { artworkText, backdropBand, backdropColor, backdropPixel, backdropPixels, formatPillAlpha, gradientPixels, type BackdropAppearance } from './backdrop.js'
 
 const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
 const luminance = (hex: string) => {
@@ -36,7 +36,16 @@ describe('backdropPixel', () => {
       // Quieter text and a gray song's credit are large or secondary, as in the plain palettes: 3:1.
       expect(contrast(shown(palette.quiet, under), under), under).toBeGreaterThanOrEqual(3)
       expect(contrast(shown(palette.fadedCredit, under), under), under).toBeGreaterThanOrEqual(3)
+      // The format pill's label over its fill.
+      const fill = shown(palette.formatPill, under)
+      expect(contrast(shown(palette.formatPillLabel, fill), fill), under).toBeGreaterThanOrEqual(4.5)
     }
+  })
+
+  it.each<BackdropAppearance>(['dark', 'light'])('gives the %s format pill the text at its alphas', appearance => {
+    const { text, formatPill, formatPillLabel } = artworkText[appearance]
+    expect(formatPill).toBe(`${text}${formatPillAlpha.fill}`)
+    expect(formatPillLabel).toBe(`${text}${formatPillAlpha.label}`)
   })
 
   it.each<BackdropAppearance>(['dark', 'light'])('holds %s colours in their band', appearance => {
