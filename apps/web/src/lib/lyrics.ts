@@ -8,14 +8,16 @@ export function syncedLines(lyrics: Pick<Lyrics, 'lines'> | null | undefined): T
   return lyrics?.lines ?? []
 }
 
-/** Index of the line being sung at `positionMs`, or -1 before the first. */
+/** Index of the line being sung in timestamp order, or -1 before the first. */
 export function activeLine(lines: readonly TimedLyric[], positionMs: number): number {
-  let index = -1
-  for (const [i, line] of lines.entries()) {
-    if (line.startMs > positionMs) break
-    index = i
+  let first = 0
+  let end = lines.length
+  while (first < end) {
+    const middle = first + Math.floor((end - first) / 2)
+    if (lines[middle]!.startMs <= positionMs) first = middle + 1
+    else end = middle
   }
-  return index
+  return first - 1
 }
 
 /** How a line is drawn: its opacity, and how blurred it is in px. */

@@ -2,9 +2,10 @@ import type { Artwork as ArtworkInfo } from '@squirmy/contracts';
 import { memo, useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { Artwork } from './Artwork';
+import { ExplicitMark } from './ExplicitMark';
 import { Focusable } from './Focusable';
-import { createInkStyles } from './ink';
-import { colors, tv, type } from './theme';
+import { createInkStyles, useInk } from './ink';
+import { tv, type } from './theme';
 
 export type LockupProps = {
   artwork: ArtworkInfo | null | undefined;
@@ -18,8 +19,8 @@ export type LockupProps = {
   color?: string;
   /** Music that does not play: faded, still selectable. */
   dim?: boolean;
-  /** A small badge after the title, such as the explicit mark. */
-  badge?: string;
+  /** The explicit mark after the title. */
+  explicit?: boolean;
   onPress: () => void;
   onLongPress?: () => void;
   hasTVPreferredFocus?: boolean;
@@ -31,15 +32,16 @@ export type LockupProps = {
  * system's focus effect and moves the words down out of its way, as the system's lockups do.
  */
 export const Lockup = memo(function Lockup({
-  artwork, title, subtitle, circle, size = tv.tile, icon, color, dim, badge, onPress, onLongPress, hasTVPreferredFocus, onFocus,
+  artwork, title, subtitle, circle, size = tv.tile, icon, color, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus,
 }: LockupProps) {
   const styles = useStyles();
+  const ink = useInk();
   const shift = useRef(new Animated.Value(0)).current;
   const focusShift = Math.round(size * 0.075);
   const move = (focused: boolean) => Animated.spring(shift, { toValue: focused ? focusShift : 0, speed: 18, bounciness: 2, useNativeDriver: true }).start();
   useEffect(() => () => shift.stopAnimation(), [shift]);
   return <Focusable
-    accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}
+    accessibilityLabel={[title, subtitle, explicit && 'Explicit'].filter(Boolean).join(', ')}
     onPress={onPress}
     onLongPress={onLongPress}
     hasTVPreferredFocus={hasTVPreferredFocus}
@@ -56,7 +58,7 @@ export const Lockup = memo(function Lockup({
       <Animated.View style={[styles.words, circle && styles.centred, { transform: [{ translateY: shift }] }]}>
         <View style={[styles.titleLine, circle && styles.centredRow]}>
           <Text numberOfLines={1} style={[styles.title, !focused && styles.resting, dim && styles.dimText, circle && styles.centredText]}>{title}</Text>
-          {badge && <Text style={styles.badge}>{badge}</Text>}
+          {explicit && <ExplicitMark size={24} color={ink.secondary} />}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, circle && styles.centredText]}>{subtitle}</Text> : null}
       </Animated.View>
@@ -74,5 +76,4 @@ const useStyles = createInkStyles(ink => StyleSheet.create({
   resting: { color: 'rgba(255,255,255,0.86)' },
   dimText: { color: ink.tertiary },
   subtitle: { ...type.body, fontSize: 26, color: ink.secondary },
-  badge: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
 }));

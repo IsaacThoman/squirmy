@@ -1,6 +1,6 @@
 import { ApiError } from '@squirmy/client-core';
 import { describe, expect, it } from 'vitest';
-import { loadFailure } from './errors';
+import { loadFailure, loadFailureMessage } from './errors';
 
 describe('loadFailure', () => {
   it('blames the connection only when the server could not be reached or failed', () => {
@@ -19,5 +19,14 @@ describe('loadFailure', () => {
     expect(loadFailure(new ApiError(400, 'unsupported_sort', 'Tracks cannot be sorted by year'))).toEqual({
       connection: false, description: 'Tracks cannot be sorted by year', retry: true,
     });
+  });
+});
+
+describe('loadFailureMessage', () => {
+  it('heads the failure with what could not load, and offers a retry only when one can help', () => {
+    expect(loadFailureMessage(new ApiError(404, 'not_found', 'gone'), 'this album')).toEqual({
+      title: 'Couldn’t load this album', connection: false, description: 'It isn’t on the server any more.', retry: false,
+    });
+    expect(loadFailureMessage(new ApiError(0, 'network_error', 'offline'), 'your history')).toMatchObject({ title: 'Couldn’t load your history', retry: true });
   });
 });

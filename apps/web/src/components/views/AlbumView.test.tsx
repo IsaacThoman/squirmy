@@ -504,18 +504,22 @@ describe('album page', () => {
     expect(within(more).queryByRole('link', { name: 'BLUE HOUR???' })).toBeNull()
   })
 
-  it('sits its header on the cover\'s colors, with its genre, year, quality and song count', async () => {
+  it('sits the whole page on the cover\'s colors, with its genre, year, song count and format in the header', async () => {
     const { services, api } = fakeServices()
     api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const header = (await screen.findByRole('heading', { name: 'Blue Hour', level: 1 })).closest('header')!
-    expect(header.querySelector('[data-slot="artwork-backdrop"]')).not.toBeNull()
+    // The backdrop is the shell's, behind the scrolling page, and the page takes the artwork palette.
+    const main = header.closest('main')!
+    expect(main).toHaveAttribute('data-on-artwork')
+    expect(['#FFFFFF', '#000000']).toContain(main.style.getPropertyValue('--foreground'))
+    expect(main.parentElement!.querySelector(':scope > [data-slot="artwork-backdrop"] .backdrop-layer')).not.toBeNull()
     // "Album" goes without saying on an album's page.
     expect(within(header).queryByText('Album')).toBeNull()
     expect(within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))).toBeInTheDocument()
-    expect(within(header).getByText('Hi-Res Lossless')).toBeInTheDocument()
     const tracks = blueHour.discs.flatMap(disc => disc.tracks)
     expect(within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))).toHaveClass('uppercase')
+    expect(within(header).getByRole('img', { name: 'FLAC, lossless' })).toHaveTextContent(/^FLAC$/)
   })
 
   it('ends with its Similar songs, which play the mix from a song and open it in full', async () => {

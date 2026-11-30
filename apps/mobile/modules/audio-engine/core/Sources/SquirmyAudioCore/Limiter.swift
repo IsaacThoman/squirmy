@@ -79,6 +79,10 @@ struct Limiter {
   /// The gain it is recovering from: 1 at rest.
   var gain: Float { Float(held) }
 
+  /// Turning nothing down and holding nothing: frames could pass without it (`pass`) with no
+  /// jump in gain.
+  var isAtRest: Bool { held == 1 && neededAtRest }
+
   /// Starts again with nothing before, as for a seek. `gain` carries on from a gain it was at
   /// when rendering again part way, so the release does not restart.
   mutating func reset(gain: Float = 1) {
