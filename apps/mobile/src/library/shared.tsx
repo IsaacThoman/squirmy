@@ -16,6 +16,7 @@ import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
+import { stationSubtitle } from './pageText';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
@@ -186,7 +187,7 @@ export function CollectionRail({ items, size: baseSize = 131, stations }: { item
 
 function StationTile({ station, size, playback }: { station: StationSummary; size: number; playback: StationPlayback }) {
   const starting = playback.starting === station.id;
-  return <CollectionTile title={station.title} subtitle={starting ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'} size={size}
+  return <CollectionTile title={station.title} subtitle={stationSubtitle(playback, station.id)} size={size}
     dim={playback.offline} busy={starting} disabled={playback.offline || playback.starting !== null}
     onPress={() => { tapFeedback(); void playback.play(station); }}
     cover={<View>

@@ -145,8 +145,7 @@ function AllContent({ category, sort, onSort, onChoose }: ContentProps) {
   }), [list.items, sort]);
   const empty = list.data && !list.hasNextPage && listsNothing({ server: false, items: list.items });
   return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={empty ? [] : items}
-    empty={<Empty icon={emptyLibrary.icon} title={emptyLibrary.title}
-      description="Albums and songs you save show up here, with the music you upload. Find something you love on this server or in Search, and choose the heart.">
+    empty={<Empty {...emptyLibrary('tv')}>
       <View style={styles.emptyButtons}>
         <Button label="Browse this server" onPress={() => onChoose('server')} />
         <Button label="Find music" icon="magnifyingglass" onPress={() => router.navigate('/(tabs)/(search)')} />
