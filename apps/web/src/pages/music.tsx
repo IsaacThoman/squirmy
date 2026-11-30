@@ -714,10 +714,6 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       searchFailure={searchFailed ?{ error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
       likedCount={liked.data ? listCount(liked, 'song') : undefined}
-      // Liked Songs is always listed under All, so the library is empty when nothing else is.
-      libraryEmpty={!genre && Boolean(filter === 'all'
-        ? all.data && !all.hasNextPage && itemsOf(all.data).every(item => item.kind === 'liked')
-        : albums.data && !itemsOf(albums.data).length)}
       pending={searching && found.pending}
       capped={searching && matchedCount >= LIBRARY_MATCH_LIMIT}
       loadingMore={loadingMore}
@@ -833,7 +829,6 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
       listFailure={listFailed ? { error: listed.error, retrying: listed.isFetching, onRetry: () => void listed.refetch() } : undefined}
       searchFailure={searchFailed ? { error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
-      libraryEmpty={false}
       pending={searching && found.pending}
       capped={searching && matchedCount >= LIBRARY_MATCH_LIMIT}
       loadingMore={loadingMore}
