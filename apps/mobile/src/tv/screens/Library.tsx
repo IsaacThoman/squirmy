@@ -1,12 +1,11 @@
 import type { AlbumSummary, LibraryItem, LibrarySort, TrackSummary } from '@squirmy/contracts';
-import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import type { Api } from '../../account/AccountProvider';
 import { useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
-import { emptyLibrary, emptyServer, listsNothing } from '../../library/libraryEmpty';
+import { emptyServer } from '../../library/libraryEmpty';
 import { pageHref, type Page } from '../../library/links';
 import {
   albumCollection, artistCollection, likedCollection, playlistCollection, recentCollection, type Collection,
@@ -85,7 +84,7 @@ export function LibraryScreen() {
     </TVFocusGuideView>
     {/* Right from any category enters the page beside it, at what was focused there last, whatever the rows' heights. */}
     <TVFocusGuideView autoFocus style={styles.content}>
-      <CategoryContent key={category.id} category={category} sort={sort} onSort={setSort} onChoose={choose} />
+      <CategoryContent key={category.id} category={category} sort={sort} onSort={setSort} />
     </TVFocusGuideView>
     <OfflineMark />
   </View></TabRoot>;
@@ -105,7 +104,7 @@ function CategoryRow({ category, selected, preferred, onFocus, onPress }: {
   </Focusable>;
 }
 
-type ContentProps = { category: Category; sort: SortName; onSort: (name: SortName) => void; onChoose: (id: CategoryId) => void };
+type ContentProps = { category: Category; sort: SortName; onSort: (name: SortName) => void };
 
 function CategoryContent(props: ContentProps) {
   const genre = genreOf(props.category.id);
@@ -129,9 +128,8 @@ const albumSubtitle = (album: AlbumSummary, sort: SortName) => (sortOptions[sort
 /** A list being loaded a page at a time, as the query hooks return it. */
 type Paged = { data?: unknown; isError: boolean; error: unknown; refetch: () => unknown; hasNextPage: boolean; isFetchingNextPage: boolean; loadMore: () => void };
 
-/** The phone's Library: everything saved, the pins first. Empty, it points at the server's music and Search. */
-function AllContent({ category, sort, onSort, onChoose }: ContentProps) {
-  const router = useRouter();
+/** The phone's Library: everything saved, the pins first. It always has Liked Songs. */
+function AllContent({ category, sort, onSort }: ContentProps) {
   const list = useLibraryItems(sortOptions[sort]);
   // The server lists the pins first; whether each item is pinned is known here, so its menu offers Pin or Unpin.
   const items = useMemo(() => list.items.map((item: LibraryItem): Collection => {
@@ -143,14 +141,7 @@ function AllContent({ category, sort, onSort, onChoose }: ContentProps) {
       case 'artist': return { ...artistCollection(item.artist, link), ...pinned };
     }
   }), [list.items, sort]);
-  const empty = list.data && !list.hasNextPage && listsNothing({ server: false, items: list.items });
-  return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={empty ? [] : items}
-    empty={<Empty {...emptyLibrary('tv')}>
-      <View style={styles.emptyButtons}>
-        <Button label="Browse this server" onPress={() => onChoose('server')} />
-        <Button label="Find music" icon="magnifyingglass" onPress={() => router.navigate('/(tabs)/(search)')} />
-      </View>
-    </Empty>} />;
+  return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={items} />;
 }
 
 /**
@@ -346,6 +337,5 @@ const styles = StyleSheet.create({
   note: { ...type.body, color: colors.secondary },
   empty: { alignItems: 'center', gap: 18, paddingVertical: 100, paddingHorizontal: 40 },
   emptyText: { ...type.body, color: colors.secondary, textAlign: 'center', maxWidth: 1000 },
-  emptyButtons: { flexDirection: 'row', gap: 24, marginTop: 20 },
   folders: { flexDirection: 'row', flexWrap: 'wrap', gap: 24, marginTop: -10, marginBottom: 40 },
 });
