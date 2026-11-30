@@ -281,6 +281,13 @@ final class FakeTask: ByteLoadTask {
  * An output with a clock the test moves. It plays what was queued as its clock passes over
  * it, records what was heard, and counts frames the clock ran over with nothing queued
  * (`starved`), which a real renderer would have skipped.
+ *
+ * With a `latency`, it behaves like a Bluetooth or AirPlay route: the clock is the frame being
+ * heard, and each frame is taken from the queue `latency` frames before that. When the clock
+ * starts it takes the frames up to its latency at once; a frame not queued when it is taken
+ * is heard as silence and counts as starved, even if it is queued later. Stopping the clock
+ * keeps what was taken and not yet heard, for when it runs on from there; moving the clock or
+ * a flush drops it.
  */
 final class FakeOutput: AudioOutput {
   var sampleRate: Double
@@ -300,14 +307,43 @@ final class FakeOutput: AudioOutput {
   var defersPartialFlush = false
   private var pendingFlush: (() -> Void)?
   var hasSufficientMediaDataForReliablePlaybackStart = true
+  /// Frames taken ahead of the clock (see above).
+  var latency = 0
+  /// Taken and not yet heard, from frame `time` on at `takenHead`; nil for a frame that was not queued.
+  private var taken: [(Float, Float)?] = []
+  private var takenHead = 0
 
   init(sampleRate: Double) { self.sampleRate = sampleRate }
 
   func currentFrame() -> Double { Double(time) }
 
   func setRate(_ rate: Float, at frame: Int64) {
+    if frame != time { dropTaken() }
     self.rate = rate
     time = frame
+    if rate > 0 { take(through: time + Int64(latency)) }
+  }
+
+  private func dropTaken() {
+    taken.removeAll()
+    takenHead = 0
+  }
+
+  /// Takes the frames up to (not including) `end` from the queue.
+  private func take(through end: Int64) {
+    guard latency > 0 else { return }
+    var frame = time + Int64(taken.count - takenHead)
+    while frame < end {
+      while let first = queued.first, first.frame + Int64(first.samples.count / 2) <= frame { queued.removeFirst() }
+      if let first = queued.first, first.frame <= frame {
+        let index = Int(frame - first.frame) * 2
+        taken.append((first.samples[index], first.samples[index + 1]))
+      } else {
+        taken.append(nil)
+        starved += 1
+      }
+      frame += 1
+    }
   }
 
   /// The end of what is queued, as a timeline frame.
@@ -320,6 +356,7 @@ final class FakeOutput: AudioOutput {
   func flush() {
     fullFlushes += 1
     queued.removeAll()
+    dropTaken()
   }
 
   func flush(from frame: Int64, completion: @escaping (Bool) -> Void) {
@@ -352,6 +389,22 @@ final class FakeOutput: AudioOutput {
   /// Moves the clock on by `frames` while it runs, hearing what is queued for that time.
   func advance(_ frames: Int) {
     guard rate > 0 else { return }
+    if latency > 0 {
+      for _ in 0..<frames {
+        take(through: time + Int64(latency) + 1)
+        let frame = taken[takenHead]
+        takenHead += 1
+        if takenHead > 65_536 {
+          taken.removeFirst(takenHead)
+          takenHead = 0
+        }
+        if heardFrom == nil { heardFrom = time }
+        heard.append(frame?.0 ?? 0)
+        heard.append(frame?.1 ?? 0)
+        time += 1
+      }
+      return
+    }
     for _ in 0..<frames {
       while let first = queued.first, first.frame + Int64(first.samples.count / 2) <= time { queued.removeFirst() }
       if let first = queued.first, first.frame <= time {
