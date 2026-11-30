@@ -17,6 +17,8 @@ type LyricsPaneProps = {
   /** Where the lyrics are; the player's by default. Without either, lyrics are there or there are none. */
   status?: LyricsStatus
   onRetry?: () => void
+  /** A pane that stays mounted between visits only follows playback while it is visible. */
+  visible?: boolean
 }
 
 /**
@@ -25,7 +27,7 @@ type LyricsPaneProps = {
  * the word being sung (`--sung`, 0 to 1) and nothing re-renders; only that word is painted again.
  * Under reduced motion a word lights whole as it starts.
  */
-function SungWords({ words }: { words: readonly LyricWord[] }) {
+function SungWords({ words, visible }: { words: readonly LyricWord[]; visible: boolean }) {
   const clock = useContext(PositionContext)
   const spans = useRef<(HTMLSpanElement | null)[]>([])
   useEffect(() => {
@@ -41,8 +43,8 @@ function SungWords({ words }: { words: readonly LyricWord[] }) {
       }
     }
     paint()
-    return clock.subscribe(paint)
-  }, [clock, words])
+    if (visible) return clock.subscribe(paint)
+  }, [clock, words, visible])
   return <span className="lyric-words">
     {words.map((word, index) => <span key={index} ref={element => { spans.current[index] = element }} className="lyric-word">{word.text}</span>)}
   </span>
@@ -61,15 +63,14 @@ function SungWords({ words }: { words: readonly LyricWord[] }) {
  * only once the server said so: while they load the pane shows lines to come, and a failure offers
  * a retry, since the song may well have lyrics.
  */
-export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry }: LyricsPaneProps) {
+export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry, visible = true }: LyricsPaneProps) {
   const player = useContext(PlayerContext)
   const status = given ?? player?.state.lyricsStatus ?? (lyrics ? 'ready' : 'none')
   const onRetry = givenRetry ?? player?.state.retryLyrics
   const lines = useMemo(() => syncedLines(lyrics), [lyrics])
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines])
   const [shown, setShown] = useState({ translation: true, romanized: false })
-  const active = usePosition(position => activeLine(lines, position))
-  const container = useRef<HTMLDivElement>(null)
+  const active = usePosition(position => activeLine(lines, position), visible)
   // The line the keyboard is on while it is in the list; out of it, Tab comes back to the line playing.
   const [cursor, setCursor] = useState<number | null>(null)
   const tabStop = cursor ?? Math.max(0, active)
@@ -87,9 +88,9 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
 
   useEffect(() => {
     // While the keyboard moves through the lines, or a reader scrolls, the list stays where they put it.
-    if (browsing) return
-    container.current?.querySelector<HTMLElement>('[data-active]')?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
-  }, [active, browsing, shown])
+    if (!visible || browsing) return
+    lineRefs.current[active]?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
+  }, [active, browsing, lines, shown, visible])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = cursor ?? tabStop
@@ -130,7 +131,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
       </div>}
       {/* The room above the first line and below the last is a share of the pane's own height, never of
           the screen's, so it stays within the space between the title and the controls. */}
-      <div ref={container} onWheel={onReaderScroll} onTouchMove={onReaderScroll} className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block before:h-2/5 after:block after:h-2/5 [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]">
+      <div onWheel={onReaderScroll} onTouchMove={onReaderScroll} className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block before:h-2/5 after:block after:h-2/5 [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]">
         {lines.length
           ? (
             <div
@@ -161,7 +162,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry 
                     look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]',
                   )}
                 >
-                  {index === active && line.words?.length ? <SungWords words={line.words} /> : line.text || '♪'}
+                  {index === active && line.words?.length ? <SungWords words={line.words} visible={visible} /> : line.text || '♪'}
                   {shownLyricAlternates(line, shown).map((text, alternate) => <span key={alternate} className="mt-1 block text-lg font-medium leading-snug tracking-normal text-muted-foreground lg:text-xl">{text}</span>)}
                 </div>
               })}

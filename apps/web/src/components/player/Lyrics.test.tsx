@@ -1,5 +1,5 @@
 import type { Lyrics } from '@squirmy/contracts'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { blurReach, lineLook, resumeFollowMs } from '@/lib/lyrics'
@@ -118,6 +118,23 @@ describe('word-timed lyrics', () => {
     expect(screen.getByRole('option', { name: 'Ichi ni san One two three' })).toHaveAttribute('aria-selected', 'true')
     // Only the sung line is split into words.
     expect(screen.getByRole('option', { name: 'Paper boats' }).querySelector('.lyric-word')).toBeNull()
+  })
+
+  it('stops following while hidden and catches up when shown', () => {
+    let at = 1200
+    const clock = new PositionClock(() => at)
+    const onSeek = vi.fn()
+    const pane = (visible: boolean) => <PositionContext value={clock}><LyricsPane lyrics={words} status="ready" onSeek={onSeek} visible={visible} /></PositionContext>
+    const { rerender } = render(pane(true))
+    const paper = screen.getByText('Paper')
+    expect(paper.style.getPropertyValue('--sung')).toBe('0.500')
+    rerender(pane(false))
+    at = 3500
+    act(() => clock.sync())
+    expect(paper.style.getPropertyValue('--sung')).toBe('0.500')
+    expect(screen.getByRole('option', { name: 'Paper boats' })).toHaveAttribute('aria-selected', 'true')
+    rerender(pane(true))
+    expect(screen.getByRole('option', { name: 'Ichi ni san One two three' })).toHaveAttribute('aria-selected', 'true')
   })
 })
 
