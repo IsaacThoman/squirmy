@@ -6,7 +6,7 @@ import { useMovePlaylistToFolder, usePlaylistFolders } from '@/api/playlist-fold
 import { searchContext } from '@squirmy/client-core'
 import type { PlaylistSummary } from '@squirmy/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
@@ -140,7 +140,6 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
     { label: 'Songs', to: '/library?filter=songs', icon: Music2 },
     { label: 'Playlists', to: '/library?filter=playlists', icon: ListMusic },
     { label: 'Liked Songs', to: '/liked', icon: Heart },
-    { label: 'Replay', to: '/replay', icon: AudioLines },
     ...mixes.map(mix => ({ label: mix.name, to: `/mix/${mix.id}`, icon: Sparkles })),
     ...(wantlistEnabled ? [{ label: 'Wantlist', to: '/wantlist', icon: Bookmark }] : []),
     ...(canUploadMusic(user) ? [{ label: 'Add music', to: '/imports', icon: Upload }] : []),

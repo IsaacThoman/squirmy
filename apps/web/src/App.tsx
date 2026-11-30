@@ -32,8 +32,6 @@ const imports = (name: keyof typeof import('@/pages/imports')) => lazy(() => imp
 const ImportsPage = imports('ImportsPage')
 const ImportPage = imports('ImportPage')
 const uploads = (name: keyof typeof import('@/pages/uploads')) => lazy(() => import('@/pages/uploads').then(module => ({ default: module[name] })))
-const ReplayPage = lazy(() => import('@/pages/replay').then(module => ({ default: module.ReplayPage })))
-const ReplayTrackPage = lazy(() => import('@/pages/replay').then(module => ({ default: module.ReplayTrackPage })))
 const UploadsPage = uploads('UploadsPage')
 // Public share pages: a download of their own, for visitors who never open the app.
 const SharePage = lazy(() => import('@/pages/share').then(module => ({ default: module.SharePage })))
@@ -82,8 +80,6 @@ export function AppRoutes() {
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
               <Route path="downloads" element={<DownloadsPage />} />
-              <Route path="replay" element={<Loading><ReplayPage /></Loading>} />
-              <Route path="track/:id" element={<Loading><ReplayTrackPage /></Loading>} />
               <Route path="search" element={<SearchPage />} />
               <Route path="library" element={<LibraryPage />} />
               {/* The list pages from before the combined Library, kept for links and bookmarks. */}

@@ -2,7 +2,7 @@ import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { shareLinkDetail } from '@/components/share/share-detail'
@@ -21,6 +21,7 @@ import { modKey } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { WebhookSettings } from '../integrations/WebhookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
+import { HistoryTransfer } from './HistoryTransfer'
 import { SecuritySettings, type SecuritySettingsProps } from './SecuritySettings'
 import { SoundSettings } from './SoundSettings'
 import type { SettingsSection } from './settings-dialog'
@@ -35,6 +36,7 @@ const sections: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'app-passwords', label: 'App passwords', icon: KeyRound },
   { id: 'share-links', label: 'Share links', icon: Link2 },
   { id: 'scrobbling', label: 'Scrobbling', icon: Radio },
+  { id: 'history', label: 'Listening history', icon: History },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook },
   { id: 'about', label: 'About', icon: Info },
 ]
@@ -380,6 +382,12 @@ export function SettingsDialog({
                   ))
                   : failures?.scrobbling ?? <LoadingRows rows={2} />}
                 <FormError message={errors?.scrobbling} />
+              </Panel>
+            )}
+
+            {section === 'history' && (
+              <Panel title="Listening history" description="Bring your listens from another service, or download every listen. Imported listens that match music on this server join your history.">
+                <HistoryTransfer />
               </Panel>
             )}
 
