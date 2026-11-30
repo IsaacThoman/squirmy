@@ -104,8 +104,8 @@ function DropZone({ options, reading, onDrop, onPick, note }: { options: ImportO
       }}
       className={cn('flex flex-col items-center rounded-xl border border-dashed px-6 py-12 text-center transition-colors', over ? 'border-primary bg-primary/10' : 'border-input bg-card')}
     >
-      <div className={cn('mb-4 flex size-11 items-center justify-center rounded-xl border bg-background shadow-xs transition-colors [&_svg]:size-5', over ? 'border-primary/40 text-primary' : 'text-muted-foreground')}>
-        {reading ? <Spinner label="Reading the folder" /> : <Upload />}
+      <div className={cn('mb-3 flex size-8 items-center justify-center transition-colors', over ? 'text-primary' : 'text-muted-foreground')}>
+        {reading ? <Spinner label="Reading the folder" className="size-6" /> : <Upload aria-hidden className="size-8" strokeWidth={1.5} />}
       </div>
       <h2 className="text-base font-semibold">{reading ? 'Reading the folder…' : 'Drop music here'}</h2>
       <p className="mt-1 max-w-sm text-sm text-muted-foreground">

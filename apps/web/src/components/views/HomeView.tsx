@@ -148,9 +148,7 @@ function EmptyLibrary({ canAddMusic, canFindMusic, scan }: { canAddMusic: boolea
   const scanning = scan && scan.total > 0
   return (
     <section aria-label="Your library" className="flex flex-col items-center rounded-xl border bg-card px-6 py-12 text-center md:py-16">
-      <div className="mb-4 flex size-11 items-center justify-center rounded-xl border bg-background text-muted-foreground shadow-xs">
-        <FolderPlus className="size-5" />
-      </div>
+      <FolderPlus aria-hidden className="mb-3 size-8 text-muted-foreground" strokeWidth={1.5} />
       <h2 className="text-balance text-lg font-semibold">
         {scanning ? 'Your music is on its way' : canFindMusic ? 'Start listening' : 'Nothing in your library yet'}
       </h2>
