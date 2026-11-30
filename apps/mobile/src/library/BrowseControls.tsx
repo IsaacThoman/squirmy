@@ -20,8 +20,16 @@ export type SearchFieldProps = {
 
 export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; onPress: () => void };
 export type FilterProps<T extends string> = { options: readonly T[]; value: T; onChange: (option: T) => void };
-/** A page title that chooses what the page shows from `options`. `title` is usually `value`; in a playlist folder, the folder's name. */
-export type TitleMenuProps<T extends string> = FilterProps<T> & { title: string };
+/** A group of a title menu's options, under its own heading when it has a `title`. */
+export type TitleMenuSection<T extends string> = { title?: string; options: readonly T[] };
+/**
+ * A page title that chooses what the page shows. `title` names the choice (in a playlist folder,
+ * the folder's name); `label` names an option in the menu, the option itself unless given;
+ * `hint` says what choosing does, for VoiceOver.
+ */
+export type TitleMenuProps<T extends string> = {
+  title: string; hint: string; sections: readonly TitleMenuSection<T>[]; value: T; onChange: (option: T) => void; label?: (option: T) => string;
+};
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
 export type RowAction = { title: string; icon: string; onPress: () => void; destructive?: boolean };
 /**
@@ -71,17 +79,6 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   </Pressable>;
 }
 
-export function LibraryFilters<T extends string>({ options, value, onChange }: FilterProps<T>) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <View style={styles.filterRow}>
-    {options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: value === option }}
-      style={[styles.filter, value === option && styles.activeFilter]} onPress={() => onChange(option)}>
-      <Text style={[styles.buttonTitle, value === option && { color: colors.onAccent }]}>{option}</Text>
-    </Pressable>)}
-  </View>;
-}
-
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const menu = useMenuSheet();
   return <>
@@ -93,15 +90,15 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   </>;
 }
 
-/** A page's large title that is also a menu of what the page shows, as on iOS. */
-export function LibraryTitle<T extends string>({ title, options, value, onChange }: TitleMenuProps<T>) {
+/** A page's large title that is also a menu of what the page shows, as on iOS. The sheet lists the sections one after another. */
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
   const colors = useColors();
   const styles = useStyles();
   const menu = useMenuSheet();
   return <View style={styles.titleSlot}>
-    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint="Chooses what the library shows"
-      onPress={() => menu.open('Show', options.map(option => ({
-        title: option, icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
+    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint}
+      onPress={() => menu.open('Show', sections.flatMap(section => section.options).map(option => ({
+        title: label(option), icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
       })))} style={({ pressed }) => [styles.titleMenu, pressed && styles.pressed]}>
       <Text maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={styles.pageTitle}>{title}</Text>
       <Icon name="chevron.down" size={20} color={colors.accent} />
@@ -207,9 +204,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   buttonTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
   searchField: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 12, borderRadius: radii.row, backgroundColor: colors.surface },
   searchInput: { flex: 1, height: 44, color: colors.text, fontSize: 15, paddingVertical: 0 },
-  filterRow: { flexDirection: 'row', gap: 7 },
-  filter: { borderRadius: 17, paddingHorizontal: 10, minHeight: 34, justifyContent: 'center', backgroundColor: colors.surface },
-  activeFilter: { backgroundColor: colors.accent },
   collectionRow: { paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 11,
     borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke },
   collectionTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },

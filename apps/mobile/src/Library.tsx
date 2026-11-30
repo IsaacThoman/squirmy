@@ -14,15 +14,15 @@ import {
 import { useLibraryActions, useLikeFailures } from './data/library';
 import { useViewer } from './downloads/DownloadsProvider';
 import {
-  BrowseButton, CollectionGridRow, CollectionRow, GenreGrid, LibraryFilters, LibrarySort, LibraryTitle, SearchField,
+  BrowseButton, CollectionGridRow, CollectionRow, GenreGrid, LibrarySort, SearchField, TitleMenu,
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { libraryRows, type LibraryRow } from './library/libraryRows';
-import { emptyLibrary, emptyServer, listsNothing } from './library/libraryEmpty';
+import { emptyServer } from './library/libraryEmpty';
 import { shownMatches } from './library/librarySearch';
 import { localResults } from './library/localSearch';
 import { useLocalSearch } from './library/useLocalSearch';
-import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from './library/search';
+import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
 import { radioFailure } from './library/failures';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
@@ -152,8 +152,8 @@ export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAcc
   </View>;
 }
 
-/** The soft edge where Search results meet the controls pinned above them. */
-const underChips = 12;
+/** The soft edge where Search results meet the field pinned above them. */
+const underSearchField = 12;
 /** Rows drawn per batch, and screens' worth kept around the visible part. */
 const libraryBatch = 12;
 const libraryWindow = 7;
@@ -161,6 +161,7 @@ const libraryWindow = 7;
 // What the Library shows, chosen from its title. 'Library' is everything.
 const libraryCategories = ['Library', 'Playlists', 'Albums', 'Artists', 'Songs'] as const;
 type LibraryCategory = typeof libraryCategories[number];
+const librarySections = [{ options: libraryCategories }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
 
 const libraryRowKey = (row: LibraryRow) => row.key;
@@ -182,7 +183,6 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
   const contentGap = 12;
   const { width, fontScale } = useWindowDimensions();
   const actions = usePlaybackActions();
-  const router = useRouter();
   const list = useAnimatedRef<Animated.FlatList<LibraryRow>>();
   const scrollOffset = useScrollOffset(list);
   useTabRetap(() => list.current?.scrollToOffset({ offset: 0, animated: true }));
@@ -271,8 +271,8 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
     onPlay: start => actions.playTracks(tracks, { start, context: { type: 'other', id: null, title: 'Songs' } }),
   });
   const empty = !items.length && !tracks.length;
-  const libraryEmpty = category === 'Library' && !query && library.data && !library.hasNextPage
-    && listsNothing(server ? { server, items: serverAlbums.items } : { server, items: libraryItems.items });
+  // The Library always lists Liked Songs, so only the server's music can be empty here.
+  const serverEmpty = server && category === 'Library' && !query && library.data && !library.hasNextPage && !serverAlbums.items.length;
   // Counted before what is outside the library is left out: the server stopped at the limit either way.
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
@@ -293,11 +293,6 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
         cover={<CollectionCover item={row.item} size={50} radius={radii.rowCover} />} href={row.item.href} actions={collectionActions(row.item)} />;
     }
   }, [collectionActions, renderSong, size, styles]);
-  // An empty library is an invitation: the server's music is a page away, and Search finds the rest.
-  const emptyActions = [
-    { title: 'Browse this server', onPress: () => { tapFeedback(); onOpen(serverMusicHref('library')); } },
-    { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } },
-  ];
   const title = server ? 'On this server' : currentFolder?.name ?? category;
   const scrollToTop = () => list.current?.scrollToOffset({ offset: 0, animated: false });
   const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
@@ -320,7 +315,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
         <View style={[styles.pageHeader, styles.libraryHeader]}>
           {server
             ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
-            : <LibraryTitle title={title} options={libraryCategories} value={category} onChange={next => {
+            : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} value={category} onChange={next => {
               tapFeedback();
               setCategory(next);
               setFolderId(null);
@@ -358,7 +353,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && libraryEmpty && (server ? <EmptyState {...emptyServer} /> : <EmptyState {...emptyLibrary('phone')} actions={emptyActions} />)}
+        {!playlistScope && serverEmpty && <EmptyState {...emptyServer} />}
         {!playlistScope && category !== 'Library' && !query && active.data && empty && !loadMore
           && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
             description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
@@ -385,8 +380,12 @@ type SearchRow =
   | { kind: 'heading'; key: string };
 
 const searchRowKey = (row: SearchRow) => row.key;
-const searchFilterOptions = searchFilters.map(filter => searchFilterLabels[filter]);
-const filterOf = (label: string) => searchFilters.find(filter => searchFilterLabels[filter] === label) ?? 'all';
+// What Search finds, chosen from its title. Lyrics and credits look inside songs rather than at names.
+const searchSections = [
+  { options: searchFilters.filter(filter => filter !== 'lyrics' && filter !== 'credits') },
+  { title: 'Words in songs', options: ['lyrics', 'credits'] as const },
+];
+const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything' : searchFilterLabels[filter];
 /** A song row's cover size (`TrackCover`), which other results match. */
 const resultCover = 42;
 const recentItems = 10;
@@ -577,21 +576,18 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
 
   return <View style={[styles.page, { paddingTop: top + 12 }]}>
     <View style={styles.pageHeader}>
-      <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Search</Text>
+      <TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds" sections={searchSections}
+        value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
       <OfflineBadge />
     </View>
-    <View style={[styles.searchHeader, active && styles.searchHeaderOverChips]}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder="Songs, albums, artists, playlists" /></View>
-    {/* Fixed above the list, as the Library's are, so a filter is a tap away however far down the results go. */}
-    {active && <View style={styles.searchFilters}>
-      <LibraryFilters options={searchFilterOptions} value={searchFilterLabels[filter]} onChange={label => { tapFeedback(); setFilter(filterOf(label)); }} />
-    </View>}
-    <View style={styles.flex}><ScrollEdge solid={0} fade={underChips} />
+    <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
+    <View style={styles.flex}><ScrollEdge solid={0} fade={underSearchField} />
     <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onEndReached={active ? list.loadMore : undefined} onEndReachedThreshold={1.5}
       extraData={list.stale} style={list.stale && styles.stale}
-      contentContainerStyle={[styles.searchBody, active ? styles.belowSearchChips : styles.belowSearchField, { paddingBottom: bottomInset }]}
+      contentContainerStyle={[styles.searchBody, styles.belowSearchField, { paddingBottom: bottomInset }]}
       showsVerticalScrollIndicator={false} ListHeaderComponent={header} ListFooterComponent={footer} /></View>
   </View>;
 }
@@ -608,8 +604,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
-  // The space under the pinned header is the list's own, so its soft edge lies over nothing at rest.
-  belowSearchChips: { paddingTop: 8 },
   belowSearchField: { paddingTop: 12 },
   libraryBody: { paddingHorizontal: gutter },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
@@ -627,8 +621,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
   searchHeader: { marginHorizontal: gutter, marginTop: 13 },
-  searchHeaderOverChips: { marginBottom: 12 },
-  searchFilters: { marginHorizontal: gutter },
   searchBody: { paddingHorizontal: gutter },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
