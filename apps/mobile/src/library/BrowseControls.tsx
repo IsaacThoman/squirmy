@@ -1,11 +1,13 @@
 import type { Href } from 'expo-router';
 import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type Ref } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { displayFontScale } from '../fontScale';
 import { collectionLabel } from './collectionLabel';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
+import { SwipeAction } from './SwipeAction';
 import { ZoomLink } from './ZoomLink';
 
 export type SearchHandle = Pick<ComponentRef<typeof TextInput>, 'focus' | 'blur'> & { setText: (text: string) => void };
@@ -16,6 +18,8 @@ export type SearchFieldProps = {
   placeholder: string;
   autoFocus?: boolean;
   inputRef?: Ref<SearchHandle>;
+  /** Told when the field is selected for typing, and when it no longer is. */
+  onFocusChange?: (focused: boolean) => void;
 };
 
 export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; onPress: () => void };
@@ -42,6 +46,8 @@ export type CollectionButtonProps = {
   title: string; subtitle: string; cover: ReactElement; size: number; href: Href; dim?: boolean;
   onSelect?: () => void; actions?: readonly RowAction[]; pinned?: boolean;
 };
+/** A collection's row. `swipeAction`: a swipe from the row's trailing edge offers it (its menu should have it too). */
+export type CollectionRowProps = CollectionButtonProps & { swipeAction?: RowAction };
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
 export type LinkedButtonProps<T> = Omit<T, 'href'> & { onPress?: () => void };
 export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; onPress: () => void };
@@ -49,7 +55,7 @@ export type GenreCardProps = { title: string; color: string; width: number; cove
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
 /** `columns`: two, or one when large text needs the width. */
 export type GenreGridProps = { items: readonly (GenreCardProps & { id: string })[]; columns?: number };
-export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
+export function SearchField({ value, onChange, placeholder, autoFocus, inputRef, onFocusChange }: SearchFieldProps) {
   const colors = useColors();
   const styles = useStyles();
   const field = useRef<ComponentRef<typeof TextInput>>(null);
@@ -62,7 +68,8 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
     <Icon name="magnifyingglass" size={18} color={colors.muted} />
     <TextInput ref={field} value={value} onChangeText={onChange}
       placeholder={placeholder} accessibilityLabel={placeholder} placeholderTextColor={colors.muted}
-      autoFocus={autoFocus} autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={styles.searchInput} />
+      autoFocus={autoFocus} autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={styles.searchInput}
+      onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)} />
     {!!value.length && <BrowseButton label="Clear search" icon="xmark.circle.fill" onPress={() => onChange('')} />}
   </View>;
 }
@@ -151,8 +158,17 @@ export function CollectionGridRow({ items }: CollectionGridRowProps) {
   </View>;
 }
 
-export function CollectionRow({ href, ...props }: CollectionButtonProps) {
-  return <ZoomLink href={href}><RowButton {...props} /></ZoomLink>;
+export function CollectionRow({ href, swipeAction, ...props }: CollectionRowProps) {
+  const row = <ZoomLink href={href}><RowButton {...props} /></ZoomLink>;
+  if (!swipeAction) return row;
+  return <ReanimatedSwipeable friction={1.8} overshootRight={false} rightThreshold={35}
+    renderRightActions={(_progress, translation, controls) => <SwipeAction translation={translation} icon={swipeAction.icon} danger={swipeAction.destructive}
+      onPress={() => {
+        swipeAction.onPress();
+        controls.close();
+      }} />}>
+    {row}
+  </ReanimatedSwipeable>;
 }
 
 function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {

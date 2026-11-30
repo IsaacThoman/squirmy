@@ -2,11 +2,11 @@ import { Button, ContextMenu, Host, HStack, Image, List, ProgressView, RNHostVie
 import {
   accessibilityHidden, accessibilityLabel, alignmentGuide, background, buttonStyle, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame,
   labelStyle, lineLimit, listRowBackground, listRowInsets, listRowSeparator, listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, padding,
-  scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
+  scrollContentBackground, scrollIndicators, tint, useScrollGeometryChange,
 } from '@expo/ui/swift-ui/modifiers';
 import { librarySave } from '@squirmy/client-core';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { memo, useCallback, useMemo, useRef } from 'react';
+import { useWindowDimensions, View } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
@@ -29,6 +29,7 @@ import {
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { PlayingBars } from '../native/PlayingBars';
+import { listModifiers, measuresRows, useListHeight } from '../native/NativeList';
 import { gutter, numberedRowLead, songListInset, songRowLead } from './shared';
 
 export type { SongListProps } from './SongList';
@@ -37,15 +38,6 @@ export type { SongListProps } from './SongList';
 const separatorEnd = 0;
 /** The height of a row at the usual text sizes, and the least it gets; larger text makes it taller. */
 const rowHeight = 56;
-/**
- * A native list is sized from its rows' real heights, read from its scroll geometry, so rows
- * grow with the reader's text size. That reading needs iOS 18; before it, rows keep one
- * height and their text stops growing where it still fits (the list's minimum row height
- * grows with the text too, and past the limit the last row would be cut off).
- */
-const measuresRows = parseInt(String(Platform.Version), 10) >= 18;
-const listModifiers = [listStyle('plain'), scrollContentBackground('hidden'), scrollDisabled(),
-  ...(measuresRows ? [] : [dynamicTypeSize({ max: 'xxLarge' })])];
 const swipeLabelStyle = labelStyle('iconOnly');
 
 const quick = {
@@ -65,30 +57,18 @@ type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?
 const plainRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
 
 /**
- * The height for the host of a native list of `rows` rows: what the list's content measures,
- * once it has been laid out, and until then `rowHeight` a row. `modifier` goes on the list.
- */
-function useListHeight(rows: number) {
-  const [measured, setMeasured] = useState<number | null>(null);
-  const modifier = useScrollGeometryChange(measuresRows ? geometry => {
-    const height = Math.ceil(geometry.contentHeight);
-    if (height > 0) setMeasured(previous => (previous === height ? previous : height));
-  } : undefined);
-  return { height: measured ?? rows * rowHeight, modifiers: modifier ? [modifier] : [] };
-}
-
-/**
  * A short list, drawn whole: an album's tracklist, a rail of top songs, search results, or a
  * playlist being reordered. Long lists go through `useSongListItems` instead.
  */
 export function SongList(props: SongListProps) {
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable, onRemoveRecent } = props;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const opens = Boolean(onUnavailable);
-  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const recent = Boolean(onRemoveRecent);
+  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens, recent }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens, recent]);
   const onMove = moveHandler(playlist);
-  const list = useListHeight(tracks.length);
+  const list = useListHeight(tracks.length, rowHeight);
   // React Native handles screen insets; the list keeps every row while its host scrolls through them.
   return (
     <Host ignoreSafeArea="container" style={{ height: list.height }}>
@@ -124,11 +104,12 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
   const { width } = useWindowDimensions();
   // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
   const span = inset ? width - inset * 2 : undefined;
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = songs;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable, onRemoveRecent } = songs;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(songs, usePlaybackActions().toggleIfCurrent);
   const opens = Boolean(onUnavailable);
-  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const recent = Boolean(onRemoveRecent);
+  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens, recent }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens, recent]);
   const renderRow = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} run={run} handlers={handlers} inset={inset} span={span} />, [handlers, inset, run, span]);
   const endReached = useRef(onEndReached);
   endReached.current = onEndReached;
@@ -176,17 +157,18 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
  */
 export function useSongListItems(props: SongListProps): SongListItems {
   const span = useWindowDimensions().width - songListInset - gutter;
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable, onRemoveRecent } = props;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const opens = Boolean(onUnavailable);
-  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const recent = Boolean(onRemoveRecent);
+  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens, recent }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens, recent]);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongListItem item={item} run={run} handlers={handlers} span={span} />, [handlers, run, span]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
 
 const SongListItem = memo(function SongListItem(props: RowProps) {
-  const list = useListHeight(1);
+  const list = useListHeight(1, rowHeight);
   return <Host ignoreSafeArea="container" style={{ height: list.height }}>
     <List modifiers={[...listModifiers, ...list.modifiers]}><SongRow {...props} /></List>
   </Host>;
@@ -220,7 +202,7 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   const credit = item.kind ? `${item.kind} · ${track.artistCredit}` : track.artistCredit;
   const secondLine = [showArtist && credit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ');
   const rowFrame = measuresRows ? frame({ minHeight: rowHeight }) : frame({ height: rowHeight });
-  const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, album, artist };
+  const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, recent: item.recent ? { onRemove: () => handlers.removeRecent(item.index) } : undefined, album, artist };
   // Described from what the row already reads; nothing runs until an item is chosen.
   const actions = trackActions(track, { liked, likeFailure, playable, offline, current: playing, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, options);
   const heart = heartButton(liked, track.title, likeFailure);
@@ -290,7 +272,10 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
         <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
           onPress={() => perform(quick.next)} />
       </SwipeActions.Actions>}
-      {!noSwipes && <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+      {/* A recently viewed result goes with a full swipe, as a row of a list does in Apple's apps. */}
+      {!noSwipes && <SwipeActions.Actions edge="trailing" allowsFullSwipe={Boolean(item.recent)}>
+        {item.recent && <Button label="Remove from recently viewed" systemImage="trash" role="destructive" modifiers={[swipeLabelStyle]}
+          onPress={() => handlers.removeRecent(item.index)} />}
         {playlist && <Button label="Remove from playlist" systemImage="trash" role="destructive" modifiers={[swipeLabelStyle]}
           onPress={() => handlers.remove(playlist.itemId)} />}
         {playable && !current && <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}

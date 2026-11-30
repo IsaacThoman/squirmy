@@ -24,6 +24,12 @@ describe('songRows', () => {
     expect(rows.map(row => row.key)).toEqual(['i1', 'i2']);
     expect(rows[1]!.playlist).toEqual({ id: 'p', itemId: 'i2' });
   });
+
+  it('marks recently viewed rows, which a swipe takes out', () => {
+    const tracks = [track('a')];
+    expect(songRows({ tracks, recent: true })[0]!.recent).toBe(true);
+    expect(sameRow(songRows({ tracks, recent: true })[0]!, songRows({ tracks })[0]!)).toBe(false);
+  });
 });
 
 describe('sameRow', () => {

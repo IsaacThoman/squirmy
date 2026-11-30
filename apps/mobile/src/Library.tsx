@@ -55,7 +55,8 @@ export type BrowseProps = {
   /** Where a page lives in this tab. Tiles link there so the page can zoom out of their cover. */
   link: (page: Page, id: string) => Href;
   onOpen: (href: Href) => void;
-  onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }) => void;
+  /** A song's menu; `recent`: it is among Search's recently viewed results, and can be taken out of them. */
+  onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }, recent?: boolean) => void;
   onOpenDevices?: () => void;
   onOpenAccount?: () => void;
   onOpenDownloads?: () => void;
@@ -417,7 +418,8 @@ function resultCollection(item: Exclude<SearchItem, { type: 'track' }>, link: Br
  * Search: one list of results for what is typed, every kind mixed as the server ranks them,
  * with filters that narrow it to one kind and page further. A song plays with the songs
  * found after it; an artist, album or playlist opens, and a long press or its ellipsis
- * offers what can be done with it. Before anything is typed: recently viewed results and genres.
+ * offers what can be done with it. Before anything is typed: genres, and while the field is
+ * selected, recently viewed results instead, each taken out with a swipe or from its menu.
  */
 export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
   const colors = useColors();
@@ -425,6 +427,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
   const { top } = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
   const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
   const [filter, setFilter] = useState<SearchFilter>('all');
   const searchInput = useRef<SearchHandle>(null);
   const list = useSearchList(query, filter);
@@ -450,11 +453,18 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
   const term = query.trim();
   const active = [...term].length >= 2;
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
-  const shown: readonly SearchItem[] = active ? list.items ?? [] : viewed;
+  // Recently viewed while the field is selected and nothing searchable is typed; genres when it is not.
+  const recent = !active && focused;
+  const shown: readonly SearchItem[] = active ? list.items ?? [] : recent ? viewed : [];
+  const removeRecent = (item: SearchItem) => {
+    tapFeedback();
+    recents.remove(searchItemKey(item));
+  };
 
   const tracks = useMemo(() => shown.flatMap(item => (item.type === 'track' ? [item.track] : [])), [shown]);
   const songItems = useSongListItems({
-    tracks, kind: 'Song', onTrackMenu: track => onTrackMenu(track),
+    tracks, kind: 'Song', onTrackMenu: track => onTrackMenu(track, undefined, recent),
+    onRemoveRecent: recent ? index => removeRecent({ type: 'track', track: tracks[index]! }) : undefined,
     // As on the web, a song that can't play opens its album, where there may be more to say or want.
     onUnavailable: index => {
       const track = tracks[index]!;
@@ -475,7 +485,15 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
     if (liked === undefined) return [];
     return [libraryEntry({ liked, failed: likeFailures.has(`${type}:${id}`) }, saved => { tapFeedback(); setLiked(type, id, saved, name); })];
   };
+  /** What a recently viewed result's swipe and menu offer: taking it out of the list. */
+  const forgetAction = (item: SearchItem): RowAction => ({
+    title: 'Remove from recently viewed', icon: 'xmark.circle', destructive: true, onPress: () => removeRecent(item),
+  });
   const menuFor = (item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
+    const actions = itemActions(item);
+    return recent ? [...actions, forgetAction(item)] : actions;
+  };
+  const itemActions = (item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
     if (offline) return [];
     if (item.type === 'album') {
       const { album } = item;
@@ -511,9 +529,9 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
     const results = shown.map((item): SearchRow => (item.type === 'track'
       ? { kind: 'song', key: searchItemKey(item), song: songs.get(item.track.id)!, snippet: item.matchDetail }
       : { kind: 'row', key: searchItemKey(item), item }));
-    if (active || !results.length) return results;
+    if (!recent || !results.length) return results;
     return [{ kind: 'heading', key: 'h:viewed' }, ...results];
-  }, [active, shown, songItems.data]);
+  }, [recent, shown, songItems.data]);
 
   const collectionDim = useCollectionDim();
   const renderSong = songItems.renderItem;
@@ -533,7 +551,8 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
         // The size of a song row's cover, so titles line up down the mixed list.
         return <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href}
           cover={<CollectionCover item={item} size={resultCover} radius={item.round ? resultCover / 2 : 8} />}
-          onSelect={() => { tapFeedback(); recents.add(row.item); }} actions={menuFor(row.item)} />;
+          onSelect={() => { tapFeedback(); recents.add(row.item); }} actions={menuFor(row.item)}
+          swipeAction={recent ? { ...forgetAction(row.item), icon: 'trash' } : undefined} />;
       }
       case 'heading': return <View style={[styles.recentHeading, stackHeading && styles.recentHeadingStacked]}>
         <Text accessibilityRole="header" style={[styles.recentTitle, !stackHeading && styles.flex]}>Recently viewed</Text>
@@ -557,8 +576,9 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
   </> : undefined;
   const footer = active ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
-    // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
-    : genreNames.length === 0 ? rows.length ? undefined : genres.data
+    : recent ? undefined
+    // Without genres, the page still says what it is for rather than stand empty.
+    : genreNames.length === 0 ? genres.data
       ? <EmptyState icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />
       : <QueryState query={genres} what="genres" />
     : <View style={styles.searchGenres}>
@@ -574,6 +594,8 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
       </View>
     </View>;
 
+  // Recently viewed stay while they scroll: putting the keyboard away would take them with it.
+  const keyboardDismiss = recent ? 'none' : 'on-drag';
   return <View style={[styles.page, { paddingTop: top + 12 }]}>
     <View style={styles.pageHeader}>
       <TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds" sections={searchSections}
@@ -581,10 +603,16 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
       <OfflineBadge />
     </View>
-    <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
+    <View style={[styles.searchHeader, styles.searchRow]}>
+      <View style={styles.flex}>
+        <SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} onFocusChange={setFocused} />
+      </View>
+      {/* As the system's search bars: leaves the field, and what was typed in it. */}
+      {focused && <BrowseButton label="Cancel search" title="Cancel" onPress={() => { searchInput.current?.setText(''); searchInput.current?.blur(); }} />}
+    </View>
     <View style={styles.flex}><ScrollEdge solid={0} fade={underSearchField} />
     <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey}
-      keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled" keyboardDismissMode={keyboardDismiss} automaticallyAdjustKeyboardInsets
       onEndReached={active ? list.loadMore : undefined} onEndReachedThreshold={1.5}
       extraData={list.stale} style={list.stale && styles.stale}
       contentContainerStyle={[styles.searchBody, styles.belowSearchField, { paddingBottom: bottomInset }]}
@@ -621,6 +649,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
   searchHeader: { marginHorizontal: gutter, marginTop: 13 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchBody: { paddingHorizontal: gutter },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },

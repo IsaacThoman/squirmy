@@ -1,6 +1,6 @@
 import { ApiError, mergeSearch, continuesQuery, filterKind, keepOrder, playlistScore, searchItemKey, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import {
-  addRecentSearch, parseRecentSearches, recentSearchesStorageKey, type RecentSearch,
+  addRecentSearch, parseRecentSearches, recentSearchesStorageKey, removeRecentSearch, type RecentSearch,
 } from '@squirmy/client-core';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccountKey } from '../account/AccountProvider';
@@ -181,6 +181,8 @@ export function useRecentSearches() {
   return {
     list,
     add: useCallback((entry: RecentSearch) => write(current => addRecentSearch(current, entry)), [write]),
+    /** Takes out the entry with this `searchItemKey`. */
+    remove: useCallback((key: string) => write(current => removeRecentSearch(current, key)), [write]),
     clear: useCallback(() => write(() => null), [write]),
   };
 }

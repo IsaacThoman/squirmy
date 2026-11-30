@@ -26,6 +26,8 @@ export type SongRowItem = {
   opens?: boolean;
   /** Forces the row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string;
+  /** The row is a recently viewed result, which a swipe or its menu takes out (`SongListProps.onRemoveRecent`). */
+  recent?: boolean;
 };
 
 /** What a row does when pressed. One object per list, which never changes, so no row redraws for it. */
@@ -34,6 +36,7 @@ export type SongRowHandlers = {
   unavailable: (index: number) => void;
   menu: (track: TrackSummary, index: number) => void;
   remove: (itemId: string) => void;
+  removeRecent: (index: number) => void;
 };
 
 /** The rows of a long list, for a virtualized list (`FlatList`) to render. */
@@ -70,9 +73,11 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false, recent = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
   /** The list has `onUnavailable`. */
   opens?: boolean;
+  /** The list has `onRemoveRecent`. */
+  recent?: boolean;
 }): SongRowItem[] {
   return tracks.map((track, index) => {
     const itemId = playlist?.itemIds[index];
@@ -90,6 +95,7 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
       kind,
       opens: opens && Boolean(track.album),
       forceUnavailable,
+      recent,
     };
   });
 }
@@ -102,11 +108,11 @@ export const songRowKey = (row: SongRowItem) => row.key;
  * is the playback action of that name, which says whether it did.
  */
 export function useSongRowHandlers(
-  { tracks, onPlay, onUnavailable, onTrackMenu, playlist }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist'>,
+  { tracks, onPlay, onUnavailable, onTrackMenu, playlist, onRemoveRecent }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist' | 'onRemoveRecent'>,
   toggleIfCurrent: (trackId: string) => boolean,
 ): SongRowHandlers {
-  const latest = useRef({ tracks, onPlay, onUnavailable, onTrackMenu, playlist, toggleIfCurrent });
-  latest.current = { tracks, onPlay, onUnavailable, onTrackMenu, playlist, toggleIfCurrent };
+  const latest = useRef({ tracks, onPlay, onUnavailable, onTrackMenu, playlist, onRemoveRecent, toggleIfCurrent });
+  latest.current = { tracks, onPlay, onUnavailable, onTrackMenu, playlist, onRemoveRecent, toggleIfCurrent };
   return useMemo(() => ({
     play: index => {
       const track = latest.current.tracks[index];
@@ -116,6 +122,7 @@ export function useSongRowHandlers(
     unavailable: index => latest.current.onUnavailable?.(index),
     menu: (track, index) => latest.current.onTrackMenu(track, index),
     remove: itemId => latest.current.playlist?.onRemove(itemId),
+    removeRecent: index => latest.current.onRemoveRecent?.(index),
   }), []);
 }
 
@@ -135,5 +142,5 @@ export function pressVerb(current: 'playing' | 'paused' | null): string {
 export function sameRow(a: SongRowItem, b: SongRowItem) {
   return a === b || (a.key === b.key && a.track === b.track && a.index === b.index && a.number === b.number
     && a.playlist?.itemId === b.playlist?.itemId && a.playlist?.id === b.playlist?.id && a.showArtist === b.showArtist && a.album === b.album && a.artist === b.artist && a.kind === b.kind
-    && a.opens === b.opens && a.addedByName === b.addedByName && a.forceUnavailable === b.forceUnavailable);
+    && a.opens === b.opens && a.addedByName === b.addedByName && a.forceUnavailable === b.forceUnavailable && a.recent === b.recent);
 }

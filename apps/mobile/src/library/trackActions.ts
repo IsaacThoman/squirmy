@@ -71,7 +71,7 @@ export function useTrackActionRunner(inSheet = false) {
   const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating });
   live.current = { api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating };
 
-  const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist }: TrackActionOptions = {}) => {
+  const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist, recent }: TrackActionOptions = {}) => {
     const { api, actions, setLiked, setWanted, setArtistBlocked, manager, serverUrl, setRating } = live.current;
     switch (action.id) {
       case 'play': return actions.playNow(track);
@@ -108,6 +108,7 @@ export function useTrackActionRunner(inSheet = false) {
       case 'unblockArtist':
         return action.artistRef ? void setArtistBlocked(action.artistRef.id, false, action.artistRef.name) : undefined;
       case 'remove': return playlist?.onRemove?.(playlist.itemId);
+      case 'forget': return recent?.onRemove();
       default: return undefined;
     }
   }, []);
@@ -167,9 +168,9 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   };
   // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
   return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
-    { playlist, album: options.album, artist: options.artist })
+    { playlist, recent: options.recent, album: options.album, artist: options.artist })
     .map(function bind(action): TrackAction {
-      return { ...action, run: () => perform(track, action, { playlist }), children: action.children?.map(bind) };
+      return { ...action, run: () => perform(track, action, { playlist, recent: options.recent }), children: action.children?.map(bind) };
     });
 }
 

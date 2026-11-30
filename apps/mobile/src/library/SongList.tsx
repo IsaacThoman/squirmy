@@ -2,7 +2,7 @@ import type { TrackSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
-import Animated, { useAnimatedScrollHandler, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { memo, useCallback, useMemo } from 'react';
 import { useLiked, useLikeFailure } from '../data/library';
@@ -20,9 +20,8 @@ import { useTrackActionRunner, type TrackAction } from './trackActions';
 import { spokenDuration } from './duration';
 import { numberedRowLead, songRowLead } from './shared';
 import { Cover, Icon } from '../ui';
+import { SwipeAction } from './SwipeAction';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
-
-const swipeActionWidth = 78;
 
 export type SongListProps = {
   tracks: readonly TrackSummary[];
@@ -53,6 +52,11 @@ export type SongListProps = {
   artist?: string;
   /** Forces every row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string;
+  /**
+   * The rows are Search's recently viewed results: a swipe from the trailing edge, and the
+   * row's menu, take one out. Called with its index in `tracks`.
+   */
+  onRemoveRecent?: (index: number) => void;
   /** No swipe actions: the list sits in something that scrolls sideways, which a swipe has to move. The menu has the same actions. */
   noSwipes?: boolean;
 };
@@ -62,16 +66,17 @@ const rowHeight = 58;
 export function SongList(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const { run } = useTrackActionRunner();
-  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
+  return songRows({ ...props, opens: Boolean(props.onUnavailable), recent: Boolean(props.onRemoveRecent) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
 }
 
 /** The rows of a long list, for a virtualized list to render. */
 export function useSongListItems(props: SongListProps): SongListItems {
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable, onRemoveRecent } = props;
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const { run } = useTrackActionRunner();
   const opens = Boolean(onUnavailable);
-  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const recent = Boolean(onRemoveRecent);
+  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens, recent }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens, recent]);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} handlers={handlers} run={run} />, [handlers, run]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
@@ -99,22 +104,6 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
 
 function tapFeedback() {
   void Haptics.selectionAsync();
-}
-
-function SwipeAction({ translation, icon, danger, onPress }: { translation: SharedValue<number>; icon: string; danger?: boolean; onPress: () => void }) {
-  const colors = useColors();
-  const styles = useStyles();
-  const reveal = useAnimatedStyle(() => ({
-    transform: [{ translateX: Math.max(0, Math.min(swipeActionWidth, swipeActionWidth + translation.value)) }],
-  }));
-
-  return (
-    <Animated.View style={[styles.swipeTray, reveal]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Pressable accessibilityRole="button" style={({ pressed }) => [styles.swipeAction, danger && styles.danger, pressed && styles.pressed]} onPress={onPress}>
-        <Icon name={icon} size={19} color={danger ? '#FFE9EE' : colors.onAccent} />
-      </Pressable>
-    </Animated.View>
-  );
 }
 
 const playNextAction: TrackAction = { id: 'next', title: 'Play next', icon: 'text.badge.plus' };
@@ -146,7 +135,9 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
     tapFeedback();
     run(track, playNextAction);
   };
-  const swipe = onRemove ? { icon: 'trash', danger: true, run: onRemove } : playable ? { icon: 'text.badge.plus', danger: false, run: playNext } : null;
+  const onRemoveRecent = item.recent && (() => handlers.removeRecent(index));
+  const swipe = onRemoveRecent ? { icon: 'trash', danger: true, run: onRemoveRecent }
+    : onRemove ? { icon: 'trash', danger: true, run: onRemove } : playable ? { icon: 'text.badge.plus', danger: false, run: playNext } : null;
   return <ReanimatedSwipeable
     friction={1.8}
     overshootRight={false}
@@ -216,7 +207,4 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   songNumber: { fontSize: 17, color: colors.muted, fontVariant: ['tabular-nums'] },
   rowSpinner: { transform: [{ scale: 0.6 }], width: 12, height: 12 },
   rowIcon: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
-  swipeTray: { width: swipeActionWidth },
-  swipeAction: { flex: 1, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', borderTopLeftRadius: 10, borderBottomLeftRadius: 10 },
-  danger: { backgroundColor: '#A03757' },
 }));

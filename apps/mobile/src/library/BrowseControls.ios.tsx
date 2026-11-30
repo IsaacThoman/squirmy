@@ -1,19 +1,20 @@
 import { Fragment, useImperativeHandle, useRef, type ComponentProps } from 'react';
 import {
-  Button, ContextMenu, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
+  Button, ContextMenu, Divider, Grid, Host, HStack, List, Menu, RNHostView, Section, Spacer, SwipeActions, Text, TextField, VStack, ZStack, useNativeState,
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, disabled, dynamicTypeSize, fixedSize,
-  font, foregroundStyle, frame, kerning, lineLimit, menuIndicator, offset, padding, shadow, truncationMode,
+  font, foregroundStyle, frame, kerning, labelStyle, lineLimit, listRowBackground, listRowInsets, listRowSeparator, menuIndicator, offset, padding, shadow, truncationMode,
   rotationEffect, submitLabel, textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
+import { listModifiers, useListHeight } from '../native/NativeList';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
+  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, CollectionRowProps, FilterProps, GenreCardProps, GenreGridProps,
   LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
@@ -26,7 +27,7 @@ const footnote = font({ textStyle: 'footnote' });
 const labelFont = font({ textStyle: 'subheadline', weight: 'semibold' });
 const iconGlass = [buttonStyle('glass'), buttonBorderShape('circle')] as const;
 
-export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
+export function SearchField({ value, onChange, placeholder, autoFocus, inputRef, onFocusChange }: SearchFieldProps) {
   const colors = useColors();
   const nativeRef = useRef<TextFieldRef>(null);
   const fieldText = useNativeState(value);
@@ -46,7 +47,7 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
     ]}>
       <Symbol name="magnifyingglass" size={17} color={colors.muted} />
       <TextField ref={nativeRef} text={fieldText} onTextChange={onChange} placeholder={placeholder} autoFocus={autoFocus}
-        modifiers={[accessibilityLabel(placeholder), autocorrectionDisabled(), textInputAutocapitalization('never'),
+        onFocusChange={onFocusChange} modifiers={[accessibilityLabel(placeholder), autocorrectionDisabled(), textInputAutocapitalization('never'),
           submitLabel('search'), font({ textStyle: 'body' }), frame({ maxWidth: Infinity })]} />
       {!!value.length && <IconButton label="Clear search" symbol="xmark.circle.fill" size={17} width={44} height={44}
         color={colors.muted} onPress={() => setText('')} />}
@@ -183,9 +184,33 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
   </ContextMenu> : button;
 }
 
-export function CollectionRow({ href, ...props }: CollectionButtonProps) {
+export function CollectionRow({ href, swipeAction, ...props }: CollectionRowProps) {
+  if (swipeAction) return <SwipeableRow swipeAction={swipeAction}><ZoomLink href={href}><RowButton {...props} /></ZoomLink></SwipeableRow>;
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }}>
     <ZoomLink href={href}><RowButton {...props} /></ZoomLink>
+  </Host>;
+}
+
+/** A collection row's height at the usual text sizes: its cover and the space above and below it. */
+const collectionRowHeight = 57;
+const swipeRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
+
+/**
+ * A row with a swipe action, as a song row has: native swipe actions need a native list, so
+ * the row is one of its own, its height measured as a song row's is.
+ */
+function SwipeableRow({ swipeAction, children }: { swipeAction: NonNullable<CollectionRowProps['swipeAction']>; children: React.ReactElement }) {
+  const list = useListHeight(1, collectionRowHeight);
+  return <Host ignoreSafeArea="container" style={{ height: list.height }}>
+    <List modifiers={[...listModifiers, ...list.modifiers]}>
+      <SwipeActions modifiers={swipeRow}>
+        {children}
+        <SwipeActions.Actions edge="trailing">
+          <Button label={swipeAction.title} systemImage={swipeAction.icon as ButtonSymbol} role={swipeAction.destructive ? 'destructive' : undefined}
+            modifiers={[labelStyle('iconOnly')]} onPress={swipeAction.onPress} />
+        </SwipeActions.Actions>
+      </SwipeActions>
+    </List>
   </Host>;
 }
 

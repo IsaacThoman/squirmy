@@ -1,4 +1,4 @@
-import { plural, type SessionMoveResult } from '@squirmy/client-core';
+import { plural, searchItemKey, type SessionMoveResult } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
@@ -16,6 +16,7 @@ import { usePageLinks } from './library/links';
 import { matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
+import { useRecentSearches } from './library/useSearchList';
 import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -151,9 +152,14 @@ function SeparateDevice({ device }: { device: DeviceInfo }) {
   return row ? <SheetInfo icon={row.icon} title={row.name} subtitle={row.subtitle} /> : null;
 }
 
-export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: string; albumId?: string; playlistId?: string; itemId?: string }) {
+/** A song's menu. `recent`: it was opened from Search's recently viewed results, and offers to take it out of them. */
+export function TrackActionSheet({ id, albumId, playlistId, itemId, recent }: { id: string; albumId?: string; playlistId?: string; itemId?: string; recent?: boolean }) {
   const track = useTrack(id, albumId || null);
-  const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
+  const recents = useRecentSearches();
+  const actions = useTrackActions(track, {
+    playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined,
+    recent: recent && track ? { onRemove: () => recents.remove(searchItemKey({ type: 'track', track })) } : undefined,
+  });
   const playable = useCanPlay(track);
   const { offline } = useRealtime();
   const viewer = useViewer();

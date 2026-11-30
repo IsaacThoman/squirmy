@@ -30,12 +30,14 @@ export type TrackAction = {
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'forget' | 'info' | 'rating' | 'rate'
   | 'credits';
 
 export type TrackActionOptions = {
   /** The playlist the track is shown in, for "Remove from playlist". */
   playlist?: { id: string; itemId: string; onRemove?: (itemId: string) => void };
+  /** The track is listed among Search's recently viewed results, for "Remove from recently viewed". */
+  recent?: { onRemove: () => void };
   /** The album whose page the track is shown on, which "Go to album" would only reopen. */
   album?: string;
   /** The artist whose page the track is shown on, which "Go to artist" would only reopen. */
@@ -114,7 +116,7 @@ export function ratingAction(track: Pick<TrackSummary, 'rating'>): TrackAction {
  * needs the server is left out, and hearts wait for it. The result only describes the
  * actions; `useTrackActionRunner` carries one out when it is chosen.
  */
-export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, album, artist }: TrackActionOptions = {}): TrackAction[] {
+export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, recent, album, artist }: TrackActionOptions = {}): TrackAction[] {
   const { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing = false, ratings = false } = state;
   const online = !offline;
   const available = online && isPlayable(track, viewer);
@@ -159,6 +161,8 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     Boolean(track.credits?.length) && { id: 'credits', title: 'Credits', icon: 'person.2', sheet: true,
       href: { pathname: '/track-credits', params: { id: track.id, albumId: track.album?.id ?? '' } } },
     playlist !== undefined && online && { id: 'remove', title: 'Remove from playlist', icon: 'minus.circle', destructive: true },
+    // Kept on the phone, so it can be taken out offline too.
+    recent !== undefined && { id: 'forget', title: 'Remove from recently viewed', icon: 'xmark.circle', destructive: true },
     // What the device playing it says of its file and stream: only the current song has that.
     current !== null && { id: 'info', title: 'Track info', icon: 'info.circle', sheet: true, href: '/track-info' },
   ];

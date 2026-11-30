@@ -198,6 +198,13 @@ describe('trackActions', () => {
     expect(ids(track(), state(), { playlist }).at(-1)).toBe('remove');
     expect(ids(track(), state({ offline: true }), { playlist })).not.toContain('remove');
   });
+
+  it('offers taking a recently viewed song out of the list, offline too', () => {
+    const recent = { onRemove: () => undefined };
+    expect(ids(track(), state(), { recent }).at(-1)).toBe('forget');
+    expect(ids(track(), state({ offline: true }), { recent })).toContain('forget');
+    expect(ids(track(), state())).not.toContain('forget');
+  });
 });
 
 describe('trackLinks', () => {

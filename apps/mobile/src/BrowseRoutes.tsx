@@ -24,9 +24,9 @@ function useBrowseProps(tab: Tab) {
     bottomInset: contentInset,
     link: (page: Page, id: string) => pageHref(tab, page, id),
     onOpen: (href: Href) => router.push(href),
-    onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }) => router.push({
+    onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }, recent?: boolean) => router.push({
       pathname: '/track-actions',
-      params: { id: track.id, albumId: track.album?.id ?? '', playlistId: playlist?.id ?? '', itemId: playlist?.itemId ?? '' },
+      params: { id: track.id, albumId: track.album?.id ?? '', playlistId: playlist?.id ?? '', itemId: playlist?.itemId ?? '', recent: recent ? '1' : '' },
     }),
     onOpenDevices: () => router.push('/devices'),
     onOpenAccount: () => router.push('/account'),
