@@ -17,11 +17,16 @@ const summary = (n: number, albumId: string | null = null): TrackSummary => ({
   liked: false,
   explicit: null,
   hasLyrics: false,
+  inLibrary: false,
+  rating: null,
 })
+
+/** An answer of `POST /tracks/summaries` that names, for each summary, its own id as the one asked for. */
+const answer = (tracks: TrackSummary[]) => ({ tracks, requestedIds: tracks.map(track => track.id) })
 
 function fakeApi(lookup: (request: TrackSummariesRequest) => TrackSummary[] = request =>
   request.tracks.map((track, index) => summary(Number(track.id.slice(-12)) || index, track.albumId ?? null))) {
-  return vi.fn(async (request: TrackSummariesRequest) => ({ tracks: lookup(request) }))
+  return vi.fn(async (request: TrackSummariesRequest) => answer(lookup(request)))
 }
 
 describe('TrackStore', () => {
@@ -101,7 +106,7 @@ describe('TrackStore', () => {
   })
 
   it('does not re-request missing tracks but retries failures', async () => {
-    const api = vi.fn(async () => ({ tracks: [] as TrackSummary[] }))
+    const api = vi.fn(async () => answer([]))
     const store = new TrackStore(api)
     store.get(uuid(1))
     await vi.runAllTimersAsync()
@@ -130,22 +135,12 @@ describe('TrackStore', () => {
     await vi.runAllTimersAsync()
     expect(api).toHaveBeenCalledOnce()
 
-    // An older server sends no requestedIds: matching by id still works for the rest.
-    const older = vi.fn(async () => ({ tracks: [summary(7), summary(2)] }))
-    const legacy = new TrackStore(older)
-    legacy.get(uuid(3))
-    legacy.get(uuid(2))
-    await vi.runAllTimersAsync()
-    expect(legacy.get(uuid(2))?.id).toBe(uuid(2))
-    expect(legacy.get(uuid(3))).toBeUndefined()
   })
 
   it('refreshes a cached summary, keeping the old one until the new one arrives', async () => {
     // The first answer has no album; the second (after an on-demand fetch) has one.
     let fetched = false
-    const api = vi.fn(async (request: TrackSummariesRequest) => ({
-      tracks: request.tracks.map(track => summary(Number(track.id.slice(-12)), fetched ? uuid(9) : null)),
-    }))
+    const api = vi.fn(async (request: TrackSummariesRequest) => answer(request.tracks.map(track => summary(Number(track.id.slice(-12)), fetched ? uuid(9) : null))))
     const store = new TrackStore(api)
     store.get(uuid(1))
     await vi.runAllTimersAsync()
@@ -166,7 +161,7 @@ describe('TrackStore', () => {
 
   it('asks again for a track the server had no summary for when refreshed', async () => {
     let known = false
-    const api = vi.fn(async (request: TrackSummariesRequest) => ({ tracks: known ? request.tracks.map(track => summary(Number(track.id.slice(-12)))) : [] }))
+    const api = vi.fn(async (request: TrackSummariesRequest) => answer(known ? request.tracks.map(track => summary(Number(track.id.slice(-12)))) : []))
     const store = new TrackStore(api)
     store.get(uuid(4))
     await vi.runAllTimersAsync()
@@ -183,7 +178,7 @@ describe('TrackStore', () => {
     const api = vi.fn(async (request: TrackSummariesRequest) => {
       calls += 1
       if (calls === 1) await new Promise<void>(resolve => { release = resolve })
-      return { tracks: request.tracks.map(track => summary(Number(track.id.slice(-12)), calls > 1 ? uuid(9) : null)) }
+      return answer(request.tracks.map(track => summary(Number(track.id.slice(-12)), calls > 1 ? uuid(9) : null)))
     })
     const store = new TrackStore(api)
     store.get(uuid(1))

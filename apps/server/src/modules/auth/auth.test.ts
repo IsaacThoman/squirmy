@@ -27,7 +27,7 @@ describe('auth', () => {
   let adminToken = ''
 
   it('sets up the first admin once', async () => {
-    expect((await call({ url: '/api/v1/setup/status' })).json()).toMatchObject({ needsSetup: true, serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: false, supportsTvDevices: true })
+    expect((await call({ url: '/api/v1/setup/status' })).json()).toMatchObject({ needsSetup: true, serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: false })
     expect((await call({ url: '/api/v1/setup/status' })).json().version).toMatch(/^(\d+\.\d+\.\d+|dev(\+[0-9a-f]+)?)$/)
 
     // Concurrent attempts: exactly one wins.
@@ -222,7 +222,7 @@ describe('auth', () => {
 
   it('needs the current password to create an app password, and caps how many', async () => {
     const create = (payload: object) => call({ method: 'POST', url: '/api/v1/auth/app-passwords', headers: bearer(adminToken), payload })
-    // Clients from before the change get a code they can show.
+    // Left out, it is refused with a code a client can show.
     const old = await create({ name: 'Old app' })
     expect(old.statusCode).toBe(400)
     expect(old.json().error.code).toBe('current_password_required')

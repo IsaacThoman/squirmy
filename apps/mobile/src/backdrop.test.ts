@@ -1,6 +1,6 @@
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
-import { backdropColor, backdropImage, backdropPixel, type BackdropAppearance } from './backdrop';
+import { backdropColor, backdropImage, backdropPixel, gradientThumbhash, type BackdropAppearance } from './backdrop';
 import { contrastRatio, over } from './faded';
 import { artworkText as artworkPalettes } from './artworkText';
 
@@ -77,5 +77,15 @@ describe('backdropImage', () => {
 
   it('gives null for a hash that does not decode', () => {
     expect(backdropImage('', 'dark')).toBeNull();
+  });
+});
+
+describe('gradientThumbhash', () => {
+  it('makes a backdrop running from the first colour to the last', () => {
+    const backdrop = backdropImage(gradientThumbhash(['#C6B4FA', '#7862B4', '#30274A']), 'dark');
+    expect(backdrop?.uri).toMatch(/^data:image\/png;base64,/);
+    // Lighter at the top-left start than at the bottom-right end, though both are held dark.
+    const level = (hex: string) => [1, 3, 5].reduce((sum, at) => sum + parseInt(hex.slice(at, at + 2), 16), 0);
+    expect(level(backdrop!.top)).toBeGreaterThan(level(backdrop!.bottom));
   });
 });

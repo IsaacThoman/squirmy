@@ -6,7 +6,6 @@
  * may fetch music the server then fetches what is missing, in the background and on a
  * best-effort basis, so a provider that is slow or down never fails the save.
  */
-import type { LibraryEntityType } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
@@ -18,7 +17,10 @@ import { activeProviders } from '../acquisition/providers.js'
 import { albumDetailRun } from '../enrichment/detail.js'
 import { storedType } from './entities.js'
 
-export type FetchSavedJob = { userId: string; type: LibraryEntityType; id: string }
+/** A saved album or track. */
+type SavedType = 'album' | 'track'
+
+export type FetchSavedJob = { userId: string; type: SavedType; id: string }
 
 function warn(message: string, error?: unknown) {
   if (getConfig().LOG_LEVEL === 'silent') return
@@ -36,7 +38,7 @@ async function isRequester(userId: string): Promise<boolean> {
  * user may fetch music and a provider is active. Never fails the save: a provider that is
  * slow or down only shows later, as unavailable rows.
  */
-export async function fetchMissingOf(userId: string, type: LibraryEntityType, id: string): Promise<void> {
+export async function fetchMissingOf(userId: string, type: SavedType, id: string): Promise<void> {
   try {
     if ((await activeProviders()).length > 0 && await isRequester(userId)) {
       await enqueue<FetchSavedJob>('userdata.fetch-saved', { userId, type, id }, { singletonKey: `${userId}:${type}:${id}` })

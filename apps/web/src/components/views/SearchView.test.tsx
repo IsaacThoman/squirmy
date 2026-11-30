@@ -1,5 +1,5 @@
 import { ApiError, recentSearchesStorageKey } from '@squirmy/client-core'
-import type { SearchKind, SearchResults } from '@squirmy/contracts'
+import type { SearchResultKind, SearchResults } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
@@ -22,7 +22,10 @@ const resultRows = () => within(screen.getByRole('list', { name: /^Results for/ 
 /** Each row's title and "Kind · Artist" line. */
 const rows = () => resultRows().map(row => [...row.querySelectorAll('span[dir=auto]')].map(span => span.textContent).join(' — '))
 const recentKey = recentSearchesStorageKey(currentUser.id)
-type Params = { q: string; type?: SearchKind; offset?: number; limit?: number }
+type Params = { q: string; type?: SearchResultKind; offset?: number; limit?: number }
+/** The server's ranking of `tracks`, in their order. */
+const rankedTracks = (tracks: readonly { id: string }[]) => tracks.map((item, index) => ({ type: 'track' as const, id: item.id, score: 1 - index / 1000 }))
+const none = { top: null, ranked: [] }
 
 /** A search whose catalog answer waits until the test lets it through. */
 function withSlowCatalog() {
@@ -51,8 +54,8 @@ describe('search page', () => {
     const { services, api } = fakeServices()
     const shared = { ...playlistSummaries[0]!, name: 'Harbor Songs', ownerName: 'Another listener', isPublic: true }
     const lyrics = [{ track: track('amber'), snippet: 'A lantern in the harbor' }]
-    api.search.library.mockResolvedValue({ artists: [], albums: [], tracks: [], playlists: [shared], lyrics, provider: null })
-    api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null })
+    api.search.library.mockResolvedValue({ artists: [], albums: [], tracks: [], playlists: [shared], lyrics, provider: null, ...none })
+    api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null, ...none })
     renderWithApp(<AppRoutes />, '/search?q=harbor', services)
     expect(await screen.findByRole('link', { name: 'Harbor Songs, Playlist · Another listener' })).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Matching lyrics' })).getByText('A lantern in the harbor')).toBeInTheDocument()
@@ -68,9 +71,9 @@ describe('search page', () => {
       artists: [], albums: [], tracks: [nightSwimming!, amber!], playlists: [],
       lyrics: [{ track: amber!, snippet: 'a line of amber' }, { track: staticBloom!, snippet: 'a line of static' }],
       credits: [{ track: tailLights!, matched: [{ artist: { id: artists[0]!.id, name: 'Harbor Hale' }, role: 'composer' as const }] }],
-      provider: null,
+      provider: null, top: null, ranked: rankedTracks([nightSwimming!, amber!]),
     })
-    api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null })
+    api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null, ...none })
     renderWithApp(<AppRoutes />, '/search?q=line', services)
     const lyrics = within(await screen.findByRole('list', { name: 'Matching lyrics' }))
     const credits = within(screen.getByRole('list', { name: 'Matching credits' }))
@@ -94,7 +97,7 @@ describe('search page', () => {
   it('shows the matched composer on the Credits filter', async () => {
     const { services, api } = fakeServices()
     const credits = [{ track: track('amber'), matched: [{ artist: { id: artists[0]!.id, name: 'Harbor Hale' }, role: 'composer' as const }] }]
-    api.search.library.mockResolvedValue({ artists: [], albums: [], tracks: [], credits, provider: null })
+    api.search.library.mockResolvedValue({ artists: [], albums: [], tracks: [], credits, provider: null, ...none })
     renderWithApp(<AppRoutes />, '/search?q=harbor&type=credits', services)
     expect(await screen.findByText('Composer · Harbor Hale')).toBeInTheDocument()
     expect(api.search.library).toHaveBeenCalledWith(expect.objectContaining({ type: 'credits' }), expect.anything())
@@ -204,7 +207,7 @@ describe('search page', () => {
     // Thirty songs: a full page, so there may be another.
     const many = Array.from({ length: 30 }, (_, n) => ({ ...track('amber'), id: `00000000-0000-4000-8f00-${String(n).padStart(12, '0')}`, title: `Blue ${n}` }))
     api.search.library.mockImplementation(async (params: Params) => (params.type === 'track'
-      ? { artists: [], albums: [], tracks: params.offset ? [] : many, provider: null } satisfies SearchResults
+      ? { artists: [], albums: [], tracks: params.offset ? [] : many, provider: null, top: null, ranked: params.offset ? [] : rankedTracks(many) } satisfies SearchResults
       : searchPage(searchFixtures(params.q).library, params)))
     renderWithApp(<><AppRoutes /><Where /></>, '/search?q=blue', services)
     await results()
@@ -219,21 +222,6 @@ describe('search page', () => {
     await waitFor(() => expect(api.search.library).toHaveBeenCalledWith({ q: 'blue', limit: 30, type: 'track', offset: 30, scope: 'server' }, expect.anything()))
     await userEvent.click(screen.getByRole('button', { name: 'All' }))
     expect(screen.getByTestId('where').textContent).toBe('/search?q=blue')
-  })
-
-  it('keeps a filter to its kind, and ends its pages, with a server that ignores both', async () => {
-    const { services, api } = fakeServices()
-    // An older server: every kind, the same first page whatever the offset, thirty songs to it.
-    const many = Array.from({ length: 30 }, (_, n) => ({ ...track('amber'), id: `00000000-0000-4000-8f00-${String(n).padStart(12, '0')}`, title: `Blue ${n}` }))
-    api.search.library.mockImplementation(async (params: Params) => ({ ...searchFixtures(params.q).library, tracks: many, ranked: undefined }))
-    api.search.catalog.mockImplementation(async (params: Params) => ({ ...searchFixtures(params.q).catalog, ranked: undefined }))
-    renderWithApp(<AppRoutes />, '/search?q=blue&type=track', services)
-    await waitFor(() => expect(rows().length).toBeGreaterThan(29))
-    expect(rows().every(row => row.includes('Song ·'))).toBe(true)
-    await userEvent.click(await screen.findByRole('button', { name: 'Show more' }))
-    await waitFor(() => expect(api.search.library).toHaveBeenCalledWith(expect.objectContaining({ offset: 30 }), expect.anything()))
-    expect(await results()).toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull())
   })
 
   it('lists the user’s playlists whose name matches under Playlists', async () => {
@@ -292,7 +280,7 @@ describe('search page', () => {
     await waitFor(() => expect(screen.queryByText('Searching for more…')).toBeNull())
     const before = rows()
     // The server ranks the songs the other way round now (a play moved one up).
-    const reversed = (answer: SearchResults) => ({ ...answer, ranked: answer.ranked?.map((entry, index, all) => ({ ...entry, score: all[all.length - 1 - index]!.score })) })
+    const reversed = (answer: SearchResults) => ({ ...answer, ranked: answer.ranked.map((entry, index, all) => ({ ...entry, score: all[all.length - 1 - index]!.score })) })
     api.search.library.mockImplementation(async (params: Params) => reversed(searchPage(searchFixtures(params.q).library, params)))
     api.search.catalog.mockImplementation(async (params: Params) => reversed(searchPage(searchFixtures(params.q).catalog, params)))
     await act(() => queryClient.invalidateQueries({ queryKey: ['search'] }))
@@ -357,7 +345,7 @@ describe('search page', () => {
     const down = new ApiError(503, 'unavailable', 'The server is busy.')
     api.search.library.mockImplementation(async (params: Params) => {
       if (params.offset) throw down
-      return { artists: [], albums: [], tracks: many, provider: null } satisfies SearchResults
+      return { artists: [], albums: [], tracks: many, provider: null, top: null, ranked: rankedTracks(many) } satisfies SearchResults
     })
     api.search.catalog.mockImplementation(async (params: Params) => {
       if (params.offset) throw down

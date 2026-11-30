@@ -1,6 +1,7 @@
 import type { TrackSummary } from '@squirmy/contracts';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { useLiked } from '../data/library';
 import { useCanPlay } from '../downloads/DownloadsProvider';
 import { trackDuration } from '../library/duration';
 import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
@@ -10,7 +11,9 @@ import { Artwork } from './Artwork';
 import { Focusable } from './Focusable';
 import { Menu } from './Menu';
 import { useOpenPage, useTrackMenu } from './menus';
-import { colors, type } from './theme';
+import { PlayingBars } from './PlayingBars';
+import { useRowSeparator } from './rowSeparators';
+import { colors, explicitBadge, tvRadii, type } from './theme';
 
 type Props = {
   track: TrackSummary;
@@ -26,16 +29,23 @@ type Props = {
   menu?: TrackActionOptions;
   hasTVPreferredFocus?: boolean;
   onFocus?: () => void;
+  /** Its place in its `SeparatedRows` list, so the separators beside the focused row hide. */
+  index?: number;
 };
 
 /**
- * A song in a list. Focus lays a frosted platter under it and its number becomes a play glyph,
- * as in the system's music app; holding the click opens the song's menu.
+ * A song in a list, in Apple's list style: a regular-weight title, a hairline under it that
+ * starts under the title, a small heart beside the length of a song in the library. Focus lays
+ * a frosted platter under it and its number becomes a play glyph, as in the system's music app;
+ * the song playing has the playing bars. Holding the click opens the song's menu, which has the heart.
  */
-export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, onPress, menu, hasTVPreferredFocus, onFocus }: Props) {
+export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, onPress, menu, hasTVPreferredFocus, onFocus, index }: Props) {
   const playable = useCanPlay(track);
   const current = useCurrentTrackState(track.id);
   const loading = useTrackLoading(track.id);
+  const liked = useLiked('track', track.id, track.liked);
+  const [focusedRow, setFocusedRow] = useState(false);
+  const separator = useRowSeparator(index, focusedRow);
   const { actions, onAction } = useTrackMenu(track, menu);
   const { toggleIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
@@ -47,58 +57,76 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
     else if (track.album && track.album.id !== menu?.album) openPage('album', track.album.id);
   };
   const credit = subtitle ?? (album && track.album ? `${track.artistCredit} · ${track.album.title}` : undefined);
-  return <Menu actions={actions} onAction={onAction} title={track.title}>
-    <Focusable
-      accessibilityLabel={[track.title, credit, playable ? null : 'Not available'].filter(Boolean).join(', ')}
-      onPress={press}
-      hasTVPreferredFocus={hasTVPreferredFocus}
-      onFocusChange={focused => { if (focused) onFocus?.(); }}
-      scale={1.025}
-      liftStyle={({ focused }) => [styles.row, cover && styles.coverRow, focused && styles.focused]}
-    >
-      {({ focused }) => {
-        const ink = focused ? colors.text : playable ? colors.text : colors.tertiary;
-        const marker = current
-          ? <Icon name={current === 'playing' && loading === 'none' ? 'waveform' : 'speaker.fill'} size={26} color={focused ? colors.text : colors.accent} />
-          : focused && playable ? <Icon name="play.fill" size={24} color={colors.text} />
-            : <Text style={[styles.number, !playable && styles.faded]}>{number ?? ''}</Text>;
-        return <>
-          {cover
-            ? <View style={styles.cover}>
-              <Artwork artwork={track.album?.artwork} size={72} radius={8} focusEffect={false} dim={!playable} />
-              {(current || (focused && playable)) && <View style={styles.coverMarker}>{marker}</View>}
+  return <View>
+    <Menu actions={actions} onAction={onAction} title={track.title}>
+      <Focusable
+        accessibilityLabel={[track.title, credit, liked ? 'In your library' : null, playable ? null : 'Not available'].filter(Boolean).join(', ')}
+        onPress={press}
+        hasTVPreferredFocus={hasTVPreferredFocus}
+        onFocusChange={focused => {
+          setFocusedRow(focused);
+          separator.onFocusChange(focused);
+          if (focused) onFocus?.();
+        }}
+        scale={1.025}
+        liftStyle={({ focused }) => [styles.row, cover && styles.coverRow, focused && styles.focused]}
+      >
+        {({ focused }) => {
+          const ink = focused ? colors.text : playable ? colors.text : colors.tertiary;
+          const marker = current
+            ? <PlayingBars playing={current === 'playing' && loading === 'none'} color={focused ? colors.text : colors.accent} />
+            : focused && playable ? <Icon name="play.fill" size={24} color={colors.text} />
+              : <Text style={[styles.number, !playable && styles.faded]}>{number ?? ''}</Text>;
+          return <>
+            {cover
+              ? <View style={styles.cover}>
+                <Artwork artwork={track.album?.artwork} size={coverSize} radius={tvRadii.rowCover} focusEffect={false} dim={!playable} />
+                {(current || (focused && playable)) && <View style={styles.coverMarker}>{marker}</View>}
+              </View>
+              : <View style={styles.marker}>{marker}</View>}
+            <View style={styles.words}>
+              <View style={styles.titleLine}>
+                <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? colors.accent : ink }]}>{track.title}</Text>
+                {track.explicit && <Text style={styles.explicit}>E</Text>}
+              </View>
+              {credit ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{credit}</Text> : null}
             </View>
-            : <View style={styles.marker}>{marker}</View>}
-          <View style={styles.words}>
-            <View style={styles.titleLine}>
-              <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? colors.accent : ink }]}>{track.title}</Text>
-              {track.explicit && <Text style={styles.explicit}>E</Text>}
-            </View>
-            {credit ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{credit}</Text> : null}
-          </View>
-          <Text style={[styles.duration, focused && styles.durationFocused, !playable && styles.faded]}>
-            {track.durationMs ? trackDuration(track.durationMs) : ''}
-          </Text>
-        </>;
-      }}
-    </Focusable>
-  </Menu>;
+            {liked && <Icon name="heart.fill" size={22} color={focused ? colors.text : colors.accent} />}
+            <Text style={[styles.duration, focused && styles.durationFocused, !playable && styles.faded]}>
+              {track.durationMs ? trackDuration(track.durationMs) : ''}
+            </Text>
+          </>;
+        }}
+      </Focusable>
+    </Menu>
+    {/* Outside the lifted part, so it stays put while the row grows; it starts under the title. */}
+    {!separator.hidden && <View pointerEvents="none" style={[styles.separator, cover ? styles.coverSeparator : styles.numberSeparator]} />}
+  </View>;
 });
 
+const coverSize = 72;
+const markerWidth = 44;
+const gap = 24;
+const padding = 30;
+const coverPadding = 16;
+
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', minHeight: 95, paddingHorizontal: 30, borderRadius: 16, gap: 24 },
-  coverRow: { minHeight: 104, paddingHorizontal: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 95, paddingHorizontal: padding, borderRadius: tvRadii.row, gap },
+  coverRow: { minHeight: 104, paddingHorizontal: coverPadding },
   focused: { backgroundColor: 'rgba(255,255,255,0.24)' },
-  marker: { width: 44, alignItems: 'center' },
+  marker: { width: markerWidth, alignItems: 'center' },
   number: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
-  cover: { width: 72, height: 72 },
-  coverMarker: { ...StyleSheet.absoluteFill, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  cover: { width: coverSize, height: coverSize },
+  coverMarker: { ...StyleSheet.absoluteFill, borderRadius: tvRadii.rowCover, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
   words: { flex: 1, gap: 2 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { ...type.body, fontWeight: '500', flexShrink: 1 },
+  title: { ...type.body, flexShrink: 1 },
   credit: { ...type.caption, fontSize: 25 },
-  explicit: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
+  explicit: explicitBadge,
   duration: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
   durationFocused: { color: colors.text },
   faded: { color: colors.tertiary },
+  separator: { position: 'absolute', bottom: 0, height: 1, backgroundColor: colors.hairline },
+  numberSeparator: { left: padding + markerWidth + gap, right: padding },
+  coverSeparator: { left: coverPadding + coverSize + gap, right: coverPadding },
 });

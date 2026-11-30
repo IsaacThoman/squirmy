@@ -3,6 +3,7 @@ import { useCallback, type ReactElement, type ReactNode } from 'react';
 import { FlatList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { TrackActionOptions } from '../../library/trackActions';
 import { Backdrop } from '../Page';
+import { SeparatedRows } from '../rowSeparators';
 import { SongRow } from '../SongRow';
 import { colors, tv, type } from '../theme';
 import { MoreSpinner } from './CollectionGrid';
@@ -40,7 +41,7 @@ type Props = {
  * its own cover. The songs are drawn as they scroll into view, so a list of thousands stays quick.
  */
 export function TrackListPage({ art, tint, title, credit, facts, buttons, description, tracks, keys, rowMenu, onPlay, onEndReached, loadingMore = false, empty }: Props) {
-  const renderRow = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover
+  const renderRow = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover index={index}
     subtitle={track.artistCredit} menu={rowMenu?.(index)} onPress={() => onPlay(index)} />, [onPlay, rowMenu]);
   const { height } = useWindowDimensions();
   const keyOf = useCallback((track: TrackSummary, index: number) => keys?.[index] ?? `${track.id}:${index}`, [keys]);
@@ -48,7 +49,7 @@ export function TrackListPage({ art, tint, title, credit, facts, buttons, descri
     <Backdrop tint={tint} />
     <View style={styles.art} pointerEvents="none">{art}</View>
     {/* On the TV a vertical list sits in a focus guide of no size of its own, so it is given the screen's height rather than flex. */}
-    <View style={styles.column}><FlatList
+    <View style={styles.column}><SeparatedRows><FlatList
       data={tracks as TrackSummary[]}
       renderItem={renderRow}
       keyExtractor={keyOf}
@@ -70,7 +71,7 @@ export function TrackListPage({ art, tint, title, credit, facts, buttons, descri
         {!tracks.length && empty}
       </View>}
       ListFooterComponent={<MoreSpinner loading={loadingMore} />}
-    /></View>
+    /></SeparatedRows></View>
   </View>;
 }
 

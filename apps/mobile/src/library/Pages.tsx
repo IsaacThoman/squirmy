@@ -1,5 +1,5 @@
 import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, canFetch, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -36,7 +36,7 @@ import { useDownloadControl } from './DownloadControl';
 import { playAllFailure, radioFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
 import { heartButton } from './heart';
 import {
-  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, FailureLine, gridColumns, gutter, likedCollection, nearEnd,
+  albumCollection, albumTypeLabels, artistCollection, collectionBackdrop, CollectionCover, CollectionRail, EmptyState, FailureLine, gridColumns, gutter, likedCollection, nearEnd, songListInset,
   mixCollection, OfflineBadge, playlistCollection,
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
@@ -49,7 +49,6 @@ import { confirmQueued } from './queued';
 import { uniqueTracks } from './loadAll';
 import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
-import { albumQuality } from './albumQuality';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
 import { LongSongList, SongList, type SongListProps } from './SongList';
@@ -96,7 +95,7 @@ type DetailProps = {
   /**
    * The cover whose colours fill the page behind everything (`ArtworkBackdrop`), still as it
    * scrolls; the page's text takes the artwork palette. Without it the page is the app's
-   * background under the collection's tint. Not with `songs`, a native list it cannot go in.
+   * background under the collection's tint.
    */
   backdrop?: Artwork | null;
   /** Lines under the facts, such as the quality and the song count. With them the title block sits beside the cover. */
@@ -110,7 +109,7 @@ type DetailProps = {
  */
 function DetailPage(props: DetailProps) {
   // The backdrop's palette reaches everything on the page, the floating buttons included.
-  return props.backdrop !== undefined && !props.songs
+  return props.backdrop !== undefined
     ? <ArtworkSurface><DetailPageContent {...props} /></ArtworkSurface>
     : <DetailPageContent {...props} />;
 }
@@ -121,9 +120,8 @@ function DetailPageContent({
   const colors = useColors();
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
-  const { width, height, fontScale } = useWindowDimensions();
-  // The backdrop is drawn inside the page's scroll view; a long list of songs is a native list it cannot go in.
-  const onArtwork = backdrop !== undefined && !songs;
+  const { width, fontScale } = useWindowDimensions();
+  const onArtwork = backdrop !== undefined;
   const backdropColors = useBackdrop(backdrop);
   // The screen's edges fade into the backdrop at the top and under the tab bar, not into black.
   useClaimEdgeColor(onArtwork ? backdropColors.bottom : null);
@@ -140,8 +138,6 @@ function DetailPageContent({
   const edgeStyle = useAnimatedStyle(() => ({
     opacity: interpolate(scrollOffset.value, [albumNavSize, albumNavSize + 20], [0, 1], Extrapolation.CLAMP),
   }));
-  // The backdrop moves with the scroll view's content; this moves it back, on the UI thread in the same frame.
-  const backdropStyle = useAnimatedStyle(() => ({ transform: [{ translateY: scrollOffset.value }] }));
   // Fill whatever an overscroll shows above the header with its tint.
   const overscrollStyle = useAnimatedStyle(() => {
     const visible = -scrollOffset.value;
@@ -166,21 +162,24 @@ function DetailPageContent({
     </View>
     {description ? <ExpandableText text={description} lines={6} /> : null}
     {children}
+    {/* Space before the first song, as an album page leaves above its list. */}
+    {songs && <View style={styles.songsGap} />}
   </>;
 
-  // Under the backdrop, its colour: should the backdrop trail a fast scroll by a frame, the edge it leaves shows the same colour.
-  return <View style={[styles.page, onArtwork && { backgroundColor: backdropColors.color }]}>
-    {/* The native stack finds its content scroll view through the first child. */}
+  return <View style={styles.page}>
+    {/*
+      * Behind the page, still while it scrolls. It comes before the scroll view, which the
+      * native stack otherwise finds as the first child: it looks there only to scroll a tab's
+      * first page to the top when the tab is tapped again, and a detail page is always pushed
+      * (tapping its tab goes back instead).
+      */}
+    {onArtwork && <ArtworkBackdrop artwork={backdrop} />}
     {songs ? (
       <LongSongList songs={songs.props} header={header} footer={songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
-        bottomInset={bottomInset} inset={gutter - 4} />
+        bottomInset={bottomInset} inset={songListInset} />
     ) : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
-        {/* Inside the scroll view, which has to stay the first child, and held still against its scrolling. */}
-        {onArtwork && <Animated.View pointerEvents="none" style={[styles.backdrop, { height }, backdropStyle]}>
-          <ArtworkBackdrop artwork={backdrop} />
-        </Animated.View>}
         {header}
       </Animated.ScrollView>
     )}
@@ -240,6 +239,12 @@ function TrackSection({ title, detail, onSeeAll, children }: { title: string; de
     <SectionTitle title={title} detail={detail} onPress={onSeeAll} style={styles.trackListTitle} />
     {children && <View style={styles.trackList}>{children}</View>}
   </View>;
+}
+
+/** The count in a page's header, in Apple Music's small capitals: "11 SONGS · 41 MIN". VoiceOver reads it as written. */
+function SongCountLine({ text }: { text: string }) {
+  const styles = useStyles();
+  return <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.songCount} accessibilityLabel={text}>{text.toUpperCase()}</Text>;
 }
 
 /** `1,234 songs · 3 hr`; `60+ songs` for a list still to load more pages, whose total would undercount. */
@@ -390,8 +395,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{audioQualityLabel(quality)}</Text>
       </View>}
       {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
-      {tracks.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.songCount}
-        accessibilityLabel={songCount(tracks, data.durationMs)}>{songCount(tracks, data.durationMs).toUpperCase()}</Text>}
+      {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
     </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
@@ -451,7 +455,7 @@ function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
   if (!shown.length) return null;
   const columns = chunk(shown, similarRows);
   // One column fills the page but for a glimpse of the next; a single column takes the whole width.
-  const columnWidth = columns.length > 1 ? width - gutter * 2 - 24 : width - (gutter - 4) * 2;
+  const columnWidth = columns.length > 1 ? width - songListInset * 2 - 30 : width - songListInset * 2;
   const play = (track: TrackSummary) => {
     tapFeedback();
     actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context: { type: 'mix', id: mix.id, title: mix.name } });
@@ -561,14 +565,16 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     }),
   });
   // Playing could load only part of the list: it says so under the header, for a few seconds.
-  return <DetailPage item={item} tint={null} title={title} info={info}
+  return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
+    details={tracks.length > 0 && <SongCountLine text={songCount(tracks, undefined, complete)} />}
     nav={[
       download?.nav ?? false,
       menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
     ]} status={<>{playAll?.failed && <FailureLine message={playAllFailure} />}{download?.status}</>}
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
     songs={tracks.length ? { props: songs, footer: loadingMore && <ActivityIndicator style={{ marginVertical: 20 }} /> } : undefined}>
-    {tracks.length ? <TrackSection title="Songs" detail={songCount(tracks, undefined, complete)} />
+    {/* The header counts the songs, as an album's does. */}
+    {tracks.length ? null
       : <EmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
   </DetailPage>;
 }
@@ -677,7 +683,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     ] : [],
   ];
 
-  return <DetailPage item={playlistCollection(data, link)} tint={data.artworks[0]?.color ?? null} title={data.name}
+  const playlistItem = playlistCollection(data, link);
+  return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
+    details={tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={data.collaborative ? 'Collaborative Playlist' : smart ? 'Smart Playlist' : 'Playlist'}
     description={data.description}
     status={<>{failure && <FailureLine message={failure} />}{control.status}</>}
@@ -691,7 +699,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { props: songListProps } : undefined}>
-    {tracks.length ? <TrackSection title="Songs" detail={songCount(tracks, data.durationMs)} /> : smart ? <EmptyState icon="music.note.list" title="No songs match yet"
+    {tracks.length ? null : smart ? <EmptyState icon="music.note.list" title="No songs match yet"
       description="Songs show up here as soon as music that fits its rules arrives." /> : <EmptyState icon="music.note.list" title="No songs yet"
       description="Add songs from any song’s menu with Add to playlist." />}
   </DetailPage>;
@@ -747,9 +755,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     }));
   };
   const hasOwnedMusic = Boolean(!placeholder && !blocked && data && (data.inLibrary || data.ownedReleaseCount
-    || data.albums.some(album => album.ownedTrackCount > 0)
-    || data.appearsOn?.some(album => album.ownedTrackCount > 0) || data.topTracks.some(track => track.availability === 'server')
-    || data.sections?.some(section => section.key === appearsOnKey && section.total > section.items.length)));
+    || data.topTracks.some(track => track.availability === 'server')
+    || data.sections.some(section => section.key === appearsOnKey && (section.total > section.items.length || section.items.some(album => album.ownedTrackCount > 0)))));
   const control = useDownloadControl(artistCollectionId(id), title, hasOwnedMusic, startDownload, { removeOnFailure: true });
   const startingDownload = starts.pending('download');
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
@@ -793,8 +800,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
       // does not know whether the artist is saved.
       !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
       // Only when the server says a radio starts for this user (for a requester, from what it
-      // can fetch too); an older server does not say, and then the library decides.
-      !placeholder && !blocked && (data.radio ?? (data.inLibrary || canFetch(viewer))) && !offline && {
+      // can fetch too).
+      !placeholder && !blocked && data.radio && !offline && {
         icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', busy: startingRadio, failed: radioFailed, onPress: radio,
         label: startingRadio ? `Starting a radio for ${data.name}` : radioFailed ? `${radioFailure}, ${data.name}` : `Start a radio for ${data.name}` },
       moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
@@ -830,7 +837,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
     </TrackSection>}
     {groups.map(group => <View key={group.key} style={styles.section}>
       <SectionTitle title={group.title}
-        onPress={(group.paged ? group.total : group.albums.length) > Math.min(group.albums.length, railLimit)
+        onPress={group.total > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
       {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
       <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id, blocked))} />
@@ -872,7 +879,7 @@ const splitId = (id: string) => {
 
 /**
  * Every release under one heading of an artist's discography, from "See all": paged from the
- * server for one of its sections, or the whole list an older server already sent.
+ * server for one of its sections.
  */
 export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const [artistId, key] = splitId(id);
@@ -881,7 +888,7 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const { setArtistBlocked } = useLibraryActions();
   const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);
-  const paged = isArtistSectionKey(key) && Boolean(artist.data?.sections);
+  const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
   const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
@@ -1029,7 +1036,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   header: { alignItems: 'center', paddingHorizontal: gutter },
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
-  backdrop: { position: 'absolute', top: 0, left: 0, right: 0 },
   besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
@@ -1038,8 +1044,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
-  albumTracks: { marginTop: 22, marginHorizontal: gutter - 4 },
-  similarColumns: { paddingHorizontal: gutter - 4, gap: similarGap },
+  albumTracks: { marginTop: 22, marginHorizontal: songListInset },
+  songsGap: { height: 18 },
+  similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
   descriptionBlock: { marginHorizontal: gutter, marginTop: 18 },
   flush: { marginTop: 0 },
   description: { color: colors.muted, fontSize: 14, lineHeight: 21 },
@@ -1051,8 +1058,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   trackListTitle: { marginBottom: 2 },
   lookingUp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 28, marginHorizontal: gutter },
   lookingUpText: { color: colors.muted, fontSize: 15 },
-  trackList: { marginHorizontal: gutter - 4 },
-  discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: 9 },
+  trackList: { marginHorizontal: songListInset },
+  discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: gutter - songListInset },
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
   section: { marginTop: 28 },

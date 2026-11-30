@@ -1,5 +1,5 @@
 import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
-import { eq, inArray, sql } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { z } from 'zod'
@@ -178,29 +178,27 @@ describe('library membership', () => {
       method: 'POST', url: '/api/v1/tracks/summaries', headers: owner.headers, payload: { tracks: album.tracks.map((one) => ({ id: one.recordingId })) },
     }), TrackSummariesResponse)
     expect(summaries.tracks.map((one) => one.inLibrary)).toEqual([true, false, false])
-    expect(summaries.tracks.map((one) => one.library)).toEqual(['saved', null, null])
     await remove(owner, 'track', track!.recordingId)
     expect(await trackIds(owner)).toEqual([])
   })
 
-  it('says why a track is in the library, so clients offer Remove only for the user\'s own save', async () => {
+  it('puts a track in the library through the collection, a saved album or its own save', async () => {
     const scanned = await createAlbum({ title: 'On disk', owned: true })
     const kept = await createAlbum({ title: 'Kept for later', owned: true, source: fetched })
     const loose = await createAlbum({ title: 'Loose', owned: true, source: fetched })
-    // Saving a collection track, or a track of a saved album, does not make it removable: it stays either way.
     await save(owner, 'track', scanned.tracks[0]!.recordingId)
     await save(owner, 'album', kept.albumId)
     await save(owner, 'track', kept.tracks[0]!.recordingId)
     await save(owner, 'track', loose.tracks[0]!.recordingId)
     const library = async (user: User, tracks: { recordingId: string }[]) => body(await app.inject({
       method: 'POST', url: '/api/v1/tracks/summaries', headers: user.headers, payload: { tracks: tracks.map((one) => ({ id: one.recordingId })) },
-    }), TrackSummariesResponse).tracks.map((one) => one.library)
+    }), TrackSummariesResponse).tracks.map((one) => one.inLibrary)
 
-    expect(await library(owner, scanned.tracks)).toEqual(['collection', 'collection', 'collection'])
-    expect(await library(owner, kept.tracks)).toEqual(['album', 'album', 'album'])
-    expect(await library(owner, loose.tracks)).toEqual(['saved', null, null])
+    expect(await library(owner, scanned.tracks)).toEqual([true, true, true])
+    expect(await library(owner, kept.tracks)).toEqual([true, true, true])
+    expect(await library(owner, loose.tracks)).toEqual([true, false, false])
     expect(await library(other, [...scanned.tracks, ...kept.tracks, ...loose.tracks]))
-      .toEqual(['collection', 'collection', 'collection', null, null, null, null, null, null])
+      .toEqual([true, true, true, false, false, false, false, false, false])
   })
 
   it('pages through recent albums mixing the collection and saves, each once and in order', async () => {
@@ -302,15 +300,6 @@ describe('library membership', () => {
     expect(body(await get(owner, `/artists/${followed.id}`), ArtistDetail)).toMatchObject({ liked: false, inLibrary: false })
   })
 
-  it('keeps the old Add to library routes as the heart, for older apps', async () => {
-    const album = await createAlbum({ title: 'Old App', owned: true, source: fetched })
-    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/library/album/${album.albumId}`, headers: owner.headers })).statusCode).toBe(200)
-    expect(body(await get(owner, `/albums/${album.albumId}`), AlbumDetail)).toMatchObject({ liked: true, library: 'saved' })
-    expect(await albumIds(owner)).toEqual([album.albumId])
-    expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/library/album/${album.albumId}`, headers: owner.headers })).statusCode).toBe(200)
-    expect(body(await get(owner, `/albums/${album.albumId}`), AlbumDetail)).toMatchObject({ liked: false, library: null })
-  })
-
   it('counts an artist only when credited on a library album, not featured on a track', async () => {
     const lead = await createArtist({ name: 'Lead' })
     const guest = await createArtist({ name: 'Guest' })
@@ -373,7 +362,7 @@ describe('library membership', () => {
     // The music is still there to play, and its pages say it is not in this library.
     const page = body(await get(fresh, `/albums/${scanned.albumId}`), AlbumDetail)
     expect(page).toMatchObject({ availability: 'full', library: null })
-    expect(page.discs[0]!.tracks.every((track) => track.availability === 'server' && !track.inLibrary && track.library === null)).toBe(true)
+    expect(page.discs[0]!.tracks.every((track) => track.availability === 'server' && !track.inLibrary)).toBe(true)
     expect(body(await get(fresh, `/artists/${scanned.artist.id}`), ArtistDetail).inLibrary).toBe(false)
 
     // A heart brings in the album, its songs with files and its artist.
@@ -433,15 +422,5 @@ describe('library membership', () => {
       expect(small).toEqual(large)
       expect(small).toHaveLength(2)
     }
-  })
-
-  it('rejects cursors of the recent order from before saves', async () => {
-    await createAlbum({ owned: true })
-    await createAlbum({ owned: true })
-    const old = Buffer.from(JSON.stringify({ o: 'albums:recent', k: ['2026-01-01 00:00:00+00', newId()] })).toString('base64url')
-    expect((await get(owner, `/library/albums?cursor=${old}`)).json()).toMatchObject({ error: { code: 'invalid_cursor' } })
-    const oldTracks = Buffer.from(JSON.stringify({ o: 'tracks:recent', k: ['2026-01-01 00:00:00+00', newId()] })).toString('base64url')
-    expect((await get(owner, `/library/tracks?cursor=${oldTracks}`)).json()).toMatchObject({ error: { code: 'invalid_cursor' } })
-    expect(await db.execute(sql`select 1`)).toHaveLength(1)
   })
 })

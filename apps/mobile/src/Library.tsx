@@ -38,7 +38,7 @@ import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import { ScrollEdge } from './ScrollEdge';
 import {
-  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches,
+  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches, songListInset,
   homeItemCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
@@ -125,7 +125,7 @@ export function HomeScreen({ link, onOpen, onTrackMenu, onOpenDevices, onOpenAcc
   const home = useHome();
   const stations = useStationPlayback();
   const wantlist = useWantlistEnabled();
-  // A Home saved before the wantlist was switched off, or from an older server, may still have it.
+  // A Home saved before the wantlist was switched off may still have it.
   const sections = (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist'));
   const viewer = useViewer();
   const router = useRouter();
@@ -475,7 +475,7 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
     },
   });
 
-  /** The heart's entry, worded by client-core's rule; nothing when an older server did not say. */
+  /** The heart's entry, worded by client-core's rule; nothing when the answer does not say. */
   const saveAction = (type: 'album' | 'artist', id: string, name: string, liked: boolean | undefined): RowAction[] => {
     if (liked === undefined) return [];
     const { saved, label } = librarySave({ liked });
@@ -657,7 +657,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
   stale: { opacity: 0.6 },
-  trackList: { marginHorizontal: gutter - 4 },
+  trackList: { marginHorizontal: songListInset },
   recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   recentTitle: { color: colors.text, fontSize: 20, fontWeight: '700', letterSpacing: -0.4 },

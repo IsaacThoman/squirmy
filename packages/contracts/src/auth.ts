@@ -20,21 +20,19 @@ export const User = z.object({
   email: z.string().nullable().optional(),
   /**
    * An admin turned explicit content off for this user (a child's account), who cannot turn
-   * it back on. Older servers leave it out.
+   * it back on.
    */
-  explicitRestricted: z.boolean().default(false),
+  explicitRestricted: z.boolean(),
   /**
    * Whether explicit songs play for this user: their `allowExplicit` setting, unless an admin
    * restricted it. Clients gray explicit songs when it is false (client-core's `isPlayable`).
-   * Older servers leave it out, and they play everything.
    */
-  allowsExplicit: z.boolean().default(true),
+  allowsExplicit: z.boolean(),
   /**
    * Ids of artists this user has blocked (`PUT /me/blocked-artists/:id`). Songs by these
    * artists show grayed out, refuse to play, and are skipped in queues and autoplay.
-   * Older servers leave it out.
    */
-  blockedArtistIds: z.array(Id).default([]),
+  blockedArtistIds: z.array(Id),
 })
 export type User = z.infer<typeof User>
 
@@ -46,28 +44,22 @@ export type UserList = z.infer<typeof UserList>
 /**
  * `GET /setup/status`. `needsSetup` is true until the first admin exists.
  * `registrationRequiresInvite` lets sign-in screens say whether anyone can join.
- * `wantlistEnabled` tells clients whether to show the wantlist at all; servers from before
- * the setting leave it out, and the default hides it there too.
+ * `wantlistEnabled` tells clients whether to show the wantlist at all.
  */
 export const SetupStatus = z.object({
   needsSetup: z.boolean(),
   version: z.string(),
   serverName: z.string(),
   registrationRequiresInvite: z.boolean(),
-  wantlistEnabled: z.boolean().default(false),
-  /** Whether members can make public share links. Older servers have none. */
-  sharingEnabled: z.boolean().default(false),
-  /** Older servers omit this and accept TVs that identify as `other`. */
-  supportsTvDevices: z.literal(true).optional(),
-  supportsTvPairing: z.literal(true).optional(),
-  /** The pairing flow also signs in speakers (`StartTvPairing` with kind `speaker`). Older servers omit this. */
-  supportsSpeakerPairing: z.literal(true).optional(),
+  wantlistEnabled: z.boolean(),
+  /** Whether members can make public share links. */
+  sharingEnabled: z.boolean(),
   /** Whether the sign-in page can offer passkeys: PUBLIC_URL is an https address (or localhost). */
-  passkeysAvailable: z.boolean().default(false),
+  passkeysAvailable: z.boolean(),
   /** The single sign-on provider's name for "Sign in with …", or null when it is off. */
-  ssoName: z.string().nullable().default(null),
+  ssoName: z.string().nullable(),
   /** False when the admin turned password sign-in off: sign-in offers single sign-on and passkeys only. */
-  passwordLoginEnabled: z.boolean().default(true),
+  passwordLoginEnabled: z.boolean(),
 })
 export type SetupStatus = z.infer<typeof SetupStatus>
 
@@ -112,7 +104,7 @@ const PairingDeviceCode = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 export const PairingDeviceKind = z.enum(['tv', 'speaker'])
 export type PairingDeviceKind = z.infer<typeof PairingDeviceKind>
 
-/** Starts a pairing. A `speaker` needs a server with `supportsSpeakerPairing`. */
+/** Starts a pairing, for a TV or a speaker. */
 export const StartTvPairing = z.object({
   device: ClientDevice.extend({ kind: PairingDeviceKind, name: ClientDevice.shape.name.trim().min(1) }),
 })
@@ -139,8 +131,8 @@ export const TvPairingPreview = z.object({
   id: Id,
   deviceName: z.string(),
   ipAddress: z.string(),
-  /** What is asking to sign in, so the approval names it. Older servers pair TVs only. */
-  deviceKind: PairingDeviceKind.default('tv'),
+  /** What is asking to sign in, so the approval names it. */
+  deviceKind: PairingDeviceKind,
 })
 export type TvPairingPreview = z.infer<typeof TvPairingPreview>
 
@@ -230,8 +222,8 @@ export const APP_PASSWORD_LIMIT = 50
 
 /**
  * `currentPassword` is the account password: a borrowed session alone must not be able to
- * mint a credential that outlives it. Servers answer `current_password_required` to
- * clients that do not send it yet. An account without a password (made by single sign-on)
+ * mint a credential that outlives it: leaving it out for an account with a password is
+ * `current_password_required`. An account without a password (made by single sign-on)
  * leaves it out and needs a sign-in from the last few minutes instead.
  */
 export const CreateAppPasswordRequest = z.object({
@@ -247,8 +239,8 @@ export type CreateAppPasswordRequest = z.infer<typeof CreateAppPasswordRequest>
 // ---------------------------------------------------------------------------
 
 /**
- * How a session was signed in. Null for sessions from before the server recorded it. Values a
- * newer server adds read as null, so an older client still lists the session.
+ * How a session was signed in. Null for sessions from before the server recorded it. A value
+ * this client does not know reads as null, so the session is still listed.
  */
 export const SignInMethod = z.enum(['password', 'two_factor', 'recovery_code', 'passkey', 'sso', 'tv_pairing', 'speaker_pairing'])
 export type SignInMethod = z.infer<typeof SignInMethod>

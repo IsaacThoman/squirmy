@@ -13,8 +13,6 @@ export async function pairSpeaker(api: Api, device: ClientDevice, options: {
   onCode: (pairing: TvPairing) => void
   signal?: AbortSignal
 }): Promise<AuthResponse> {
-  const status = await api.auth.setupStatus()
-  if (!status.supportsSpeakerPairing) throw new Error(`${status.serverName} (Squirmy ${status.version}) cannot pair speakers yet. Update the server.`)
   for (;;) {
     const pairing = await api.auth.startTvPairing({ device: { ...device, kind: 'speaker' } }, { signal: options.signal })
     options.onCode(pairing)

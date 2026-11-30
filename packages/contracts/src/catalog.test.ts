@@ -4,21 +4,24 @@ import { AlbumDetail, TrackSummary, VersionId } from './catalog.js'
 const id = '00000000-0000-4000-8000-000000000001'
 const track = {
   id, mbid: null, title: 'Tone', artistCredit: 'Test', artists: [], durationMs: 1000, album: null,
-  disc: null, position: null, availability: 'on_demand', liked: false, explicit: null, hasLyrics: false,
+  disc: null, position: null, availability: 'on_demand', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
 }
 const album = {
   id, mbid: null, title: 'Album', artistCredit: 'Test', artists: [], year: null, type: 'album', artwork: null,
   availability: 'partial', trackCount: 2, ownedTrackCount: 1, releaseDate: null, genres: [], description: null,
   label: null, durationMs: 0, discs: [{ disc: 1, title: null, tracks: [track] }], liked: false, wanted: false,
+  library: null, versions: [], ownedVersions: [], versionId: null,
 }
 
 describe('library membership on catalog items', () => {
-  it('still reads payloads from servers that do not send it', () => {
-    expect(TrackSummary.parse(track).inLibrary).toBeUndefined()
-    expect(AlbumDetail.parse(album).library).toBeUndefined()
+  it('needs it', () => {
+    const { inLibrary: _inLibrary, ...unsaid } = track
+    expect(TrackSummary.safeParse(unsaid).success).toBe(false)
+    const { library: _library, ...page } = album
+    expect(AlbumDetail.safeParse(page).success).toBe(false)
   })
 
-  it('reads it when sent', () => {
+  it('reads it', () => {
     expect(TrackSummary.parse({ ...track, inLibrary: true }).inLibrary).toBe(true)
     expect(AlbumDetail.parse({ ...album, library: 'saved' }).library).toBe('saved')
     expect(AlbumDetail.parse({ ...album, library: 'collection' }).library).toBe('collection')
@@ -34,10 +37,10 @@ describe('album versions', () => {
     quality: { tier: 'hi_res_lossless', codec: 'flac', sampleRate: 96_000, bitDepth: 24, bitrate: 3_000_000 },
   }
 
-  it('still reads album pages from servers that know no versions', () => {
+  it('reads an album page with no versions', () => {
     const parsed = AlbumDetail.parse(album)
-    expect(parsed.ownedVersions).toBeUndefined()
-    expect(parsed.versionId).toBeUndefined()
+    expect(parsed.ownedVersions).toEqual([])
+    expect(parsed.versionId).toBeNull()
   })
 
   it('reads the versions and the pick, and takes only well-formed version ids', () => {

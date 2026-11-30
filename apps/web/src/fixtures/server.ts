@@ -63,11 +63,13 @@ export const userSettings: UserSettings = {
   normalizationTarget: -18,
   qualityWifi: 'original',
   qualityCellular: 'high',
+  adaptiveQuality: true,
   downloadQuality: 'original',
   downloadOnWifiOnly: true,
   scrobbleListenBrainz: true,
   scrobbleLastFm: false,
   libraryIncludesServerMusic: false,
+  shareActivity: false,
   shareNowPlaying: false,
   showRatings: false,
   allowExplicit: true,
@@ -125,13 +127,13 @@ export const jobs: JobQueueStats[] = [
 export const thisDeviceId = 'web-this-browser'
 
 export const devices: DeviceInfo[] = [
-  { id: thisDeviceId, name: 'This browser', kind: 'web', canPlay: true, isActive: true },
-  { id: 'phone', name: 'Alex’s iPhone', kind: 'ios', canPlay: true, isActive: false },
-  { id: 'living-room', name: 'Living Room', kind: 'other', canPlay: true, isActive: false },
+  { id: thisDeviceId, name: 'This browser', kind: 'web', canPlay: true, isActive: true, isCurrent: true, lastSeenAt: Date.now() },
+  { id: 'phone', name: 'Alex’s iPhone', kind: 'ios', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() },
+  { id: 'living-room', name: 'Living Room', kind: 'other', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() },
   // Quiet for hours: the list says how long, which tells two devices of one name apart.
-  { id: 'studio-mac', name: 'Studio Mac', kind: 'desktop', canPlay: true, isActive: false, lastSeenAt: Date.now() - 3 * 3_600_000 },
+  { id: 'studio-mac', name: 'Studio Mac', kind: 'desktop', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() - 3 * 3_600_000 },
   // Playing its own queue: listed apart, never a place to move playback to.
-  { id: 'kitchen', name: 'Kitchen', kind: 'web', canPlay: false, isActive: false, detached: { playing: false, trackId: '00000000-0000-4000-8300-000000000001', albumId: null } },
+  { id: 'kitchen', name: 'Kitchen', kind: 'web', canPlay: false, isActive: false, isCurrent: false, lastSeenAt: Date.now(), detached: { playing: false, trackId: '00000000-0000-4000-8300-000000000001', albumId: null } },
 ]
 
 export const accountSecurity: AccountSecurity = {

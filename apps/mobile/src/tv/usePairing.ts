@@ -60,7 +60,7 @@ export function usePairing(attempt: number) {
 
     setPairing({});
     void (async () => {
-      const device = await clientDevice(true);
+      const device = await clientDevice();
       if (signal.aborted) return;
       code = await api.auth.startTvPairing({ device: { ...device, kind: 'tv' } }, { signal });
       if (signal.aborted) return;

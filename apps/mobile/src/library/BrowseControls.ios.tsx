@@ -73,6 +73,11 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   </Host>;
 }
 
+/**
+ * The Library scrolls its filter with the page, so, like the other controls here, it ignores the
+ * container safe area. Otherwise, once the row has passed under the status bar, SwiftUI can keep
+ * the chips moved down by the inset, over the sort row beneath them.
+ */
 export function LibraryFilters<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
@@ -80,7 +85,7 @@ export function LibraryFilters<T extends string>({ options, value, onChange }: F
   // larger ones would not fit across. At accessibility sizes the filter is a menu instead,
   // its label as large as the text around it.
   if (isAccessibilitySize(fontScale)) {
-    return <Host matchContents style={styles.filterMenu}>
+    return <Host ignoreSafeArea="container" matchContents style={styles.filterMenu}>
       <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`Show, ${value}`)]}
         label={<HStack spacing={8} modifiers={[frame({ minHeight: 44 }), hitShape]}>
           <Text modifiers={[font({ textStyle: 'headline' }), foregroundStyle(colors.accent)]}>{value}</Text>
@@ -92,7 +97,7 @@ export function LibraryFilters<T extends string>({ options, value, onChange }: F
     </Host>;
   }
   // The large segmented control is 44 tall, the smallest target Apple recommends; the regular one is 32.
-  return <Host style={styles.filters}>
+  return <Host ignoreSafeArea="container" style={styles.filters}>
     <Picker label="Collections" selection={value} onSelectionChange={onChange} modifiers={[pickerStyle('segmented'), controlSize('large')]}>
       {options.map(option => <Text key={option} modifiers={[tag(option)]}>{option}</Text>)}
     </Picker>

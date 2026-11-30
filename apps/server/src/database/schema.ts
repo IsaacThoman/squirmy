@@ -959,8 +959,7 @@ export const detachedSessions = pgTable('detached_sessions', {
  * What a user saved with the heart: a track (`recording`), album or artist. A user's library
  * is the server's collection (files no provider delivered), which every user has, plus these
  * saves; Liked Songs lists the saved recordings. A save needs no file: the album shows in the
- * library at once and its files arrive later. Not deleted with the files. (Saves used to be a
- * second table, `library_items`, beside likes; migration 0018 folded it in.)
+ * library at once and its files arrive later. Not deleted with the files.
  */
 export const likes = pgTable('likes', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),

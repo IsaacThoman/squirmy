@@ -1,4 +1,4 @@
-import { ARTIST_SECTION_KEYS, type AlbumSummary, type AlbumType, type ArtistDetail, type ArtistSection, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
 import { Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal, Radio } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -17,27 +17,13 @@ import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
-import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistBlocked, isArtistSectionKey } from '@/lib/catalog'
+import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, isArtistBlocked } from '@/lib/catalog'
 import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls, useRadioStarting } from '@/player/player-context'
 import { useAlbumWants, useTrackActions } from '@/player/use-track-actions'
-
-/**
- * The release sections of an artist page. A server that predates `sections` sends every release
- * in `albums`, so they are grouped by type here, and none offers "See all": it has no route to page them.
- */
-function sectionsOf(artist: ArtistDetail): ArtistSection[] {
-  if (artist.sections) return artist.sections
-  const types = ARTIST_SECTION_KEYS.filter((key): key is AlbumType => key !== 'mixtape' && key !== 'appears_on')
-  return [
-    ...types.map(type => ({ key: type as string, items: artist.albums.filter(album => album.type === type) })),
-    // Releases of other artists that credit this one come last, under their own heading.
-    { key: 'appears_on', items: artist.appearsOn ?? [] },
-  ].filter(section => section.items.length).map(section => ({ ...section, title: '', total: section.items.length }))
-}
 
 /** Prominent notice shown at the top of a blocked artist's profile and release pages. */
 function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () => Promise<void> }) {
@@ -82,9 +68,9 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
   const creditActions = useTrackActions(contributions, context)
   const wants = useAlbumWants()
   // A requester plays everything here, so only someone who may not fetch music is told how much plays.
-  const { total } = artistReleaseCounts(artist, viewer)
+  const { total } = artistReleaseCounts(artist)
   const note = artistAvailabilityNote(artist, viewer)
-  const sections = sectionsOf(artist)
+  const { sections } = artist
   const hasTop = artist.topTracks.length > 0
   const hasAbout = Boolean(artist.bio) || artist.genres.length > 0
   const toggleBlocked = () => library.setArtistBlocked({ id: artist.id, name: artist.name }, !blocked)
@@ -101,8 +87,8 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
             liked={artist.liked}
             onLike={() => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked)}
           >
-            {/* The server says whether a radio starts for this viewer; an older one does not, and then the library decides. */}
-            {!blocked && (artist.radio ?? (artist.inLibrary || canFetch(viewer))) && (
+            {/* The server says whether a radio starts for this viewer. */}
+            {!blocked && artist.radio && (
               <IconButton label={`Start ${artist.name} radio`} size="lg" aria-busy={radioStarting || undefined} onClick={() => controls.startRadio({ type: 'artist', id: artist.id })}>{radioStarting ? <Spinner label={null} className="text-current" /> : <Radio />}</IconButton>
             )}
             <DropdownMenu
@@ -151,7 +137,7 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
           <Rail
             key={section.key}
             title={artistSectionTitle(section.key, section.title)}
-            href={section.total > section.items.length && isArtistSectionKey(section.key) ? artistReleasesPath(artist.id, section.key) : undefined}
+            href={section.total > section.items.length ? artistReleasesPath(artist.id, section.key) : undefined}
           >
             {section.items.map(album => (
               <RailItem key={album.id}>

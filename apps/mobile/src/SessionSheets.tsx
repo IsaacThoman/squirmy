@@ -128,10 +128,10 @@ export function DeviceSheet() {
  */
 function RouteRow() {
   const route = useAudioRoute();
-  if (!NowPlaying?.showRoutePicker) return null;
+  if (!NowPlaying) return null;
   return <SheetRows>
     <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : 'Choose where this iPhone’s sound plays'}
-      onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker?.(); }} />
+      onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />
   </SheetRows>;
 }
 
@@ -211,7 +211,7 @@ export function TrackInfoSheet() {
       {trackInfoSections(where).map(section => <SheetFacts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <SheetNote>{note}</SheetNote>}
       {current && <TrackVersionsSection trackId={current.trackId} albumId={current.albumId ?? null}
-        playing={signal?.trackId === current.trackId ? signal.source?.versionId : undefined} />}
+        playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </Sheet>
   );
 }

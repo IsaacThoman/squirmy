@@ -129,7 +129,15 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --radius-cover: 6px;
+  /*
+   * Artwork corners, a scale shared with iOS: big covers (a page's header, Now Playing) 12px,
+   * tiles 8px, and a song row's cover 5px. Cards are `xl` (12px), fields `field` (10px), pills
+   * round. `--cover-radius` lets a container give the covers in it, mosaics too, other corners.
+   */
+  --radius-cover: var(--cover-radius, 8px);
+  --radius-cover-lg: 12px;
+  --radius-cover-sm: 5px;
+  --radius-field: 10px;
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --shadow-cover: 0 10px 28px -10px hsl(var(--shadow-color) / 0.45), 0 2px 6px -2px hsl(var(--shadow-color) / 0.2);
@@ -265,6 +273,22 @@
   );
 }
 .dark .album-tint { --header-tint: var(--tint-dark, var(--tint, var(--background))); }
+
+/*
+ * An album header's backdrop (ArtworkBackdrop.tsx): it covers the header and fades into the page
+ * at its foot. A cover's few dozen pixels, scaled up smoothly, are the blur.
+ */
+.artwork-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 55%, transparent 100%);
+}
+
+.artwork-backdrop canvas {
+  image-rendering: auto;
+}
 
 @utility equalizer-bar {
   transform-origin: bottom;

@@ -1,13 +1,10 @@
-import { RadioResponse } from '@squirmy/contracts'
-import { eq, inArray } from 'drizzle-orm'
-import type { FastifyInstance } from 'fastify'
+import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles, sonicAnalyses } from '../../database/schema.js'
-import { getQueueStats, startJobs, stopJobs } from '../../jobs/index.js'
+import { albums, sonicAnalyses } from '../../database/schema.js'
+import { startJobs, stopJobs } from '../../jobs/index.js'
 import { updateServerSettings } from '../../lib/settings.js'
-import { body, signIn } from '../../test/api.js'
+import { signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
@@ -57,9 +54,7 @@ describe('transition cost', () => {
 
 describe('radio with sonic analysis', () => {
   useTestDatabase()
-  let app: FastifyInstance
   let userId = ''
-  let headers: Record<string, string>
   let seed = ''
   const near: string[] = []
   const far: string[] = []
@@ -90,13 +85,9 @@ describe('radio with sonic analysis', () => {
     for (let artist = 0; artist < 6; artist++) await shelf(`Far ${artist}`, `Far genre ${artist}`, [4 + artist, 4.5 + artist], far)
     resetSonicIndex()
     await startJobs({ work: false })
-    app = await buildApp()
-    const user = await signIn()
-    userId = user.id
-    headers = user.headers
+    userId = (await signIn()).id
   })
   afterAll(async () => {
-    await app?.close()
     await stopJobs()
   })
 
@@ -120,22 +111,5 @@ describe('radio with sonic analysis', () => {
     }
     expect(sonicFar).toBeLessThanOrEqual(2)
     expect(sonicFar).toBeLessThan(ordinaryFar)
-  })
-
-  it('starts a sonic radio from a track', async () => {
-    const radio = body(await app.inject({ method: 'POST', url: `/api/v1/radio/sonic/${seed}`, headers }), RadioResponse)
-    expect(radio.context).toMatchObject({ type: 'radio', id: `sonic:${seed}` })
-    expect(radio.tracks[0]!.trackId).toBe(seed)
-    expect(radio.tracks.length).toBeGreaterThan(1)
-  })
-
-  it('still plays a sonic radio from an unanalysed track, and queues its analysis', async () => {
-    const [file] = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(eq(mediaFiles.recordingId, seed))
-    await db.delete(sonicAnalyses).where(inArray(sonicAnalyses.fileId, [file!.id]))
-    await db.update(mediaFiles).set({ probeStage: 2 }).where(eq(mediaFiles.id, file!.id))
-    resetSonicIndex()
-    const radio = body(await app.inject({ method: 'POST', url: `/api/v1/radio/sonic/${seed}`, headers }), RadioResponse)
-    expect(radio.tracks[0]!.trackId).toBe(seed)
-    expect((await getQueueStats()).find((queue) => queue.name === 'sonic.analyze')?.queued).toBe(1)
   })
 })

@@ -7,14 +7,14 @@ import { displayAddress, parseServerAddress } from './address';
  * is whether the server's admin turned the wantlist on; while it is off the app never shows it.
  */
 export type Server = {
-  url: string; name: string; version: string; registrationRequiresInvite: boolean; wantlistEnabled: boolean; supportsTvDevices?: true; supportsTvPairing?: true;
+  url: string; name: string; version: string; registrationRequiresInvite: boolean; wantlistEnabled: boolean;
   /** The server's single sign-on provider, for "Sign in with …". */
   ssoName?: string;
   passkeysAvailable?: boolean;
   /** Present when the server turned password sign-in off. */
   passwordLogin?: false;
-  /** Whether members can make public share links. Absent from servers saved before it was known. */
-  sharingEnabled?: boolean;
+  /** Whether members can make public share links. */
+  sharingEnabled: boolean;
 };
 
 export type ConnectProblem = 'invalid' | 'unreachable' | 'notSquirmy' | 'serverError' | 'needsSetup' | 'cancelled';
@@ -31,11 +31,8 @@ export class ConnectError extends Error {
 export function serverFrom(url: string, status: SetupStatus): Server {
   return {
     url, name: status.serverName, version: status.version, registrationRequiresInvite: status.registrationRequiresInvite,
-    // Release builds do not validate responses, and servers from before the setting leave it out.
-    wantlistEnabled: status.wantlistEnabled === true,
-    sharingEnabled: status.sharingEnabled === true,
-    ...(status.supportsTvPairing === true && { supportsTvPairing: true as const }),
-    ...(status.supportsTvDevices === true && { supportsTvDevices: true as const }),
+    wantlistEnabled: status.wantlistEnabled,
+    sharingEnabled: status.sharingEnabled,
     ...(status.passkeysAvailable === true && { passkeysAvailable: true }),
     ...(typeof status.ssoName === 'string' && { ssoName: status.ssoName }),
     ...(status.passwordLoginEnabled === false && { passwordLogin: false as const }),
