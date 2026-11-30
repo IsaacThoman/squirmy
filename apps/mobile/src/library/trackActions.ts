@@ -17,9 +17,9 @@ import { playbackStatus } from '../player/usePlaybackStatus';
 import { pageHref } from './links';
 import { tabIn } from './tabs';
 import { createStartGuard } from './pending';
-import { confirmQueued } from './queued';
+import { reportQueued } from './queued';
 import { shareLink } from './shareLink';
-import { queuedNotice, radioStartingNotice, trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
+import { radioStartingNotice, trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
 
 export { trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
 
@@ -80,8 +80,7 @@ export function useTrackActionRunner(inSheet = false) {
       case 'last':
         actions.enqueue([track], action.id);
         // The queue isn't on screen: the player's status line, a tap and VoiceOver say it worked.
-        playbackStatus.report(queuedNotice(track.title, action.id));
-        return confirmQueued(action.id);
+        return reportQueued(track.title, action.id);
       case 'like': return setLiked('track', track.id, true, track.title);
       case 'unlike': return setLiked('track', track.id, false, track.title);
       case 'download': return void manager?.addTrack(track);
@@ -166,7 +165,9 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     ...options.playlist,
     onRemove: options.playlist.onRemove ?? ((itemId: string) => playlists.removeItem(options.playlist!.id, itemId)),
   };
-  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, { playlist })
+  // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
+  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+    { playlist, album: options.album, artist: options.artist })
     .map(function bind(action): TrackAction {
       return { ...action, run: () => perform(track, action, { playlist }), children: action.children?.map(bind) };
     });

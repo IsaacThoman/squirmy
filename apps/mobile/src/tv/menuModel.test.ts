@@ -1,7 +1,7 @@
-import type { PlaylistSummary } from '@squirmy/contracts';
+import type { PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { sleepTimerChoices } from '@squirmy/client-core';
-import { chosenPlaylist, chosenSleepTimer, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
 
@@ -10,11 +10,44 @@ it('carries the shared similar songs page into the native TV menu', () => {
   const actions = tvTrackActions([
     { id: 'similarSongs', title: 'Similar songs', icon: 'waveform', page },
     { id: 'download', title: 'Download', icon: 'arrow.down.circle' },
-  ], {});
+  ]);
   expect(actions[0]?.page).toEqual(page);
   expect(actions.map(trackMenuEntry)).toMatchObject([
     { id: 'similarSongs:similar-track~t', title: 'Similar songs', image: 'waveform' },
   ]);
+});
+
+it('leaves out what tvOS has no way to do: downloads and the share sheet', () => {
+  const actions = tvTrackActions([
+    { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
+    { id: 'removeDownload', title: 'Remove download', icon: 'trash' },
+    { id: 'credits', title: 'Credits', icon: 'person.2' },
+  ]);
+  expect(actions.map(action => action.id)).toEqual(['credits']);
+});
+
+describe('creditsSubmenu', () => {
+  const track = {
+    credits: [
+      { artist: { id: 'a', name: 'Ann' }, role: 'composer' as const },
+      { artist: { id: 'b', name: 'Bo' }, role: 'performer' as const, instrument: 'Drums' },
+      { artist: { id: 'c', name: 'Cy' }, role: 'composer' as const },
+    ],
+  } as unknown as Pick<TrackSummary, 'credits'>;
+
+  it('lists each credit with what they did, grouped by role as the phone’s sheet', () => {
+    const menu = creditsSubmenu(track);
+    expect(menu.title).toBe('Credits');
+    expect(menu.children?.map(item => [item.title, item.subtitle])).toEqual([
+      ['Ann', 'Composer'], ['Cy', 'Composer'], ['Bo · Drums', 'Performer'],
+    ]);
+  });
+
+  it('opens the artist an entry names', () => {
+    const ids = creditsSubmenu(track).children!.map(item => item.id);
+    expect(ids.map(id => chosenCredit(id, track))).toEqual(['a', 'c', 'b']);
+    expect(chosenCredit('playlist:a', track)).toBeUndefined();
+  });
 });
 
 describe('playlistSubmenu', () => {
@@ -82,5 +115,24 @@ describe('sleepTimerSubmenu', () => {
     expect(chosenSleepTimer(inline!.children![6]!.id, choices)).toEqual({ kind: 'track' });
     expect(chosenSleepTimer(off!.id, choices)).toBeNull();
     expect(chosenSleepTimer('0', choices)).toBeUndefined();
+  });
+});
+
+describe('choicesMenu', () => {
+  const choices = [
+    { heading: 'Plays by default', options: [{ id: 'automatic', title: 'Automatic', checked: true, onPress: () => undefined }] },
+    { options: [{ id: 'v1', title: 'Deluxe', subtitle: 'FLAC · 18 songs', checked: false, onPress: () => undefined }] },
+  ];
+
+  it('shows each group in place under its heading, with the current choice checked', () => {
+    expect(choicesMenu(choices)).toEqual([
+      { id: 'choices-0', title: 'Plays by default', inline: true, children: [{ id: 'choice:automatic', title: 'Automatic', subtitle: undefined, checked: true }] },
+      { id: 'choices-1', title: '', inline: true, children: [{ id: 'choice:v1', title: 'Deluxe', subtitle: 'FLAC · 18 songs', checked: false }] },
+    ]);
+  });
+
+  it('finds the option an entry stands for', () => {
+    expect(chosenOption('choice:v1', choices)?.title).toBe('Deluxe');
+    expect(chosenOption('v1', choices)).toBeUndefined();
   });
 });

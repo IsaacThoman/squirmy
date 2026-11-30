@@ -384,7 +384,9 @@ describe('GET /search/catalog', () => {
     expect(await search('a', 3)).toEqual({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
     await updateServerSettings({ deezerEnabled: false, musicBrainzEnabled: false })
     expect(await search('radiohead', 3)).toEqual({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
-    expect(http.requests).toEqual([])
+    // Neither search asked a provider. Background detail of earlier tests may still fetch, so
+    // only these searches' own requests are checked.
+    expect(http.requests.filter((request) => /[?&](q|query)=(a|radiohead)(&|$)/.test(request))).toEqual([])
   })
 
   it('searches only the kind a filter asks for, page by page', async () => {

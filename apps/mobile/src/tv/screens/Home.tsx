@@ -1,24 +1,29 @@
 import { canFetch } from '@squirmy/client-core';
 import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contracts';
+import { useRouter } from 'expo-router';
 import { useCallback, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useAccount, useWantlistEnabled } from '../../account/AccountProvider';
-import { loadFailure } from '../../data/errors';
 import { useHome } from '../../data/queries';
 import { useScanProgress } from '../../data/realtime';
-import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
+import { useViewer } from '../../downloads/DownloadsProvider';
 import { homeEmpty } from '../../library/homeEmpty';
+import { homeSeeAll } from '../../library/homeSeeAll';
+import { stationSubtitle } from '../../library/pageText';
 import { useStationPlayback, type StationPlayback } from '../../library/stationPlayback';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, useCollectionDim, type Collection } from '../../library/shared';
 import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
+import { Button } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { Lockup } from '../Lockup';
-import { Menu } from '../Menu';
-import { useCollectionMenu, useOpenPage, useTrackMenu } from '../menus';
-import { EmptyMessage, Page, PageState } from '../Page';
+import { useCollectionMenu } from '../menus';
+import { EmptyMessage, Page, QueryPageState } from '../Page';
+import { SeeAllTile } from '../pages/SeeAllTile';
+import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
+import { SongTile } from '../SongTile';
 import { TabRoot } from '../Sidebar';
 import { colors, tv } from '../theme';
 import { useFirstFocus } from './useFirstFocus';
@@ -52,17 +57,21 @@ export function HomeScreen() {
   const link = useCallback((page: Parameters<typeof pageHref>[1], id: string) => pageHref('home', page, id), []);
   const sections = useMemo(() => (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist')), [home.data, wantlist]);
   const first = useFirstFocus();
+  const router = useRouter();
+  const { open } = useNavigate();
 
   // A tab's first screen, so Menu opens the sidebar over its loading and its error too.
   if (!home.data) {
-    return <TabRoot>{home.isError
-      ? <PageState message={loadFailure(home.error).description} onRetry={() => void home.refetch()} />
-      : <PageState loading />}</TabRoot>;
+    return <TabRoot><QueryPageState query={home} what="your music" /></TabRoot>;
   }
   if (!sections.length) {
     const empty = homeEmpty({ canFindMusic: canFetch(viewer), isAdmin: state.status === 'signedIn' && state.user.role === 'admin', scan });
     return <Page>
       <EmptyMessage icon={<Icon name={empty.icon} size={96} color={colors.secondary} />} title={empty.title} description={empty.description} />
+      {/* Someone the server fetches music for is sent to Search, as on the phone. */}
+      {empty.findMusic && <View style={styles.findMusic}>
+        <Button label="Find music" icon="magnifyingglass" hasTVPreferredFocus onPress={() => router.navigate('/(tabs)/(search)')} />
+      </View>}
     </Page>;
   }
   const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items' || section.kind === 'stations');
@@ -78,17 +87,22 @@ export function HomeScreen() {
                 const collection = homeItemCollection(item, link);
                 return collection ? [dim(collection)] : [];
               }) : null;
+      // See all ends the shelf where the phone has one and the TV has its page (not On this server, which is a Library category here).
+      const target = homeSeeAll(section);
+      const seeAll = target && target !== 'server' ? () => open(target.page, target.id) : undefined;
       if (collections) {
         const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
-        return <Shelf key={section.id} title={section.title} items={collections} keyOf={item => 'preset' in item ? item.id : item.key} lift={hero ? 60 : 40}
+        return <Shelf<Collection | StationSummary | null> key={section.id} title={section.title} items={seeAll ? [...collections, null] : collections}
+          keyOf={item => item === null ? 'see-all' : 'preset' in item ? item.id : item.key} lift={hero ? 60 : 40}
           render={(item, at) => {
             const preferred = first.preferred && hero && at === 0;
+            if (item === null) return <SeeAllTile size={size} onPress={seeAll!} />;
             return 'preset' in item
               ? <StationTile station={item} playback={stations} size={size} preferred={preferred} />
               : <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
           }} />;
       }
-      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} />;
+      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} onSeeAll={seeAll} />;
       return null;
     })}
     {home.isFetching && !home.isLoading ? null : <View style={styles.end} />}
@@ -96,39 +110,22 @@ export function HomeScreen() {
 }
 
 function StationTile({ station, playback, size, preferred }: { station: StationSummary; playback: StationPlayback; size: number; preferred: boolean }) {
-  return <Lockup artwork={station.artwork} title={station.title} subtitle={playback.starting === station.id ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'}
+  return <Lockup artwork={station.artwork} title={station.title} subtitle={stationSubtitle(playback, station.id)}
     icon="dot.radiowaves.left.and.right" color="#563A3D" dim={playback.offline} size={size}
     hasTVPreferredFocus={preferred} onPress={() => void playback.play(station)} />;
 }
 
-/** Songs as covers: choosing one plays the shelf from it. */
-function SongShelf({ title, id, tracks }: { title: string; id: string; tracks: TrackSummary[] }) {
+/** Songs as covers: choosing one plays the shelf from it. A long one ends with See all, its page with Play and Shuffle. */
+function SongShelf({ title, id, tracks, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; onSeeAll?: () => void }) {
   const actions = usePlaybackActions();
-  return <Shelf title={title} items={tracks} keyOf={track => track.id}
-    render={(track, index) => <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context: { type: 'other', id, title } })} />} />;
-}
-
-/**
- * A song as a cover. As a song's row does on the phone, choosing the one playing (or paused)
- * pauses or resumes it rather than starting it over, and one that can't play opens its album.
- */
-function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () => void }) {
-  const playable = useCanPlay(track);
-  const { toggleIfCurrent } = usePlaybackActions();
-  const openPage = useOpenPage();
-  const { actions, onAction } = useTrackMenu(track);
-  const press = () => {
-    if (toggleIfCurrent(track.id)) return;
-    if (playable) onPlay();
-    else if (track.album) openPage('album', track.album.id);
-  };
-  return <Menu actions={actions} onAction={onAction} title={track.title}>
-    <Lockup artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} badge={track.explicit ? 'E' : undefined}
-      dim={!playable} onPress={press} />
-  </Menu>;
+  return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={track => track?.id ?? 'see-all'}
+    render={(track, index) => track
+      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context: { type: 'other', id, title } })} />
+      : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />} />;
 }
 
 const styles = StyleSheet.create({
   end: { height: 1 },
+  findMusic: { alignItems: 'center', marginTop: -100 },
 });
 

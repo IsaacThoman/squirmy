@@ -1,15 +1,16 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
-import { useIsFocused } from 'expo-router';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
-import { ActivityIndicator, Alert, Animated, Pressable, StyleSheet, Text, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
+import { Alert, Animated, Pressable, StyleSheet, Text, useTVEventHandler, View, type TVRemoteEvent } from 'react-native';
 import { useTrack } from '../../data/library';
 import { useCanPlay } from '../../downloads/DownloadsProvider';
 import { useAddedBy, useIsPlaying, useLoading, usePlaybackActions } from '../../playback';
 import { queuedEntryActions, queuedEntryCommand } from '../../player/session';
 import { Artwork } from '../Artwork';
+import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
 import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
+import { NowIndicator } from '../NowIndicator';
 import { type } from '../theme';
 import { ink } from './ink';
 import {
@@ -223,9 +224,9 @@ const Cover = memo(function Cover({ entry, offset, focusable, words, index, tota
       <Artwork artwork={track?.album?.artwork} size={coverSize} radius={18} dim={entry.state === 'failed'} />
       {words && <Animated.View style={[styles.words, { transform: [{ translateY: shift }] }]}>
         <View style={styles.titleLine}>
-          {current && <NowIndicator color={ink.text} />}
+          {current && <PlayingMark color={ink.text} />}
           <Text numberOfLines={1} style={styles.title}>{title}</Text>
-          {track?.explicit && <Text style={styles.explicit}>E</Text>}
+          {track?.explicit && <ExplicitMark color={ink.muted} />}
         </View>
         <Text numberOfLines={1} style={styles.artist}>{artist}</Text>
       </Animated.View>}
@@ -267,7 +268,7 @@ function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offse
   const onAction = (id: string) => {
     if (id === move.left) return actions.moveInQueue(entry.id, position.index - 1);
     if (id === move.right) return actions.moveInQueue(entry.id, position.index + 1);
-    if (id === move.remove) return actions.removeFromQueue(entry.id);
+    if (id === move.remove) return actions.removeWithUndo(entry.id, track?.title);
     if (id === move.clear) return actions.clearQueue();
     switch (queuedEntryCommand(id)) {
       case 'playEntry': return actions.playQueueEntry(entry.id);
@@ -283,34 +284,11 @@ function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offse
   return { actions: items, onAction };
 }
 
-const bars = [430, 570, 370, 500];
-
-/**
- * Before the title of the song playing, as in the system's music app: bars that move while it
- * plays, four dots while it is paused, and a spinner while it waits for its audio. The bars
- * hold still while Now Playing is not on screen (the tab stays mounted).
- */
-function NowIndicator({ color }: { color: string }) {
-  const loading = useLoading();
+/** The song playing's indicator, reading the playing and loading state itself so only it redraws when they change. */
+function PlayingMark({ color }: { color: string }) {
   const playing = useIsPlaying();
-  const onScreen = useIsFocused();
-  if (loading !== 'none') return <ActivityIndicator color={color} style={styles.spinner} />;
-  if (!playing) return <View style={styles.dots}>{bars.map(ms => <View key={ms} style={[styles.dot, { backgroundColor: color }]} />)}</View>;
-  return <View style={styles.bars}>{bars.map(ms => <Bar key={ms} period={ms} color={color} moving={onScreen} />)}</View>;
-}
-
-function Bar({ period, color, moving }: { period: number; color: string; moving: boolean }) {
-  const level = useRef(new Animated.Value(0.4)).current;
-  useEffect(() => {
-    if (!moving) return;
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(level, { toValue: 1, duration: period, useNativeDriver: true }),
-      Animated.timing(level, { toValue: 0.3, duration: period, useNativeDriver: true }),
-    ]));
-    loop.start();
-    return () => loop.stop();
-  }, [level, moving, period]);
-  return <Animated.View style={[styles.bar, { backgroundColor: color, transform: [{ scaleY: level }] }]} />;
+  const loading = useLoading();
+  return <NowIndicator playing={playing} loading={loading !== 'none'} color={color} />;
 }
 
 const styles = StyleSheet.create({
@@ -321,10 +299,4 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, maxWidth: '100%' },
   title: { ...type.body, fontSize: 29, fontWeight: '500', color: ink.text, flexShrink: 1, textAlign: 'center' },
   artist: { ...type.body, fontSize: 29, color: ink.muted, textAlign: 'center' },
-  explicit: { fontSize: 18, fontWeight: '800', color: ink.onAccent, backgroundColor: ink.muted, borderRadius: 4, paddingHorizontal: 6, overflow: 'hidden' },
-  spinner: { transform: [{ scale: 0.8 }] },
-  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 22 },
-  bar: { width: 4, height: 22, borderRadius: 1, transformOrigin: 'bottom' },
-  dots: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 22, paddingBottom: 2 },
-  dot: { width: 4, height: 4, borderRadius: 1 },
 });

@@ -1,31 +1,29 @@
-import { librarySave, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { nativeTVSearch } from '../../../modules/tv-search';
-import { useSignedInApi } from '../../account/AccountProvider';
 import { shade } from '../../data/color';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useGenreCovers, useGenres } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay } from '../../downloads/DownloadsProvider';
-import { useBriefFailures } from '../../inlineFeedback';
 import { radioFailure } from '../../library/failures';
 import { pageHref, type Page } from '../../library/links';
-import { useStartGuard } from '../../library/pending';
-import { searchEnd, searchFilterLabels, searchNotice } from '../../library/search';
+import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from '../../library/search';
 import { albumCollection, albumTypeLabels, artistCollection, playlistCollection, useCollectionDim } from '../../library/shared';
-import { radioStartingNotice } from '../../library/trackActionList';
+import { libraryEntry } from '../../library/albumActions';
+import { useArtistRadio } from '../../library/useArtistRadio';
 import { useRecentSearches, useSearchList } from '../../library/useSearchList';
 import { usePlaybackActions } from '../../playback';
-import { playbackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
 import { Artwork } from '../Artwork';
 import { Button } from '../Button';
 import { Focusable } from '../Focusable';
 import type { MenuAction } from '../Menu';
 import { useCollectionMenu } from '../menus';
+import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
 import { SidebarPill, TabRoot } from '../Sidebar';
 import { useNavigate } from '../routes';
@@ -103,7 +101,7 @@ export function SearchScreen() {
     switch (row.kind) {
       case 'heading': return <View style={styles.heading}>
         <Text accessibilityRole="header" style={styles.headingText}>{row.title}</Text>
-        {row.clear && <Button label="Clear" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
+        {row.clear && <Button label="Clear all" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
       </View>;
       case 'results': return <View style={[styles.row, stale && styles.stale]}>
         {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
@@ -129,7 +127,7 @@ export function SearchScreen() {
       : <Message icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />)}
   </View>;
   const footer = end === 'moreFailed'
-    ? <View style={styles.more}><Text style={styles.noteText}>More results didn’t load.</Text><Button label="Try again" onPress={list.retryMore!} /></View>
+    ? <View style={styles.more}><Text style={styles.noteText}>{moreFailedText}</Text><Button label="Try again" onPress={list.retryMore!} /></View>
     : end === 'loading' ? <ActivityIndicator style={styles.spinner} color={colors.secondary} /> : <View style={styles.end} />;
 
   return <TabRoot pill={false}><View style={styles.page}>
@@ -155,6 +153,7 @@ export function SearchScreen() {
       style={[styles.list, { height }]}
       contentContainerStyle={styles.content}
     />
+    <OfflineMark />
   </View></TabRoot>;
 }
 
@@ -165,7 +164,7 @@ type ResultProps = { item: SearchItem; term: RefObject<string>; stale: boolean; 
 /** A result as a card. An earlier search's results, faded while this one's load, do nothing when chosen. */
 const Result = memo(function Result({ item, term, stale, onViewed }: ResultProps) {
   switch (item.type) {
-    case 'track': return <TrackResult track={item.track} term={term} stale={stale} onViewed={onViewed} />;
+    case 'track': return <TrackResult track={item.track} matchDetail={item.matchDetail} term={term} stale={stale} onViewed={onViewed} />;
     case 'album': return <AlbumResult album={item.album} stale={stale} onViewed={onViewed} />;
     case 'artist': return <ArtistResult artist={item.artist} stale={stale} onViewed={onViewed} />;
     case 'playlist': return <PlaylistResult playlist={item.playlist} stale={stale} onViewed={onViewed} />;
@@ -177,11 +176,14 @@ function useLink() {
   return useCallback((page: Page, id: string) => pageHref(tab, page, id), [tab]);
 }
 
-function TrackResult({ track, term, stale, onViewed }: { track: TrackSummary; term: ResultProps['term']; stale: boolean; onViewed: ResultProps['onViewed'] }) {
+/** A song found by its lyrics or credits says what matched ("Producer · Name", or the lyric) under its artist, as on the phone. */
+function TrackResult({ track, matchDetail, term, stale, onViewed }: {
+  track: TrackSummary; matchDetail?: string; term: ResultProps['term']; stale: boolean; onViewed: ResultProps['onViewed'];
+}) {
   const playable = useCanPlay(track);
   const actions = usePlaybackActions();
   const { open } = useNavigate();
-  return <SongCard track={track} width={cardWidth} onPress={() => {
+  return <SongCard track={track} detail={matchDetail} width={cardWidth} onPress={() => {
     if (stale) return;
     onViewed({ type: 'track', track });
     // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
@@ -207,12 +209,9 @@ function useSaveEntry(type: 'album' | 'artist', id: string, name: string, known:
   const { setLiked } = useLibraryActions();
   const { offline } = useRealtime();
   if (known === undefined || offline) return null;
-  const { saved, label } = librarySave({ liked });
-  const action: MenuAction = {
-    id: 'save', title: failed ? `Couldn’t ${saved ? 'remove from' : 'save to'} library. Try again` : label,
-    image: failed ? 'exclamationmark.circle' : saved ? 'heart.slash' : 'heart',
-  };
-  return { action, run: () => setLiked(type, id, !saved, name) };
+  const entry = libraryEntry({ liked, failed }, saved => setLiked(type, id, saved, name));
+  const action: MenuAction = { id: 'save', title: entry.title, image: entry.icon };
+  return { action, run: entry.onPress };
 }
 
 function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: boolean; onViewed: ResultProps['onViewed'] }) {
@@ -243,14 +242,11 @@ function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: b
  * entry for a few seconds, and in the player's status line, as the menu has closed by then.
  */
 function useArtistMenu(artist: ArtistSummary): { actions: MenuAction[]; onAction: (id: string) => void } | undefined {
-  const api = useSignedInApi();
-  const actions = usePlaybackActions();
   const { offline } = useRealtime();
-  const starts = useStartGuard();
-  const radioFailures = useBriefFailures<true>();
+  const radio = useArtistRadio();
   const save = useSaveEntry('artist', artist.id, artist.name, artist.liked);
   if (offline) return undefined;
-  const radioFailed = radioFailures.failures.has('radio');
+  const radioFailed = radio.failed(artist.id);
   return {
     actions: [
       { id: 'radio', title: radioFailed ? radioFailure : 'Start radio', image: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right' },
@@ -258,18 +254,7 @@ function useArtistMenu(artist: ArtistSummary): { actions: MenuAction[]; onAction
     ],
     onAction: id => {
       if (id === save?.action.id) return save.run();
-      if (id !== 'radio' || !api) return;
-      radioFailures.drop('radio');
-      starts.run('radio', () => {
-        const starting = playbackStatus.report(radioStartingNotice);
-        return api.radio.artist(artist.id).then(radio => {
-          playbackStatus.withdraw(starting);
-          actions.playRadio(radio);
-        }, () => {
-          radioFailures.fail('radio', true);
-          playbackStatus.report({ message: `Couldn’t start a radio for ${artist.name}` });
-        });
-      });
+      if (id === 'radio') radio.start(artist);
     },
   };
 }
@@ -346,19 +331,16 @@ function FallbackField({ value, onChange }: { value: string; onChange: (text: st
 function Notice({ notice, term, filter, retrying, onRetry }: {
   notice: NonNullable<ReturnType<typeof searchNotice>>; term: string; filter: SearchFilter; retrying: boolean; onRetry: () => void;
 }) {
-  switch (notice) {
-    case 'offline': return <Message icon="wifi.slash" title="You’re offline" description="Search needs your server." />;
-    case 'failed': return <Message icon="wifi.exclamationmark" title="Search isn’t available" description="Check your connection to the server." onRetry={onRetry} />;
-    case 'searching': return <ActivityIndicator style={styles.spinner} color={colors.secondary} accessibilityLabel="Searching" />;
-    case 'catalogEmpty': return <Message icon="wifi.exclamationmark" title="Couldn’t search the catalog" description={`Nothing on your server matches “${term}”.`}
-      onRetry={retrying ? undefined : onRetry} />;
-    case 'noResults': return <Message icon="magnifyingglass" title="No results"
-      description={filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.'} />;
-    case 'catalogNote': return <View style={styles.more}>
-      <Text style={styles.noteText}>Couldn’t search the catalog. Only music on your server is listed.</Text>
-      {retrying ? <ActivityIndicator color={colors.secondary} /> : <Button label="Try again" onPress={onRetry} />}
-    </View>;
-  }
+  if (notice === 'searching') return <ActivityIndicator style={styles.spinner} color={colors.secondary} accessibilityLabel="Searching" />;
+  if (notice === 'catalogNote') return <View style={styles.more}>
+    <Text style={styles.noteText}>{catalogNoteText}</Text>
+    {retrying ? <ActivityIndicator color={colors.secondary} /> : <Button label="Try again" onPress={onRetry} />}
+  </View>;
+  // The phone's words; the TV keeps nothing to search offline.
+  const text = searchNoticeText(notice, { term, filter, device: 'Apple TV' });
+  if (!text) return null;
+  return <Message icon={text.icon} title={text.title} description={text.description}
+    onRetry={text.retry && !(notice === 'catalogEmpty' && retrying) ? onRetry : undefined} />;
 }
 
 function Message({ icon, title, description, onRetry }: { icon: string; title: string; description: string; onRetry?: () => void }) {
