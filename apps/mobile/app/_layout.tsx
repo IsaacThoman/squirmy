@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -28,6 +28,12 @@ export { AppError as ErrorBoundary } from '../src/ScreenError';
 // Held until the stored session and the saved lists are read, so launch never flashes the wrong screen.
 void SplashScreen.preventAutoHideAsync();
 
+// Bench builds (EXPO_PUBLIC_SQUIRMY_BENCH=1, src/dev/bench) run scenarios named in the launch
+// environment. The condition is inlined when bundling, so other builds leave the runner out.
+const BenchRunner: ComponentType | null = process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1'
+  ? (require('../src/dev/bench/BenchRunner') as typeof import('../src/dev/bench/BenchRunner')).BenchRunner
+  : null;
+
 export default function RootLayout() {
   const appearance = useAppearance();
   const colors = useColors();
@@ -48,6 +54,7 @@ export default function RootLayout() {
                         <CarPlayController />
                         <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
                         <SystemSurfaces />
+                        {BenchRunner && <BenchRunner />}
                         <Routes />
                       </PlaybackProvider>
                     </StreamingCacheProvider>
