@@ -6,8 +6,15 @@ import { thumbHashToDataURL } from 'thumbhash'
 export type ArtUrlBuilder = (artwork: Artwork, size: ArtSize) => string
 
 /** The server's art route, in the form both clients ask for. */
+export const serverArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl('', artwork, size)!
+
+/**
+ * The art URL for the page: under the service worker, its `/art/…` path, which the worker keeps
+ * for offline use and fetches from the server's route. Only documents the worker controls can
+ * use that path; the server answers it with the app's page.
+ */
 export const apiArtUrl: ArtUrlBuilder = (artwork, size) => {
-  const url = artworkUrl('', artwork, size)!
+  const url = serverArtUrl(artwork, size)
   return navigator.serviceWorker?.controller ? url.replace(/^\/api\/v1/, '') : url
 }
 
