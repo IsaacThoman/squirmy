@@ -80,7 +80,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
                   twoLines={twoLines} statusShown={status !== null || loading === 'slow'}
                   maxFontSizeMultiplier={twoLines || compact ? twoLineLimit : oneLineLimit}
                   titleStyle={[styles.title, { color: colors.text }]}
-                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.muted }]} />
+                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.text }]} />
               </Pressable>
             </RNHostView>
             {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : output.icon} label={deviceLabel}
