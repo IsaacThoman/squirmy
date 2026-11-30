@@ -59,7 +59,7 @@ export function SearchIndexAdmin({ status, starting, onStart, onCancel, onRemove
         {status && (
           <div className="@container flex flex-col gap-3">
             <div className={cn(cardClass, 'flex flex-wrap items-center gap-3 p-4')}>
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground"><DatabaseZap className="size-4" /></div>
+              <DatabaseZap aria-hidden className="size-5 shrink-0 text-muted-foreground" />
               <div className="min-w-0 flex-1 basis-56">
                 <p className="flex items-center gap-2 text-sm font-medium">Local search index {status.ready ? <Badge tone="accent">Ready</Badge> : <Badge>Not set up</Badge>}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
