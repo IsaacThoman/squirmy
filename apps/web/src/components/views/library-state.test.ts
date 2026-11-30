@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { matches, readLibraryFilter, readLibraryLayout, sortFor, sortsFor, writeLibraryFilter, writeLibraryLayout } from './library-state'
+import { matches, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout } from './library-state'
 
 describe('library sorts', () => {
   it('match the iOS app: recently played for All alone, no year for songs, none for artists and playlists', () => {
@@ -33,22 +33,18 @@ describe('library preferences', () => {
   beforeEach(() => localStorage.clear())
   afterEach(() => vi.restoreAllMocks())
 
-  it('keep the filter and the layout in this browser', () => {
-    expect(readLibraryFilter()).toBe('all')
+  it('keep the layout in this browser', () => {
     expect(readLibraryLayout()).toBe('grid')
-    writeLibraryFilter('songs')
     writeLibraryLayout('list')
-    expect(readLibraryFilter()).toBe('songs')
     expect(readLibraryLayout()).toBe('list')
   })
 
   it('ignore what they do not know and storage that refuses', () => {
-    localStorage.setItem('squirmy.library.filter', 'genres')
-    expect(readLibraryFilter()).toBe('all')
+    localStorage.setItem('squirmy.library.layout', 'tiles')
+    expect(readLibraryLayout()).toBe('grid')
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
-    expect(() => writeLibraryFilter('albums')).not.toThrow()
-    expect(readLibraryFilter()).toBe('all')
+    expect(() => writeLibraryLayout('list')).not.toThrow()
     expect(readLibraryLayout()).toBe('grid')
   })
 })

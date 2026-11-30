@@ -26,7 +26,6 @@ import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, play
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
-import { useClaimEdgeColor } from '../edgeColor';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
 import { FormatPill } from '../FormatPill';
 import { Icon } from '../ui';
@@ -131,8 +130,6 @@ function DetailPageContent({
   const { width, fontScale } = useWindowDimensions();
   const onArtwork = backdrop !== undefined;
   const backdropColors = useBackdrop(backdrop);
-  // The screen's edges fade into the backdrop at the top and under the tab bar, not into black.
-  useClaimEdgeColor(onArtwork ? backdropColors.bottom : null);
   // Beside the cover the title block gets a little under half the width; at accessibility
   // text sizes that is too narrow for a word, so the block goes back under the cover.
   const beside = details !== undefined && !isAccessibilitySize(fontScale);
