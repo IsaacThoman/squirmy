@@ -4,7 +4,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { accountSecurity, appPasswords, authSessions, currentUser, shareLinks, userSettings, users } from '@/fixtures/server'
+import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, shareLinks, userSettings, users } from '@/fixtures/server'
 import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/appearance'
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
@@ -105,7 +105,7 @@ afterEach(() => {
 describe('SettingsDialog', () => {
   it('lists its sections and opens on the one it is given', () => {
     renderSettings()
-    expect(sections().getAllByRole('button').map(button => button.textContent)).toEqual(['Playback', 'Library', 'Downloads', 'Appearance', 'Account', 'Security', 'App passwords', 'Share links', 'Scrobbling', 'Webhooks', 'About'])
+    expect(sections().getAllByRole('button').map(button => button.textContent)).toEqual(['Playback', 'Library', 'Downloads', 'Appearance', 'Account', 'Security', 'App passwords', 'Share links', 'Scrobbling', 'Listening history', 'Webhooks', 'About'])
     expect(sections().getByRole('button', { name: 'Playback' })).toHaveAttribute('aria-current', 'page')
     expect(panelTitles()).toEqual(['Settings', 'Playback'])
   })
@@ -116,6 +116,7 @@ describe('SettingsDialog', () => {
     ['Account', 'account'],
     ['Security', 'security'],
     ['Scrobbling', 'scrobbling'],
+    ['Listening history', 'history'],
     ['App passwords', 'app-passwords'],
     ['Share links', 'share-links'],
     ['About', 'about'],
@@ -731,6 +732,48 @@ describe('SettingsDialog', () => {
       expect(screen.queryByRole('switch', { name: /Scrobble to/ })).not.toBeInTheDocument()
       expect(screen.getByRole('switch', { name: /Share what I’m listening to/ })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('Listening history', () => {
+    it('lists recent imports and links each export format', async () => {
+      renderSettings({ section: 'history' })
+      const recent = within(await screen.findByRole('list', { name: 'Recent imports' }))
+      expect(recent.getByRole('listitem')).toHaveTextContent('Last.fm')
+      expect(recent.getByRole('listitem')).toHaveTextContent('1,200 rows processed · 1,100 matched · 90 unmatched · 10 duplicates')
+      expect(screen.getByRole('link', { name: 'JSON' })).toHaveAttribute('href', '/api/v1/me/history/export?format=json')
+      expect(screen.getByRole('link', { name: 'CSV' })).toHaveAttribute('href', '/api/v1/me/history/export?format=csv')
+    })
+
+    it('imports a file from the chosen source and lists the new job', async () => {
+      const { api, services } = fakeServices()
+      renderWithApp(<Harness {...props()} section="history" />, '/', services)
+      const importButton = screen.getByRole('button', { name: 'Import' })
+      expect(importButton).toBeDisabled()
+      await userEvent.click(screen.getByRole('combobox', { name: 'Import source' }))
+      await userEvent.click(await screen.findByRole('option', { name: 'Spotify' }))
+      expect(screen.getByLabelText('History file')).toHaveAttribute('accept', '.json')
+      const file = new File(['[]'], 'endsong_0.json', { type: 'application/json' })
+      await userEvent.upload(screen.getByLabelText('History file'), file)
+      // The server lists the new job first from then on.
+      const queued = { ...historyImport, id: '00000000-0000-4000-8900-000000000002', source: 'spotify', status: 'queued', processed: 0, matched: 0, unmatched: 0, duplicates: 0 } as const
+      api.userdata.importHistory.mockResolvedValueOnce(queued)
+      api.userdata.historyImports.mockResolvedValue({ items: [queued, historyImport] })
+      await userEvent.click(importButton)
+      expect(api.userdata.importHistory).toHaveBeenCalledWith('spotify', { data: file, name: 'endsong_0.json' }, expect.anything())
+      const recent = within(await screen.findByRole('list', { name: 'Recent imports' }))
+      await waitFor(() => expect(recent.getAllByRole('listitem').map(item => item.textContent)).toEqual([expect.stringMatching(/^Spotifyqueued/), expect.stringMatching(/^Last\.fmcompleted/)]))
+    })
+
+    it('refuses a file over 128 MB before uploading it', async () => {
+      const { api, services } = fakeServices()
+      renderWithApp(<Harness {...props()} section="history" />, '/', services)
+      const file = new File(['x'], 'listens.json')
+      Object.defineProperty(file, 'size', { value: 129 * 1024 ** 2 })
+      await userEvent.upload(screen.getByLabelText('History file'), file)
+      expect(screen.getByRole('alert')).toHaveTextContent('Choose a file up to 128 MB.')
+      expect(screen.getByRole('button', { name: 'Import' })).toBeDisabled()
+      expect(api.userdata.importHistory).not.toHaveBeenCalled()
     })
   })
 

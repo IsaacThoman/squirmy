@@ -71,7 +71,6 @@ export function AccountSheet() {
       </SheetRows>
       <SheetRows>
         {/* Opened over this sheet, so closing them comes back here. */}
-        <SheetRow title="Replay" subtitle="What you’ve listened to most" icon="chart.bar" onPress={() => router.push('/replay')} />
         <SheetRow title="Settings" subtitle="Volume, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
         {Platform.OS === 'ios' && <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker"
           icon="appletv" onPress={() => router.push('/pair')} />}

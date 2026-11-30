@@ -1,5 +1,5 @@
 import type {
-  AccountSecurity, AppPassword, AuthSession, DeviceInfo, Invite, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings,
+  AccountSecurity, AppPassword, AuthSession, DeviceInfo, HistoryImport, Invite, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings,
 } from '@squirmy/contracts'
 
 const at = (iso: string) => `2026-11-${iso}:00.000Z`
@@ -34,6 +34,12 @@ export const appPasswords: AppPassword[] = [
   { id: '00000000-0000-4000-8700-000000000101', name: 'Car stereo', createdAt: at('03T20:11'), lastUsedAt: at('19T17:45') },
   { id: '00000000-0000-4000-8700-000000000102', name: 'Desktop player', createdAt: at('08T09:30'), lastUsedAt: null },
 ]
+
+/** A finished history import, as Settings → Listening history lists it. */
+export const historyImport: HistoryImport = {
+  id: '00000000-0000-4000-8900-000000000001', source: 'lastfm', status: 'completed', createdAt: '2026-11-20T18:00:00.000Z',
+  processed: 1200, matched: 1100, unmatched: 90, duplicates: 10, ignored: 0, error: null,
+}
 
 export const shareLinks: ShareLink[] = [
   {

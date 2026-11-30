@@ -79,8 +79,6 @@ import {
   HistoryImport,
   HistoryImports,
   type HistoryImportSource,
-  type ReplayQuery,
-  ReplayStats,
   HomeResponse,
   CreateWebhook,
   IntegrationConfig,
@@ -600,7 +598,6 @@ export function createApiClient(options: ApiClientOptions) {
       importPlaylist: (file: UploadFile) => upload('/playlists/import', [file], PlaylistImportResult),
       dedupePlaylist: (playlistId: string, editions: boolean) => send('POST', `/playlists/${id(playlistId)}/items/dedupe`, PlaylistDedupeResult, { editions }),
       history: (query: Partial<PageQuery> = {}) => get('/me/history', HistoryPage, query),
-      replay: (query: Partial<ReplayQuery> = {}) => get('/me/replay', ReplayStats, query),
       historyImports: () => get('/me/history/imports', HistoryImports),
       importHistory: (source: HistoryImportSource, file: UploadFile, options: UploadOptions = {}) =>
         upload(`/me/history/imports?source=${id(source)}`, [file], HistoryImport, options),
