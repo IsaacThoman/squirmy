@@ -8,6 +8,7 @@ import type { TrackActionOptions } from '../library/trackActions';
 import { Icon } from '../ui';
 import { Artwork } from './Artwork';
 import { Focusable } from './Focusable';
+import { createInkStyles, useInk } from './ink';
 import { Menu } from './Menu';
 import { useOpenPage, useTrackMenu } from './menus';
 import { colors, type } from './theme';
@@ -33,6 +34,8 @@ type Props = {
  * as in the system's music app; holding the click opens the song's menu.
  */
 export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, onPress, menu, hasTVPreferredFocus, onFocus }: Props) {
+  const styles = useStyles();
+  const ink = useInk();
   const playable = useCanPlay(track);
   const current = useCurrentTrackState(track.id);
   const loading = useTrackLoading(track.id);
@@ -57,10 +60,10 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
       liftStyle={({ focused }) => [styles.row, cover && styles.coverRow, focused && styles.focused]}
     >
       {({ focused }) => {
-        const ink = focused ? colors.text : playable ? colors.text : colors.tertiary;
+        const color = focused || playable ? ink.text : ink.tertiary;
         const marker = current
-          ? <Icon name={current === 'playing' && loading === 'none' ? 'waveform' : 'speaker.fill'} size={26} color={focused ? colors.text : colors.accent} />
-          : focused && playable ? <Icon name="play.fill" size={24} color={colors.text} />
+          ? <Icon name={current === 'playing' && loading === 'none' ? 'waveform' : 'speaker.fill'} size={26} color={focused ? ink.text : ink.accent} />
+          : focused && playable ? <Icon name="play.fill" size={24} color={ink.text} />
             : <Text style={[styles.number, !playable && styles.faded]}>{number ?? ''}</Text>;
         return <>
           {cover
@@ -71,7 +74,7 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
             : <View style={styles.marker}>{marker}</View>}
           <View style={styles.words}>
             <View style={styles.titleLine}>
-              <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? colors.accent : ink }]}>{track.title}</Text>
+              <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? ink.accent : color }]}>{track.title}</Text>
               {track.explicit && <Text style={styles.explicit}>E</Text>}
             </View>
             {credit ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{credit}</Text> : null}
@@ -85,20 +88,20 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
   </Menu>;
 });
 
-const styles = StyleSheet.create({
+const useStyles = createInkStyles(ink => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', minHeight: 95, paddingHorizontal: 30, borderRadius: 16, gap: 24 },
   coverRow: { minHeight: 104, paddingHorizontal: 16 },
   focused: { backgroundColor: 'rgba(255,255,255,0.24)' },
   marker: { width: 44, alignItems: 'center' },
-  number: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
+  number: { ...type.body, color: ink.secondary, fontVariant: ['tabular-nums'] },
   cover: { width: 72, height: 72 },
   coverMarker: { ...StyleSheet.absoluteFill, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
   words: { flex: 1, gap: 2 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { ...type.body, fontWeight: '500', flexShrink: 1 },
-  credit: { ...type.caption, fontSize: 25 },
+  credit: { ...type.caption, fontSize: 25, color: ink.secondary },
   explicit: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
-  duration: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
-  durationFocused: { color: colors.text },
-  faded: { color: colors.tertiary },
-});
+  duration: { ...type.body, color: ink.secondary, fontVariant: ['tabular-nums'] },
+  durationFocused: { color: ink.text },
+  faded: { color: ink.tertiary },
+}));

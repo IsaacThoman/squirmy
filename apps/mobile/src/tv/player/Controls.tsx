@@ -9,6 +9,7 @@ import { Icon } from '../../ui';
 import { useTrackMenu } from '../menus';
 import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
 import { colors, tv, type } from '../theme';
+import { ink } from './ink';
 import type { Panel } from './model';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
 
@@ -57,7 +58,7 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
   const guard = (run: () => void) => () => { if (awake()) run(); };
   return <View style={styles.modes}>
     {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
-      <Icon name="moon.zzz.fill" size={26} color={colors.secondary} />
+      <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
       <Text style={styles.sleepText}>{sleep.label}</Text>
     </View>}
     {!songOnly && <>
@@ -102,7 +103,7 @@ export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhe
 const styles = StyleSheet.create({
   modes: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
   sleep: { flexDirection: 'row', alignItems: 'center', gap: 10, marginRight: 8 },
-  sleepText: { ...type.caption, fontVariant: ['tabular-nums'] },
+  sleepText: { ...type.caption, color: ink.muted, fontVariant: ['tabular-nums'] },
   panels: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 28, paddingHorizontal: tv.gutter, height: 70 },
   gap: { width: 12 },
 });
