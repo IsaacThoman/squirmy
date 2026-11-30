@@ -29,6 +29,7 @@ import {
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { PlayingBars } from '../native/PlayingBars';
+import { gutter, numberedRowLead, songListInset, songRowLead } from './shared';
 
 export type { SongListProps } from './SongList';
 
@@ -55,8 +56,11 @@ const quick = {
 } satisfies Record<string, TrackAction>;
 
 type Run = ReturnType<typeof useTrackActionRunner>['run'];
-/** `inset`: the row's distance from each side of the list, which its swipe actions reach past. */
-type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; noSwipes?: boolean };
+/**
+ * `inset`: the row's distance from each side of the list, which its swipe actions reach past.
+ * `span`: the row's width, when its separator reaches its trailing edge rather than stopping short of it.
+ */
+type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; span?: number; noSwipes?: boolean };
 /** A row of the list that is not a song: the page's header, the footer. */
 const plainRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
 
@@ -118,12 +122,14 @@ function moveHandler(playlist: SongListProps['playlist']) {
  */
 export function LongSongList({ songs, header, footer, onEndReached, scrollOffset, bottomInset, inset }: LongSongListProps) {
   const { width } = useWindowDimensions();
+  // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
+  const span = inset ? width - inset * 2 : undefined;
   const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = songs;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(songs, usePlaybackActions().toggleIfCurrent);
   const opens = Boolean(onUnavailable);
   const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
-  const renderRow = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} run={run} handlers={handlers} inset={inset} />, [handlers, inset, run]);
+  const renderRow = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} run={run} handlers={handlers} inset={inset} span={span} />, [handlers, inset, run, span]);
   const endReached = useRef(onEndReached);
   endReached.current = onEndReached;
   const loadMore = useCallback(() => endReached.current?.(), []);
@@ -165,15 +171,17 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
 /**
  * The rows of a long list, for a virtualized list to render. Each row is a native list of
  * its own, so it keeps its swipe actions and context menu while only the rows near the
- * screen exist.
+ * screen exist. They sit among other rows on the page's gutter (Search, the Library), from
+ * `songListInset` to the gutter, and their separators reach the gutter as those rows' do.
  */
 export function useSongListItems(props: SongListProps): SongListItems {
+  const span = useWindowDimensions().width - songListInset - gutter;
   const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
   const opens = Boolean(onUnavailable);
   const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
-  const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongListItem item={item} run={run} handlers={handlers} />, [handlers, run]);
+  const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongListItem item={item} run={run} handlers={handlers} span={span} />, [handlers, run, span]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
 
@@ -184,7 +192,7 @@ const SongListItem = memo(function SongListItem(props: RowProps) {
   </Host>;
 }, sameRowProps);
 
-const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes }: RowProps) {
+const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, noSwipes }: RowProps) {
   const { track, number, playlist, showArtist, album, artist } = item;
   const colors = useColors();
   const liked = useLiked('track', track.id, track.liked);
@@ -205,7 +213,7 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes
   const wantFailure = useWantFailure(track.id);
   const viewer = useViewer();
   // At accessibility sizes titles and credits take more lines, and the length moves under the title.
-  const { fontScale, width } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
   const large = isAccessibilitySize(fontScale);
   // Rows show no lengths, as Apple Music's don't: an album's header has its total. VoiceOver still says each song's.
   const spoken = number !== undefined ? spokenDuration(track.durationMs) : null;
@@ -226,9 +234,8 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes
       listRowSeparatorTint(colors.stroke, 'bottom'),
     ]}>
       <HStack spacing={0} modifiers={[
-        padding({ leading: 10, trailing: 0 }), rowFrame,
-        // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
-        ...(inset ? [alignmentGuide('listRowSeparatorTrailing', width - inset * 2 - separatorEnd)] : []),
+        padding({ leading: number !== undefined ? numberedRowLead : songRowLead, trailing: 0 }), rowFrame,
+        ...(span ? [alignmentGuide('listRowSeparatorTrailing', span - separatorEnd)] : []),
       ]}>
         <ContextMenu>
           <ContextMenu.Trigger>
@@ -296,6 +303,6 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, noSwipes
 }, sameRowProps);
 
 function sameRowProps(a: RowProps, b: RowProps) {
-  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.noSwipes === b.noSwipes && sameRow(a.item, b.item);
+  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.span === b.span && a.noSwipes === b.noSwipes && sameRow(a.item, b.item);
 }
 
