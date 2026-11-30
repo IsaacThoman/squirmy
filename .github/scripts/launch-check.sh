@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The Apple apps' launch smoke test (Apple apps workflow, docs/architecture.md#ci).
+# The Apple apps' launch smoke test (Apple apps workflow; docs/architecture.md, Testing).
 #
 #   launch-check.sh boot <iOS|tvOS>     makes and boots a new simulator; prints its UDID
 #   launch-check.sh run <udid> <app>    installs and opens the app, and fails unless it starts
 #                                       the native engine and is still running 15 s later
 #
-# `boot` returns at once, so the simulator boots while the app compiles. The app opens with
+# `boot` returns once the simulator starts booting; `run` waits for it to finish. The app opens with
 # `-SquirmyLaunchCheck` and no server: it stays at its connect screen, starts the engine as its
 # first song would, and writes launch-check.json to its documents (runLaunchCheck in
 # apps/mobile/src/player/engine/launchCheck.ts). The simulator has no launch watchdog, so an app
