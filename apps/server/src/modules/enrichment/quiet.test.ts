@@ -2,17 +2,19 @@ import { queryKeys } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
+import { startJobs } from '../../jobs/index.js'
 import { artists } from '../../database/schema.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
 import { useTestDatabase } from '../../test/database.js'
 import { albumStub, artistRow, artistStub } from '../../test/enrichment-stubs.js'
-import { createUser } from '../../test/factories.js'
+import { createAlbum, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { artistDetail } from '../catalog/pages.js'
 import { hydrateAlbum } from './album.js'
 import { hydrateArtist } from './artist.js'
 import { artistDetailRun } from './detail.js'
+import { enrichAlbum } from './owned.js'
 
 vi.mock('../../realtime/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../realtime/index.js')>(),
@@ -30,6 +32,7 @@ describe('an enrichment run that finds nothing', () => {
   let userId = ''
 
   beforeAll(async () => {
+    await startJobs({ work: false })
     userId = (await createUser()).id
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, wikidataEnabled: false, coverArtArchiveEnabled: false })
   })
@@ -70,6 +73,15 @@ describe('an enrichment run that finds nothing', () => {
   it('tells no one about an album', async () => {
     const { albumId } = await albumStub({ title: 'Quiet Record', artist: 'Nobody Knows', mbid: '11111111-2222-4333-8444-0000000000a2', deezerId: 78 })
     expect(await hydrateAlbum(albumId)).toBe(albumId)
+    expect(announced()).toEqual([])
+    expect(http.requests).toEqual([])
+  })
+
+  // The sweep retries an owned album whose source failed every half hour; each retry
+  // refetched Home and the library of everyone who keeps it.
+  it('tells no one about an owned album', async () => {
+    const owned = await createAlbum({ title: 'Kept Record', mbid: '11111111-2222-4333-8444-0000000000a3', owned: true })
+    await enrichAlbum(owned.albumId)
     expect(announced()).toEqual([])
     expect(http.requests).toEqual([])
   })
