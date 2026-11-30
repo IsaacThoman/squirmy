@@ -2,12 +2,10 @@ import type { Artwork } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus } from 'lucide-react'
 import type { CSSProperties, ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
-import { ARTWORK_TEXT } from '@/lib/ambient'
-import { useAppearance } from '@/lib/appearance'
+import { usePageBackdrop } from '@/components/layout/page-backdrop'
 import { headerTints } from '@/lib/color-themes'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
-import { ArtworkBackdrop } from './ArtworkBackdrop'
 import { SaveHeart } from './LibrarySave'
 
 type CollectionHeaderProps = {
@@ -24,7 +22,10 @@ type CollectionHeaderProps = {
   description?: string | null
   /** The artwork's dominant color; tints the header. */
   tint?: string | null
-  /** The artwork whose colors the header sits on (`ArtworkBackdrop`), in place of `tint`: an album page. */
+  /**
+   * The artwork whose colors the whole page sits on (`usePageBackdrop`), in place of `tint`: an
+   * album, a playlist, a mix, Liked Songs.
+   */
   backdrop?: Artwork | null
   actions?: ReactNode
 }
@@ -32,27 +33,22 @@ type CollectionHeaderProps = {
 /**
  * The top of an album, artist or playlist page: the artwork, and beside it from tablet width
  * (above it on a phone) the title, what it is by, a line or two about it and its buttons, which
- * end level with the artwork. A playlist's or artist's is tinted with its artwork's color; an
- * album's sits on the cover's own colors, with text in white (black in light appearance) as on
- * iOS. These pages have no header bar, so on phones it starts below the button that opens the sidebar.
+ * end level with the artwork. An artist's is tinted with its artwork's color; an album's, a
+ * playlist's, a mix's and Liked Songs' put the whole page on the cover's colors, with text in
+ * white (black in light appearance) as on iOS. These pages have no header bar, so on phones it
+ * starts below the button that opens the sidebar.
  */
 export function CollectionHeader({ kind, title, art, byline, meta, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
-  const appearance = useAppearance().resolved
-  const onArtwork = Boolean(backdrop)
-  const tints = !onArtwork && tint ? headerTints(tint) : null
+  usePageBackdrop(backdrop)
+  const tints = !backdrop && tint ? headerTints(tint) : null
   // Secondary words are a little nearer the text than muted text: over a strong tint, muted text drops under 4.5:1.
   const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'
-  const text = ARTWORK_TEXT[appearance]
-  const style = onArtwork
-    // The theme's text colors give way to the backdrop's in the header, for everything in it that uses them.
-    ? { '--foreground': text.text, '--muted-foreground': text.muted, '--accent': text.hover, '--border': text.border } as CSSProperties
-    : tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
+  const style = tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
   return (
     <header
-      className={cn('px-(--gutter) pb-6 pt-[calc(3rem+var(--breadcrumb-space,0px))] md:pb-8 md:pt-[calc(2.5rem+var(--breadcrumb-space,0px))]', tints && 'album-tint', onArtwork && 'relative isolate text-foreground')}
+      className={cn('px-(--gutter) pb-6 pt-[calc(3rem+var(--breadcrumb-space,0px))] md:pb-8 md:pt-[calc(2.5rem+var(--breadcrumb-space,0px))]', tints && 'album-tint')}
       style={style}
     >
-      {backdrop && <ArtworkBackdrop artwork={backdrop} appearance={appearance} />}
       <div className="flex flex-col items-center gap-5 text-center md:flex-row md:items-end md:gap-7 md:text-left">
         {/* Covers here, a playlist's mosaic too, take a big cover's corners (`--radius-cover-lg`). */}
         <div className="w-[min(56vw,13rem)] shrink-0 [--cover-radius:12px] md:w-48 lg:w-56 [&>*]:shadow-cover">{art}</div>

@@ -1,13 +1,14 @@
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
+import { BACKDROP_FADE_MS } from '@/lib/backdrop'
 import { renderWithApp } from '@/test/render'
 import { nextArtwork } from './use-next-artwork'
 import { NowPlaying } from './NowPlaying'
 import { LEAN_BACK_IDLE_MS } from './use-idle'
 
 const nowPlaying = () => renderWithApp(<NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />)
-const ambient = () => document.querySelector<HTMLElement>('.ambient')!
+const backdrop = () => document.querySelector<HTMLElement>('.now-playing-slide [data-slot="artwork-backdrop"]')!
 
 class ImageDataStub {
   readonly data: Uint8ClampedArray
@@ -32,32 +33,40 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Now Playing\'s ambient backdrop', () => {
+describe('Now Playing\'s backdrop', () => {
   it('turns the cover\'s colors in two layers, and stops turning while the music is paused', () => {
     nowPlaying()
     const artwork = track('night-swimming').album!.artwork!
-    const layers = ambient().querySelectorAll<HTMLElement>('.ambient-layer')
+    const layers = backdrop().querySelectorAll<HTMLElement>('.backdrop-layer')
     expect(layers).toHaveLength(1)
     expect(layers[0]!.style.backgroundColor).not.toBe('')
     // Drawn from the ThumbHash: a canvas of a few dozen pixels each, scaled up by the compositor.
-    const canvases = ambient().querySelectorAll('canvas')
+    const canvases = backdrop().querySelectorAll('canvas')
     expect(canvases).toHaveLength(2)
     expect(canvases[0]!.width).toBeLessThanOrEqual(32)
     expect(artwork.thumbhash).toBeTruthy()
-    expect(ambient()).toHaveAttribute('data-turning', 'true')
+    expect(backdrop()).toHaveAttribute('data-turning', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
-    expect(ambient()).toHaveAttribute('data-turning', 'false')
+    expect(backdrop()).toHaveAttribute('data-turning', 'false')
+  })
+
+  it('puts everything on it in the artwork palette, its action color the text\'s', () => {
+    nowPlaying()
+    const surface = backdrop().closest('.now-playing-slide')!.querySelector<HTMLElement>(':scope > .contents')!
+    expect(['#FFFFFF', '#000000']).toContain(surface.style.getPropertyValue('--foreground'))
+    expect(surface.style.getPropertyValue('--primary')).toBe(surface.style.getPropertyValue('--foreground'))
+    expect(surface.style.getPropertyValue('--background')).toMatch(/^#[0-9a-f]{6}$/)
   })
 
   it('fades the next song\'s colors in over the last song\'s', () => {
     nowPlaying()
     // On to the first song in the queue from another album.
-    for (let skip = 0; skip < 6 && ambient().querySelectorAll('.ambient-layer').length < 2; skip++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
-    const layers = ambient().querySelectorAll('.ambient-layer')
+    for (let skip = 0; skip < 6 && backdrop().querySelectorAll('.backdrop-layer').length < 2; skip++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    const layers = backdrop().querySelectorAll('.backdrop-layer')
     expect(layers).toHaveLength(2)
-    expect(layers[1]).toHaveClass('ambient-fade')
-    act(() => vi.advanceTimersByTime(900))
-    expect(ambient().querySelectorAll('.ambient-layer')).toHaveLength(1)
+    expect(layers[1]).toHaveClass('backdrop-fade')
+    act(() => vi.advanceTimersByTime(BACKDROP_FADE_MS))
+    expect(backdrop().querySelectorAll('.backdrop-layer')).toHaveLength(1)
   })
 
   it('preloads the cover of the song after this one', () => {
