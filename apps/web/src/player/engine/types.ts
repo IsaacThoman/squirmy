@@ -27,6 +27,11 @@ export interface BrowserEngine extends PlayerEngine {
   setCrossfade?(seconds: number): void
   /** Fits each crossfade to the songs' outro and intro, where the engine can (`CrossfadeEngine`). */
   setSmartTransitions?(on: boolean): void
+  /**
+   * What this page hears, for the playing bars: the output's analyser, or null before the first
+   * play (the context is made then) and for an engine that plays into another's graph.
+   */
+  analyser?(): AnalyserNode | null
   /** Stops playback and releases the elements and the audio context. */
   dispose(): void
 }
