@@ -97,7 +97,6 @@ function Routes() {
         <Stack.Screen name="settings" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="downloads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="your-uploads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="replay" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="name-playlist" options={sheet} />
         <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Protected guard={__DEV__}>

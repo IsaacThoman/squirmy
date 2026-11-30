@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 import {
   AddPlaylistItemsRequest, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
-  RatingRequest, ReplayQuery, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
+  RatingRequest, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
   type AlbumSummary, type ArtistPage, type ArtistSummary, type HistoryPage, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type SmartPlaylistPreview, type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
@@ -16,7 +16,6 @@ import { getServerSettings } from '../../lib/settings.js'
 import { blockArtist, listBlockedArtists, unblockArtist } from './blocked.js'
 import { exportHistory } from './history-export.js'
 import { listHistoryImports, uploadHistory } from './history-import.js'
-import { getReplay } from './replay.js'
 import { listHistory } from './history.js'
 import { pinLibraryItem, unpinLibraryItem } from './library-pins.js'
 import { likeEntity, listLikes, setRating, unlikeEntity } from './likes.js'
@@ -178,10 +177,6 @@ export async function userdataRoutes(app: FastifyInstance) {
 
   app.get('/me/history', async (request): Promise<HistoryPage> => listHistory(requireUser(request).id, PageQuery.parse(request.query)))
 
-  app.get('/me/replay', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store')
-    return getReplay(requireUser(request).id, ReplayQuery.parse(request.query))
-  })
   app.get('/me/history/export', async (request, reply) => {
     const { format } = HistoryExportQuery.parse(request.query)
     return reply
