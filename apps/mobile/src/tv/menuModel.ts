@@ -1,16 +1,19 @@
 import type { SleepTimerChoice } from '@squirmy/client-core';
-import type { PlaylistSummary, SleepTimerRequest } from '@squirmy/contracts';
-import { trackActionKey, type TrackAction, type TrackActionOptions } from '../library/trackActionList';
+import type { PlaylistSummary, SleepTimerRequest, TrackSummary } from '@squirmy/contracts';
+import { creditEntries, trackActionKey, type TrackAction } from '../library/trackActionList';
+import type { AlbumNavProps } from '../library/AlbumButtons';
 import type { RowAction } from '../library/BrowseControls';
 import type { MenuAction } from '../../modules/tv-menu';
 
-/** The TV uses the shared actions with its own navigation and menus. */
-const phoneOnly = new Set<TrackAction['id']>(['download', 'retryDownload', 'removeDownload', 'credits']);
+/**
+ * The TV uses the shared actions with its own navigation and menus. tvOS has no downloads and no
+ * share sheet, so those entries are the phone's alone.
+ */
+const phoneOnly = new Set<TrackAction['id']>(['download', 'retryDownload', 'removeDownload', 'share']);
 
-export function tvTrackActions(actions: readonly TrackAction[], { album, artist }: TrackActionOptions): TrackAction[] {
-  return actions.filter(action => !phoneOnly.has(action.id)
-    && !(action.page?.page === 'album' && action.page.id === album)
-    && !(action.page?.page === 'artist' && action.page.id === artist));
+/** The shared actions the TV's song menu offers. The page the song is on is left out by `trackActions`. */
+export function tvTrackActions(actions: readonly TrackAction[]): TrackAction[] {
+  return actions.filter(action => !phoneOnly.has(action.id));
 }
 
 export function trackMenuEntry(action: TrackAction): MenuAction {
@@ -18,6 +21,24 @@ export function trackMenuEntry(action: TrackAction): MenuAction {
     id: trackActionKey(action), title: action.title, subtitle: action.subtitle, image: action.icon, destructive: action.destructive,
     checked: action.checked, children: action.children?.map(trackMenuEntry),
   };
+}
+
+const creditPrefix = 'credit:';
+
+/**
+ * Credits, as a submenu: who wrote, produced and played on the song, each with what they did,
+ * as the phone's Credits sheet lists them. Choosing one opens their artist page.
+ */
+export function creditsSubmenu(track: Pick<TrackSummary, 'credits'>): MenuAction {
+  return {
+    id: 'credits', title: 'Credits', image: 'person.2',
+    children: creditEntries(track).map((credit, index) => ({ id: `${creditPrefix}${index}`, title: credit.name, subtitle: credit.role, image: 'music.mic' })),
+  };
+}
+
+/** The artist a Credits entry opens. */
+export function chosenCredit(id: string, track: Pick<TrackSummary, 'credits'>): string | undefined {
+  return id.startsWith(creditPrefix) ? creditEntries(track)[Number(id.slice(creditPrefix.length))]?.artistId : undefined;
 }
 
 const playlistPrefix = 'playlist:';
@@ -40,7 +61,24 @@ export function chosenPlaylist(id: string, playlists: readonly PlaylistSummary[]
 /** Turns the phone's menu rows into menu entries; the row whose `onPress` is `addToPlaylist` becomes the playlists submenu. */
 export function rowMenu(rows: readonly RowAction[], playlists: readonly PlaylistSummary[], addToPlaylist?: () => void): MenuAction[] {
   return rows.map((row, index) => row.onPress === addToPlaylist ? playlistSubmenu(playlists)
-    : { id: String(index), title: row.title, image: row.icon });
+    : { id: String(index), title: row.title, image: row.icon, destructive: row.destructive });
+}
+
+type Choices = NonNullable<AlbumNavProps['choices']>;
+
+/**
+ * A menu of choices, such as an album's Versions: each group in place under its heading, the
+ * current choice checked. `chosenOption` finds what an entry stands for.
+ */
+export function choicesMenu(choices: Choices): MenuAction[] {
+  return choices.map((group, index) => ({
+    id: `choices-${index}`, title: group.heading ?? '', inline: true,
+    children: group.options.map(option => ({ id: `choice:${option.id}`, title: option.title, subtitle: option.subtitle, checked: option.checked })),
+  }));
+}
+
+export function chosenOption(id: string, choices: Choices) {
+  return choices.flatMap(group => group.options).find(option => `choice:${option.id}` === id);
 }
 
 const sleepPrefix = 'sleep:';

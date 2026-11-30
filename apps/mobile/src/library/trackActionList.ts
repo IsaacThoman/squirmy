@@ -1,4 +1,4 @@
-import { isArtistBlocked, isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
+import { creditGroups, isArtistBlocked, isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
@@ -163,6 +163,17 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     current !== null && { id: 'info', title: 'Track info', icon: 'info.circle', sheet: true, href: '/track-info' },
   ];
   return items.filter((item): item is TrackAction => Boolean(item));
+}
+
+/**
+ * A song's credits, one entry each, grouped by role in `creditGroups`' order: who it names
+ * ("Name · Instrument"), what they did, and the artist page it opens. The phone's Credits sheet
+ * lists them as rows, the TV's song menu as a submenu.
+ */
+export function creditEntries(track: Pick<TrackSummary, 'credits'>): { key: string; name: string; role: string; artistId: string }[] {
+  return creditGroups(track.credits).flatMap(group => group.credits.map(({ artist, name }) => ({
+    key: `${group.role}:${artist.id}:${name}`, name, role: group.label, artistId: artist.id,
+  })));
 }
 
 /**
