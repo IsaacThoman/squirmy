@@ -883,7 +883,9 @@ final class Engine {
     }
     var samples = chunk.samples
     let count = samples.count / 2
-    let limited = chunk.limited || equalizer.isActive
+    // Frames that would pass still go through it while it lets go of a reduction, so the gain
+    // eases back to 1 rather than jumping there between two buffers.
+    let limited = chunk.limited || equalizer.isActive || !limiter.isAtRest
     marks.append(Mark(frame: enqueued, limiterGain: limiter.gain, equalizer: equalizer, fade: heardFade))
     applyFade(&samples)
     equalizer.process(&samples)
