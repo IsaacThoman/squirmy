@@ -348,11 +348,13 @@ export function useTrackPlayback(trackId: string): TrackPlayback {
 /**
  * The position in milliseconds, or what `select` makes of it. The caller re-renders only
  * when that value changes: pass a selector (the lyric line, the second shown) to re-render
- * less than every frame.
+ * less than every frame. Hidden panes can stop subscribing while they stay mounted.
  */
 export function usePosition(): number
-export function usePosition<T>(select: (positionMs: number) => T): T
-export function usePosition<T>(select?: (positionMs: number) => T): T | number {
+export function usePosition<T>(select: (positionMs: number) => T, visible?: boolean): T
+export function usePosition<T>(select?: (positionMs: number) => T, visible = true): T | number {
   const clock = useContext(PositionContext)
-  return useSyncExternalStore(clock.subscribe, () => (select ? select(clock.get()) : clock.get()))
+  return useSyncExternalStore(visible ? clock.subscribe : ignorePosition, () => (select ? select(clock.get()) : clock.get()))
 }
+
+const ignorePosition = () => () => {}
