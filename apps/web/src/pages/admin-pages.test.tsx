@@ -9,7 +9,7 @@ import { renderWithApp } from '@/test/render'
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const job = (n: number): AcquisitionJob => ({
   id: id(n), providerId: id(900), providerName: 'Shelf', requestedBy: 'alex', trackId: id(1000 + n), albumId: null, title: `Request ${n}`,
-  status: 'completed', error: null, importId: null, createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
+  status: 'completed', error: null, importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
 })
 
 describe('admin pages', () => {

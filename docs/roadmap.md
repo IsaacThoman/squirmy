@@ -106,7 +106,6 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
 - [x] **Similar songs** from a song or an album: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
-- [ ] Remove `POST /radio/sonic/:id` once installed iOS and Apple TV builds open **Similar songs** instead
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Mood, decade and Deep cuts stations on Home with opening-song artwork (web, iOS, Apple TV and CarPlay)
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))

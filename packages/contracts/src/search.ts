@@ -57,10 +57,9 @@ export const SearchTopResult = z.object({
    * How exactly it matched: 3 the whole name as typed (edition suffixes ignored), 2 the
    * whole name only once a leading article is ignored, 1 a prefix or one typo. A higher
    * score is a match the ranking above puts first. Lets a client pick between the
-   * library's and the catalog's top results, which are ranked separately. Optional for
-   * older servers.
+   * library's and the catalog's top results, which are ranked separately.
    */
-  score: z.number().int().min(1).max(3).optional(),
+  score: z.number().int().min(1).max(3),
 })
 export type SearchTopResult = z.infer<typeof SearchTopResult>
 
@@ -101,16 +100,15 @@ export const SearchResults = z.object({
   provider: z.string().nullable(),
   /**
    * The best match across kinds, or null when no name matches the query at least as a
-   * prefix. Optional so clients and servers without it keep working; ignoring it is fine.
+   * prefix.
    */
-  top: SearchTopResult.nullable().optional(),
+  top: SearchTopResult.nullable(),
   /**
    * Every item of the lists, best first across kinds. The catalog's answer also scores the
    * library answer's items for the same query, offset and limit (the provider may know how
    * popular they are), so it can name ids that are only in that answer; a client takes the
-   * higher score of an item named twice and skips ids it has no item for. Optional: older
-   * servers leave it out.
+   * higher score of an item named twice and skips ids it has no item for.
    */
-  ranked: z.array(SearchRanked).optional(),
+  ranked: z.array(SearchRanked),
 })
 export type SearchResults = z.infer<typeof SearchResults>

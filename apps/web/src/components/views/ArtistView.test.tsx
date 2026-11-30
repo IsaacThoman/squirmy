@@ -10,7 +10,7 @@ import { renderWithApp } from '@/test/render'
 
 const id = '00000000-0000-4000-8100-000000000001'
 
-async function renderArtist(radio: boolean | undefined, { inLibrary = false, requester = true } = {}) {
+async function renderArtist(radio: boolean, { inLibrary = false, requester = true } = {}) {
   const fake = fakeServices({ user: requester ? currentUser : { ...currentUser, role: 'member', canAcquire: false } })
   fake.api.catalog.artist.mockResolvedValue({ ...artistDetail(id)!, inLibrary, radio })
   renderWithApp(<AppRoutes />, `/artist/${id}`, fake.services)
@@ -25,14 +25,6 @@ describe('artist radio', () => {
 
   it('is left out when the server says nothing plays, even for a requester', async () => {
     expect(await renderArtist(false)).toBeNull()
-  })
-
-  it('falls back to the library and the viewer for a server that does not say', async () => {
-    expect(await renderArtist(undefined)).toBeInTheDocument()
-  })
-
-  it('falls back to the library for someone who may not fetch', async () => {
-    expect(await renderArtist(undefined, { requester: false })).toBeNull()
   })
 })
 
@@ -72,7 +64,6 @@ describe('artist sections', () => {
         { key: 'album', title: 'Albums', total: 30, items: [blueHour] },
         { key: 'single', title: 'Singles', total: 1, items: [lowTide] },
         { key: 'appears_on', title: 'Appears on', total: 1, items: [slowMotion] },
-        { key: 'remix', title: 'Remixes', total: 1, items: [paperMoons] },
       ],
     }))
     const albums = await screen.findByRole('region', { name: 'Albums' })
@@ -82,25 +73,6 @@ describe('artist sections', () => {
     // Someone else's record says whose it is.
     const appearsOn = screen.getByRole('region', { name: 'Appears on' })
     expect(within(appearsOn).getByText('Lune Park · 2024')).toBeInTheDocument()
-    // A section this build does not know shows under the server's title, without a See all it could not page.
-    expect(within(screen.getByRole('region', { name: 'Remixes' })).getByRole('link', { name: /^Paper Moons/ })).toBeInTheDocument()
-  })
-
-  it('groups the releases by type for a server that predates sections', async () => {
-    await renderPage(artist => ({
-      ...artist,
-      sections: undefined,
-      releaseCount: undefined,
-      ownedReleaseCount: undefined,
-      albums: [lowTide, blueHour, paperMoons],
-      appearsOn: [slowMotion],
-    }))
-    expect(await screen.findByRole('region', { name: 'Albums' })).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'EPs' })).getByRole('link', { name: /^Paper Moons/ })).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Singles' })).getByRole('link', { name: 'Low Tide' })).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Appears on' })).getByRole('link', { name: 'Slow Motion' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'See all' })).toBeNull()
-    expect(screen.getByText('3 releases')).toBeInTheDocument()
   })
 
   it('counts the releases the server reports, not the ones it sent', async () => {

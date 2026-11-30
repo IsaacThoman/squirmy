@@ -63,17 +63,8 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
  */
 async function restore(queryClient: QueryClient, store: AccountStore): Promise<AuthEvent> {
   const stored = await store.load();
-  if (!stored.server || !stored.token) return { type: 'restored', ...stored };
-  if (stored.user) {
-    await restoreCache(queryClient, accountKey(stored.server.url, stored.user.id));
-    return { type: 'restored', ...stored };
-  }
-  // A session saved without its user (by an early version) has to ask the server once.
-  try {
-    return { type: 'restored', ...stored, user: await apiFor(stored.server.url, stored.token, requestTimeoutMs).auth.me() };
-  } catch (error) {
-    return { type: 'restored', server: stored.server, token: null, user: null, expired: error instanceof ApiError && error.status === 401 };
-  }
+  if (stored.token) await restoreCache(queryClient, accountKey(stored.server.url, stored.user.id));
+  return { type: 'restored', ...stored };
 }
 
 type AccountContextValue = {
@@ -233,7 +224,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       signIn: async (username, password) => {
         let response;
         try {
-          response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice(server?.supportsTvDevices) });
+          response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
         } catch (error) {
           const challenge = error instanceof ApiError && error.code === 'two_factor_required' ? TwoFactorChallenge.safeParse(error.details).data : undefined;
           if (challenge) return { twoFactor: challenge.challenge };
@@ -247,7 +238,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         const { challenge, options } = await api.auth.passkeyLoginOptions();
         const credential = await getPasskey(server.url, options);
         if (!credential) return false;
-        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice(server.supportsTvDevices) });
+        const response = await api.auth.loginWithPasskey({ challenge, response: credential, device: await clientDevice() });
         rememberUsername(server.url, response.user.username);
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
@@ -264,18 +255,18 @@ export function AccountProvider({ children }: PropsWithChildren) {
         const answer = ssoRedirectResult(result.url);
         if (!answer) return;
         if ('error' in answer) throw new SsoError(answer.error);
-        const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice(server?.supportsTvDevices) });
+        const response = await api!.auth.ssoExchange({ code: answer.code, device: await clientDevice() });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       signInWithCode: async (challenge, code) => {
-        const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice(server?.supportsTvDevices) });
+        const response = await api!.auth.loginTwoFactor({ challenge, code, device: await clientDevice() });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       register: async (inviteCode, username, password) => {
         const response = await api!.auth.register({
-          inviteCode: inviteCode.trim() || undefined, username: username.trim(), password, device: await clientDevice(server?.supportsTvDevices),
+          inviteCode: inviteCode.trim() || undefined, username: username.trim(), password, device: await clientDevice(),
         });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
@@ -354,7 +345,7 @@ export function useWantlistEnabled(): boolean {
 /** Whether the signed-in server lets members make public share links. Off, Share sends the name only. */
 export function useSharingEnabled(): boolean {
   const { state } = useAccount();
-  return state.status === 'signedIn' && state.server.sharingEnabled === true;
+  return state.status === 'signedIn' && state.server.sharingEnabled;
 }
 
 /** The server's root URL, or an empty string before one is chosen. */

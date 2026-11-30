@@ -48,7 +48,7 @@ function timeZone(): string | undefined {
   }
 }
 
-export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ layout: 'personal', stations: 'true', tz: timeZone() }) })
+export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ tz: timeZone() }) })
 
 export function useHome() {
   return useQuery(homeQuery(useApi()))
@@ -61,11 +61,13 @@ export function useMix(id: string) {
   return useQuery(mixQuery(useApi(), id))
 }
 
-export function useSimilarMix(type: MixSeed['type'], id: string) {
+/** A song's or album's Similar songs mix. `enabled: false` waits: an album page asks once it knows the album has music that plays. */
+export function useSimilarMix(type: MixSeed['type'], id: string, { enabled = true }: { enabled?: boolean } = {}) {
   const api = useApi()
   const queryClient = useQueryClient()
   return useQuery({
     queryKey: queryKeys.similarMix(type, id),
+    enabled,
     queryFn: ({ signal }) => byId(id, async () => {
       const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id))
       // Playback and drops refer to the resulting mix by its own id.
@@ -236,16 +238,6 @@ export function useUploads(scope: UploadsScope) {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: page => page.nextCursor ?? undefined,
     placeholderData: keepPreviousData,
-  })
-}
-
-/** One album's uploaded songs, loaded when the album is opened on the page. */
-export function useUploadFiles(scope: UploadsScope, albumId: string, uploader: UploaderFilter | undefined, enabled: boolean) {
-  const api = useApi()
-  return useQuery({
-    queryKey: [...uploadsKey(scope), 'album', albumId, uploader ?? null],
-    queryFn: () => (scope.admin ? api.uploads.adminAlbum(albumId, uploader ? { uploader } : {}) : api.uploads.album(albumId)),
-    enabled,
   })
 }
 

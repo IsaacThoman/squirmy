@@ -1,7 +1,6 @@
 import type { FetchLike } from '@squirmy/client-core';
-import type { SetupStatus } from '@squirmy/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConnectError, findServer, preferredResult, reachedRoot, serverFrom } from './server';
+import { ConnectError, findServer, preferredResult, reachedRoot } from './server';
 
 /** `redirectedTo` is the root the answer finally came from; `afterMs` delays it, and `hang` never answers. */
 type Answer = { status: number; body: unknown; redirectedTo?: string; afterMs?: number } | 'unreachable' | 'hang';
@@ -43,7 +42,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const status = { needsSetup: false, version: '1.4.0', serverName: 'Home', registrationRequiresInvite: true };
+const status = {
+  needsSetup: false, version: '1.4.0', serverName: 'Home', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false,
+  passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true,
+};
 
 async function failure(promise: Promise<unknown>): Promise<ConnectError> {
   const error = await promise.then(() => null, (reason: unknown) => reason);
@@ -63,14 +65,6 @@ describe('findServer', () => {
   it('shows the wantlist only when the server says it is on', async () => {
     const { fetch } = serve({ 'https://music.example.com': { status: 200, body: { ...status, wantlistEnabled: true } } });
     await expect(findServer('music.example.com', fetch)).resolves.toMatchObject({ wantlistEnabled: true });
-    // Servers from before the setting leave it out.
-    expect(serverFrom('https://old.example.com', status as SetupStatus).wantlistEnabled).toBe(false);
-  });
-
-  it('recognizes Apple TV device support when the server advertises it', async () => {
-    const { fetch } = serve({ 'https://music.example.com': { status: 200, body: { ...status, supportsTvDevices: true } } });
-    await expect(findServer('music.example.com', fetch)).resolves.toMatchObject({ supportsTvDevices: true });
-    expect(serverFrom('https://old.example.com', status as SetupStatus).supportsTvDevices).toBeUndefined();
   });
 
   it('falls back to http when https is unreachable', async () => {

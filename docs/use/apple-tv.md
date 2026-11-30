@@ -12,7 +12,7 @@ Open your Squirmy TestFlight invitation on an iPhone or iPad signed into the sam
 2. Scan the QR code with your phone’s Camera. In the browser, sign in to the indicated Squirmy server if prompted. You can also choose **Open in Squirmy for iOS**, or enter the code under **Account → Sign in a TV…** in the iOS app while signed in to that server.
 3. Check the TV name, address, code, and account on your phone, then choose **Approve TV**. The Apple TV signs in on its own. Codes last ten minutes. If one expires, choose **Get a New Code** on the TV.
 
-If password sign-in is allowed, **Use Password** opens the username and password form, including account creation for an invite. Older servers go straight to that form. When a field opens the keyboard, Apple TV also offers it on your iPhone. Use the web app to [set up the server](../server/quick-start.md) if it is new, and use [HTTPS](../server/reverse-proxy.md) for a server outside your home.
+If password sign-in is allowed, **Use Password** opens the username and password form, including account creation for an invite. When a field opens the keyboard, Apple TV also offers it on your iPhone. Use the web app to [set up the server](../server/quick-start.md) if it is new, and use [HTTPS](../server/reverse-proxy.md) for a server outside your home.
 
 ## Getting around
 
@@ -22,7 +22,7 @@ The tabs are in the sidebar at the left, as in Apple's own apps: **Search**, **H
 - **Library** has your albums, artists, playlists and songs.
 - **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone.
 
-Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
+Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed. A small heart beside a song means it is in your library, and the song playing shows moving bars in place of its number. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
 
 ## Playing music
 

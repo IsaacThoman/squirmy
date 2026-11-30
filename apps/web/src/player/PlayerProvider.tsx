@@ -180,7 +180,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [store] = useState(() => new TrackStore(request => {
     if (navigator.onLine) return api.catalog.trackSummaries(request)
     const index = downloads?.getIndex() ?? emptyDownloads
-    return Promise.resolve({ tracks: request.tracks.flatMap(({ id, albumId }) => downloadedTrack(index, id, albumId)?.track ?? []) })
+    const tracks = request.tracks.flatMap(({ id, albumId }) => downloadedTrack(index, id, albumId)?.track ?? [])
+    return Promise.resolve({ tracks, requestedIds: tracks.map(track => track.id) })
   }))
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())

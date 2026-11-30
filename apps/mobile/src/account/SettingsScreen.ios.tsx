@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, StyleSheet } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { runningEngine } from '../player/engine';
-import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts, useSmartTransitionsAvailable } from '../playback';
+import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
@@ -45,7 +45,7 @@ export function SettingsScreen() {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   // Beside a crossfade that is on, which they shape.
-  const smartAvailable = useSmartTransitionsAvailable() && crossfadeAvailable && crossfade > 0;
+  const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,
@@ -80,7 +80,7 @@ export function SettingsScreen() {
             <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
             <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
               onChange={qualityCellular => update({ qualityCellular })} />
-            <Toggle isOn={settings.adaptiveQuality ?? true} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={[tint(colors.accent)]}>
+            <Toggle isOn={settings.adaptiveQuality} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={[tint(colors.accent)]}>
               <Text modifiers={[font({ textStyle: 'body' })]}>{adaptiveQualityLabel}</Text>
             </Toggle>
             {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
@@ -107,7 +107,7 @@ export function SettingsScreen() {
         <PasskeysSection />
         <StorageSection />
         {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareActivityNote}</Text>}>
-          <Toggle isOn={settings.shareActivity ?? false} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
+          <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
             <Text modifiers={[font({ textStyle: 'body' })]}>{shareActivityLabel}</Text>
           </Toggle>
         </Section>}

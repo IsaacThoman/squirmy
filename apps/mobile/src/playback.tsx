@@ -12,10 +12,9 @@ import {
   createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
-import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
+import { useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
-import { carPlayResume, carPlayStart, type CarPlayStartCommand } from './carplay/playback';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
@@ -49,12 +48,13 @@ type Runtime = {
   boosts: boolean;
   /** The engine has the equalizer. */
   equalizer: boolean;
-  /** The engine crossfades. */
+  /** The engine crossfades, and its crossfades can follow the songs' outro and intro. */
   crossfade: boolean;
-  /** Its crossfades can follow the songs' outro and intro. */
-  smartTransitions: boolean;
 };
 export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
+
+/** A command that starts new audio, which CarPlay and Siri start on this phone. */
+type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueueEntry' }>;
 
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
@@ -84,8 +84,6 @@ const RuntimeContext = createContext<Runtime | null>(null);
  * server). Offline, an entry that is neither downloaded nor cached is skipped.
  */
 export function PlaybackProvider({ children }: PropsWithChildren) {
-  const { state } = useAccount();
-  const supportsTvDevices = Platform.isTV && state.status === 'signedIn' && state.server.supportsTvDevices === true;
   const api = useSignedInApi();
   const account = useAccountKey();
   const serverUrl = useServerUrl();
@@ -123,7 +121,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const report = (notice: PlaybackNotice, lasting = false) => playbackStatus.report(notice, { lasting });
     let cancelled = false;
     let teardown: (() => void) | undefined;
-    void clientDevice(supportsTvDevices).then(device => {
+    void clientDevice().then(device => {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
@@ -234,11 +232,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         };
       }, {
         onPlay: () => {
-          const { session, connection, isActiveDevice } = client.getSnapshot();
+          const { connection, isActiveDevice } = client.getSnapshot();
           if (!getCarPlayState().connected) return send({ type: 'play' });
           // Resuming this phone can wake a parked socket, just as it can on the lock screen.
           if (isActiveDevice || connection === 'online' || live.current.offline) {
-            carPlayResume(session, device.id, client.supportsPlayHere()).forEach(send);
+            send({ type: 'play', playHere: true });
           }
         },
         onPause: () => { if (ownsTransport()) send({ type: 'pause' }); },
@@ -267,12 +265,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const key = `${shown.entryId}:${index}:${count}`;
         if (key === queuePosition) return;
         queuePosition = key;
-        void NowPlaying?.setQueuePosition?.(index, count);
+        void NowPlaying?.setQueuePosition(index, count);
       };
       const followCarPlay = () => {
         const { connected } = getCarPlayState();
-        void NowPlaying?.setCarPlayConnected?.(connected);
-        if (!connected && queuePosition) void NowPlaying?.setQueuePosition?.(null, null);
+        void NowPlaying?.setCarPlayConnected(connected);
+        if (!connected && queuePosition) void NowPlaying?.setQueuePosition(null, null);
         refreshQueuePosition();
       };
       const stopCarPlay = subscribeCarPlay(followCarPlay);
@@ -434,7 +432,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePreparing();
       setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
-        crossfade: engine.crossfade === true, smartTransitions: engine.smartTransitions === true });
+        crossfade: engine.crossfade === true });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
@@ -462,7 +460,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopCarPlay();
         stopQueueMetadata();
         stopQueueEngine();
-        void NowPlaying?.setCarPlayConnected?.(false);
+        void NowPlaying?.setCarPlayConnected(false);
         nowPlaying.disconnect();
         client.dispose();
         engine.dispose?.();
@@ -473,7 +471,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       teardown?.();
       setRuntime(null);
     };
-  }, [account, serverUrl, setPlayingHere, socket, supportsTvDevices]);
+  }, [account, serverUrl, setPlayingHere, socket]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
@@ -548,11 +546,10 @@ function createActions(
       send({ type: 'undo', commandId });
     } } });
   };
-  const startHere = (command: CarPlayStartCommand) => {
-    const current = session();
-    if (!runtime || followsJam(current)) return false;
-    const commands = carPlayStart(current, runtime.device.id, command, runtime.client.supportsPlayHere());
-    return commands.every(item => Boolean(send(item)));
+  // `playHere` makes this phone the output in the same command that starts the new audio.
+  const startHere = (command: StartHereCommand) => {
+    if (!runtime || followsJam(session())) return false;
+    return Boolean(send({ ...command, playHere: true }));
   };
   const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context }: PlayOptions) => {
     const byName = start !== undefined && !shuffle;
@@ -566,7 +563,7 @@ function createActions(
       startedFrom: byName ? 'song' : 'collection',
     } satisfies SessionCommand;
   };
-  const radioCommand = ({ tracks, context }: RadioResponse, shuffle?: boolean): CarPlayStartCommand => ({
+  const radioCommand = ({ tracks, context }: RadioResponse, shuffle?: boolean): StartHereCommand => ({
     type: 'playTracks', tracks, context, startIndex: shuffle ? undefined : 0, shuffle, seed: randomSeed(), startedFrom: 'collection',
   });
   return {
@@ -622,8 +619,7 @@ function createActions(
       const { session: current, queue } = runtime.client.getSnapshot();
       if (!current.current && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
       if (current.playing && current.activeDeviceId !== runtime.device.id) return false;
-      const commands = carPlayResume(current, runtime.device.id, runtime.client.supportsPlayHere());
-      return commands.length > 0 && commands.every(command => Boolean(send(command)));
+      return Boolean(send({ type: 'play', playHere: true }));
     },
     /** Plays one track now and keeps the queue: it goes to the front, then playback moves to it. */
     playNow: (track: TrackSummary) => {
@@ -692,7 +688,9 @@ export function usePlaybackState() {
   const rows = useMemo(() => {
     const self: DeviceInfo = {
       id: device?.id ?? '', name: device?.name ?? (Platform.isTV ? 'Apple TV' : 'iPhone'),
-      kind: device?.kind ?? (Platform.isTV ? 'other' : 'ios'), canPlay: true, isActive: false,
+      kind: device?.kind ?? (Platform.isTV ? 'tv' : 'ios'), canPlay: true, isActive: false, isCurrent: true,
+      // Its own row never says how long it has been quiet.
+      lastSeenAt: 0,
     };
     return deviceRows(devices, self, { activeDeviceId: session.activeDeviceId, playing: session.playing, away, onTv: Platform.isTV, route: Platform.isTV ? null : route });
   }, [away, device, devices, route, session.activeDeviceId, session.playing]);
@@ -797,11 +795,6 @@ export function useCrossfadeAvailable(): boolean {
   return useContext(RuntimeContext)?.crossfade ?? false;
 }
 
-/** Whether this device's engine has Smart transitions, for Settings to offer them beside the crossfade. */
-export function useSmartTransitionsAvailable(): boolean {
-  return useContext(RuntimeContext)?.smartTransitions ?? false;
-}
-
 /** `useLoading` for a row: its phase while `trackId` is the current entry's track, otherwise `none`. */
 export function useTrackLoading(trackId: string | undefined): LoadingPhase {
   const runtime = useContext(RuntimeContext);
@@ -865,11 +858,6 @@ function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {
 /** Whether the session is playing (on whichever device plays it). */
 export function useIsPlaying(): boolean {
   return useSessionValue(snapshot => snapshot.session.playing);
-}
-
-/** Whether `trackId` is the current entry's track. */
-export function useIsCurrentTrack(trackId: string | undefined): boolean {
-  return useSessionValue(snapshot => Boolean(trackId) && snapshot.session.current?.trackId === trackId);
 }
 
 /** `playing` or `paused` while `trackId` is the current entry's track, otherwise null. */

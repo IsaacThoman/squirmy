@@ -81,7 +81,7 @@ export function useSmartTransitionsSetting(): [boolean, (on: boolean) => void] {
 export function followOutputSettings(engine: AppEngine): () => void {
   const setEqualizer = engine.equalizer ? engine.setEqualizer?.bind(engine) : undefined;
   const setCrossfade = engine.crossfade ? engine.setCrossfade?.bind(engine) : undefined;
-  const setSmart = engine.crossfade && engine.smartTransitions ? engine.setSmartTransitions?.bind(engine) : undefined;
+  const setSmart = engine.crossfade ? engine.setSmartTransitions?.bind(engine) : undefined;
   if (!setEqualizer && !setCrossfade) return () => undefined;
   let applied: { curve: string; crossfade: number; smart: boolean } | undefined;
   const apply = () => {

@@ -208,7 +208,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   fadedTitle: { color: colors.fadedTitle },
   fadedCredit: { color: colors.fadedCredit },
   subtitle: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: 5, minHeight: 56 },
+  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: 10, minHeight: 56 },
   songInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 54, gap: 12 },
   songPosition: { width: 26, alignItems: 'center' },
   songNumber: { fontSize: 17, color: colors.muted, fontVariant: ['tabular-nums'] },

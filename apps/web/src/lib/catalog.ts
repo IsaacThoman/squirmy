@@ -2,7 +2,7 @@ import { ARTIST_SECTION_KEYS, type AlbumDetail, type ArtistSectionKey, type User
 
 // What plays and how it looks is one rule shared with the iOS app, so the two cannot drift.
 export {
-  albumNote, albumPresentation, albumTitleKey, albumTypeLabel, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, explicitBlocked, isArtistBlocked, isPlayable, librarySave, relatedAlbums,
+  albumNote, albumPresentation, albumTypeLabel, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, explicitBlocked, isArtistBlocked, isPlayable, librarySave, relatedAlbums,
   releaseSubtitle, UNAVAILABLE_LABEL, unavailableLabel, type Viewer,
 } from '@squirmy/client-core'
 
@@ -14,7 +14,7 @@ const sectionTitles: Record<ArtistSectionKey, string> = {
 
 export const isArtistSectionKey = (key: string): key is ArtistSectionKey => (ARTIST_SECTION_KEYS as readonly string[]).includes(key)
 
-/** A section's heading in the app's words; a key a newer server adds shows the server's own title. */
+/** A section's heading in the app's words; a key that is not a section's (from a link) shows `title`. */
 export const artistSectionTitle = (key: string, title = key) => (isArtistSectionKey(key) ? sectionTitles[key] : title)
 
 /** Where "See all" leads for one section of an artist page. */

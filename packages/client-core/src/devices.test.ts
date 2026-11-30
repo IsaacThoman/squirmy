@@ -5,8 +5,8 @@ import { browserTab, deviceLabel, idleHint, listedDevices, playingOnText, reconn
 const now = 1_800_000_000_000
 const mac = '0b6f3c1e-8f2a-4c1d-9e7b-2a5d6c7e8f90'
 const office = '7d2e9a40-1b3c-4d5e-8f60-718293a4b5c6'
-const web = (id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo => ({ id, name: 'Chrome on macOS', kind: 'web', canPlay: true, isActive: false, lastSeenAt: now, ...extra })
-const phone: DeviceInfo = { id: 'phone', name: 'iPhone', kind: 'ios', canPlay: true, isActive: false, lastSeenAt: now }
+const web = (id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo => ({ id, name: 'Chrome on macOS', kind: 'web', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: now, ...extra })
+const phone: DeviceInfo = { id: 'phone', name: 'iPhone', kind: 'ios', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: now }
 
 describe('browserTab', () => {
   it('reads the browser and tab from a web device id', () => {
@@ -53,11 +53,6 @@ describe('deviceLabel', () => {
     const apart = [web(mac), web(office, { lastSeenAt: now - 3 * 3_600_000 }), phone]
     expect(apart.slice(0, 2).map(device => deviceLabel(device, apart, 'phone', 'This iPhone', now).hint)).toEqual(['', ''])
   })
-
-  it('drops the tab number older web clients put in the name', () => {
-    const devices = [web(`${mac}-2`, { name: 'Chrome on macOS (2)' }), phone]
-    expect(deviceLabel(devices[0]!, devices, 'phone', 'This iPhone', now).name).toBe('Chrome on macOS')
-  })
 })
 
 describe('idleHint and playingOnText', () => {
@@ -66,7 +61,6 @@ describe('idleHint and playingOnText', () => {
     expect(idleHint(now - 20 * 60_000, now)).toBe('Active 20 min ago')
     expect(idleHint(now - 3 * 3_600_000, now)).toBe('Active 3 h ago')
     expect(idleHint(now - 3 * 86_400_000, now)).toBe('Active 3 days ago')
-    expect(idleHint(undefined, now)).toBe('')
   })
 
   it('says where it plays', () => {
