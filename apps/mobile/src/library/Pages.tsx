@@ -1,5 +1,5 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
@@ -53,12 +53,13 @@ import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
 import { artistFacts } from './artistFacts';
 import { releasesId, songsId, splitId } from './pageIds';
+import { albumFooter, blockedArtistBody, blockedArtistTitle, discHeading } from './pageText';
+import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 import { songCount } from './songCount';
 import { useOverdue } from './useOverdue';
-import { emptyHistory, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
+import { emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { LongSongList, SongList, type SongListProps } from './SongList';
-import { besideArtist } from './collectionMenu';
 import { chunk } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
@@ -483,7 +484,7 @@ function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
       offset += disc.tracks.length;
       return <View key={disc.disc}>
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.discHeader}>
-          {disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}
+          {discHeading(disc)}
         </Text>
         <SongList tracks={disc.tracks} numbered album={page} onPlay={index => onPlay(start + index)} onTrackMenu={onTrackMenu} />
       </View>;
@@ -494,9 +495,7 @@ function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
 /** Under the tracklist, as on a record's back: when it came out, and who put it out. Shown with no songs listed too, as on web. */
 function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
   const styles = useStyles();
-  const date = album.releaseDate ? formatReleaseDate(album.releaseDate) : null;
-  const year = album.year ?? (album.releaseDate ? Number(album.releaseDate.slice(0, 4)) || null : null);
-  const label = album.label ? ['℗', year, album.label].filter(Boolean).join(' ') : null;
+  const { date, label } = albumFooter(album);
   if (!date && !label) return null;
   return <View style={styles.albumFooter}>
     {date && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{date}</Text>}
@@ -584,7 +583,7 @@ function LikedScreen(props: PageProps) {
     complete={!liked.data || !liked.hasNextPage}
     playAll={liked.data ? playAll : undefined}
     context={{ type: 'liked', id: null, title: 'Liked Songs' }} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
-    empty={{ title: 'No liked songs yet', description: 'Tap the heart on any song to add it to Liked Songs.' }} props={props} />;
+    empty={emptyLiked('phone')} props={props} />;
 }
 
 function HistoryScreen(props: PageProps) {
@@ -700,9 +699,9 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
   return <View style={styles.blockedBanner} accessibilityRole="summary">
     <View style={styles.blockedBannerHeader}>
       <Icon name="nosign" size={18} color={colors.muted} />
-      <Text style={styles.blockedBannerTitle}>You’ve blocked this artist</Text>
+      <Text style={styles.blockedBannerTitle}>{blockedArtistTitle}</Text>
     </View>
-    <Text style={styles.blockedBannerBody}>Songs by {name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+    <Text style={styles.blockedBannerBody}>{blockedArtistBody(name)}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={`Unblock ${name}`} onPress={() => { tapFeedback(); onUnblock(); }}
       style={({ pressed }) => [styles.blockedBannerButton, pressed && styles.pressed]}>
       <Text style={styles.blockedBannerButtonText}>Unblock artist</Text>
@@ -829,7 +828,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
         onPress={group.total > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
       {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
-      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id, blocked))} />
+      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseTile(album, group.key, link, artist.id, blocked))} />
     </View>)}
     {artist.similar.length > 0 && <View style={styles.section}>
       <SectionTitle title="Similar Artists" />
@@ -848,16 +847,6 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
 }
 
 /**
- * A release tile on an artist's pages: its year and type, or for another artist's release its
- * year and who made it (web says both too). The year leads, as in `releaseSubtitle`, so a long
- * credit cut short does not take it.
- */
-function releaseCollection(album: AlbumSummary, group: string, link: PageProps['link'], artistId: string, blocked = false) {
-  const item = besideArtist(albumCollection(album, link, group === appearsOnKey ? [album.year, album.artistCredit].filter(Boolean).join(' · ') : releaseSubtitle(album)), artistId);
-  return blocked ? { ...item, dim: true } : item;
-}
-
-/**
  * Every release under one heading of an artist's discography, from "See all": paged from the
  * server for one of its sections.
  */
@@ -871,7 +860,7 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
-  const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
+  const items = useMemo(() => albums.map(album => releaseTile(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData;
   return <CollectionGridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} items={items} onBack={onBack}
     bottomInset={bottomInset}

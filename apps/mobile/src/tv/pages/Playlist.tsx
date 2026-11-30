@@ -11,7 +11,7 @@ import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
 import { collectionBackdrop } from '../../library/shared';
-import { emptyHistory, emptyPlaylist } from '../../library/listEmpty';
+import { emptyHistory, emptyLiked, emptyPlaylist } from '../../library/listEmpty';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from '../../library/playlistPage';
 import { reportQueued } from '../../library/queued';
 import { songCount } from '../../library/songCount';
@@ -89,7 +89,7 @@ function LikedPage() {
   if (!liked.data) return <QueryPageState query={liked} what="your liked songs" />;
   return <PagedListPage title="Liked Songs" special="liked" facts="Playlist" tracks={liked.items} complete={!liked.hasNextPage}
     playAll={playAll} context={likedContext} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
-    empty={{ title: 'No liked songs yet', description: 'Choose the heart in any song’s menu to add it to Liked Songs.' }} />;
+    empty={emptyLiked('tv')} />;
 }
 
 function HistoryPage() {

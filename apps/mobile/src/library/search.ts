@@ -64,6 +64,34 @@ export function searchNotice(list: NoticeInput, offline: boolean):
   return list.catalogFailed && !list.stale ? 'catalogNote' : null;
 }
 
+/** A notice's words: what to show in place of the results, and whether Try again can help. */
+export type SearchNoticeText = { icon: string; title: string; description: string; retry: boolean };
+
+/**
+ * What each `searchNotice` says, on the phone and the TV. Offline the phone searches what it
+ * keeps (`device` is the phone's name for itself); the TV keeps nothing to search, so it says
+ * Search needs the server. Null for the notices that are not a message: `searching` (a
+ * spinner) and `catalogNote` (a line over the rows, `catalogNoteText`).
+ */
+export function searchNoticeText(notice: ReturnType<typeof searchNotice>, { term, filter, device }: {
+  term: string; filter: SearchFilter; device: 'iPhone' | 'phone' | 'Apple TV';
+}): SearchNoticeText | null {
+  switch (notice) {
+    case 'offline': return device === 'Apple TV'
+      ? { icon: 'wifi.slash', title: 'You’re offline', description: 'Search needs your server.', retry: false }
+      : { icon: 'wifi.slash', title: `Nothing on this ${device} matches`, description: `While you’re offline, Search finds your downloads and the library saved on this ${device}.`, retry: false };
+    case 'failed': return { icon: 'wifi.exclamationmark', title: 'Search isn’t available', description: 'Check your connection to the server.', retry: true };
+    case 'catalogEmpty': return { icon: 'wifi.exclamationmark', title: 'Couldn’t search the catalog', description: `Nothing on your server matches “${term}”.`, retry: true };
+    case 'noResults': return { icon: 'magnifyingglass', title: 'No results', description: filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.', retry: false };
+    default: return null;
+  }
+}
+
+/** The line over the rows when the catalog failed beside them. */
+export const catalogNoteText = 'Couldn’t search the catalog. Only music on your server is listed.';
+/** The line that ends the results when the next page failed. */
+export const moreFailedText = 'More results didn’t load.';
+
 /** What ends the results: the next page's failure with Try again, a spinner while more load, or nothing. */
 export function searchEnd(list: NoticeInput): 'moreFailed' | 'loading' | null {
   if (list.moreFailed && !list.stale && !list.pending && list.retryMore) return 'moreFailed';

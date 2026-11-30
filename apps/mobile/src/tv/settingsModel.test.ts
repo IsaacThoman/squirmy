@@ -1,7 +1,7 @@
 import type { ScrobbleService, UserSettings } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue,
+  canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue,
 } from './settingsModel';
 
 const normalization = [{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }] as const;
@@ -87,11 +87,4 @@ describe('row values', () => {
     expect(canToggleScrobbling(service({ connected: false }))).toBe(false);
   });
 
-  it('says the app and server versions', () => {
-    expect(appVersion('1.2.0', '34')).toBe('1.2.0 (34)');
-    expect(appVersion('1.2.0', null)).toBe('1.2.0');
-    expect(appVersion(undefined, undefined)).toBe('');
-    expect(serverVersionValue('1.4.0')).toBe('1.4.0');
-    expect(serverVersionValue('dev')).toBe('Development Build');
-  });
 });

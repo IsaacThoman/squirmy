@@ -7,10 +7,14 @@ import type { AlbumSummary, LibraryItem } from '@squirmy/contracts';
  * music is On this server (Home's New on this server and its See all); Recently played and
  * Most played carry what they listened to. Worded as web's, which also points at the heart.
  */
-export const emptyLibrary = {
-  icon: 'square.stack', title: 'Add music to your library',
-  description: 'Albums and songs you save show up here, with the music you upload. Find something you love on this server or in Search, and tap the heart.',
-} as const;
+export function emptyLibrary(platform: 'phone' | 'tv') {
+  // The TV's rows have no hearts: songs are saved from their menus, albums and artists with their page's heart.
+  const how = platform === 'tv' ? 'choose the heart on its page, or Save to library in its menu' : 'tap the heart';
+  return {
+    icon: 'square.stack', title: 'Add music to your library',
+    description: `Albums and songs you save show up here, with the music you upload. Find something you love on this server or in Search, and ${how}.`,
+  };
+}
 
 /** What On this server says before the server has any music, as on web. */
 export const emptyServer = {
