@@ -1,8 +1,9 @@
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { PanelLeftOpen } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { Outlet, useLocation } from 'react-router'
+import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
@@ -12,12 +13,15 @@ import { toggleMute } from '@/components/player/mute'
 import { QueuePanel } from '@/components/player/Queue'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
 import { SettingsDialogContext, type SettingsOpenOptions, type SettingsSection } from '@/components/settings/settings-dialog'
+import { useAppearance } from '@/lib/appearance'
+import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { hostControls, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
 import { ErrorBoundary } from './ErrorBoundary'
+import { PageBackdropContext, type BackdropClaim } from './page-backdrop'
 import { ScrollContainerContext } from './scroll-context'
 import { useScrollMemory } from './scroll-memory'
 import { ShellNotices } from './ShellNotices'
@@ -125,6 +129,12 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
 
   const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches)
+  // A page on a cover's colors (`usePageBackdrop`): the backdrop behind the pane, and the artwork
+  // palette over it for the page and what floats over it (the phone's top bar and drawer button).
+  const [backdropClaim, setBackdropClaim] = useState<BackdropClaim | null>(null)
+  const backdrop = backdropClaim?.artwork ?? null
+  const appearance = useAppearance().resolved
+  const onArtwork = useMemo(() => (backdrop ? artworkVariables(appearance, backdropFlat(backdrop, appearance)) as CSSProperties : undefined), [backdrop, appearance])
   const topBar = useTopBar(mobile ? scroller : null, pathname)
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -398,7 +408,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                 * so the list goes under the bar rather than under the button.
                 */}
               {mobile && topBar !== null && (
-                <div aria-hidden className="absolute inset-x-0 top-0 z-20 flex h-12 items-center border-b bg-background/85 pl-12 pr-4 backdrop-blur-md">
+                <div aria-hidden style={onArtwork} className="absolute inset-x-0 top-0 z-20 flex h-12 items-center border-b bg-background/85 pl-12 pr-4 text-foreground backdrop-blur-md">
                   <span dir="auto" className="truncate text-sm font-semibold">{topBar}</span>
                 </div>
               )}
@@ -409,26 +419,33 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                   onClick={() => setDrawerOpen(true)}
                   aria-label="Open sidebar"
                   aria-expanded={drawerOpen}
+                  style={onArtwork}
                   // The only way to the navigation on a phone: a 44px touch target around the 32px button.
                   className="absolute left-2 top-2 z-30 flex size-8 items-center justify-center rounded-md bg-background/70 text-foreground outline-none backdrop-blur-md after:absolute after:-inset-1.5 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <PanelLeftOpen aria-hidden className="size-5" />
                 </button>
               )}
+              {/* Behind the page, outside the scroll container, so it stays still while the page scrolls. */}
+              <ArtworkBackdrop artwork={backdrop} appearance={appearance} />
               <main
                 id="main-content"
                 ref={setScroller}
                 tabIndex={-1}
+                style={onArtwork}
+                data-on-artwork={backdrop ? '' : undefined}
                 // Its own layer: a sticky page header stays under the floating queue's backdrop.
                 // The scroll padding keeps what takes focus clear of a sticky header or the bar above.
-                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
+                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto text-foreground outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
               >
                 <ScrollContainerContext value={scroller}>
-                  <BackBreadcrumb />
-                  {/* A page that fails shows a message in its place; the next page starts afresh. */}
-                  <ErrorBoundary resetKey={pathname}>
-                    <Outlet />
-                  </ErrorBoundary>
+                  <PageBackdropContext value={setBackdropClaim}>
+                    <BackBreadcrumb />
+                    {/* A page that fails shows a message in its place; the next page starts afresh. */}
+                    <ErrorBoundary resetKey={pathname}>
+                      <Outlet />
+                    </ErrorBoundary>
+                  </PageBackdropContext>
                 </ScrollContainerContext>
               </main>
 
