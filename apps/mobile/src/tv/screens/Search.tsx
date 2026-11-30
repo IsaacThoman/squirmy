@@ -26,6 +26,7 @@ import { Button } from '../Button';
 import { Focusable } from '../Focusable';
 import type { MenuAction } from '../Menu';
 import { useCollectionMenu } from '../menus';
+import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
 import { SidebarPill, TabRoot } from '../Sidebar';
 import { useNavigate } from '../routes';
@@ -103,7 +104,7 @@ export function SearchScreen() {
     switch (row.kind) {
       case 'heading': return <View style={styles.heading}>
         <Text accessibilityRole="header" style={styles.headingText}>{row.title}</Text>
-        {row.clear && <Button label="Clear" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
+        {row.clear && <Button label="Clear all" onPress={recents.clear} accessibilityLabel="Clear all recently viewed" />}
       </View>;
       case 'results': return <View style={[styles.row, stale && styles.stale]}>
         {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
@@ -155,6 +156,7 @@ export function SearchScreen() {
       style={[styles.list, { height }]}
       contentContainerStyle={styles.content}
     />
+    <OfflineMark />
   </View></TabRoot>;
 }
 
