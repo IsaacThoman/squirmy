@@ -1,5 +1,6 @@
 import type { AudioFormat } from '@squirmy/client-core';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { pillFill, pillLabel } from './artworkText';
 import { secondaryFontScale } from './fontScale';
 import { selectionFeedback } from './player/design';
 import { createThemedStyles } from './theme';
@@ -23,7 +24,7 @@ export function FormatPill({ format, onPress, style }: { format: AudioFormat | n
 }
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
-  pill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: colors.chip },
+  pill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: `${colors.text}${pillFill}` },
   pressed: { opacity: 0.6 },
-  label: { color: colors.muted, fontSize: 11, lineHeight: 14, fontWeight: '600', letterSpacing: 0.2 },
+  label: { color: `${colors.text}${pillLabel}`, fontSize: 11, lineHeight: 14, fontWeight: '600', letterSpacing: 0.2 },
 }));

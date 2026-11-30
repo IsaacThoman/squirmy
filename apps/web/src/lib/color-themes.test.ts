@@ -274,6 +274,16 @@ describe('contrast of text drawn in derived colors', () => {
       expect(Math.min(...all.map(color => contrastRatio(flattenHex(muted, color), color))), 'muted text').toBeGreaterThanOrEqual(READABLE)
     })
 
+    it.each(THEME_APPEARANCES)('%s: the format pill (`FormatPill`) reads at 4.5:1 over any cover', appearance => {
+      // `bg-foreground/12` under `text-foreground/85`: the header's text color at those opacities.
+      const { text } = ARTWORK_TEXT[appearance]
+      const worst = Math.min(...backdrops(appearance).map(color => {
+        const fill = flattenHex(`${text}1f`, color)
+        return contrastRatio(flattenHex(`${text}d9`, fill), fill)
+      }))
+      expect(worst).toBeGreaterThanOrEqual(READABLE)
+    })
+
     it.each(palettes)('%s: fades into a page inside its band, and its heart stands out at 3:1', (_name, palette, appearance) => {
       // The backdrop fades into the page under the header, so the page must keep the text readable too.
       const all = [...backdrops(appearance), palette.background]

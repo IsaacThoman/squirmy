@@ -40,3 +40,11 @@ export const artworkText = {
     onAccent: '#FFFFFF',
   },
 } as const;
+
+/**
+ * The format pill's fill and label (`FormatPill`): the text colour at these opacities, as hex
+ * alpha. The label is 85%, not the muted 75%, which on the lightest dark backdrop drops under
+ * 4.5:1 over the fill (`backdrop.test.ts`).
+ */
+export const pillFill = '1F';
+export const pillLabel = 'D9';
