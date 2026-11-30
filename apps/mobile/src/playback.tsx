@@ -21,6 +21,7 @@ import { useRealtime } from './data/realtime';
 import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, runningEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
+import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
 import { activeLine, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
@@ -113,6 +114,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   // A heart changed, here or on another device: the lock screen's star follows.
   const onLikes = useRef<(() => void) | null>(null);
   useEffect(() => onLikes.current?.(), [likes]);
+  // Only under CI's launch smoke test: starts the engine without a server.
+  useEffect(runLaunchCheck, []);
 
   useEffect(() => {
     if (!socket || !live.current.api || !account) return;
