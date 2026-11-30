@@ -13,7 +13,7 @@ import { lastUsername, rememberUsername } from '../account/storage';
 import { Button } from './Button';
 import { Focusable } from './Focusable';
 import { Backdrop } from './Page';
-import { colors, tvRadii, type } from './theme';
+import { colors, type } from './theme';
 import { usePairing } from './usePairing';
 
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
@@ -259,7 +259,7 @@ const styles = StyleSheet.create({
   title: { ...type.title1, marginTop: 36, textAlign: 'center' },
   message: { ...type.body, color: colors.secondary, textAlign: 'center', marginTop: 14, maxWidth: 900 },
   fields: { alignSelf: 'stretch', marginTop: 56, gap: 22 },
-  field: { flexDirection: 'row', alignItems: 'center', height: 96, paddingHorizontal: 40, borderRadius: tvRadii.card, backgroundColor: colors.platter, gap: 24 },
+  field: { flexDirection: 'row', alignItems: 'center', height: 96, paddingHorizontal: 40, borderRadius: 20, backgroundColor: colors.platter, gap: 24 },
   fieldFocused: { backgroundColor: colors.focused },
   fieldLabel: { ...type.body, fontWeight: '600', width: 260 },
   fieldValue: { ...type.body, flex: 1, textAlign: 'right', color: colors.secondary },
@@ -272,8 +272,8 @@ const styles = StyleSheet.create({
   primary: { minWidth: 420 },
   localServers: { gap: 20, paddingVertical: 12, paddingHorizontal: 12 },
   pairCode: { alignItems: 'center', gap: 12 },
-  qr: { width: 252, height: 252, backgroundColor: '#fff', borderRadius: tvRadii.card },
+  qr: { width: 252, height: 252, backgroundColor: '#fff', borderRadius: 12 },
   code: { ...type.title2, fontVariant: ['tabular-nums'], letterSpacing: 5 },
   secondary: { flexDirection: 'row', justifyContent: 'center', gap: 28, marginTop: 40 },
-  placeholderFocused: { color: colors.onFocusedTertiary },
+  placeholderFocused: { color: 'rgba(17,16,24,0.45)' },
 });

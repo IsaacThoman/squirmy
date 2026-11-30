@@ -8,12 +8,12 @@ import { SidebarPanel, SidebarPill } from './Sidebar';
 import { colors, tv, type } from './theme';
 
 /**
- * The backdrop every page sits on: the system's flat neutral dark, or, given an artwork color, a
- * dark wash of it that fades down into it.
+ * The backdrop every page sits on: the app's violet charcoal, or, given an artwork color, a dark
+ * wash of it that fades down into the charcoal, as the system's album pages tint themselves.
  */
 export function Backdrop({ tint }: { tint?: string | null }) {
-  if (!tint) return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]} />;
-  return <LinearGradient pointerEvents="none" colors={[shade(tint, 0.32), colors.background]} locations={[0, 0.55]}
+  const top = tint ? shade(tint, 0.32) : colors.backgroundTop;
+  return <LinearGradient pointerEvents="none" colors={[top, colors.background, colors.backgroundBottom]} locations={[0, 0.55, 1]}
     style={StyleSheet.absoluteFill} />;
 }
 
@@ -72,7 +72,6 @@ export function EmptyMessage({ icon, title, description }: { icon?: ReactNode; t
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
-  flat: { backgroundColor: colors.background },
   scroll: { flex: 1, overflow: 'visible' },
   content: { paddingBottom: 120 },
   state: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 36, backgroundColor: colors.background },

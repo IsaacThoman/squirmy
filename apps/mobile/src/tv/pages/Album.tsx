@@ -19,9 +19,8 @@ import { chosenPlaylist, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPa
 import { Page, PageState } from '../Page';
 import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
-import { SeparatedRows } from '../rowSeparators';
 import { SongRow } from '../SongRow';
-import { colors, tv, tvRadii, type } from '../theme';
+import { colors, tv, type } from '../theme';
 
 const coverSize = 800;
 
@@ -81,7 +80,7 @@ export function AlbumPage({ id }: { id: string }) {
 
   return <Page tint={data.artwork?.color} top={tv.pushedTop}>
     <View style={styles.top}>
-      <Artwork artwork={data.artwork} size={coverSize} radius={tvRadii.heroCover} focusEffect={false} style={styles.cover} />
+      <Artwork artwork={data.artwork} size={coverSize} radius={20} focusEffect={false} style={styles.cover} />
       <View style={styles.side}>
         <Text style={styles.title} numberOfLines={2}>{data.title}</Text>
         <Text style={styles.artist} numberOfLines={1}>{data.artistCredit}</Text>
@@ -118,11 +117,9 @@ function Tracks({ album, tracks, looking, onPlay }: { album: AlbumDetail; tracks
       offset += disc.tracks.length;
       return <View key={disc.disc}>
         {discs.length > 1 && <Text style={styles.disc}>{disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}</Text>}
-        <SeparatedRows>
-          {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1} index={index}
-            subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
-            menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
-        </SeparatedRows>
+        {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1}
+          subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
+          menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
       </View>;
     })}
   </View>;
