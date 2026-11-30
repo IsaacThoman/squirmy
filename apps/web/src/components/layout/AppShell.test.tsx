@@ -1041,7 +1041,7 @@ describe('AppShell', () => {
       go('to artist')
       go('to album')
       go('Back to artist')
-      expect(where()).toBe('/artist/00000000-0000-4000-8100-000000000001')
+      await waitFor(() => expect(where()).toBe('/artist/00000000-0000-4000-8100-000000000001'))
       go('Back to Search')
       expect(where()).toBe('/search?q=soft&type=artist')
       await waitFor(() => expect(scroll.top).toBe(550))
