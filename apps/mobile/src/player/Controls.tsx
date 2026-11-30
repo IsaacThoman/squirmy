@@ -2,6 +2,7 @@ import type { TrackSummary } from '@squirmy/contracts';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from '../ui';
 import { createThemedStyles, useColors } from '../theme';
+import { writtenBy } from './lyrics';
 
 export type PlayerButtonProps = {
   icon: string;
@@ -96,7 +97,7 @@ export function LyricButton({ line, active, onPress, words, sung = 0, translatio
 /** "Written By" after the last line, quieter and smaller than the lyrics. */
 export function LyricCredits({ credits, opacity }: { credits: string; opacity: number }) {
   const styles = useStyles();
-  return <Text style={[styles.credits, { opacity }]}>{`Written By: ${credits}`}</Text>;
+  return <Text style={[styles.credits, { opacity }]}>{writtenBy(credits)}</Text>;
 }
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({

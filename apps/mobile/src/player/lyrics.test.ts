@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  activeLine, blurReach, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome, lyricTiming,
+  activeLine, blurReach, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome, lyricTiming,
   scrollRun, scrollTurn, springRemaining, waveDuration, wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
 } from './lyrics';
 
@@ -243,5 +243,56 @@ describe('wordsStarted', () => {
     expect(wordsStarted(words, 1000)).toEqual({ count: 1, nextAt: 1400 });
     expect(wordsStarted(words, 1999)).toEqual({ count: 2, nextAt: 2000 });
     expect(wordsStarted(words, 5000)).toEqual({ count: 3, nextAt: null });
+  });
+});
+
+describe('writtenBy', () => {
+  it('credits the writers after the last line', () => {
+    expect(writtenBy('Mira Vale')).toBe('Written By: Mira Vale');
+  });
+});
+
+describe('the TV follows again later than the phone', () => {
+  it('waits longer after the remote than after a finger', () => {
+    expect(lyricTiming.tvResumeFollow).toBeGreaterThan(lyricTiming.resumeFollow);
+  });
+});
+
+describe('edgeFade', () => {
+  const at = ({ inputRange, outputRange }: ReturnType<typeof edgeFade>, scroll: number) => {
+    if (scroll <= inputRange[0]!) return outputRange[0]!;
+    for (let index = 1; index < inputRange.length; index += 1) {
+      const end = inputRange[index]!;
+      if (scroll <= end) {
+        const start = inputRange[index - 1]!;
+        return outputRange[index - 1]! + (outputRange[index]! - outputRange[index - 1]!) * (scroll - start) / (end - start);
+      }
+    }
+    return outputRange[outputRange.length - 1]!;
+  };
+  // A line 100 tall at 1000 in a page 600 tall that fades over 80.
+  const range = edgeFade(1000, 100, 600, 80);
+
+  it('rises, as an interpolation needs', () => {
+    expect([...range.inputRange].sort((a, b) => a - b)).toEqual(range.inputRange);
+  });
+
+  it('hides a line below the page and one scrolled above it', () => {
+    expect(at(range, 0)).toBe(0);
+    expect(at(range, 500)).toBe(0);
+    expect(at(range, 1000)).toBe(0);
+    expect(at(range, 1200)).toBe(0);
+  });
+
+  it('shows a line clear well inside the page and half faded half way into an edge', () => {
+    expect(at(range, 700)).toBe(1);
+    expect(at(range, 540)).toBeCloseTo(0.5);
+    expect(at(range, 960)).toBeCloseTo(0.5);
+  });
+
+  it('shares a short page between the two fades', () => {
+    const short = edgeFade(1000, 100, 200, 80);
+    expect(short.inputRange).toEqual([900, 950, 950, 1000]);
+    expect(edgeFade(1000, 300, 200, 80).outputRange).toEqual([0, 0]);
   });
 });
