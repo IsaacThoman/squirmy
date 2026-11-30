@@ -4,7 +4,7 @@ import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { albumDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
 import { OfflinePlayback, offlineAudioBlob } from '@/offline/playback'
-import { downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
+import { downloadedTrack, downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
 
 const song = track('night-swimming')
 const nextSong = track('blue-in-the-dark')
@@ -55,6 +55,18 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('offline downloads', () => {
+  it('prefers the requested album, otherwise the first downloaded copy, and follows index changes', async () => {
+    const { store, download } = setup()
+    const alternate = { ...song, album: { ...album, id: '00000000-0000-4000-8200-000000000099' } }
+    await download(collection, [song, alternate])
+    expect(downloadedTrack(store.getIndex(), song.id)?.track).toEqual(song)
+    expect(downloadedTrack(store.getIndex(), song.id, alternate.album.id)?.track).toEqual(alternate)
+    expect(downloadedTrack(store.getIndex(), song.id, 'another-album')).toBeUndefined()
+    await store.removeTrack(song)
+    expect(downloadedTrack(store.getIndex(), song.id)?.track).toEqual(alternate)
+    expect(downloadedTrack(store.getIndex(), song.id, album.id)).toBeUndefined()
+  })
+
   it('saves the audio, metadata and lyrics and reuses a copy shared by collections', async () => {
     const { store, storage, playback, responses, download } = setup()
     await download(collection, [song, nextSong, song])
