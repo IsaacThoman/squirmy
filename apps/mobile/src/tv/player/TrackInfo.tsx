@@ -1,19 +1,25 @@
 import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
-import { queryKeys, type SignalPath } from '@squirmy/contracts';
-import { useQuery } from '@tanstack/react-query';
+import type { SignalPath } from '@squirmy/contracts';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
-import { useSignedInApi } from '../../account/AccountProvider';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import { useTrackSonic, useTrackVersions } from '../../data/queries';
+import { useRealtime } from '../../data/realtime';
+import { announce } from '../../inlineFeedback';
+import { useVersionPick } from '../../library/useVersionPick';
 import { usePlaybackState } from '../../playback';
-import { trackInfoNote, trackInfoSections } from '../../player/trackInfo';
+import { analysisLine, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
+import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { FormatPill } from '../FormatPill';
+import { Focusable } from '../Focusable';
 import { colors, type } from '../theme';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 1120;
+/** Wider with a third column, the versions to pick from. */
+const panelWithVersions = 1640;
 
 /**
  * Track info, in a glass panel at the side of the screen as the devices panel opens: the song,
@@ -23,16 +29,15 @@ const panelWidth = 1120;
  */
 export function TrackInfoScreen() {
   const { track, signal, output, session } = usePlaybackState();
+  const { offline } = useRealtime();
+  const current = session.current;
+  const versions = useTrackVersions(current?.trackId, current?.albumId ?? null, { enabled: !offline });
+  const versionRows = offline ? [] : trackVersionRows(versions.data, {
+    albumId: current?.albumId ?? null,
+    playing: signal?.trackId === current?.trackId ? signal?.source.versionId ?? undefined : undefined,
+  });
   const router = useRouter();
-  const api = useSignedInApi();
-  const trackId = track?.id;
-  const sonic = useQuery({
-    queryKey: [...queryKeys.track(trackId ?? ''), 'sonic'],
-    queryFn: () => api!.catalog.sonic(trackId!),
-    enabled: Boolean(api && trackId),
-    retry: false,
-  }).data;
-  const analysis = [sonic?.bpm != null ? `${Math.round(sonic.bpm)} BPM` : null, sonic?.key].filter(Boolean).join(' · ');
+  const analysis = analysisLine(useTrackSonic(track?.id).data);
   useMenuKey(useIsFocused(), () => router.back());
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -46,22 +51,71 @@ export function TrackInfoScreen() {
 
   return <View style={styles.screen}>
     <Animated.View style={[styles.dim, { opacity: appear }]} />
-    <Animated.View style={[styles.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
+    <Animated.View style={[styles.panel, { width: versionRows.length ? panelWithVersions : panelWidth, opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
       <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
       <View style={styles.wash} />
       <View style={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>Track info</Text>
         <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
         {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
-        <View style={styles.columns}>
+        {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
+        <TVFocusGuideView autoFocus style={styles.columns}>
           {columns.map((column, index) => <View key={index} style={styles.column}>
             {column.map(section => <Section key={section.title} section={section} />)}
           </View>)}
-        </View>
+          {current && versionRows.length > 0 && <View style={styles.column}>
+            <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
+          </View>}
+        </TVFocusGuideView>
         {note && <Text style={styles.note}>{note}</Text>}
         <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={() => router.back()} /></View>
       </View>
     </Animated.View>
+  </View>;
+}
+
+/**
+ * The versions of the song playing, when the server holds two or more, as the phone's Track info
+ * lists them: Automatic, then each version with its quality, the one that plays by default for
+ * this user checked. Selecting one makes it the pick on every device, from the next time the
+ * song starts.
+ */
+function Versions({ trackId, rows }: { trackId: string; rows: readonly VersionRow[] }) {
+  const pickVersion = useVersionPick();
+  const [picking, setPicking] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const choose = (row: VersionRow) => {
+    if (picking || row.picked) return;
+    setPicking(row.key);
+    setFailure(null);
+    pickVersion('track', trackId, row.versionId).then(() => {
+      if (mounted.current) setPicking(null);
+    }, () => {
+      if (!mounted.current) return;
+      setPicking(null);
+      setFailure(versionPickFailure);
+      announce(versionPickFailure);
+    });
+  };
+  return <View style={styles.section}>
+    <Text style={styles.sectionTitle}>Versions</Text>
+    {rows.map(row => <Focusable key={row.key} accessibilityRole="button" accessibilityState={{ selected: row.picked, busy: picking === row.key }}
+      accessibilityLabel={`${row.title}, ${row.subtitle}`} scale={1.02} onPress={() => choose(row)}
+      liftStyle={({ focused }) => [styles.version, focused && styles.versionFocused]}>
+      {({ focused }) => <>
+        <Icon name={row.icon} size={26} color={focused ? colors.onFocused : colors.secondary} />
+        <View style={styles.versionWords}>
+          <Text numberOfLines={1} style={[styles.versionTitle, focused && styles.onFocused]}>{row.title}</Text>
+          <Text numberOfLines={1} style={[styles.versionSubtitle, focused && styles.onFocused]}>{row.subtitle}</Text>
+        </View>
+        {picking === row.key
+          ? <ActivityIndicator color={focused ? colors.onFocused : colors.text} />
+          : row.picked ? <Icon name="checkmark" size={24} color={focused ? colors.onFocused : colors.text} /> : null}
+      </>}
+    </Focusable>)}
+    <Text style={[styles.versionsNote, failure !== null && styles.failure]}>{failure ?? versionsNote}</Text>
   </View>;
 }
 
@@ -98,6 +152,14 @@ const styles = StyleSheet.create({
   label: { ...type.caption, color: colors.secondary },
   value: { ...type.caption, color: colors.text, flexShrink: 1, textAlign: 'right' },
   note: { ...type.body, color: colors.secondary, marginTop: 30 },
+  version: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 16 },
+  versionFocused: { backgroundColor: colors.focused },
+  versionWords: { flex: 1, gap: 2 },
+  versionTitle: { ...type.caption, color: colors.text },
+  versionSubtitle: { ...type.footnote, color: colors.secondary },
+  onFocused: { color: colors.onFocused },
+  versionsNote: { ...type.footnote, color: colors.secondary, marginTop: 10 },
+  failure: { color: colors.danger },
   done: { position: 'absolute', left: 44, bottom: 44 },
   badge: { marginTop: 12 },
 });

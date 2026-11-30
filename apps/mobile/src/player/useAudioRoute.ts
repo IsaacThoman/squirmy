@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import NowPlaying from '../../modules/now-playing';
 import { audioRoute, type AudioRoute } from './audioRoute';
 
@@ -8,7 +8,7 @@ let read = false;
 
 function load(): AudioRoute | null {
   const native = NowPlaying;
-  const next = native ? audioRoute(native.currentOutputs(), name => native.hasSymbol(name)) : null;
+  const next = native ? audioRoute(native.currentOutputs(), name => native.hasSymbol(name), Platform.isTV) : null;
   // Keep the same object while nothing changed, so the screens that show it do not redraw.
   if (next?.icon !== route?.icon || next?.name !== route?.name) route = next;
   read = true;
@@ -33,7 +33,7 @@ function snapshot(): AudioRoute | null {
   return read ? route : load();
 }
 
-/** Where this phone's own sound goes when it is not its speaker (iOS only); null otherwise. */
+/** Where this phone's (or Apple TV's) own sound goes when it is not its speaker or television; null otherwise. */
 export function useAudioRoute(): AudioRoute | null {
   return useSyncExternalStore(subscribe, snapshot);
 }
