@@ -18,11 +18,12 @@ const mod = isApple ? '⌘' : 'Ctrl+'
 const shift = isApple ? '⇧' : 'Shift+'
 const similarKeywords = ['similar', 'sonic', 'sound', 'mix']
 
-const settingsSections: { section: SettingsSection; label: string }[] = [
+const settingsSections: { section: SettingsSection; label: string; keywords?: string[] }[] = [
   { section: 'playback', label: 'Playback' },
   { section: 'appearance', label: 'Appearance' },
   { section: 'account', label: 'Account' },
   { section: 'scrobbling', label: 'Scrobbling' },
+  { section: 'history', label: 'Listening history', keywords: ['import', 'export', 'listenbrainz', 'last.fm', 'spotify'] },
 ]
 
 /**
@@ -89,7 +90,7 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     { id: 'new-playlist', label: 'New playlist', icon: ListPlus, keywords: ['create playlist'], run: () => library.newPlaylist() },
     { id: 'sidebar', label: 'Fold or unfold the sidebar', icon: PanelLeft, keywords: ['collapse', 'expand', 'toggle sidebar'], shortcut: `${mod}B`, run: shell.toggleSidebar },
     { id: 'settings', label: 'Open settings', icon: Settings, keywords: ['preferences', 'options'], shortcut: `${mod},`, run: () => shell.openSettings() },
-    ...settingsSections.map(({ section, label }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences'], run: () => shell.openSettings(section) })),
+    ...settingsSections.map(({ section, label, keywords = [] }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences', ...keywords], run: () => shell.openSettings(section) })),
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, keywords: ['keys', 'help', 'hotkeys'], shortcut: '?', run: shell.showShortcuts },
   ]
   // In someone's jam the host controls what plays, so the palette leaves out what the player dims.

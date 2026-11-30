@@ -1097,7 +1097,7 @@ export const historyImportedPlays = pgTable('history_imported_plays', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   source: text('source').$type<HistoryImportSource>().notNull(),
   fingerprint: text('fingerprint').notNull(),
-  /** A private row remains in Replay even if the matched recording is later deleted. */
+  /** A private row stays in the user's exported history even if the matched recording is later deleted. */
   playId: uuid('play_id').references(() => plays.id, { onDelete: 'set null' }),
   startedAt: at('started_at').notNull(),
   msPlayed: integer('ms_played'),
