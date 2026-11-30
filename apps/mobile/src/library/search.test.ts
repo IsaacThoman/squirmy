@@ -124,7 +124,7 @@ describe('searchNoticeText', () => {
   it('offers Try again only where it can help, and words the rest the same everywhere', () => {
     expect(searchNoticeText('failed', { ...words, device: 'Apple TV' })?.retry).toBe(true);
     expect(searchNoticeText('catalogEmpty', { ...words, device: 'iPhone' })?.description).toBe('Nothing on your server matches “moon”.');
-    expect(searchNoticeText('noResults', { ...words, filter: 'album', device: 'iPhone' })).toMatchObject({ description: 'Try All, or another spelling.', retry: false });
+    expect(searchNoticeText('noResults', { ...words, filter: 'album', device: 'iPhone' })).toMatchObject({ description: 'Search everything, or try another spelling.', retry: false });
     expect(searchNoticeText('searching', { ...words, device: 'iPhone' })).toBeNull();
   });
 });
