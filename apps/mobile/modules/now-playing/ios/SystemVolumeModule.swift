@@ -18,6 +18,8 @@ public class SystemVolumeModule: Module {
   private var observation: NSKeyValueObservation?
   /** An off-screen volume view whose slider `setVolume` moves. */
   private var setter: MPVolumeView?
+  /** Counts moves, so only the last one's timer hides the setter. */
+  private var moves = 0
 
   public func definition() -> ModuleDefinition {
     Name("SquirmySystemVolume")
@@ -53,6 +55,9 @@ public class SystemVolumeModule: Module {
       Prop("trackTint") { (view: SystemVolumeView, color: UIColor?) in
         view.trackTint = color
       }
+      Prop("onScreen") { (view: SystemVolumeView, onScreen: Bool?) in
+        view.onScreen = onScreen ?? true
+      }
     }
 
     OnDestroy {
@@ -66,12 +71,22 @@ public class SystemVolumeModule: Module {
   }
 
   private func move(to volume: Float) {
-    if let slider = setter?.volumeSlider, setter?.window != nil {
+    moves += 1
+    let move = moves
+    // Shown only around a move: a volume view in the window keeps the system's volume
+    // indicator away, from the side buttons too.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      guard let self, self.moves == move else {
+        return
+      }
+      self.setter?.isHidden = true
+    }
+    if let setter, let slider = setter.volumeSlider, setter.window != nil, !setter.isHidden {
       slider.value = volume
       return
     }
-    // The volume view only drives the system volume while it is in a window, and builds its
-    // slider lazily: add it once, off screen, and move the slider on the next turn.
+    // The volume view only drives the system volume while it is in a window and shown, and
+    // builds its slider lazily: add or show it off screen, and move the slider on the next turn.
     guard let window = UIApplication.shared.connectedScenes
       .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else {
@@ -80,6 +95,7 @@ public class SystemVolumeModule: Module {
     let view = setter ?? MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 40))
     view.alpha = 0.01
     view.isUserInteractionEnabled = false
+    view.isHidden = false
     if view.superview == nil {
       window.addSubview(view)
     }
@@ -116,6 +132,15 @@ class SystemVolumeView: ExpoView {
   }
   var trackTint: UIColor? {
     didSet { style() }
+  }
+  /**
+   * Whether the slider is on screen. A volume view in a window keeps the system's volume
+   * indicator from showing, even under a parent faded out, so one that is mounted but unseen
+   * (Now Playing collapsed into the mini-player) is hidden: the side buttons then show the
+   * system's indicator.
+   */
+  var onScreen = true {
+    didSet { volumeView.isHidden = !onScreen }
   }
 
   required init(appContext: AppContext? = nil) {
