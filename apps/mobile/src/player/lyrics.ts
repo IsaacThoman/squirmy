@@ -57,6 +57,11 @@ export function lyricCredits(lyrics: Pick<Lyrics, 'synced'> | null | undefined):
   return names || null;
 }
 
+/** The credit line after the last lyric, on the phone and the TV alike. */
+export function writtenBy(credits: string): string {
+  return `Written By: ${credits}`;
+}
+
 /** How a line is drawn: its opacity, and how blurred it is in points. */
 export type LineLook = { opacity: number; blur: number };
 
@@ -98,7 +103,27 @@ export const lyricTiming = {
   hideControls: 4000,
   /** After a reader stops scrolling, this long until the page goes back to the sung line. */
   resumeFollow: 3000,
+  /**
+   * On Apple TV, after the remote last moves through the lines. Longer than the phone's: a remote
+   * reads line by line, a press at a time, where a finger takes in a page with one scroll.
+   */
+  tvResumeFollow: 4500,
 };
+
+/**
+ * How a lyric line fades at the edges of a page that clips it, as the page scrolls: a line at
+ * `top`, `height` tall, in a page `viewport` tall, is clear while it is `fade` or more inside both
+ * edges and gone by the time it reaches one, so no line shows cut through. The ranges are for
+ * the scroll offset, rising (an interpolation's input must). A page too short for both fades
+ * shares what it has between them.
+ */
+export function edgeFade(top: number, height: number, viewport: number, fade: number): { inputRange: number[]; outputRange: number[] } {
+  const enterAt = top + height - viewport;
+  const leaveAt = top;
+  const room = Math.max(0, Math.min(fade, (leaveAt - enterAt) / 2));
+  if (room === 0) return { inputRange: [enterAt, enterAt + 1], outputRange: [0, 0] };
+  return { inputRange: [enterAt, enterAt + room, leaveAt - room, leaveAt], outputRange: [0, 1, 1, 0] };
+}
 
 /**
  * What the lyrics page shows besides the lines: whether the transport is up, whether the page

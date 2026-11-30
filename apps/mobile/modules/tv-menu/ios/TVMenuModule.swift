@@ -26,6 +26,9 @@ public class TVMenuModule: Module {
       Prop("prominent") { (view: TVButtonView, prominent: Bool?) in
         view.prominent = prominent ?? false
       }
+      Prop("selected") { (view: TVButtonView, selected: Bool?) in
+        view.selected = selected ?? false
+      }
       Prop("tint") { (view: TVButtonView, tint: UIColor?) in
         view.tint = tint
       }
@@ -155,6 +158,7 @@ final class TVButtonView: ExpoView {
   var title: String? { didSet { configure() } }
   var systemImage: String? { didSet { configure() } }
   var prominent = false { didSet { configure() } }
+  var selected = false { didSet { configure() } }
   var tint: UIColor? { didSet { configure() } }
   var actions: [MenuAction] = [] { didSet { configure() } }
 
@@ -172,7 +176,7 @@ final class TVButtonView: ExpoView {
   }
 
   private func configure() {
-    var configuration = prominent ? UIButton.Configuration.borderedProminent() : UIButton.Configuration.bordered()
+    var configuration = prominent || selected ? UIButton.Configuration.borderedProminent() : UIButton.Configuration.bordered()
     configuration.cornerStyle = .capsule
     configuration.title = title
     // One line, always: the view's width comes from React Native, which cannot measure the button.
@@ -184,6 +188,15 @@ final class TVButtonView: ExpoView {
     if let tint { configuration.baseForegroundColor = tint }
     if title == nil { configuration.contentInsets = .zero }
     button.configuration = configuration
+    // A toggle that is on: a lighter platter than a resting button's, with dark ink, as the
+    // system's music app shows Autoplay on. Focused, it turns white like any other button.
+    button.configurationUpdateHandler = selected ? { button in
+      guard var configuration = button.configuration else { return }
+      configuration.baseBackgroundColor = button.isFocused ? .white : UIColor(white: 1, alpha: 0.62)
+      configuration.baseForegroundColor = UIColor(white: 0.07, alpha: 1)
+      button.configuration = configuration
+    } : nil
+    button.setNeedsUpdateConfiguration()
     button.accessibilityLabel = accessibilityLabel ?? title
     if actions.isEmpty {
       button.menu = nil

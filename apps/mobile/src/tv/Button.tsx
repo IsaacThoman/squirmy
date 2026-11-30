@@ -83,6 +83,8 @@ type SystemProps = {
   icon?: string;
   accessibilityLabel?: string;
   prominent?: boolean;
+  /** A toggle that is on, such as Shuffle: a lighter platter with dark ink while resting. */
+  selected?: boolean;
   /** Ink while resting, such as a filled heart's accent. */
   tint?: string;
   disabled?: boolean;
@@ -96,10 +98,10 @@ type SystemProps = {
  * The system's own button, with tvOS's focus motion; a round icon button without a label.
  * Builds without the native view fall back to `Button`.
  */
-export function SystemButton({ label, icon, accessibilityLabel, prominent, tint, disabled, onPress, menu, width }: SystemProps) {
+export function SystemButton({ label, icon, accessibilityLabel, prominent, selected, tint, disabled, onPress, menu, width }: SystemProps) {
   const round = !label;
   if (!NativeButton) {
-    return <Button label={label} icon={icon} accessibilityLabel={accessibilityLabel} prominent={prominent} disabled={disabled}
+    return <Button label={label} icon={icon} accessibilityLabel={accessibilityLabel} prominent={prominent || selected} disabled={disabled}
       onPress={onPress ?? (() => undefined)} />;
   }
   return <NativeButton
@@ -107,6 +109,8 @@ export function SystemButton({ label, icon, accessibilityLabel, prominent, tint,
     title={label}
     systemImage={icon}
     prominent={prominent}
+    selected={selected}
+    accessibilityState={selected === undefined ? undefined : { selected }}
     tint={tint}
     enabled={!disabled}
     actions={menu?.actions}

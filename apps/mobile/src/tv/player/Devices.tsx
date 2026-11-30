@@ -7,6 +7,7 @@ import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
 import NowPlaying from '../../../modules/now-playing';
 import { useTrack } from '../../data/library';
 import { usePlaybackState } from '../../playback';
+import { useAudioRoute } from '../../player/useAudioRoute';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from '../../player/detach';
 import { whereItPlays } from '../../player/session';
 import { Icon } from '../../ui';
@@ -22,11 +23,12 @@ const panelWidth = 760;
  * picker opens: this Apple TV first, then the user's other devices that can play, the one
  * playing marked. Selecting one moves the music there; it carries on from where it was. From
  * here this Apple TV can also play on its own, apart from the other devices, and rejoin them.
- * While it plays, AirPlay sends its own sound to speakers, in the system's picker, as the
+ * While it plays, AirPlay and Bluetooth send its own sound to speakers or headphones, in the system’s picker, as the
  * system's music app offers in Now Playing.
  */
 export function DevicesScreen() {
   const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, connection } = usePlaybackState();
+  const route = useAudioRoute();
   const [moving, setMoving] = useState<'detach' | 'attach' | 'bring' | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const router = useRouter();
@@ -84,7 +86,8 @@ export function DevicesScreen() {
         {/* Squirmy's list chooses which device plays; AirPlay chooses where this Apple TV's sound goes. */}
         {output.isThisDevice && !output.reconnecting && NowPlaying && <View style={styles.airplay}>
           <View style={styles.airplayRows}>
-            <Row title="AirPlay" subtitle="Choose speakers for this Apple TV’s sound" icon="airplay.audio"
+            <Row title="AirPlay and Bluetooth" icon={route?.icon ?? 'airplay.audio'}
+              subtitle={route ? `Playing through ${route.name}` : 'Choose speakers or headphones for this Apple TV’s sound'}
               onPress={() => void NowPlaying?.showRoutePicker()} />
           </View>
         </View>}
