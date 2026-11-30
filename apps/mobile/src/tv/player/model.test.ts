@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  canIdle, carouselSlots, containerTitle, elapsedLeft, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
+  browsedOffset, canFocusCover, canIdle, carouselSlots, carouselWindow, containerTitle, coverPick, elapsedLeft, queuePlace, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
 } from './model';
 
 const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready' });
@@ -10,16 +10,57 @@ const ids = (slots: ReturnType<typeof carouselSlots>) => slots.map(slot => `${sl
 describe('carouselSlots', () => {
   const queue = { history: [entry('h1'), entry('h2'), entry('h3')], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
 
-  it('lines up the last songs played, the one playing and what plays next', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: false }, queue))).toEqual(['-2:h2', '-1:h3', '0:c', '1:q1']);
+  it('lines up everything played, the one playing and what plays next', () => {
+    expect(ids(carouselSlots({ current: entry('c'), autoplay: false }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:q1']);
   });
 
   it('follows the queue with the autoplay suggestions while autoplay is on', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: true }, queue))).toEqual(['-2:h2', '-1:h3', '0:c', '1:q1', '2:a1']);
+    expect(ids(carouselSlots({ current: entry('c'), autoplay: true }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:q1', '2:a1', '3:a2']);
   });
 
   it('shows nothing while nothing plays', () => {
     expect(carouselSlots({ current: null, autoplay: true }, queue)).toEqual([]);
+  });
+});
+
+describe('browsing the carousel', () => {
+  const history = Array.from({ length: 6 }, (_, index) => entry(`h${index}`));
+  const queued = Array.from({ length: 8 }, (_, index) => entry(`q${index}`));
+  const slots = carouselSlots({ current: entry('c'), autoplay: false }, { history, queue: queued, autoplayQueue: [] });
+
+  it('draws the covers around the one in the middle, and always the song playing', () => {
+    expect(ids(carouselWindow(slots, 0))).toEqual(['-3:h3', '-2:h4', '-1:h5', '0:c', '1:q0', '2:q1', '3:q2']);
+    expect(ids(carouselWindow(slots, 5))).toEqual(['0:c', '2:q1', '3:q2', '4:q3', '5:q4', '6:q5', '7:q6', '8:q7']);
+    expect(ids(carouselWindow(slots, -6, 1))).toEqual(['-6:h0', '-5:h1', '0:c']);
+  });
+
+  it('centres the song browsed, and the song playing when there is none or it has gone', () => {
+    expect(browsedOffset(slots, 'q3')).toBe(4);
+    expect(browsedOffset(slots, 'h1')).toBe(-5);
+    expect(browsedOffset(slots, null)).toBe(0);
+    expect(browsedOffset(slots, 'removed')).toBe(0);
+  });
+
+  it('lets focus reach only the cover in the middle and its neighbours', () => {
+    expect([-2, -1, 0, 1, 2].map(offset => canFocusCover(offset, 0))).toEqual([false, true, true, true, false]);
+    expect([2, 3, 4, 5].map(offset => canFocusCover(offset, 4))).toEqual([false, true, true, true]);
+  });
+
+  it('lets focus reach only the song playing without the queue, and no cover beside the lyrics', () => {
+    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'none'))).toEqual([false, true, false]);
+    expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, false, false]);
+  });
+
+  it('places a cover ahead in the queue, then among the suggestions after it', () => {
+    expect(queuePlace(0, 3, 2)).toBeUndefined();
+    expect(queuePlace(-2, 3, 2)).toBeUndefined();
+    expect(queuePlace(1, 3, 2)).toEqual({ index: 0, total: 3, autoplay: false });
+    expect(queuePlace(3, 3, 2)).toEqual({ index: 2, total: 3, autoplay: false });
+    expect(queuePlace(4, 3, 2)).toEqual({ index: 0, total: 2, autoplay: true });
+  });
+
+  it('plays the cover selected', () => {
+    expect([0, -1, -4, 1, 6].map(coverPick)).toEqual(['playPause', 'previous', 'again', 'queueEntry', 'queueEntry']);
   });
 });
 
@@ -104,11 +145,9 @@ describe('panels and idling', () => {
     expect(togglePanel('queue', 'queue')).toBe('none');
   });
 
-  it('lets the controls fade only while music plays and the queue is closed', () => {
-    expect(canIdle({ playing: true, panel: 'none', failed: false })).toBe(true);
-    expect(canIdle({ playing: true, panel: 'lyrics', failed: false })).toBe(true);
-    expect(canIdle({ playing: false, panel: 'none', failed: false })).toBe(false);
-    expect(canIdle({ playing: true, panel: 'queue', failed: false })).toBe(false);
-    expect(canIdle({ playing: true, panel: 'none', failed: true })).toBe(false);
+  it('lets the controls fade only while music plays', () => {
+    expect(canIdle({ playing: true, failed: false })).toBe(true);
+    expect(canIdle({ playing: false, failed: false })).toBe(false);
+    expect(canIdle({ playing: true, failed: true })).toBe(false);
   });
 });
