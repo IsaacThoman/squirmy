@@ -12,7 +12,8 @@ const iconButtonVariants = cva(
   {
     variants: {
       variant: {
-        ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-primary',
+        // Over a cover's colors the action color is the text's, so a pressed button is also filled there (`--pressed-fill`, lib/backdrop.ts).
+        ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:bg-[var(--pressed-fill,transparent)] aria-pressed:text-primary',
         solid: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
         outline: 'border bg-background text-foreground shadow-xs hover:bg-accent dark:border-input dark:bg-input/15 dark:hover:bg-input/25',
         /** Over artwork, whatever the theme. */
