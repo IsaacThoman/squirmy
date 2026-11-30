@@ -283,9 +283,9 @@ final class AirPlayTests: XCTestCase {
   }
 
   private final class Session: EngineSession {
-    let route: (airPlay: Bool, sampleRate: Double)
+    let route: OutputRoute
 
-    init(airPlay: Bool, sampleRate: Double) { route = (airPlay, sampleRate) }
+    init(airPlay: Bool, sampleRate: Double) { route = OutputRoute(airPlay: airPlay, sampleRate: sampleRate) }
     func activate() -> Bool { true }
     func deactivate() {}
   }
