@@ -3,6 +3,11 @@ import type { PlaylistSummary, SearchResults } from '@squirmy/contracts';
 
 /** The filters above the results, as the segmented control names them. */
 export const searchFilterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' };
+/** What the search field asks for under each filter. */
+export const searchPlaceholders: Record<SearchFilter, string> = {
+  all: 'Songs, albums, artists, playlists', track: 'Song titles', album: 'Album titles', artist: 'Artist names',
+  playlist: 'Playlist names', lyrics: 'Words from the lyrics', credits: 'Songwriters, producers, players',
+};
 
 /**
  * How long the library's answer waits for the catalog's before it shows alone. The two
@@ -82,7 +87,7 @@ export function searchNoticeText(notice: ReturnType<typeof searchNotice>, { term
       : { icon: 'wifi.slash', title: `Nothing on this ${device} matches`, description: `While you’re offline, Search finds your downloads and the library saved on this ${device}.`, retry: false };
     case 'failed': return { icon: 'wifi.exclamationmark', title: 'Search isn’t available', description: 'Check your connection to the server.', retry: true };
     case 'catalogEmpty': return { icon: 'wifi.exclamationmark', title: 'Couldn’t search the catalog', description: `Nothing on your server matches “${term}”.`, retry: true };
-    case 'noResults': return { icon: 'magnifyingglass', title: 'No results', description: filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.', retry: false };
+    case 'noResults': return { icon: 'magnifyingglass', title: 'No results', description: filter === 'all' ? 'Try a different song, album, or artist.' : 'Search everything, or try another spelling.', retry: false };
     default: return null;
   }
 }
