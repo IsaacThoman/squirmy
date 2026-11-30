@@ -79,6 +79,14 @@ export function TrackListPage({ art, backdrop, title, credit, facts, buttons, de
   </View>;
 }
 
+/** What an empty list says, under its header. */
+export function ListEmptyMessage({ title, description }: { title: string; description: string }) {
+  return <View style={styles.empty}>
+    <Text style={styles.emptyTitle}>{title}</Text>
+    <Text style={styles.emptyText}>{description}</Text>
+  </View>;
+}
+
 const styles = StyleSheet.create({
   page: { flex: 1 },
   art: { position: 'absolute', left: tv.gutter, top: tv.gutter },
@@ -92,4 +100,8 @@ const styles = StyleSheet.create({
   facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 40 },
   description: { ...type.callout, color: artworkInk.secondary, marginTop: 28 },
+  // Over the list's backdrop, in the artwork ink.
+  empty: { marginTop: 60, gap: 12 },
+  emptyTitle: { ...type.title3, color: artworkInk.text },
+  emptyText: { ...type.body, color: artworkInk.secondary },
 });
