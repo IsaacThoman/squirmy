@@ -92,9 +92,37 @@ class SliderBarView: ExpoView {
   }
 }
 
-/** A slider whose track spans its whole width, centred, with a thumb of no size at the value. */
+/**
+ * A slider whose track spans its whole width, centred, with a thumb of no size at the value.
+ * It is clipped to a capsule the size of its track: at 0 the filled part has no width, and the
+ * rest of the track, square where it meets the filled part, would otherwise start square.
+ */
 class BarSlider: UISlider {
   var trackHeight = SliderTrack.restHeight
+
+  private let capsule: UIView = {
+    let view = UIView()
+    view.backgroundColor = .black
+    return view
+  }()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    mask = capsule
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    mask = capsule
+  }
+
+  // Laid out inside the spring that moves the slider, so the capsule moves with it.
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let track = trackRect(forBounds: bounds)
+    capsule.frame = track
+    capsule.layer.cornerRadius = track.height / 2
+  }
 
   override func trackRect(forBounds bounds: CGRect) -> CGRect {
     CGRect(x: bounds.minX, y: bounds.midY - trackHeight / 2, width: bounds.width, height: trackHeight)
