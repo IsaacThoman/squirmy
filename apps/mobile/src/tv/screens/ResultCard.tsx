@@ -7,7 +7,6 @@ import { useCurrentTrackState, useTrackLoading } from '../../playback';
 import { Icon } from '../../ui';
 import { Artwork } from '../Artwork';
 import { Focusable } from '../Focusable';
-import { createInkStyles, useInk } from '../ink';
 import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
 import { PlayingBars } from '../PlayingBars';
@@ -53,8 +52,6 @@ export const compactCardHeight = 112;
 export const ResultCard = memo(function ResultCard({
   artwork, circle, icon, color, title, subtitle, explicit, dim, current, playing, liked, width, compact, onPress, menu,
 }: Props) {
-  const styles = useStyles();
-  const ink = useInk();
   const height = compact ? compactCardHeight : cardHeight;
   const cover = compact ? height : 120;
   const card = <Focusable
@@ -68,13 +65,13 @@ export const ResultCard = memo(function ResultCard({
       <Artwork artwork={artwork} size={cover} circle={circle} radius={compact ? 0 : tvRadii.tile} focusEffect={false} icon={icon} color={color} dim={dim} />
       <View style={styles.words}>
         <View style={styles.titleLine}>
-          {current && <PlayingBars playing={playing ?? false} color={focused ? ink.text : ink.accent} />}
+          {current && <PlayingBars playing={playing ?? false} color={focused ? colors.text : colors.accent} />}
           <Text numberOfLines={compact ? 1 : 2} style={[styles.title, dim && !focused && styles.dimText, current && !focused && styles.current]}>{title}</Text>
           {explicit && <Text style={styles.explicit}>E</Text>}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, focused && styles.subtitleFocused]}>{subtitle}</Text> : null}
       </View>
-      {liked && <Icon name="heart.fill" size={22} color={focused ? ink.text : ink.accent} style={styles.heart} />}
+      {liked && <Icon name="heart.fill" size={22} color={focused ? colors.text : colors.accent} style={styles.heart} />}
     </View>}
   </Focusable>;
   return menu ? <Menu actions={menu.actions} onAction={menu.onAction} title={title}>{card}</Menu> : card;
@@ -99,18 +96,18 @@ export const SongCard = memo(function SongCard({ track, subtitle, width, compact
     liked={liked} width={width} compact={compact} onPress={onPress} menu={menu} />;
 });
 
-const useStyles = createInkStyles(ink => StyleSheet.create({
+const styles = StyleSheet.create({
   lift: { borderRadius: tvRadii.card },
   card: { flexDirection: 'row', alignItems: 'center', gap: 20, borderRadius: tvRadii.card, overflow: 'hidden', backgroundColor: colors.platter },
   inset: { paddingHorizontal: 20 },
   focused: { backgroundColor: 'rgba(255,255,255,0.26)' },
   words: { flex: 1, gap: 2, paddingRight: 20 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { ...type.body, flexShrink: 1, color: ink.text },
-  dimText: { color: ink.tertiary },
-  current: { color: ink.accent },
-  subtitle: { ...type.body, color: ink.secondary },
+  title: { ...type.body, flexShrink: 1 },
+  dimText: { color: colors.tertiary },
+  current: { color: colors.accent },
+  subtitle: { ...type.body, color: colors.secondary },
   subtitleFocused: { color: 'rgba(255,255,255,0.78)' },
   explicit: explicitBadge,
   heart: { marginRight: 24 },
-}));
+});

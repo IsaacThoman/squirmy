@@ -3,8 +3,7 @@ import { memo, useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { Focusable } from './Focusable';
-import { createInkStyles } from './ink';
-import { explicitBadge, tv, type } from './theme';
+import { colors, explicitBadge, tv, type } from './theme';
 
 export type LockupProps = {
   artwork: ArtworkInfo | null | undefined;
@@ -33,7 +32,6 @@ export type LockupProps = {
 export const Lockup = memo(function Lockup({
   artwork, title, subtitle, circle, size = tv.tile, icon, color, dim, badge, onPress, onLongPress, hasTVPreferredFocus, onFocus,
 }: LockupProps) {
-  const styles = useStyles();
   const shift = useRef(new Animated.Value(0)).current;
   const focusShift = Math.round(size * 0.075);
   const move = (focused: boolean) => Animated.spring(shift, { toValue: focused ? focusShift : 0, speed: 18, bounciness: 2, useNativeDriver: true }).start();
@@ -64,7 +62,7 @@ export const Lockup = memo(function Lockup({
   </Focusable>;
 });
 
-const useStyles = createInkStyles(ink => StyleSheet.create({
+const styles = StyleSheet.create({
   words: { marginTop: 14, gap: 1 },
   centred: { alignItems: 'center' },
   centredRow: { justifyContent: 'center' },
@@ -72,7 +70,7 @@ const useStyles = createInkStyles(ink => StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { ...type.body, fontSize: 26, flexShrink: 1 },
   resting: { color: 'rgba(255,255,255,0.86)' },
-  dimText: { color: ink.tertiary },
-  subtitle: { ...type.body, fontSize: 26, color: ink.secondary },
+  dimText: { color: colors.tertiary },
+  subtitle: { ...type.body, fontSize: 26, color: colors.secondary },
   badge: explicitBadge,
-}));
+});

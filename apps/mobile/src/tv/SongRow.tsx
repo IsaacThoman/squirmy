@@ -9,12 +9,11 @@ import type { TrackActionOptions } from '../library/trackActions';
 import { Icon } from '../ui';
 import { Artwork } from './Artwork';
 import { Focusable } from './Focusable';
-import { createInkStyles, useInk } from './ink';
 import { Menu } from './Menu';
 import { useOpenPage, useTrackMenu } from './menus';
 import { PlayingBars } from './PlayingBars';
 import { useRowSeparator } from './rowSeparators';
-import { explicitBadge, tvRadii, type } from './theme';
+import { colors, explicitBadge, tvRadii, type } from './theme';
 
 type Props = {
   track: TrackSummary;
@@ -41,8 +40,6 @@ type Props = {
  * the song playing has the playing bars. Holding the click opens the song's menu, which has the heart.
  */
 export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, onPress, menu, hasTVPreferredFocus, onFocus, index }: Props) {
-  const styles = useStyles();
-  const ink = useInk();
   const playable = useCanPlay(track);
   const current = useCurrentTrackState(track.id);
   const loading = useTrackLoading(track.id);
@@ -75,10 +72,10 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
         liftStyle={({ focused }) => [styles.row, cover && styles.coverRow, focused && styles.focused]}
       >
         {({ focused }) => {
-          const color = focused || playable ? ink.text : ink.tertiary;
+          const ink = focused ? colors.text : playable ? colors.text : colors.tertiary;
           const marker = current
-            ? <PlayingBars playing={current === 'playing' && loading === 'none'} color={focused ? ink.text : ink.accent} />
-            : focused && playable ? <Icon name="play.fill" size={24} color={ink.text} />
+            ? <PlayingBars playing={current === 'playing' && loading === 'none'} color={focused ? colors.text : colors.accent} />
+            : focused && playable ? <Icon name="play.fill" size={24} color={colors.text} />
               : <Text style={[styles.number, !playable && styles.faded]}>{number ?? ''}</Text>;
           return <>
             {cover
@@ -89,12 +86,12 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
               : <View style={styles.marker}>{marker}</View>}
             <View style={styles.words}>
               <View style={styles.titleLine}>
-                <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? ink.accent : color }]}>{track.title}</Text>
+                <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? colors.accent : ink }]}>{track.title}</Text>
                 {track.explicit && <Text style={styles.explicit}>E</Text>}
               </View>
               {credit ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{credit}</Text> : null}
             </View>
-            {liked && <Icon name="heart.fill" size={22} color={focused ? ink.text : ink.accent} />}
+            {liked && <Icon name="heart.fill" size={22} color={focused ? colors.text : colors.accent} />}
             <Text style={[styles.duration, focused && styles.durationFocused, !playable && styles.faded]}>
               {track.durationMs ? trackDuration(track.durationMs) : ''}
             </Text>
@@ -113,23 +110,23 @@ const gap = 24;
 const padding = 30;
 const coverPadding = 16;
 
-const useStyles = createInkStyles(ink => StyleSheet.create({
+const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', minHeight: 95, paddingHorizontal: padding, borderRadius: tvRadii.row, gap },
   coverRow: { minHeight: 104, paddingHorizontal: coverPadding },
   focused: { backgroundColor: 'rgba(255,255,255,0.24)' },
   marker: { width: markerWidth, alignItems: 'center' },
-  number: { ...type.body, color: ink.secondary, fontVariant: ['tabular-nums'] },
+  number: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
   cover: { width: coverSize, height: coverSize },
   coverMarker: { ...StyleSheet.absoluteFill, borderRadius: tvRadii.rowCover, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
   words: { flex: 1, gap: 2 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { ...type.body, flexShrink: 1 },
-  credit: { ...type.caption, fontSize: 25, color: ink.secondary },
+  credit: { ...type.caption, fontSize: 25 },
   explicit: explicitBadge,
-  duration: { ...type.body, color: ink.secondary, fontVariant: ['tabular-nums'] },
-  durationFocused: { color: ink.text },
-  faded: { color: ink.tertiary },
-  separator: { position: 'absolute', bottom: 0, height: 1, backgroundColor: ink.hairline },
+  duration: { ...type.body, color: colors.secondary, fontVariant: ['tabular-nums'] },
+  durationFocused: { color: colors.text },
+  faded: { color: colors.tertiary },
+  separator: { position: 'absolute', bottom: 0, height: 1, backgroundColor: colors.hairline },
   numberSeparator: { left: padding + markerWidth + gap, right: padding },
   coverSeparator: { left: coverPadding + coverSize + gap, right: coverPadding },
-}));
+});
