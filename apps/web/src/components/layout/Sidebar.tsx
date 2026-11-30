@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
-import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
+import { Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { useUserSettings } from '@/api/queries'
@@ -247,7 +247,6 @@ const SidebarView = memo(function SidebarView({
           {navItem('/search', 'Search', Search, { hint: mobile ? undefined : <Kbd>{modKey}K</Kbd> })}
           {navItem('/library', 'Library', Library)}
           {downloads && navItem('/downloads', 'Downloads', Download)}
-          {navItem('/replay', 'Replay', AudioLines)}
           {library.wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
           {canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}
         </nav>

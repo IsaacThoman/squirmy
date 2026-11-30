@@ -1,24 +1,24 @@
-import { HistoryExportEntry, HistoryImport, HistoryImports, ReplayStats, type HistoryImportSource } from '@squirmy/contracts'
-import { eq, sql } from 'drizzle-orm'
+import { HistoryExportEntry, HistoryImport, HistoryImports, type HistoryImportSource } from '@squirmy/contracts'
+import { sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, plays, recordingArtists } from '../../database/schema.js'
+import { plays } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
-import { body, errorCode, signIn } from '../../test/api.js'
+import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { userdataModule } from './index.js'
 
-describe('Replay and history transfers', () => {
+describe('history transfers', () => {
   useTestDatabase()
   let app: FastifyInstance
   let owner: Awaited<ReturnType<typeof signIn>>
   let other: Awaited<ReturnType<typeof signIn>>
   const read = (url: string, who = owner) => app.inject({ url: `/api/v1/me/${url}`, headers: who.headers })
-  const replay = async (query: string, who = owner) => body(await read(`replay?${query}`, who), ReplayStats)
+  const exported = async (who = owner) => HistoryExportEntry.array().parse((await read('history/export?format=json', who)).json())
 
   async function upload(source: HistoryImportSource, file: string, data: string) {
     const form = new FormData()
@@ -36,57 +36,10 @@ describe('Replay and history transfers', () => {
     await userdataModule.jobs!(jobs)
     await startJobs({ work: true })
     app = await buildApp()
-    owner = await signIn({ username: 'replay-owner' })
-    other = await signIn({ username: 'replay-other' })
+    owner = await signIn({ username: 'history-owner' })
+    other = await signIn({ username: 'history-other' })
   })
   afterAll(async () => { await app?.close() })
-
-  it('uses local dates for years, previous periods, streaks and the clock, including daylight saving', async () => {
-    const album = await createAlbum({ title: 'Evening signals' })
-    const collaborator = await createArtist({ name: 'Guest' })
-    const recordingId = album.tracks[0]!.recordingId
-    await db.update(albums).set({ genres: ['Dream Pop', 'dream pop'] }).where(eq(albums.id, album.albumId))
-    await db.insert(recordingArtists).values({ recordingId, artistId: collaborator.id, creditedName: collaborator.name, position: 1 })
-    const insert = (userId: string, startedAt: string, msPlayed: number, skipped = false) => ({
-      id: newId(), userId, startedAt: new Date(startedAt), albumId: album.albumId, recordingId, msPlayed, skipped,
-    })
-    await db.insert(plays).values([
-      insert(owner.id, '2024-01-01T07:30:00Z', 70_000), // Dec 31 in Los Angeles
-      insert(owner.id, '2024-01-01T08:30:00Z', 90_000),
-      insert(owner.id, '2024-03-10T09:30:00Z', 90_000), // 01:30 PST
-      insert(owner.id, '2024-03-10T10:30:00Z', 90_000), // 03:30 PDT
-      insert(owner.id, '2024-12-31T20:30:00Z', 90_000),
-      insert(owner.id, '2025-01-01T07:30:00Z', 90_000), // same local day as above
-      insert(owner.id, '2024-12-30T20:30:00Z', 1_000, true),
-      insert(other.id, '2024-12-30T20:30:00Z', 80_000),
-    ])
-    const result = await replay('period=review&year=2024&tz=America%2FLos_Angeles')
-    expect(result.window).toEqual({ start: '2024-01-01T08:00:00.000Z', end: '2025-01-01T08:00:00.000Z' })
-    expect(result.totals).toEqual({ plays: 5, msPlayed: 450_000, tracks: 1, albums: 1, artists: 2 })
-    expect(result.previous).toMatchObject({ plays: 1, msPlayed: 70_000 })
-    expect(result.clock).toEqual(expect.arrayContaining([
-      { weekday: 7, hour: 1, plays: 1, msPlayed: 90_000 },
-      { weekday: 7, hour: 3, plays: 1, msPlayed: 90_000 },
-    ]))
-    expect(result.tracks[0]).toMatchObject({ id: recordingId, track: { id: recordingId }, plays: 5 })
-    expect(result.artists.map(artist => artist.plays)).toEqual([5, 5])
-    expect(result.albums[0]).toMatchObject({ album: { id: album.albumId }, plays: 5 })
-    expect(result.genres).toEqual([expect.objectContaining({ key: 'dream pop', plays: 5, msPlayed: 450_000 })])
-    expect(result.streak).toEqual({ current: 1, longest: 1 })
-    expect(result.discoveries).toEqual({ count: 0, artists: [] })
-    const all = await replay('period=all')
-    expect(all.firstYear).toBe(2024)
-    expect(all.previous).toBeNull()
-    expect(all.discoveries.count).toBe(2)
-    expect((await replay('period=review&year=2024', other)).totals.plays).toBe(1)
-    expect(errorCode(await read('replay?period=review'), 400)).toBeDefined()
-    expect(errorCode(await read('replay?tz=Not%2FAZone'), 400)).toBeDefined()
-    expect(errorCode(await read('replay?period=review&year=9998'), 400)).toBe('invalid_review_year')
-    for (const period of ['week', 'month', 'year']) {
-      const current = await replay(`period=${period}`)
-      expect(current.window.start).toBe(current.previous?.end)
-    }
-  })
 
   it('queues each format, disambiguates by album, deduplicates, and exports unmatched listens and skips privately', async () => {
     const artist = await createArtist({ name: 'Beyoncé' })
@@ -119,15 +72,13 @@ describe('Replay and history transfers', () => {
     expect(body(await read('history/imports', other), HistoryImports).items).toEqual([])
     expect(await db.execute(sql`select count(*)::int from recordings`)).toEqual(before)
 
-    const result = await replay('period=review&year=2021')
-    expect(result.totals).toEqual({ plays: 3, tracks: 2, artists: 2, albums: 2, msPlayed: 360_000 })
-    expect(result.streak.longest).toBe(3)
-    expect(result.tracks[0]).toMatchObject({ id: exact.tracks[0]!.recordingId, plays: 2, msPlayed: 360_000 })
-    expect(result.tracks[1]).toMatchObject({ id: null, name: 'With a\nline break' })
-
     const json = await read('history/export?format=json')
     expect(json.headers['content-disposition']).toBe('attachment; filename="squirmy-history.json"')
-    expect(HistoryExportEntry.array().parse(json.json())).toEqual(expect.arrayContaining([
+    const entries = HistoryExportEntry.array().parse(json.json())
+    // The ListenBrainz and Last.fm listens matched the album they named, not the live edition.
+    expect(entries.filter(entry => entry.recordingId === exact.tracks[0]!.recordingId && !entry.skipped)
+      .map(entry => [entry.source, entry.albumId])).toEqual(expect.arrayContaining([['listenbrainz', exact.albumId], ['lastfm', exact.albumId]]))
+    expect(entries).toEqual(expect.arrayContaining([
       expect.objectContaining({ title: track.title, source: 'lastfm', albumId: exact.albumId, completed: true, skipped: false }),
       expect.objectContaining({ title: track.title, source: 'spotify', startedAt: '2021-05-06T05:00:00.000Z', msPlayed: 4000, skipped: true }),
       expect.objectContaining({ artist: '=Uncatalogued', source: 'listenbrainz', recordingId: null, msPlayed: null }),
@@ -137,7 +88,7 @@ describe('Replay and history transfers', () => {
     expect((await app.inject({ url: '/api/v1/me/history/export' })).statusCode).toBe(401)
   })
 
-  it('uses earlier unmatched listens for discoveries and keeps a matched listen’s unknown album', async () => {
+  it('keeps a matched listen’s unknown album and an unmatched listen’s details', async () => {
     const artist = await createArtist({ name: 'June Avenue' })
     await createAlbum({ artist, title: 'First Edition', tracks: [{ title: 'Red Window' }] })
     const entry = (title: string, album: string, instant: string) => ({
@@ -150,12 +101,10 @@ describe('Replay and history transfers', () => {
     ]))
     await drainJobs()
 
-    const early = await replay('period=review&year=2019')
-    expect(early.discoveries.artists).toEqual([expect.objectContaining({ id: artist.id, name: artist.name })])
-    const later = await replay('period=review&year=2020')
-    expect(later.discoveries.count).toBe(0)
-    expect(later.albums).toEqual([expect.objectContaining({ id: null, name: 'Expanded Edition', plays: 1 })])
-    expect((await replay('period=all')).artists).toContainEqual(expect.objectContaining({ id: artist.id, plays: 2 }))
+    expect(await exported()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: 'Red Window', artist: artist.name, album: 'Expanded Edition', recordingId: expect.any(String), albumId: null }),
+      expect.objectContaining({ title: 'Unreleased Demo', artist: artist.name, album: 'Live Demos', recordingId: null, albumId: null }),
+    ]))
   })
 
   it('keeps a failed job visible when an upload contains invalid JSON', async () => {

@@ -54,7 +54,6 @@ export class OutputChain {
   private readonly preamp: GainNode | null
   private readonly filters: BiquadFilterNode[]
   private limiter: AudioNode | null = null
-  private readonly analysers = new Set<AnalyserNode>()
   private limiterState: 'loading' | 'ready' | 'none' = 'none'
   private equalized = false
   private disposed = false
@@ -93,10 +92,6 @@ export class OutputChain {
         if (this.disposed) return
         this.limiter = node
         this.bus.disconnect(destination)
-        for (const analyser of this.analysers) {
-          this.bus.disconnect(analyser)
-          node.connect(analyser)
-        }
         this.bus.connect(node).connect(destination)
         this.limiterState = 'ready'
         options.onLimiterChange?.()
@@ -143,28 +138,8 @@ export class OutputChain {
     await this.context.setSinkId(sinkId)
   }
 
-  /** A silent branch off the final output. Removing it leaves no FFT running. */
-  tapAnalyser(): AnalyserTap | undefined {
-    if (this.disposed || typeof this.context.createAnalyser !== 'function') return
-    const node = this.context.createAnalyser()
-    node.fftSize = 256
-    node.smoothingTimeConstant = 0.8
-    const source = this.limiter ?? this.bus
-    source.connect(node)
-    this.analysers.add(node)
-    return {
-      node,
-      release: () => {
-        if (!this.analysers.delete(node)) return
-        const source = this.limiter ?? this.bus
-        source.disconnect(node)
-      },
-    }
-  }
-
   dispose(): void {
     this.disposed = true
-    this.analysers.clear()
     for (const node of [this.input, this.bus, this.dry, this.wet, this.preamp, ...this.filters, this.limiter]) node?.disconnect()
   }
 }
@@ -180,8 +155,6 @@ function fade(param: AudioParam, value: number, now: number): void {
   param.setValueAtTime(param.value, now)
   param.linearRampToValueAtTime(value, now + EQ_RAMP_SECONDS)
 }
-
-export type AnalyserTap = { node: AnalyserNode; release: () => void }
 
 /** Where an engine's gain connects, and what it may turn up: an `OutputChain`, or a stage in front of one. */
 export type OutputStage = {

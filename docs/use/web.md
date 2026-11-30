@@ -14,7 +14,7 @@ Downloads and the offline app require HTTPS or localhost in a browser that suppo
 
 ## Getting around
 
-The sidebar has **Home**, **Search**, **Library**, **Replay**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**, with **Liked Songs** first. The **+** next to Playlists makes a **Playlist** or a [**Smart playlist**](#smart-playlists), and the **Playlists** heading opens the page with all of them. A smart playlist has a small sparkle after its name. Right-click a playlist to **Play** it.
+The sidebar has **Home**, **Search**, **Library**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**, with **Liked Songs** first. The **+** next to Playlists makes a **Playlist** or a [**Smart playlist**](#smart-playlists), and the **Playlists** heading opens the page with all of them. A smart playlist has a small sparkle after its name. Right-click a playlist to **Play** it.
 
 The button with your name, at the foot of the sidebar, opens the account menu: **Settings**, **Admin panel** (for admins) and **Log out**.
 
@@ -98,7 +98,7 @@ Ctrl+K (⌘K on a Mac), Ctrl+F (⌘F) or **/** opens a search box over whatever 
 - After the music it finds, it lists the best few **Commands and places** that match what you typed, by a few of their letters in order: `shuf` finds **Turn on shuffle**, `lyr` **Show lyrics**. Start with **>** (`>next`) to list commands alone.
 - The commands play or pause, go to the next or previous song, turn shuffle, repeat and Autoplay on or off, mute, save the song playing to your library, start a radio from it, open a **Similar to** mix for it or its album, [share](./sharing.md) it, go to its album or artists, show or hide the queue and the lyrics, open Now Playing, [pop out the player](#the-pop-out-player), move playback to another of your devices, set or turn off the sleep timer (when your server has one), clear the queue, start a new playlist, fold the sidebar, open Settings (or one of its sections) and list the keyboard shortcuts. Each says what it would do now (**Pause** while music plays), with its key beside it.
 - The last row, **See all results for "…"**, opens the search page with what you typed. It stays below the results, in sight however many there are.
-- With nothing typed, the box lists places to go (the pages of the sidebar, **Playlists**, **Liked Songs**, **Replay**, today's [mixes](#home) and, for admins, **Admin panel**), then every command.
+- With nothing typed, the box lists places to go (the pages of the sidebar, **Playlists**, **Liked Songs**, today's [mixes](#home) and, for admins, **Admin panel**), then every command.
 - Escape closes it, and the keyboard is back where it was before you opened it. A second Ctrl+F (⌘F) while it is open is the browser's own Find.
 
 ## Playing music
@@ -112,8 +112,6 @@ Under the song, the player says what happened to playback: a song that was skipp
 **Sleep timer**: the moon button in Now Playing, beside **Lyrics** and **Queue**, stops playback after 5 to 60 minutes, at the **End of song**, or at the **End of album** (or playlist, or queue). The one set has a check mark, and **Turn off timer** cancels it. While one is set the moon is highlighted, and the player bar shows a moon with the time left (or what it waits for); click it for the same menu. The music fades out over the last ten seconds. The timer is your session's: it stops whichever device plays. See [Sleep timer](../server/playback.md#sleep-timer).
 
 **Now Playing** sits over the cover's colors, which turn slowly behind it while the music plays and fade into the next song's colors when it changes. They stand still while the music is paused, and under your system's reduced-motion setting. Covers in the player fade from one song to the next.
-
-Turn on **Audio visualizer** in **Now Playing** for live spectrum bars, or use the same control in full screen for an ambient waveform. The choice is saved in this browser. With reduced motion enabled, the display stays still.
 
 **Full screen** (the button at the top of **Now Playing**, or **F**) is a lean-back view for watching from across the room or on a TV: the cover large, the lyrics beside it when the song has some, and the controls under them. While the music plays and nothing is touched, the controls and the pointer fade away after a few seconds; any key, pointer move or tap brings them back. A key that only brings them back does nothing else. On the screen itself Enter or Space plays and pauses, ← and → seek, and ↑ and ↓ change the volume; Tab goes to the controls, where ← and → move from button to button. **Exit full screen**, Escape or **F** leaves it, and **Q** or **Y** leaves it for Now Playing's queue or lyrics. A right-click on the cover opens the song's menu, as in Now Playing. A browser that cannot fill the screen (some TV browsers) fills its window instead.
 
@@ -213,21 +211,15 @@ Library's **Recently played** follows what you start playing from and what you a
 
 Music played before your server had this feature isn't in the order: it fills in as you play.
 
-## Replay
+## Import or export listening history
 
-Open **Replay** from the sidebar for your listening time, plays, top tracks, artists, albums and genres. The listening clock shows play counts by day and hour in your browser's time zone. A streak is a run of consecutive days with a play. The current streak can still continue if you last listened yesterday. **New discoveries** are artists you first played during the selected period.
-
-Choose **This week**, **This month**, **This year**, **All time** or **Year in Review** and pick a year. Weeks start Monday. Calendar comparisons use the full previous period, even while the current one is still in progress. Early skips are left out. Each credited artist gets the play, and an album with multiple genres can contribute to each genre.
-
-### Import or export listening history
-
-At the bottom of Replay, choose **Import history**, a source and one file of up to 128 MB. You can leave the page while the server works. **Recent imports** shows progress and how many rows matched, stayed unmatched, were duplicates or were ignored.
+Open **Settings → Listening history** (`/settings/history`), choose a source under **Import history** and one file of up to 128 MB, then **Import**. You can close Settings while the server works. **Recent imports** shows progress and how many rows matched, stayed unmatched, were duplicates or were ignored.
 
 - **ListenBrainz** accepts listens in a JSON array, in a JSON response containing `listens`, or in a JSON Lines file. If your export is a ZIP, extract it first and choose the files under `listens/` one at a time. [ListenBrainz export format](https://listenbrainz.readthedocs.io/en/latest/users/api/export.html)
 - **Last.fm** accepts a CSV with artist, album, track and timestamp, with or without the header. [LastFM to CSV](https://benjaminbenben.com/2014/05/29/lastfm-to-csv/)
 - **Spotify** accepts the audio JSON files from **Extended Streaming History**, such as `Streaming_History_Audio_*.json` or `endsong_*.json`. Choose each file separately. Squirmy estimates a play’s start by subtracting the listening duration from the end time. Rows without track metadata, such as podcasts, are ignored. [Spotify export details](https://support.spotify.com/sg-en/article/understanding-your-data/)
 
-Matched listens can link to and play from your server's catalog. Unmatched listens still count in Replay and stay in your private history, with no catalog entry created. If a listen has no duration, Squirmy uses the matched track's length when known and otherwise adds no listening time. Imports never scrobble. Uploading the same listens again from the same source keeps one copy. If an import fails partway through, any batches already processed remain in your history.
+Matched listens can link to and play from your server's catalog. Unmatched listens stay in your private history and in your export, with no catalog entry created. If a listen has no duration, Squirmy uses the matched track's length when known and otherwise adds no listening time. Imports never scrobble. Uploading the same listens again from the same source keeps one copy. If an import fails partway through, any batches already processed remain in your history.
 
 **Export history** downloads your recorded plays, including skips and unmatched imports, in JSON or CSV. The JSON preserves the original text of each entry. CSV fields that spreadsheet apps might treat as formulas are prefixed with an apostrophe.
 
@@ -280,6 +272,7 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 - **Account**: **Edit name** (for admins), **Change password** and **Log out**. **Log out** works even when the server can't be reached: this browser signs out at once, sign-in says the server couldn't be reached, and the session ends on the server the next time the app reaches it. When your session ends some other way (your password was changed, or your account was turned off), sign-in says **Your session ended**.
 - **Security**: two-factor authentication (**Turn on**, **New recovery codes**, **Turn off**), **Passkeys** (**Add passkey**, **Rename**, **Remove**; the sign-in page then offers **Sign in with a passkey**), the server's single sign-on (**Connect**, **Disconnect**; the sign-in page shows **Sign in with …** when the server has it), and **Where you're signed in**: every browser and app signed in to your account, with **Sign out** for one and **Sign out everywhere else**. See [Signing in and security](../server/authentication.md).
 - **Scrobbling** has [ListenBrainz and Last.fm](../server/scrobbling.md), **Share listening activity** for Squirmy’s **Listening now**, and **Share what I’m listening to with other users on this server** for [Subsonic now playing](../server/subsonic.md#how-it-maps-onto-squirmy). Both sharing switches start off.
+- **Listening history**: import listens from ListenBrainz, Last.fm or Spotify, and export every listen. See [Import or export listening history](#import-or-export-listening-history).
 - **App passwords** for [Subsonic apps](../server/subsonic.md) and [scoped API tokens](../server/integrations.md#scoped-api-tokens).
 - **Webhooks** sends personal playback and library events to [configured destinations](../server/integrations.md#webhooks).
 - **About**: the server's name, version and address, and the main [keyboard shortcuts](./keyboard-shortcuts.md).
