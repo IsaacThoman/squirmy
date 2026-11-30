@@ -286,12 +286,11 @@ describe('home', () => {
 })
 
 describe('library', () => {
-  it('explains what the library holds when it is empty', async () => {
+  it('says when no albums are saved yet', async () => {
     const fake = fakeServices()
     fake.api.catalog.albums.mockResolvedValue({ items: [], nextCursor: null })
     renderWithApp(<AppRoutes />, '/library/albums', fake.services)
-    expect(await screen.findByText(/^Albums and songs you save show up here.*tap the heart\.$/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Find music' })).toHaveAttribute('href', '/search')
+    expect(await screen.findByRole('heading', { name: 'No albums yet' })).toBeInTheDocument()
   })
 
   it('lists artists with no sort the server would ignore, and no genre', async () => {
