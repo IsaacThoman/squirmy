@@ -13,7 +13,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
-  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenres, useHome, useLibraryList, useLibraryMatches,
+  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
   useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -594,6 +594,8 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   // The server lists artists by name whatever the order asked for.
   const artists = useLibraryList('artists', { sort: 'recent' }, filter === 'artists')
   const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
+  // Recommended albums of the genre lead its albums (alone or under All), not its songs.
+  const recommended = useGenreRecommendations(showsAlbums ? genre : undefined)
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
@@ -697,6 +699,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onQueryChange={setQuery}
       genre={genre}
       onClearGenre={() => setParam('genre', undefined)}
+      recommended={recommended.data}
       items={items}
       playlistFolders={filter === 'playlists' && folders && <LibraryPlaylistFolders folders={folders} selected={selectedFolder}
         canMove={id => Boolean(playlists?.some(playlist => playlist.id === id && playlist.ownerId === user.id))}

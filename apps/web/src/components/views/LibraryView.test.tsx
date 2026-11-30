@@ -573,6 +573,21 @@ describe('Library', () => {
       expect(screen.queryByRole('link', { name: /Browse this server|Find music/ })).toBeNull()
     })
 
+    it('leads a genre’s albums with albums of it recommended for the user', async () => {
+      const fake = fakeServices()
+      const pick = { ...libraryAlbums[0]!, id: '01900000-0000-7000-8000-00000000a1c0', title: 'Something New' }
+      fake.api.catalog.genreRecommendations.mockResolvedValue({ albums: [pick] })
+      await renderLibrary('/library?filter=albums&genre=Dream%20Pop', fake)
+      const rail = await screen.findByRole('region', { name: 'Recommended' })
+      expect(within(rail).getByText('Something New')).toBeInTheDocument()
+      expect(fake.api.catalog.genreRecommendations).toHaveBeenCalledWith({ genre: 'Dream Pop' })
+
+      // Without a genre, or under Songs, there is none.
+      await userEvent.click(filters().getByRole('link', { name: 'Songs' }))
+      await main().findByRole('list', { name: 'Songs' })
+      expect(screen.queryByRole('region', { name: 'Recommended' })).toBeNull()
+    })
+
     it('offers every genre again when a genre matched nothing', async () => {
       const fake = fakeServices()
       fake.api.catalog.albums.mockResolvedValue({ items: [], nextCursor: null })
