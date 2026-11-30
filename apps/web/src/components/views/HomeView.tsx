@@ -58,7 +58,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
               if (!section.albums.length) return null
               return (
                 // What was added is the server's music, all of it on its page; played albums have no page of their own.
-                <Rail key={section.id} title={section.title} href={section.id === 'recently-added' ? '/collection?filter=albums' : undefined}>
+                <Rail key={section.id} title={section.title} href={section.id === 'recently-added' ? '/collection' : undefined}>
                   {section.albums.map(album => <RailItem key={album.id}><AlbumCard album={album} onPlay={() => onPlayAlbum(album)} /></RailItem>)}
                 </Rail>
               )
