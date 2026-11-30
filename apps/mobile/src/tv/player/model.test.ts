@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  canIdle, carouselSlots, containerTitle, elapsedLeft, inkFrom, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
+  canIdle, carouselSlots, containerTitle, elapsedLeft, progressOf, seekStep, slideFrom, statusLine, steppedPosition, togglePanel,
 } from './model';
 
 const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready' });
@@ -66,6 +66,11 @@ describe('the remote and the playhead', () => {
     expect(elapsedLeft(0, 1000, 100)).toBe(0);
     expect(elapsedLeft(1, 1000, 100)).toBe(900);
   });
+
+  it('stops the elapsed time before the time left, near the end of the song', () => {
+    expect(elapsedLeft(1, 1000, 100, 100)).toBe(800);
+    expect(elapsedLeft(0.5, 1000, 100, 100)).toBe(450);
+  });
 });
 
 describe('containerTitle', () => {
@@ -105,18 +110,5 @@ describe('panels and idling', () => {
     expect(canIdle({ playing: false, panel: 'none', failed: false })).toBe(false);
     expect(canIdle({ playing: true, panel: 'queue', failed: false })).toBe(false);
     expect(canIdle({ playing: true, panel: 'none', failed: true })).toBe(false);
-  });
-});
-
-describe('inkFrom', () => {
-  it('lightens the cover’s colour toward white', () => {
-    expect(inkFrom('#000000', 0.5)).toBe('#808080');
-    expect(inkFrom('#FF0000', 0.75)).toBe('#ffbfbf');
-    expect(inkFrom('#123456', 0)).toBe('#123456');
-  });
-
-  it('has nothing for a cover without a colour', () => {
-    expect(inkFrom(null, 0.5)).toBeNull();
-    expect(inkFrom('red', 0.5)).toBeNull();
   });
 });
