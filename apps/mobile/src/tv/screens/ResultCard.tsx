@@ -1,13 +1,19 @@
+import { ARTIST_BLOCKED_LABEL } from '@squirmy/client-core';
 import type { Artwork as ArtworkInfo, TrackSummary } from '@squirmy/contracts';
 import { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { useCanPlay } from '../../downloads/DownloadsProvider';
-import { useCurrentTrackState } from '../../playback';
-import { Icon } from '../../ui';
+import { useRealtime } from '../../data/realtime';
+import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
+import { unavailableReason } from '../../downloads/model';
+import type { TrackActionOptions } from '../../library/trackActions';
+import { useCurrentTrackState, useTrackLoading } from '../../playback';
 import { Artwork } from '../Artwork';
+import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
 import { Menu, type MenuAction } from '../Menu';
 import { useTrackMenu } from '../menus';
+import { NowIndicator } from '../NowIndicator';
+import { songRowSecondLine } from '../rowModel';
 import { colors, type } from '../theme';
 
 type Props = {
@@ -19,11 +25,15 @@ type Props = {
   color?: string;
   title: string;
   subtitle?: string;
+  /** A third line, such as the lyric or credit a search found the song by. */
+  detail?: string;
   explicit?: boolean;
   /** Music that does not play: faded, still selectable. */
   dim?: boolean;
-  /** Shown in the accent color: the song playing. */
-  current?: boolean;
+  /** Why it does not play, for VoiceOver; "Not available" by default. */
+  dimReason?: string;
+  /** The song playing, in the accent color with the playing indicator; whether it plays or waits for its audio. */
+  current?: { playing: boolean; loading: boolean } | null;
   width: number;
   /**
    * A shorter card whose cover fills its left end, as an artist's top songs are drawn; the
@@ -44,12 +54,12 @@ export const compactCardHeight = 112;
  * the whole card and lightens it; holding the click opens its menu.
  */
 export const ResultCard = memo(function ResultCard({
-  artwork, circle, icon, color, title, subtitle, explicit, dim, current, width, compact, onPress, menu,
+  artwork, circle, icon, color, title, subtitle, detail, explicit, dim, dimReason, current, width, compact, onPress, menu,
 }: Props) {
   const height = compact ? compactCardHeight : cardHeight;
   const cover = compact ? height : 120;
   const card = <Focusable
-    accessibilityLabel={[title, subtitle, dim ? 'Not available' : null].filter(Boolean).join(', ')}
+    accessibilityLabel={[title, subtitle, detail, explicit && 'Explicit', dim ? dimReason ?? 'Not available' : null].filter(Boolean).join(', ')}
     onPress={onPress}
     scale={1.045}
     style={{ width }}
@@ -59,11 +69,12 @@ export const ResultCard = memo(function ResultCard({
       <Artwork artwork={artwork} size={cover} circle={circle} radius={compact ? 0 : 10} focusEffect={false} icon={icon} color={color} dim={dim} />
       <View style={styles.words}>
         <View style={styles.titleLine}>
-          {current && <Icon name="speaker.fill" size={22} color={focused ? colors.text : colors.accent} />}
-          <Text numberOfLines={compact ? 1 : 2} style={[styles.title, dim && !focused && styles.dimText, current && !focused && styles.current]}>{title}</Text>
-          {explicit && <Text style={styles.explicit}>E</Text>}
+          {current && <NowIndicator playing={current.playing} loading={current.loading} color={focused ? colors.text : colors.accent} />}
+          <Text numberOfLines={compact || detail ? 1 : 2} style={[styles.title, dim && !focused && styles.dimText, current && !focused && styles.current]}>{title}</Text>
+          {explicit && <ExplicitMark color={focused ? colors.text : colors.secondary} />}
         </View>
         {subtitle ? <Text numberOfLines={1} style={[styles.subtitle, focused && styles.subtitleFocused]}>{subtitle}</Text> : null}
+        {detail ? <Text numberOfLines={1} style={[styles.detail, focused && styles.subtitleFocused]}>{detail}</Text> : null}
       </View>
     </View>}
   </Focusable>;
@@ -74,15 +85,26 @@ export const ResultCard = memo(function ResultCard({
  * A song as a card. Choosing it runs `onPress` (play it, or for a song that does not play, open
  * its album); holding the click opens the song's menu.
  */
-export const SongCard = memo(function SongCard({ track, subtitle, width, compact, forceDim = false, onPress }: {
-  track: TrackSummary; subtitle?: string; width: number; compact?: boolean; forceDim?: boolean; onPress: () => void;
+export const SongCard = memo(function SongCard({ track, subtitle, detail, width, compact, forceDim = false, menuOptions, onPress }: {
+  track: TrackSummary; subtitle?: string; detail?: string; width: number; compact?: boolean;
+  /** Gray, as every song of a blocked artist is on their page. */
+  forceDim?: boolean;
+  /** The page it is on, which its menu does not offer again (an artist's songs, on their page). */
+  menuOptions?: TrackActionOptions;
+  onPress: () => void;
 }) {
   const canPlay = useCanPlay(track);
   const playable = !forceDim && canPlay;
-  const current = useCurrentTrackState(track.id);
-  const menu = useTrackMenu(track);
-  return <ResultCard artwork={track.album?.artwork} title={track.title} subtitle={subtitle ?? `Song · ${track.artistCredit}`}
-    explicit={track.explicit ?? false} dim={!playable} current={current !== null} width={width} compact={compact} onPress={onPress} menu={menu} />;
+  const state = useCurrentTrackState(track.id);
+  const loading = useTrackLoading(track.id);
+  const { offline } = useRealtime();
+  const viewer = useViewer();
+  const menu = useTrackMenu(track, menuOptions);
+  // The song playing says when it has waited long for its audio, as a row does.
+  const line = songRowSecondLine({ credit: subtitle ?? `Song · ${track.artistCredit}`, loading: state ? loading : 'none' });
+  return <ResultCard artwork={track.album?.artwork} title={track.title} subtitle={line} detail={detail}
+    explicit={track.explicit ?? false} dim={!playable} dimReason={forceDim ? ARTIST_BLOCKED_LABEL : unavailableReason(track, offline, viewer)}
+    current={state && { playing: state === 'playing', loading: loading !== 'none' }} width={width} compact={compact} onPress={onPress} menu={menu} />;
 });
 
 const styles = StyleSheet.create({
@@ -97,5 +119,5 @@ const styles = StyleSheet.create({
   current: { color: colors.accent },
   subtitle: { ...type.body, color: colors.secondary },
   subtitleFocused: { color: 'rgba(255,255,255,0.78)' },
-  explicit: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
+  detail: { ...type.caption, fontSize: 25, color: colors.secondary, marginTop: 2 },
 });

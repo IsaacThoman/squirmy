@@ -1,7 +1,7 @@
 import { searchItemKey, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchResults, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { searchEnd, searchItems, searchNotice, searchStage } from './search';
+import { searchEnd, searchItems, searchNotice, searchNoticeText, searchStage } from './search';
 
 const artist = (id: string, inLibrary = true): ArtistSummary => ({ id, mbid: null, name: id, image: null, inLibrary, blocked: false });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
@@ -110,5 +110,21 @@ describe('searchEnd', () => {
     expect(searchEnd({ ...list, pending: true })).toBe('loading');
     expect(searchEnd({ ...list, items: [], pending: true })).toBeNull();
     expect(searchEnd(list)).toBeNull();
+  });
+});
+
+describe('searchNoticeText', () => {
+  const words = { term: 'moon', filter: 'all' as const };
+
+  it('says offline what the device can search, or that the TV needs the server', () => {
+    expect(searchNoticeText('offline', { ...words, device: 'iPhone' })?.title).toBe('Nothing on this iPhone matches');
+    expect(searchNoticeText('offline', { ...words, device: 'Apple TV' })).toMatchObject({ title: 'You’re offline', description: 'Search needs your server.' });
+  });
+
+  it('offers Try again only where it can help, and words the rest the same everywhere', () => {
+    expect(searchNoticeText('failed', { ...words, device: 'Apple TV' })?.retry).toBe(true);
+    expect(searchNoticeText('catalogEmpty', { ...words, device: 'iPhone' })?.description).toBe('Nothing on your server matches “moon”.');
+    expect(searchNoticeText('noResults', { ...words, filter: 'album', device: 'iPhone' })).toMatchObject({ description: 'Try All, or another spelling.', retry: false });
+    expect(searchNoticeText('searching', { ...words, device: 'iPhone' })).toBeNull();
   });
 });

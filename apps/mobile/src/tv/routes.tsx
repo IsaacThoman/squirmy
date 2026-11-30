@@ -22,8 +22,9 @@ import { colors } from './theme';
 export function TvTabs() {
   return <SidebarProvider>
     <View style={styles.fill}>
+      {/* No fade between tabs: after one, UIKit skipped the sidebar's Liquid Glass on every tab until the app restarted. */}
       <Tabs backBehavior="history" tabBar={noTabBar}
-        screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
+        screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.background }, animation: 'none' }}>
         {sidebarTabs.map(item => <Tabs.Screen key={item.route} name={item.route} options={{ title: item.label }} />)}
       </Tabs>
       <IdleReturn />

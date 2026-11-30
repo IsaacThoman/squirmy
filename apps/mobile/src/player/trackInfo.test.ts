@@ -1,6 +1,6 @@
 import type { SignalPath, TrackVersion, TrackVersions } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { trackInfoNote, trackInfoSections, trackVersionRows } from './trackInfo';
+import { analysisLine, analysisRows, trackInfoNote, trackInfoSections, trackVersionRows } from './trackInfo';
 
 const signal: SignalPath = {
   entryId: 'e1', trackId: '00000000-0000-4000-8000-000000000001', deviceId: 'tv',
@@ -38,6 +38,15 @@ const mp3: TrackVersion = {
 const single: TrackVersion = { ...mp3, id: '00000000-0000-4000-8000-000000000103:lossless', albumId: '00000000-0000-4000-8000-000000000011', albumTitle: 'Night Drive', disambiguation: null,
   releaseDate: '2018-11-02', format: 'CD', quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: 900_000 } };
 const versions: TrackVersions = { trackId: signal.trackId, versions: [best, mp3, single], versionId: null, albumVersionId: null };
+
+describe('track info analysis', () => {
+  it('gives the tempo and key the server found, each when known', () => {
+    expect(analysisRows({ bpm: 119.6, key: 'A minor' })).toEqual([{ label: 'Tempo', value: '120 BPM' }, { label: 'Key', value: 'A minor' }]);
+    expect(analysisLine({ bpm: 119.6, key: 'A minor' })).toBe('120 BPM · A minor');
+    expect(analysisRows({ bpm: null, key: 'C major' })).toEqual([{ label: 'Key', value: 'C major' }]);
+    expect(analysisRows(undefined)).toEqual([]);
+  });
+});
 
 describe('track info versions', () => {
   it('lists Automatic, then each version with its quality, naming another album', () => {

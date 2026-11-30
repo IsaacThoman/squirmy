@@ -4,14 +4,14 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BrandMark } from '../BrandMark';
-import { displayAddress } from '../account/address';
+import { appVersion, displayAddress, serverVersion } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { serviceNames } from '../account/scrobbling';
 import {
   adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
-  qualityOptions, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, targetNote, targetOptions, useSettingsScreen,
+  qualityOptions, ratingsLabel, ratingsNote, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareActivityLabel, shareActivityNote,
+  shareNowPlayingLabel, shareNowPlayingNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
-import { loadFailure } from '../data/errors';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
@@ -19,21 +19,18 @@ import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransition
 import { equalizerNote, equalizerOptions, tvEqualizerOptions } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from '../player/engine/setting';
-import { useStreamingCache } from '../streamingCache/context';
-import { limitOptions, useStorageSection } from '../streamingCache/settings';
+import { cacheNote, limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
 import { Menu, type MenuAction } from './Menu';
-import { Backdrop, PageState } from './Page';
+import { Backdrop, PageState, QueryPageState } from './Page';
 import {
-  appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue, tvQualityNote,
+  canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, tvQualityNote,
   type Choice, type DeviceChoice,
 } from './settingsModel';
 import { colors, tv, type } from './theme';
 import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSetting } from './idleReturn';
 import { TabRoot } from './Sidebar';
-
-const streamingCacheNote = 'Keeps recently played songs and upcoming songs on this Apple TV. The limit is shared by all profiles. Apple TV may reclaim this space.';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
 const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or in the web app. Once connected, what you play on Apple TV is sent too.';
@@ -118,7 +115,6 @@ export function TvSettingsScreen() {
   const router = useRouter();
   const { state, unsaved, signOut, addAccount, switchTo } = useAccount();
   const storage = useStorageSection();
-  const cache = useStreamingCache();
   const profiles = useAccountStorage().filter(profile => !profile.account.current);
   const screen = useSettingsScreen();
   const [note, setNote] = useState<string | null>(null);
@@ -194,6 +190,15 @@ export function TvSettingsScreen() {
         {/* No press while an admin keeps explicit content off for the account: the note says why. */}
         <Row title={explicitLabel} value={onOff(screen.allowExplicit)} note={screen.explicitRestricted ? explicitRestrictedNote : explicitNote} onNote={setNote}
           onPress={screen.explicitRestricted ? undefined : () => screen.setAllowExplicit(!screen.allowExplicit)} />
+        {/* Your account's, as on the phone: Rating joins every song's menu. */}
+        <Row title={ratingsLabel} value={onOff(settings.showRatings ?? false)} note={ratingsNote} onNote={setNote}
+          onPress={() => screen.setShowRatings(!settings.showRatings)} />
+      </Section>
+      <Section title="Privacy" error={screen.errors.privacy}>
+        <Row title={shareActivityLabel} value={onOff(settings.shareActivity)} note={shareActivityNote} onNote={setNote}
+          onPress={() => screen.setShareActivity(!settings.shareActivity)} />
+        <Row title={shareNowPlayingLabel} value={onOff(settings.shareNowPlaying ?? false)} note={shareNowPlayingNote} onNote={setNote}
+          onPress={() => screen.setShareNowPlaying(!settings.shareNowPlaying)} />
       </Section>
     </> : <Section title="Playback">
       {screen.settingsFailure
@@ -210,11 +215,10 @@ export function TvSettingsScreen() {
 
     <Section title="Storage">
       <Row title="Streaming Cache" value={optionLabel(limitOptions, storage.limitBytes)} chevron onNote={setNote}
-        note={streamingCacheNote} onPress={() => router.push('/settings/cache')} />
+        note={cacheNote} onPress={() => router.push('/settings/cache')} />
       <Row title="Used by This Profile" value={storage.used} onNote={setNote} note="Space used by this profile’s cached songs." />
       <Row title="Clear Streaming Cache" onNote={setNote} note="Clear cached songs for this profile."
-        onPress={storage.empty ? undefined : () => confirm('Clear streaming cache?',
-          'Cached songs for this profile will be removed from this Apple TV.', 'Clear Cache', () => cache?.clear())} />
+        onPress={storage.empty ? undefined : storage.clear} />
     </Section>
 
     <Scrobbling screen={screen} onNote={setNote} />
@@ -222,7 +226,8 @@ export function TvSettingsScreen() {
     <Section title="About">
       <Row title="Squirmy for Apple TV" value={appVersion(Constants.expoConfig?.version, Constants.platform?.ios?.buildNumber)}
         note="The version of this app, for bug reports." onNote={setNote} />
-      <Row title="Server Version" value={serverVersionValue(server.version)} note={`${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} />
+      {/* The phone's words: "Version 1.4.0", or "Development build" for a server run from source. */}
+      <Row title={server.name} value={serverVersion(server.version)} note={`The version of Squirmy on ${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} />
     </Section>
   </SettingsLayout>;
 }
@@ -277,7 +282,7 @@ export function TvSettingsChoiceScreen() {
   if (choice === 'cache') return <TvCacheLimitScreen />;
   if (isDeviceChoice(choice)) return <TvDeviceChoiceScreen choice={choice} />;
   if (!isChoice(choice)) return <PageState message="There’s no such setting." />;
-  if (!settings.data) return settings.isError ? <PageState message={loadFailure(settings.error).description} onRetry={() => void settings.refetch()} /> : <PageState loading />;
+  if (!settings.data) return <QueryPageState query={settings} what="your settings" />;
   const spec = choiceSpec(choice, {
     normalization: normalizationOptions, target: targetOptions, quality: qualityOptions,
     normalizationNote: normalizationNote(boosts), targetNote: targetNote(boosts),
@@ -300,7 +305,7 @@ export function TvSettingsChoiceScreen() {
 function TvCacheLimitScreen() {
   const router = useRouter();
   const storage = useStorageSection();
-  return <SettingsLayout title="Streaming Cache" note={streamingCacheNote}>
+  return <SettingsLayout title="Streaming Cache" note={cacheNote}>
     <Section>
       {limitOptions.map(option => <Row key={option.value} title={option.label} checked={option.value === storage.limitBytes}
         hasTVPreferredFocus={option.value === storage.limitBytes} onNote={() => undefined}
