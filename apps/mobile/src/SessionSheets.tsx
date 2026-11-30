@@ -1,4 +1,4 @@
-import { creditGroups, plural, type SessionMoveResult } from '@squirmy/client-core';
+import { plural, type SessionMoveResult } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
@@ -14,6 +14,7 @@ import { awaitsTrackList } from './data/albums';
 import { useAlbum, useAllPlaylists, useTrackVersions } from './data/queries';
 import { usePageLinks } from './library/links';
 import { matches } from './library/shared';
+import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
@@ -180,16 +181,15 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
 export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
   const track = useTrack(id, albumId || null);
   const { open } = useTrackActionRunner(true);
-  const groups = creditGroups(track?.credits);
   return (
     <Sheet title="Credits">
       <TrackSummary track={track} subtitle={track?.artistCredit} />
       <SheetRows>
-        {groups.flatMap(group => group.credits.map(({ artist, name }) => <SheetRow key={`${group.role}:${artist.id}:${name}`} title={name}
-          subtitle={group.label} icon="music.mic" onPress={() => {
+        {creditEntries(track ?? {}).map(credit => <SheetRow key={credit.key} title={credit.name}
+          subtitle={credit.role} icon="music.mic" onPress={() => {
             void Haptics.selectionAsync();
-            open({ id: 'artist', title: name, icon: 'music.mic', page: { page: 'artist', id: artist.id } });
-          }} />))}
+            open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } });
+          }} />)}
       </SheetRows>
     </Sheet>
   );

@@ -2,9 +2,9 @@ import { songCountLabel } from '@squirmy/client-core';
 import type { HistoryItem, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useAccount, type Api } from '../../account/AccountProvider';
-import { isNotFound, loadFailure } from '../../data/errors';
+import { isNotFound } from '../../data/errors';
 import { usePlaylistActions, usePlaylistFailure } from '../../data/library';
 import { useHistory, useLikedTracks, usePlaylist } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
@@ -12,17 +12,16 @@ import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
 import { collectionBackdrop } from '../../library/shared';
+import { emptyHistory, emptyPlaylist } from '../../library/listEmpty';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { queuedNotice } from '../../library/trackActionList';
 import { playbackStatus } from '../../player/usePlaybackStatus';
 import { SystemButton } from '../Button';
 import type { MenuAction } from '../Menu';
-import { PageState } from '../Page';
-import { artworkInk } from '../ink';
-import { type } from '../theme';
+import { PageState, QueryPageState } from '../Page';
 import { CollectionArt, type ArtKind } from './CollectionArt';
-import { artSize, TrackListPage } from './TrackListPage';
+import { artSize, ListEmptyMessage, TrackListPage } from './TrackListPage';
 
 /** Liked Songs, listening history, or a playlist. */
 export function PlaylistPage({ id }: { id: string }) {
@@ -84,15 +83,14 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
     onPlay={onPlay}
     onEndReached={loadMore}
     loadingMore={loadingMore}
-    empty={<Empty {...empty} />}
+    empty={<ListEmptyMessage {...empty} />}
   />;
 }
 
 function LikedPage() {
   const liked = useLikedTracks();
   const playAll = usePlayAll({ list: liked, fetchPage: likedPage, tracksOf: items => [...items] });
-  if (!liked.data) return <PageState loading={!liked.isError} message={liked.isError ? loadFailure(liked.error).description : undefined}
-    onRetry={liked.isError ? () => void liked.refetch() : undefined} />;
+  if (!liked.data) return <QueryPageState query={liked} what="your liked songs" />;
   return <PagedListPage title="Liked Songs" special="liked" facts="Playlist" tracks={liked.items} complete={!liked.hasNextPage}
     playAll={playAll} context={likedContext} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
     empty={{ title: 'No liked songs yet', description: 'Choose the heart in any song’s menu to add it to Liked Songs.' }} />;
@@ -102,11 +100,10 @@ function HistoryPage() {
   const history = useHistory();
   const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks });
   const tracks = useMemo(() => historyTracks(history.items), [history.items]);
-  if (!history.data) return <PageState loading={!history.isError} message={history.isError ? loadFailure(history.error).description : undefined}
-    onRetry={history.isError ? () => void history.refetch() : undefined} />;
+  if (!history.data) return <QueryPageState query={history} what="your history" />;
   return <PagedListPage title="Recently Played" special="recent" facts="Listening history" tracks={tracks} complete={!history.hasNextPage}
     playAll={playAll} context={historyContext} loadMore={history.loadMore} loadingMore={history.isFetchingNextPage}
-    empty={{ title: 'Nothing played yet', description: 'Play a song and it will appear in your history.' }} />;
+    empty={emptyHistory} />;
 }
 
 /**
@@ -136,9 +133,8 @@ function UserPlaylistPage({ id }: { id: string }) {
   const rowMenu = useCallback((index: number) => (mine && !smart && keys?.[index] ? { playlist: { id, itemId: keys[index]! } } : undefined), [id, keys, mine, smart]);
 
   if (!data) {
-    if (isNotFound(playlist.error)) return <PageState message="This playlist was deleted." />;
-    if (playlist.isError) return <PageState message={loadFailure(playlist.error).description} onRetry={() => void playlist.refetch()} />;
-    return <PageState loading />;
+    if (isNotFound(playlist.error)) return <PageState title="Couldn’t load this playlist" message="This playlist was deleted." />;
+    return <QueryPageState query={playlist} what="this playlist" />;
   }
   const playable = tracks.some(canPlay);
   const remove = () => Alert.alert(`Delete “${data.name}”?`, 'This can’t be undone.', [
@@ -176,21 +172,10 @@ function UserPlaylistPage({ id }: { id: string }) {
     keys={keys}
     rowMenu={rowMenu}
     onPlay={onPlay}
-    empty={<Empty title="No songs yet" description="Add songs from any song’s menu with Add to playlist." />}
+    empty={<ListEmptyMessage {...emptyPlaylist(smart)} />}
   />;
-}
-
-function Empty({ title, description }: { title: string; description: string }) {
-  return <View style={styles.empty}>
-    <Text style={styles.emptyTitle}>{title}</Text>
-    <Text style={styles.emptyText}>{description}</Text>
-  </View>;
 }
 
 const styles = StyleSheet.create({
   spacer: { flex: 1 },
-  // Over the list's backdrop, in the artwork ink.
-  empty: { marginTop: 60, gap: 12 },
-  emptyTitle: { ...type.title3, color: artworkInk.text },
-  emptyText: { ...type.body, color: artworkInk.secondary },
 });

@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import type { Api } from '../../account/AccountProvider';
-import { loadFailure } from '../../data/errors';
 import { useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylists, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
@@ -18,7 +17,7 @@ import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
-import { Backdrop } from '../Page';
+import { Backdrop, InlineFailure } from '../Page';
 import { TabRoot } from '../Sidebar';
 import { SongRow } from '../SongRow';
 import { colors, tv, type } from '../theme';
@@ -197,7 +196,7 @@ function Grid({ category, detail, sort, onSort, list, items, empty }: {
   return <CollectionGrid items={items} columns={columns} size={tile} onEndReached={list.loadMore} contentStyle={styles.listContent}
     header={<>
       <Header category={category} detail={list.data ? detail : undefined} sort={sort} onSort={onSort} />
-      <ListState list={list} empty={list.data && !items.length && !list.hasNextPage ? empty : undefined} />
+      <ListState list={list} what={libraryWhat(category)} empty={list.data && !items.length && !list.hasNextPage ? empty : undefined} />
     </>}
     footer={<MoreSpinner loading={list.isFetchingNextPage} />} />;
 }
@@ -243,7 +242,7 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
           <SystemButton label={playAll.busy === 'shuffle' ? 'Loading…' : 'Shuffle'} icon="shuffle" disabled={!playable} onPress={() => play(true)} />
         </>} />
       {playAll.failed && <Text style={styles.note}>{playAllFailure}</Text>}
-      <ListState list={list} empty={list.data && !list.items.length
+      <ListState list={list} what={libraryWhat(category)} empty={list.data && !list.items.length
         ? <Empty icon="music.note" title="No songs yet" description="Songs you save, and the songs of albums you save, show up here." /> : undefined} />
     </View>}
     ListFooterComponent={<MoreSpinner loading={list.isFetchingNextPage} />}
@@ -274,15 +273,13 @@ function Header({ category, detail, sort, onSort, buttons }: {
   </View>;
 }
 
+/** What a category's failure says could not load, in the phone's Library's words. */
+const libraryWhat = (category: Category) => (category.id === 'server' ? 'this server’s music' : genreOf(category.id) ?? 'your library');
+
 /** Loading a category, why it could not load with Try again, or what to say when it is empty. */
-function ListState({ list, empty }: { list: Paged; empty?: ReactElement }) {
+function ListState({ list, what, empty }: { list: Paged; what: string; empty?: ReactElement }) {
   if (!list.data) {
-    if (list.isError) {
-      return <View style={styles.state}>
-        <Text style={styles.note}>{loadFailure(list.error).description}</Text>
-        <Button label="Try again" icon="arrow.clockwise" onPress={() => void list.refetch()} />
-      </View>;
-    }
+    if (list.isError) return <InlineFailure query={list} what={what} />;
     return <ActivityIndicator style={styles.loading} color={colors.secondary} />;
   }
   return empty ?? null;
@@ -319,7 +316,6 @@ const styles = StyleSheet.create({
   detail: { ...type.caption, fontSize: 25, fontWeight: '400', marginTop: 2 },
   headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 24 },
   loading: { marginTop: 80, alignSelf: 'flex-start' },
-  state: { alignItems: 'flex-start', gap: 24, marginTop: 20 },
   note: { ...type.body, color: colors.secondary },
   empty: { alignItems: 'center', gap: 18, paddingVertical: 100, paddingHorizontal: 40 },
   emptyText: { ...type.body, color: colors.secondary, textAlign: 'center', maxWidth: 1000 },
