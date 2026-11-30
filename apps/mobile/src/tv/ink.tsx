@@ -1,5 +1,5 @@
 import { createContext, createElement, useContext, type ReactNode } from 'react';
-import { artworkText } from '../artworkText';
+import { artworkText } from '@squirmy/client-core';
 import { colors } from './theme';
 
 /** The text colours that change over a cover's backdrop (`ArtworkBackdrop`). */
@@ -23,7 +23,7 @@ export const plainInk: Ink = {
 };
 
 /**
- * Over a cover's backdrop: the phone's dark artwork palette (`artworkText.ts`), white at
+ * Over a cover's backdrop: the phone's dark artwork palette (client-core's `artworkText`), white at
  * Apple's opacities. The page's tinted grays and the violet accent would read as a second
  * colour against the cover's, so the song playing is white there too.
  */
