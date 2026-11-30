@@ -28,7 +28,7 @@ import { Backdrop, PageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
 import { Shelf } from '../Shelf';
-import { colors, tv, tvRadii, type } from '../theme';
+import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from './pageIds';
 import { releaseTile } from './releaseTile';
@@ -255,8 +255,8 @@ const styles = StyleSheet.create({
   topRowContent: { paddingHorizontal: tv.gutter, gap: rowGap, paddingVertical: 20 },
   rowTitle: { ...type.section, marginBottom: 22 },
   songColumn: { gap: rowGap },
-  latestLift: { borderRadius: tvRadii.card },
-  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: tvRadii.card, overflow: 'hidden', backgroundColor: colors.platter },
+  latestLift: { borderRadius: 18 },
+  latest: { width: cardWidth, height: topRowHeight, flexDirection: 'row', borderRadius: 18, overflow: 'hidden', backgroundColor: colors.platter },
   latestFocused: { backgroundColor: 'rgba(255,255,255,0.26)' },
   latestWords: { flex: 1, justifyContent: 'center', paddingHorizontal: 24, gap: 6 },
   latestYear: { ...type.caption },
@@ -264,11 +264,11 @@ const styles = StyleSheet.create({
   latestFacts: { ...type.subhead },
   about: { marginHorizontal: tv.gutter, marginBottom: tv.shelfGap },
   aboutTitle: { ...type.section, marginBottom: 22 },
-  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: tvRadii.card, backgroundColor: colors.platter },
+  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: 18, backgroundColor: colors.platter },
   aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
   bio: { ...type.body, color: colors.text, lineHeight: 42 },
   blockedBanner: {
-    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: tvRadii.card,
+    marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: 20,
     backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,
   },
   blockedText: { flex: 1, gap: 6 },

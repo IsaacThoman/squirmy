@@ -8,10 +8,9 @@ import { Artwork } from '../Artwork';
 import { Focusable } from '../Focusable';
 import { Menu } from '../Menu';
 import { useTrackMenu } from '../menus';
-import { colors, type } from '../theme';
+import { type } from '../theme';
+import { ink } from './ink';
 import { slideFrom, type Slot } from './model';
-
-export type Inks = { title: string; artist: string };
 
 /** The system's music app: 524 pt covers 40 pt apart, the one playing centred. */
 export const coverSize = 524;
@@ -31,8 +30,6 @@ type Props = {
   aside: Animated.Value;
   /** 1 while the controls are away: the covers settle lower. */
   settled: Animated.Value;
-  /** The titles and artists, tinted by the cover playing. */
-  inks: Inks;
   panelOpen: boolean;
   /** Whether the remote's press counts, or only wakes the faded controls. */
   awake: () => boolean;
@@ -46,7 +43,7 @@ type Props = {
  * next can be focused: selecting one plays it (the one playing plays and pauses), and holding
  * the click opens its menu.
  */
-export const Carousel = memo(function Carousel({ slots, aside, settled, inks, panelOpen, awake, onSelect }: Props) {
+export const Carousel = memo(function Carousel({ slots, aside, settled, panelOpen, awake, onSelect }: Props) {
   const slide = useRef(new Animated.Value(0)).current;
   const appear = useRef(new Animated.Value(1)).current;
   const previous = useRef<readonly Slot[]>(slots);
@@ -74,17 +71,15 @@ export const Carousel = memo(function Carousel({ slots, aside, settled, inks, pa
   return <Animated.View style={[styles.strip, { opacity: appear, transform: [{ translateX: shift }, { translateY: lower }] }]}>
     {slots.map(slot => <Animated.View key={slot.entry.id}
       style={[styles.slot, { left: centreLeft + slot.offset * stride }, slot.offset !== 0 && { opacity: neighbours }]}>
-      <Cover entry={slot.entry} offset={slot.offset} focusable={!panelOpen && Math.abs(slot.offset) <= 1} awake={awake}
-        inks={inks} onSelect={onSelect} />
+      <Cover entry={slot.entry} offset={slot.offset} focusable={!panelOpen && Math.abs(slot.offset) <= 1} awake={awake} onSelect={onSelect} />
     </Animated.View>)}
   </Animated.View>;
 });
 
-const Cover = memo(function Cover({ entry, offset, focusable, awake, inks, onSelect }: {
+const Cover = memo(function Cover({ entry, offset, focusable, awake, onSelect }: {
   entry: QueueEntry;
   offset: number;
   focusable: boolean;
-  inks: Inks;
   awake: () => boolean;
   onSelect: (slot: Slot) => void;
 }) {
@@ -109,11 +104,11 @@ const Cover = memo(function Cover({ entry, offset, focusable, awake, inks, onSel
       {/* The covers at the edges are cut off by the screen; their words would be too. */}
       {Math.abs(offset) <= 1 && <Animated.View style={[styles.words, { transform: [{ translateY: shift }] }]}>
         <View style={styles.titleLine}>
-          {current && <NowIndicator color={inks.title} />}
-          <Text numberOfLines={1} style={[styles.title, { color: inks.title }]}>{title}</Text>
-          {track?.explicit && <Text style={[styles.explicit, { backgroundColor: inks.artist }]}>E</Text>}
+          {current && <NowIndicator color={ink.text} />}
+          <Text numberOfLines={1} style={styles.title}>{title}</Text>
+          {track?.explicit && <Text style={styles.explicit}>E</Text>}
         </View>
-        <Text numberOfLines={1} style={[styles.artist, { color: inks.artist }]}>{track?.artistCredit ?? ''}</Text>
+        <Text numberOfLines={1} style={styles.artist}>{track?.artistCredit ?? ''}</Text>
       </Animated.View>}
     </Focusable>
   </Menu>;
@@ -155,9 +150,9 @@ const styles = StyleSheet.create({
   cover: { width: coverSize },
   words: { marginTop: 16, alignItems: 'center', gap: 2, paddingHorizontal: 12 },
   titleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, maxWidth: '100%' },
-  title: { ...type.body, fontSize: 29, fontWeight: '500', color: 'rgba(255,255,255,0.92)', flexShrink: 1, textAlign: 'center' },
-  artist: { ...type.body, fontSize: 29, color: colors.secondary, textAlign: 'center' },
-  explicit: { fontSize: 18, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 6, overflow: 'hidden' },
+  title: { ...type.body, fontSize: 29, fontWeight: '500', color: ink.text, flexShrink: 1, textAlign: 'center' },
+  artist: { ...type.body, fontSize: 29, color: ink.muted, textAlign: 'center' },
+  explicit: { fontSize: 18, fontWeight: '800', color: ink.onAccent, backgroundColor: ink.muted, borderRadius: 4, paddingHorizontal: 6, overflow: 'hidden' },
   spinner: { transform: [{ scale: 0.8 }] },
   bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 22 },
   bar: { width: 4, height: 22, borderRadius: 1, transformOrigin: 'bottom' },
