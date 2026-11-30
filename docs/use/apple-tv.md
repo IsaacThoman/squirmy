@@ -22,7 +22,9 @@ The tabs are in the sidebar at the left, as in Apple's own apps: **Search**, **H
 - **Library** has your albums, artists, playlists and songs.
 - **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone.
 
-Select a cover to open its album, artist or playlist. Songs that can't play right now are dimmed. A small heart beside a song means it is in your library, and the song playing shows moving bars in place of its number. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
+Select a cover to open its album, artist or playlist. Album, playlist and mix pages sit on the colors of their cover. Beside the cover an album shows its type when it isn't an album (an EP or a single, say), its genre and year, **Lossless** or **Hi-Res Lossless** when it has a lossless version, and how many songs it has and how long they last. Under the songs are its release date, its label and its description: select the description to read all of it. At the end of an album, **Similar songs** has songs like it from other albums; select one to play the album's [Similar songs](#playing-music) mix from that song, or **See all** for the whole mix.
+
+Songs that can't play right now are dimmed. A small heart beside a song means it is in your library, and the song playing shows moving bars in place of its number. On an artist page you can block or unblock that artist: blocked artists' songs and releases appear dimmed and won't play, and their profile shows a **You’ve blocked this artist** banner with **Unblock artist**.
 
 ## Playing music
 
