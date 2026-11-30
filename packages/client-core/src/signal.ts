@@ -3,27 +3,68 @@ import { formatBytes } from './format.js'
 import { REFERENCE_LUFS, type AppliedGain } from './normalization.js'
 
 /**
- * The quality badge of Now Playing. `hi_res_lossless`: lossless above 48 kHz or 16 bits, as
- * streaming services draw the line; `lossless`: any other lossless stream. Lossy streams
- * get none: they are the ordinary case.
+ * The quality tier of a lossless stream or file: `hi_res_lossless` above 48 kHz or 16 bits, as
+ * streaming services draw the line; `lossless` any other. Track info and the versions say it.
  */
 export type AudioQuality = 'hi_res_lossless' | 'lossless'
 
 type Facts = { lossless: boolean; sampleRate: number | null; bitDepth: number | null }
 
-/** The badge for a stream or a file with these facts; null for lossy or unknown. */
+/** The tier of a stream or a file with these facts; null for lossy or unknown. */
 export function audioQualityOf(facts: Facts | null | undefined): AudioQuality | null {
   if (!facts?.lossless) return null
   return (facts.sampleRate ?? 0) > 48_000 || (facts.bitDepth ?? 0) > 16 ? 'hi_res_lossless' : 'lossless'
 }
 
-/** The badge for what is playing: what reaches the device, so a lossless file played as a transcode shows none. */
-export function signalQuality(signal: Pick<SignalReport, 'delivery'> | null | undefined): AudioQuality | null {
-  return audioQualityOf(signal?.delivery)
-}
-
 export function audioQualityLabel(quality: AudioQuality): string {
   return quality === 'hi_res_lossless' ? 'Hi-Res Lossless' : 'Lossless'
+}
+
+/**
+ * The format pill of Now Playing and an album's header: `label` is what the pill says ("FLAC",
+ * "AAC 320kbps"), `accessibilityLabel` what a screen reader says for it.
+ */
+export type AudioFormat = { label: string; accessibilityLabel: string }
+
+type FormatFacts = { codec: string; lossless: boolean; bitrate: number | null }
+
+// Shorter than `codecLabel`'s names: the pill is small.
+const pillCodecs: Record<string, string> = { alac: 'ALAC', vorbis: 'Vorbis' }
+
+/** The bitrates encoders offer, in kbps: a measured 317 or a VBR mean of 251 reads as the setting it came from. */
+const bitrateSteps = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+
+/** Bits per second as the nearest familiar step in kbps; a rate well past the steps as it is. */
+export function bitrateStep(bitsPerSecond: number): number {
+  const kbps = bitsPerSecond / 1000
+  if (kbps < bitrateSteps[0]! * 0.9 || kbps > bitrateSteps.at(-1)! * 1.1) return Math.round(kbps)
+  return bitrateSteps.reduce((best, step) => Math.abs(step - kbps) < Math.abs(best - kbps) ? step : best)
+}
+
+/**
+ * The pill for a stream or files with these facts: a lossless codec alone ("FLAC", "ALAC"; the
+ * sample rate and bit depth are Track info's), a lossy one with its bitrate ("AAC 320kbps"), or
+ * the codec alone when the bitrate is unknown. Null when the codec is unknown.
+ */
+export function audioFormat(facts: FormatFacts | null | undefined): AudioFormat | null {
+  const codec = facts?.codec.trim().toLowerCase()
+  if (!facts || !codec) return null
+  const name = pillCodecs[codec] ?? codecLabel(codec)
+  if (facts.lossless) {
+    const spoken = codecLabel(codec)
+    return { label: name, accessibilityLabel: /lossless/i.test(spoken) ? spoken : `${spoken}, lossless` }
+  }
+  if (!facts.bitrate) return { label: name, accessibilityLabel: codecLabel(codec) }
+  const kbps = bitrateStep(facts.bitrate)
+  return { label: `${name} ${kbps}kbps`, accessibilityLabel: `${codecLabel(codec)}, ${kbps} kilobits per second` }
+}
+
+/**
+ * The pill for what is playing: what reaches the device, after any transcode, so a FLAC file
+ * played as AAC says "AAC 256kbps".
+ */
+export function streamFormat(signal: Pick<SignalReport, 'delivery'> | null | undefined): AudioFormat | null {
+  return audioFormat(signal?.delivery)
 }
 
 /**
