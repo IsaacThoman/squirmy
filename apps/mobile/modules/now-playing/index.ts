@@ -94,6 +94,11 @@ export type SystemVolumeSliderProps = ViewProps & {
   tint?: string;
   /** The rest of the track. */
   trackTint?: string;
+  /**
+   * False while the slider is mounted but not on screen. iOS hides its own volume indicator
+   * while a volume slider is in the window, so an unseen one is hidden. Defaults to true.
+   */
+  onScreen?: boolean;
 };
 
 /** The system volume slider (`MPVolumeView`). It shows nothing in the iOS Simulator, which has no output volume. */
