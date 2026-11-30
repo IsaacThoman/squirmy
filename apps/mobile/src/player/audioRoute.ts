@@ -10,8 +10,11 @@ export type AudioRoute = {
 
 /** The phone itself: its speaker, or the earpiece during a call. */
 const builtIn = new Set(['Speaker', 'Receiver']);
-/** An Apple TV's own: the television it is plugged into. */
-const tvBuiltIn = new Set(['HDMI']);
+/**
+ * Where an Apple TV's sound goes other than its television (whatever tvOS calls that output:
+ * HDMI, or its speaker under the Apple TV's own name): AirPlay speakers and Bluetooth headphones.
+ */
+const tvElsewhere = new Set(['AirPlay', 'BluetoothA2DPOutput', 'BluetoothHFP', 'BluetoothLE']);
 
 /** Bluetooth devices, wired or USB audio and the like, told apart by their names (as is AirPlay). */
 const named = new Set(['BluetoothA2DPOutput', 'BluetoothHFP', 'BluetoothLE', 'Headphones', 'USBAudio', 'LineOut']);
@@ -69,12 +72,11 @@ function byType(type: string): readonly string[] {
 /**
  * The output this phone's sound goes to, with its icon, or null while it plays on the phone
  * itself (or it cannot be told). `hasSymbol` says which SF Symbols this system has; the last
- * of each list is one every supported iOS has. On an Apple TV (`tv`), the television it is
- * plugged into is its own output too, and AirPlay or Bluetooth is where else it plays.
+ * of each list is one every supported iOS has. On an Apple TV (`tv`), only AirPlay or
+ * Bluetooth is somewhere else: the television it is plugged into is its own.
  */
 export function audioRoute(outputs: readonly AudioOutput[] | null | undefined, hasSymbol: (name: string) => boolean, tv = false): AudioRoute | null {
-  const own = tv ? tvBuiltIn : builtIn;
-  const output = outputs?.find(candidate => !own.has(candidate.type));
+  const output = outputs?.find(candidate => tv ? tvElsewhere.has(candidate.type) : !builtIn.has(candidate.type));
   if (!output) return null;
   // A car's own port (CarPlay) or a display says what it is by its type, whatever it is called.
   const specific = output.type === 'AirPlay' || named.has(output.type) ? byName.find(([pattern]) => pattern.test(output.name))?.[1] : undefined;
