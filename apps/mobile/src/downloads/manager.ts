@@ -136,6 +136,7 @@ export class DownloadManager {
   private readonly trackCache = new Map<string, { row: DownloadRow | undefined; progress: number | undefined; wait: WaitReason | null; value: TrackDownload | undefined }>();
   private readonly collectionCache = new Map<string, CollectionDownload | undefined>();
   private summaryCache: { version: number; value: DownloadsSummary } | null = null;
+  private usedBytes = 0;
   private version = 0;
   private filesVersion = 0;
   private online = false;
@@ -167,12 +168,15 @@ export class DownloadManager {
     const { index, files, network } = this.ports;
     const { downloads, collections } = index.load();
     this.rows = new Map(downloads.map(row => [row.trackId, row]));
+    this.usedBytes = 0;
+    for (const row of this.rows.values()) this.usedBytes += fileBytes(row);
     this.collections = new Map(collections.map(row => [row.id, row]));
     const onDisk = files.list();
     const { orphans, updates } = reconcile(downloads, onDisk, index.referencedFiles());
     if (updates.length) this.put(updates);
     for (const name of orphans) files.remove(name);
-    for (const name of onDisk.keys()) if (!orphans.includes(name) && name.endsWith(artSuffix)) this.art.add(name);
+    const orphanNames = new Set(orphans);
+    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.art.add(name);
     this.stopNetwork = network.subscribe(() => {
       this.changed();
       this.pump();
@@ -268,21 +272,18 @@ export class DownloadManager {
 
   summary(): DownloadsSummary {
     if (this.summaryCache?.version === this.version) return this.summaryCache.value;
-    let usedBytes = 0;
     let count = 0;
     let pending = 0;
     let failed = 0;
     let unavailable = 0;
     for (const row of this.rows.values()) {
-      if (row.file) {
-        usedBytes += row.bytes ?? 0;
-        count += 1;
-      } else if (row.state === 'failed') failed += 1;
+      if (row.file) count += 1;
+      else if (row.state === 'failed') failed += 1;
       else if (row.state === 'unavailable') unavailable += 1;
       else pending += 1;
     }
     const value = {
-      usedBytes, count, pending, failed, unavailable, wait: pending ? this.wait() : null, collections: [...this.collections.values()],
+      usedBytes: this.usedBytes, count, pending, failed, unavailable, wait: pending ? this.wait() : null, collections: [...this.collections.values()],
     };
     this.summaryCache = { version: this.version, value };
     return value;
@@ -475,8 +476,7 @@ export class DownloadManager {
 
   private wait(): WaitReason | null {
     const { wifiOnly, capBytes, otherBytes } = this.ports.options;
-    let usedBytes = otherBytes ?? 0;
-    if (capBytes !== null) for (const row of this.rows.values()) usedBytes += row.file ? row.bytes ?? 0 : 0;
+    const usedBytes = (otherBytes ?? 0) + this.usedBytes;
     return waitReason({ online: this.online, network: this.ports.network.kind(), wifiOnly, usedBytes, capBytes });
   }
 
@@ -510,7 +510,10 @@ export class DownloadManager {
 
   private put(rows: readonly DownloadRow[]): void {
     if (!rows.length) return;
-    for (const row of rows) this.rows.set(row.trackId, row);
+    for (const row of rows) {
+      this.usedBytes += fileBytes(row) - fileBytes(this.rows.get(row.trackId));
+      this.rows.set(row.trackId, row);
+    }
     this.ports.index.putDownloads(rows);
     this.changed();
   }
@@ -531,6 +534,7 @@ export class DownloadManager {
       if (job) this.cancelJob(job);
       this.jobs.delete(id);
       this.progress.delete(id);
+      this.usedBytes -= fileBytes(this.rows.get(id));
       this.rows.delete(id);
     }
     this.ports.index.removeDownloads(ids);
@@ -906,6 +910,10 @@ export class DownloadManager {
       await Promise.all(due.slice(start, start + checkConcurrency).map(check));
     }
   }
+}
+
+function fileBytes(row: DownloadRow | undefined): number {
+  return row?.file ? row.bytes ?? 0 : 0;
 }
 
 function artName(artworkId: string): string {
