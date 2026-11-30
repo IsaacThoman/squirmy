@@ -85,7 +85,7 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
       </div>
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={pane !== 'lyrics'} aria-hidden={pane !== 'lyrics'} className="now-playing-pane now-playing-lyrics overflow-clip">
-          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} />}
+          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={pane === 'lyrics'} />}
         </div>
         <div data-now-playing-scroll id="now-playing-queue" inert={pane !== 'queue'} aria-hidden={pane !== 'queue'} className="now-playing-pane now-playing-queue flex flex-col overflow-hidden">
           {visited.has('queue') && <QueueContent player={player} modes={false} shown={pane === 'queue'} onNavigate={onClose} className="h-full" />}
