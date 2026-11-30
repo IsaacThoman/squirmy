@@ -8,13 +8,13 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
-import { usePlaybackState, usePosition } from '../playback';
+import { useActiveLyricLine, usePlaybackState } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import { useColors } from '../theme';
 import { selectionFeedback } from './design';
 import {
-  activeLine, blurReachFor, chromeDeadline, initialChrome, lineLook, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, springRemaining, waveDuration,
+  blurReachFor, chromeDeadline, initialChrome, lineLook, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, springRemaining, waveDuration,
   type ChromeEvent, type ChromeRules,
 } from './lyrics';
 import LyricsEmpty from './LyricsEmpty';
@@ -64,10 +64,9 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
-  const alternates = availableLyricAlternates(lines);
+  const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  const position = usePosition(visible && synced);
-  const sung = synced ? activeLine(lines, position) : -1;
+  const sung = useActiveLyricLine(synced ? lines : undefined, 250, visible && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const reduceTransparency = useAccessibilitySetting('reduceTransparencyChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
