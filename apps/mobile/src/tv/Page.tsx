@@ -1,25 +1,26 @@
-import { LinearGradient } from 'expo-linear-gradient';
+import type { Artwork } from '@squirmy/contracts';
 import { useRef, type ComponentRef, type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View, type ScrollViewProps } from 'react-native';
-import { shade } from '../data/color';
+import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { Button } from './Button';
+import { ArtworkSurface } from './ink';
 import { useTabScroll } from './screens/useTabScroll';
 import { SidebarPanel, SidebarPill } from './Sidebar';
 import { colors, tv, type } from './theme';
 
-/**
- * The backdrop every page sits on: the system's flat neutral dark, or, given an artwork color, a
- * dark wash of it that fades down into it.
- */
-export function Backdrop({ tint }: { tint?: string | null }) {
-  if (!tint) return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]} />;
-  return <LinearGradient pointerEvents="none" colors={[shade(tint, 0.32), colors.background]} locations={[0, 0.55]}
-    style={StyleSheet.absoluteFill} />;
+/** The backdrop every page sits on but a collection's: the system's flat neutral dark. */
+export function Backdrop() {
+  return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flat]} />;
 }
 
 type PageProps = {
   children: ReactNode;
-  tint?: string | null;
+  /**
+   * A collection's cover: the page sits on its colours (`ArtworkBackdrop`), which stay put as it
+   * scrolls, and what it draws takes the artwork ink. Null is a collection without one, on the
+   * backdrop's own colour; undefined, the plain page.
+   */
+  backdrop?: Artwork | null;
   /** Where the content starts: under the sidebar's pill on a tab's first page, higher on pages pushed over it. */
   top?: number;
   contentStyle?: ScrollViewProps['contentContainerStyle'];
@@ -29,11 +30,12 @@ type PageProps = {
  * A page that scrolls as focus moves down it, over its backdrop. While it is on screen it tells
  * the sidebar whether it has left its top, so Menu scrolls it back before opening the sidebar.
  */
-export function Page({ children, tint, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
+export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const reportScroll = useTabScroll(list);
+  const onArtwork = backdrop !== undefined;
   return <View style={styles.page}>
-    <Backdrop tint={tint} />
+    {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
     <ScrollView {...props} ref={list} style={styles.scroll} contentContainerStyle={[styles.content, { paddingTop: top }, contentStyle]}
       showsVerticalScrollIndicator={false} scrollEventThrottle={100}
       onScroll={event => {
@@ -42,7 +44,7 @@ export function Page({ children, tint, top = tv.top, contentStyle, onScroll, ...
       }}>
       {/* A tab's first page carries the sidebar's pill at its top, and it scrolls away with it. */}
       {top === tv.top && <SidebarPill />}
-      {children}
+      {onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children}
     </ScrollView>
     {top === tv.top && <SidebarPanel />}
   </View>;

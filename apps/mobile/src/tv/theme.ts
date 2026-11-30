@@ -19,6 +19,8 @@ export const tv = {
   tileGap: 40,
   /** A shelf's cover. */
   tile: 260,
+  /** Corner radius of a cover; the focus effect keeps it. */
+  radius: 12,
   /** How much a focused control (a button, a row) grows. Covers use the system's own lift. */
   focusScale: 1.06,
 } as const;
@@ -50,33 +52,6 @@ export const colors = {
 } as const;
 
 /**
- * Corner radii on the 1920 × 1080 canvas, the phone's `radii` (`src/theme.ts`) scaled up for the
- * TV's larger covers: artwork is only softly rounded, less so the smaller it is, and the focus
- * effect keeps a cover's radius. Pills and circles are not on the scale; their radius is half
- * their height.
- */
-export const tvRadii = {
-  /** A page's large cover. */
-  heroCover: 14,
-  /** Now Playing's cover. */
-  playerCover: 14,
-  /** A shelf's cover, a grid tile, and a search result's cover. */
-  tile: 10,
-  /** A song row's cover. */
-  rowCover: 6,
-  /** A card on the page (a search result, the latest release, About), a field. */
-  card: 14,
-  /** A list row's focus platter, a settings row. */
-  row: 12,
-  /** A panel over the screen, such as Now Playing's devices and the song's details. */
-  panel: 28,
-  /** A small label on a cover or beside a title. */
-  badge: 5,
-  /** The explicit mark beside a title, a step squarer than other badges, as Apple's is. */
-  explicit: 4,
-} as const;
-
-/**
  * Type on the TV, after the tvOS text styles (Title 1 76, Title 2 57, Title 3 48, Headline 38,
  * Body 29, Callout 31, Subhead 29, Footnote 23, Caption 25), with the system font.
  */
@@ -101,10 +76,4 @@ export const liftShadow = {
   shadowOpacity: 0.45,
   shadowRadius: 24,
   shadowOffset: { width: 0, height: 16 },
-} as const;
-
-/** The explicit mark beside a title. */
-export const explicitBadge = {
-  fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary,
-  borderRadius: tvRadii.explicit, paddingHorizontal: 5, overflow: 'hidden',
 } as const;

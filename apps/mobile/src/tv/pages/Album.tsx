@@ -15,13 +15,13 @@ import { usePlaybackActions } from '../../playback';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
+import { artworkInk } from '../ink';
 import { chosenPlaylist, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPage, useOwnPlaylists } from '../menus';
 import { Page, PageState } from '../Page';
 import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
-import { SeparatedRows } from '../rowSeparators';
 import { SongRow } from '../SongRow';
-import { colors, tv, tvRadii, type } from '../theme';
+import { tv, type } from '../theme';
 
 const coverSize = 800;
 
@@ -79,9 +79,9 @@ export function AlbumPage({ id }: { id: string }) {
   };
   const facts = [albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
 
-  return <Page tint={data.artwork?.color} top={tv.pushedTop}>
+  return <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
     <View style={styles.top}>
-      <Artwork artwork={data.artwork} size={coverSize} radius={tvRadii.heroCover} focusEffect={false} style={styles.cover} />
+      <Artwork artwork={data.artwork} size={coverSize} radius={20} focusEffect={false} style={styles.cover} />
       <View style={styles.side}>
         <Text style={styles.title} numberOfLines={2}>{data.title}</Text>
         <Text style={styles.artist} numberOfLines={1}>{data.artistCredit}</Text>
@@ -89,7 +89,8 @@ export function AlbumPage({ id }: { id: string }) {
         <View style={styles.buttons}>
           <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
           <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
-          {!album.isPlaceholderData && <SystemButton icon={liked ? 'heart.fill' : 'heart'} tint={liked ? colors.accent : undefined}
+          {/* Filled or not says whether it is saved; over the cover's colours it keeps the system's white, not the accent. */}
+          {!album.isPlaceholderData && <SystemButton icon={liked ? 'heart.fill' : 'heart'}
             accessibilityLabel={liked ? 'Remove from library' : 'Save to library'} onPress={() => setLiked('album', data.id, !liked, data.title)} />}
           <View style={styles.spacer} />
           {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
@@ -118,11 +119,9 @@ function Tracks({ album, tracks, looking, onPlay }: { album: AlbumDetail; tracks
       offset += disc.tracks.length;
       return <View key={disc.disc}>
         {discs.length > 1 && <Text style={styles.disc}>{disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}</Text>}
-        <SeparatedRows>
-          {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1} index={index}
-            subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
-            menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
-        </SeparatedRows>
+        {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1}
+          subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
+          menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
       </View>;
     })}
   </View>;
@@ -142,14 +141,15 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', paddingHorizontal: tv.gutter, gap: 80, marginBottom: tv.shelfGap },
   cover: { shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: { width: 0, height: 20 } },
   side: { flex: 1, paddingTop: 10 },
-  title: { ...type.largeTitle, fontSize: 64 },
-  artist: { ...type.title2, fontWeight: '500', color: colors.secondary, marginTop: 4 },
-  facts: { ...type.callout, color: colors.secondary, marginTop: 14 },
+  // The page is always over the cover's colours, so its words are in the artwork ink.
+  title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },
+  artist: { ...type.title2, fontWeight: '500', color: artworkInk.secondary, marginTop: 4 },
+  facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
   spacer: { flex: 1 },
   tracks: { marginHorizontal: -30 },
-  disc: { ...type.headline, color: colors.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
-  note: { ...type.body, color: colors.secondary, marginTop: 20 },
+  disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
+  note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },
   footer: { marginTop: 44, gap: 6 },
-  footerLine: { ...type.callout, color: colors.tertiary },
+  footerLine: { ...type.callout, color: artworkInk.tertiary },
 });

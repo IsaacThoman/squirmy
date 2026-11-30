@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { colors, tvRadii } from './theme';
+import { colors } from './theme';
 
 vi.mock('react-native', () => ({ StyleSheet: { create: <T>(styles: T) => styles } }));
 
@@ -38,17 +38,3 @@ describe('the TV palette', () => {
   });
 });
 
-describe('tvRadii', () => {
-  it('rounds artwork less the smaller it is, as the phone does', () => {
-    expect(tvRadii.heroCover).toBe(tvRadii.playerCover);
-    expect(tvRadii.heroCover).toBeGreaterThan(tvRadii.tile);
-    expect(tvRadii.tile).toBeGreaterThan(tvRadii.rowCover);
-  });
-
-  it('puts rows a step under cards, panels well over them, and badges smallest', () => {
-    expect(tvRadii.card).toBeGreaterThan(tvRadii.row);
-    expect(tvRadii.panel).toBeGreaterThan(tvRadii.card);
-    expect(tvRadii.badge).toBeLessThan(tvRadii.rowCover);
-    expect(tvRadii.explicit).toBe(4);
-  });
-});

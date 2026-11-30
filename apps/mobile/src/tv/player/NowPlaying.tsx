@@ -10,10 +10,11 @@ import { Button } from '../Button';
 import { TabRoot } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
-import { Carousel, coverSize, sideLeft, type Inks } from './Carousel';
+import { Carousel, coverSize, sideLeft } from './Carousel';
+import { ink } from './ink';
 import { Modes, Panels } from './Controls';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, inkFrom, statusLine, togglePanel, type Panel, type Slot } from './model';
+import { canIdle, carouselSlots, containerTitle, statusLine, togglePanel, type Panel, type Slot } from './model';
 import { Scrubber } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
 import { UpNext } from './UpNext';
@@ -44,8 +45,6 @@ function Playing() {
   const { history, queue: upNext, autoplayQueue } = queue;
   const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, queue: upNext, autoplayQueue }),
     [autoplay, autoplayQueue, current, history, upNext]);
-  const color = track?.album?.artwork?.color;
-  const inks = useMemo<Inks>(() => ({ title: inkFrom(color, 0.84) ?? colors.text, artist: inkFrom(color, 0.52) ?? colors.secondary }), [color]);
 
   // The cover moves aside for a panel; the panel fades in beside it.
   const aside = useRef(new Animated.Value(0)).current;
@@ -72,14 +71,13 @@ function Playing() {
     <Ambience artwork={track?.album?.artwork} />
     <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
       <Animated.Text numberOfLines={1} style={[styles.container, {
-        color: inks.title,
         // A panel takes the top of the screen; the line gives way to it, as in the system's lyrics.
         opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
         transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
       }]}>
         {containerTitle(session.context, track?.album?.title)}
       </Animated.Text>
-      <Carousel slots={slots} aside={aside} settled={settled} inks={inks} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
+      <Carousel slots={slots} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
       <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
         <Status remote={elsewhere} where={where} detached={detached} />
         <QualityBadge signal={signal} />
@@ -165,7 +163,7 @@ const Status = memo(function Status({ remote, where, detached }: { remote: boole
   const line = statusLine({ notice, slow: loading === 'slow', remote, where, detached });
   if (!line) return null;
   return <View accessibilityLiveRegion="polite" style={styles.statusLine}>
-    {line.tone === 'quiet' && remote && <Icon name="airplay.audio" size={26} color={colors.secondary} />}
+    {line.tone === 'quiet' && remote && <Icon name="airplay.audio" size={26} color={ink.muted} />}
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
     </Text>
@@ -178,7 +176,7 @@ function NothingPlaying() {
   return <View style={styles.screen}>
     <Ambience artwork={null} />
     <View style={styles.nothing}>
-      <Icon name="music.note" size={110} color={colors.secondary} />
+      <Icon name="music.note" size={110} color={ink.muted} />
       <Text style={styles.nothingTitle}>Not Playing</Text>
       <Text style={styles.nothingDetail}>Choose an album, a playlist or a song, and it plays here.</Text>
       <Button label="Go to Home" icon="house.fill" hasTVPreferredFocus onPress={() => router.navigate('/(tabs)/(home)' as Href)} />
@@ -188,16 +186,16 @@ function NothingPlaying() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500' },
+  container: { position: 'absolute', top: 72, left: 360, right: 360, textAlign: 'center', fontSize: 28, lineHeight: 35, fontWeight: '500', color: ink.text },
   status: { position: 'absolute', top: 808, left: (1920 - 640) / 2, width: 640, alignItems: 'center' },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  statusText: { ...type.callout, fontSize: 27, color: colors.secondary, textAlign: 'center' },
-  notice: { color: colors.accent, fontWeight: '600' },
-  statusDetail: { color: colors.secondary, fontWeight: '500' },
+  statusText: { ...type.callout, fontSize: 27, color: ink.muted, textAlign: 'center' },
+  notice: { color: ink.text, fontWeight: '600' },
+  statusDetail: { color: ink.muted, fontWeight: '500' },
   panel: { position: 'absolute', top: 40, bottom: 300, left: sideLeft + coverSize + 168, right: 180 },
   controls: { position: 'absolute', left: 0, right: 0, top: 803 },
   scrubber: { marginTop: 17, marginBottom: 16 },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
-  nothingTitle: { ...type.title1 },
-  nothingDetail: { ...type.body, color: colors.secondary, textAlign: 'center', marginBottom: 20 },
+  nothingTitle: { ...type.title1, color: ink.text },
+  nothingDetail: { ...type.body, color: ink.muted, textAlign: 'center', marginBottom: 20 },
 });

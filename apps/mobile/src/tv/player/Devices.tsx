@@ -161,7 +161,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
   panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(40,36,54,0.35)' },
+  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
+  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
   content: { padding: 44, paddingBottom: 60 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
@@ -176,7 +177,7 @@ const styles = StyleSheet.create({
   words: { flex: 1, gap: 2 },
   rowTitle: { ...type.callout, fontWeight: '600', color: colors.text },
   rowSubtitle: { ...type.caption, color: colors.secondary },
-  rowSubtitleFocused: { color: 'rgba(17,16,24,0.62)' },
+  rowSubtitleFocused: { color: colors.onFocusedSecondary },
   volume: { flexDirection: 'row', alignItems: 'center', gap: 20, marginTop: 30, paddingTop: 30, borderTopWidth: 1, borderColor: colors.hairline },
   volumeWords: { flex: 1, gap: 2 },
   percent: { ...type.callout, fontVariant: ['tabular-nums'], minWidth: 80, textAlign: 'center' },

@@ -29,7 +29,7 @@ import {
   appVersion, canToggleScrobbling, choiceSpec, isChoice, isDeviceChoice, onOff, optionLabel, scrobbleValue, serverVersionValue, tvQualityNote,
   type Choice, type DeviceChoice,
 } from './settingsModel';
-import { colors, tv, tvRadii, type } from './theme';
+import { colors, tv, type } from './theme';
 import { TabRoot } from './Sidebar';
 
 const streamingCacheNote = 'Keeps recently played songs and upcoming songs on this Apple TV. The limit is shared by all profiles. Apple TV may reclaim this space.';
@@ -331,7 +331,6 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
 }
 
 const asideWidth = 760;
-/** A value's ink on a focused row: the dark ink, quieter. */
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
@@ -340,7 +339,8 @@ const styles = StyleSheet.create({
   aside: { width: asideWidth, marginLeft: tv.gutter, alignItems: 'center', paddingTop: 120 },
   mark: { borderRadius: 84, shadowColor: colors.shadow, shadowOpacity: 0.5, shadowRadius: 40, shadowOffset: { width: 0, height: 24 } },
   note: { ...type.body, color: colors.secondary, textAlign: 'center', marginTop: 56, maxWidth: 620, lineHeight: 40 },
-  list: { flex: 1, overflow: 'visible' },
+  // Clipped, so rows scrolled up go under the title rather than over it; the padding leaves a focused row room to grow.
+  list: { flex: 1, overflow: 'hidden' },
   // Room at the sides for a focused row to grow into.
   listContent: { paddingLeft: 80, paddingRight: tv.gutter + 20, paddingTop: 40, paddingBottom: 160 },
   section: { marginBottom: 48 },
@@ -349,7 +349,7 @@ const styles = StyleSheet.create({
   rowBox: { alignSelf: 'stretch' },
   row: {
     flexDirection: 'row', alignItems: 'center', gap: 20, minHeight: 76, paddingHorizontal: 32, paddingVertical: 14,
-    borderRadius: tvRadii.row, backgroundColor: colors.platter,
+    borderRadius: 14, backgroundColor: colors.platter,
   },
   rowFocused: { backgroundColor: colors.focused },
   rowTitle: { ...type.callout, flex: 1 },
