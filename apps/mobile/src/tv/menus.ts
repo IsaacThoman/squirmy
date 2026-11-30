@@ -15,7 +15,7 @@ import { tabIn } from '../library/tabs';
 import { trackActionKey, useTrackActions, type TrackActionOptions } from '../library/trackActions';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { MenuAction } from './Menu';
-import { chosenPlaylist, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { chosenCredit, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 export { chosenPlaylist, playlistSubmenu, rowMenu };
 
@@ -64,21 +64,24 @@ export function useAddToPlaylist() {
 /**
  * A song's context menu, the phone's song menu in the system's glass menu: play, queue, the
  * heart, the stars (for a user who shows ratings), radio, similar songs, its album and artist, a playlist,
- * and removing it from the playlist it is in.
+ * its credits, and removing it from the playlist it is in.
  */
 export function useTrackMenu(track: TrackSummary | undefined, options: TrackActionOptions = {}): { actions: MenuAction[]; onAction: (id: string) => void } {
   // The page the song is shown on is not offered again (Go to album on its own album page).
-  const base = tvTrackActions(useTrackActions(track, options), options);
+  const base = tvTrackActions(useTrackActions(track, options));
   const playlists = useOwnPlaylists();
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
   // Keyed with the page too: a song by two artists has a Go to artist for each.
-  const actions: MenuAction[] = base.map(action => action.id === 'playlist' ? playlistSubmenu(playlists) : trackMenuEntry(action));
+  const actions: MenuAction[] = base.map(action => action.id === 'playlist' ? playlistSubmenu(playlists)
+    : action.id === 'credits' && track ? creditsSubmenu(track) : trackMenuEntry(action));
   const onAction = (id: string) => {
     if (!track) return;
     const playlist = chosenPlaylist(id, playlists);
     if (playlist) return add(playlist, [track], `“${track.title}”`);
+    const credited = chosenCredit(id, track);
+    if (credited) return open('artist', credited);
     // Rating's stars are a submenu: what was chosen may be one of them.
     const action = base.flatMap(item => [item, ...item.children ?? []]).find(item => trackActionKey(item) === id);
     if (!action) return;

@@ -52,6 +52,7 @@ import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
+import { emptyHistory, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { LongSongList, SongList, type SongListProps } from './SongList';
 import { besideArtist } from './collectionMenu';
 import { chunk } from './rows';
@@ -604,7 +605,7 @@ function HistoryScreen(props: PageProps) {
   return <TrackListPage item={recentCollection(props.link)} title="Recently Played" info="Listening history"
     tracks={tracks} complete={!history.hasNextPage} playAll={playAll} context={{ type: 'history', id: null, title: 'Recently Played' }}
     loadMore={history.loadMore} loadingMore={history.isFetchingNextPage}
-    empty={{ title: 'Nothing played yet', description: 'Play a song and it will appear in your history.' }} props={props} />;
+    empty={emptyHistory} props={props} />;
 }
 
 function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
@@ -698,9 +699,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { props: songListProps } : undefined}>
-    {tracks.length ? null : smart ? <EmptyState icon="music.note.list" title="No songs match yet"
-      description="Songs show up here as soon as music that fits its rules arrives." /> : <EmptyState icon="music.note.list" title="No songs yet"
-      description="Add songs from any song’s menu with Add to playlist." />}
+    {tracks.length ? null : <EmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
   </DetailPage>;
 }
 
@@ -937,7 +936,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   const data = mix.data;
   return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}
     context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'Nothing in this mix plays right now', description: 'Its songs are back once their music is on the server again.' }} props={props} />;
+    empty={emptyMix} props={props} />;
 }
 
 function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProps }) {
@@ -946,7 +945,7 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
   const data = artist.data;
   return <TrackListPage item={artistCollection(data, props.link)} title="Top Songs" info={data.name} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'No top songs', description: 'The server has no top songs for this artist yet.' }} props={props} />;
+    empty={emptyTopSongs} props={props} />;
 }
 
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {
@@ -956,7 +955,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
   const item: Collection = { key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id) };
   return <TrackListPage item={item} title={section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'Nothing here yet', description: 'Play some music and it shows up here.' }} props={props} />;
+    empty={emptyHomeSongs} props={props} />;
 }
 
 const noop = () => undefined;

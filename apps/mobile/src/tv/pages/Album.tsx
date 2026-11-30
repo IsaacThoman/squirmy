@@ -3,7 +3,6 @@ import type { AlbumDetail, PlaybackContext, TrackSummary } from '@squirmy/contra
 import { useCallback, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { awaitsTrackList } from '../../data/albums';
-import { loadFailure } from '../../data/errors';
 import { useLibraryActions, useLiked } from '../../data/library';
 import { useAlbum, useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
@@ -17,7 +16,7 @@ import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { artworkInk } from '../ink';
 import { chosenPlaylist, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPage, useOwnPlaylists } from '../menus';
-import { Page, PageState } from '../Page';
+import { Page, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
 import { SongRow } from '../SongRow';
@@ -49,10 +48,7 @@ export function AlbumPage({ id }: { id: string }) {
   const leadData = lead.isPlaceholderData ? undefined : lead.data;
   const related = useMemo(() => data ? relatedAlbums(data, leadData) : { versions: [], more: [] }, [data, leadData]);
 
-  if (!data) {
-    if (album.isError) return <PageState message={loadFailure(album.error).description} onRetry={() => void album.refetch()} />;
-    return <PageState loading />;
-  }
+  if (!data) return <QueryPageState query={album} what="this album" />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context });
