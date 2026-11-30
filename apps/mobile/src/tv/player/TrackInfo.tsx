@@ -3,7 +3,7 @@ import type { SignalPath } from '@squirmy/contracts';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
@@ -58,14 +58,15 @@ export function TrackInfoScreen() {
         <Text accessibilityRole="header" style={styles.title}>Track info</Text>
         <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
         {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
-        <View style={styles.columns}>
+        {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
+        <TVFocusGuideView autoFocus style={styles.columns}>
           {columns.map((column, index) => <View key={index} style={styles.column}>
             {column.map(section => <Section key={section.title} section={section} />)}
           </View>)}
           {current && versionRows.length > 0 && <View style={styles.column}>
             <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
           </View>}
-        </View>
+        </TVFocusGuideView>
         {note && <Text style={styles.note}>{note}</Text>}
         <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={() => router.back()} /></View>
       </View>
