@@ -4,17 +4,17 @@ import {
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, controlSize, disabled, dynamicTypeSize, fixedSize,
-  font, foregroundStyle, frame, lineLimit, menuIndicator, offset, padding, pickerStyle, shadow, truncationMode,
+  accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, controlSize, disabled, dynamicTypeSize, fixedSize,
+  font, foregroundStyle, frame, kerning, lineLimit, menuIndicator, offset, padding, pickerStyle, shadow, truncationMode,
   rotationEffect, submitLabel, tag, textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
-import { isAccessibilitySize } from '../fontScale';
+import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
-  LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps,
+  LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
 import { radii, unavailableOpacity, useColors } from '../theme';
@@ -74,9 +74,8 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
 }
 
 /**
- * The Library scrolls its filter with the page, so, like the other controls here, it ignores the
- * container safe area. Otherwise, once the row has passed under the status bar, SwiftUI can keep
- * the chips moved down by the inset, over the sort row beneath them.
+ * Search's filters. Like the other controls here, they ignore the container safe area: otherwise,
+ * near the status bar, SwiftUI can keep the chips moved down by the inset, over what is beneath them.
  */
 export function LibraryFilters<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
@@ -116,6 +115,31 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
       {options.map(option => <Button key={option} label={option} systemImage={option === value ? 'checkmark' : undefined}
         onPress={() => onChange(option)} />)}
     </Menu>
+  </Host>;
+}
+
+/**
+ * A page's large title that is also a menu of what the page shows: tapping it lists `options`,
+ * and the title names the one chosen. It is as large as the other pages' titles, and grows
+ * with the reader's text size as far as they do.
+ */
+export function LibraryTitle<T extends string>({ title, options, value, onChange }: TitleMenuProps<T>) {
+  const colors = useColors();
+  const { fontScale } = useWindowDimensions();
+  const size = 37 * Math.min(fontScale, displayFontScale);
+  return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
+    <HStack spacing={0}>
+      <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(title), accessibilityHint('Chooses what the library shows'),
+        accessibilityAddTraits(['isHeader'])]}
+        label={<HStack spacing={7} modifiers={[frame({ minHeight: 48 }), hitShape]}>
+          <Text modifiers={[font({ size, weight: 'heavy' }), kerning(-1.65), foregroundStyle(colors.text), lineLimit(2)]}>{title}</Text>
+          <Symbol name="chevron.down" size={Math.round(size * 0.45)} color={colors.accent} />
+        </HStack>}>
+        {options.map(option => <Button key={option} label={option} systemImage={option === value ? 'checkmark' : undefined}
+          onPress={() => onChange(option)} />)}
+      </Menu>
+      <Spacer minLength={0} />
+    </HStack>
   </Host>;
 }
 
@@ -262,5 +286,6 @@ const styles = StyleSheet.create({
   search: { height: 46 },
   filters: { height: 48 },
   filterMenu: { alignSelf: 'flex-start' },
+  title: { flex: 1 },
   gridRow: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
 });
