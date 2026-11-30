@@ -16,6 +16,8 @@ export function useMenuKey(active: boolean, onMenu: () => void) {
   const sidebar = useSidebarChrome();
   const latest = useRef(onMenu);
   latest.current = onMenu;
+  const open = useRef(false);
+  open.current = sidebar?.isOpen ?? false;
   useEffect(() => {
     if (!active) return;
     sidebar?.setMenuOwner(true);
@@ -23,6 +25,8 @@ export function useMenuKey(active: boolean, onMenu: () => void) {
     if (!sidebar) TVEventControl.enableTVMenuKey();
     let last = 0;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // An open sidebar over the screen closes first.
+      if (open.current) return false;
       const now = Date.now();
       if (now - last >= pressGapMs) latest.current();
       last = now;
