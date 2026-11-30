@@ -26,6 +26,7 @@ import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { QualityBadge } from './player/QualityBadge';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
+import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
 import { usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
@@ -679,7 +680,7 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
   // In someone else's listening session the host plays, pauses and skips; the buttons say so.
   const control = (run: () => void) => () => {
     selectionFeedback();
-    if (hostControls) return playbackStatus.report({ message: 'Only the host controls playback.' });
+    if (hostControls) return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
     run();
   };
   const locked = hostControls ? styles.locked : undefined;

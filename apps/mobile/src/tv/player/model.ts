@@ -1,6 +1,7 @@
 import { contextLabel } from '@squirmy/client-core';
 import type { PlaybackContext, QueueEntry, SessionQueue, SessionState } from '@squirmy/contracts';
 import { STILL_LOADING_LABEL } from '../../player/loading';
+import type { QueuePosition } from '../../player/session';
 
 /**
  * The arithmetic behind the TV's Now Playing: which songs the carousel shows, how the remote
@@ -12,20 +13,83 @@ import { STILL_LOADING_LABEL } from '../../player/loading';
 export type Slot = { entry: QueueEntry; offset: number };
 
 /**
- * The songs around the one playing, as the system's music app lines them up: the last ones
- * played to the left, what plays next to the right. After the queue come the autoplay
+ * The songs around the one playing, as the system's music app lines them up: everything played
+ * before it to the left, what plays next to the right. After the queue come the autoplay
  * suggestions while autoplay is on, since they play next. Empty when nothing plays.
  */
 export function carouselSlots(
   session: Pick<SessionState, 'current' | 'autoplay'>,
   queue: Pick<SessionQueue, 'queue' | 'history' | 'autoplayQueue'>,
-  reach = 2,
 ): Slot[] {
   if (!session.current) return [];
-  const before = queue.history.slice(-reach).reverse().map((entry, index) => ({ entry, offset: -(index + 1) }));
-  const ahead = (session.autoplay ? [...queue.queue, ...queue.autoplayQueue] : queue.queue).slice(0, reach)
+  const { history } = queue;
+  const before = history.map((entry, index) => ({ entry, offset: index - history.length }));
+  const ahead = (session.autoplay ? [...queue.queue, ...queue.autoplayQueue] : queue.queue)
     .map((entry, index) => ({ entry, offset: index + 1 }));
-  return [...before.reverse(), { entry: session.current, offset: 0 }, ...ahead];
+  return [...before, { entry: session.current, offset: 0 }, ...ahead];
+}
+
+/**
+ * How many covers either side of the one in the middle are drawn: the next one, the one that
+ * peeks in at the screen's edge, and one more that slides in when focus moves.
+ */
+export const carouselReach = 3;
+
+/**
+ * The covers drawn while the one `centre` places from the song playing is in the middle of the
+ * screen. The song playing is always among them, so focus can always go back to it.
+ */
+export function carouselWindow(slots: readonly Slot[], centre: number, reach = carouselReach): Slot[] {
+  return slots.filter(slot => slot.offset === 0 || Math.abs(slot.offset - centre) <= reach);
+}
+
+/**
+ * Where the cover focus is on sits from the song playing, which puts it in the middle of the
+ * screen; 0 (the song playing) when nothing is browsed or the song browsed has left the queue.
+ */
+export function browsedOffset(slots: readonly Slot[], browsedId: string | null): number {
+  if (!browsedId) return 0;
+  return slots.find(slot => slot.entry.id === browsedId)?.offset ?? 0;
+}
+
+/**
+ * Whether the cover `offset` places from the song playing can take focus. With the queue shown,
+ * the one in the middle and its neighbours can, as the system's music app allows; the ones further
+ * out are cut off by the screen's edges until focus moves on. With neither panel only the song
+ * playing is shown, and with the lyrics, focus stays on them and the controls.
+ */
+export function canFocusCover(offset: number, centre: number, view: Panel = 'queue'): boolean {
+  if (view === 'lyrics') return false;
+  if (view === 'none') return offset === 0;
+  return Math.abs(offset - centre) <= 1;
+}
+
+/** After this long without a move among the covers, the carousel goes back to the song playing. */
+export const carouselReturnMs = 5000;
+
+/**
+ * Where a cover ahead of the song playing sits in what plays next, for its menu's moves: in the
+ * queue, or among the autoplay suggestions that follow it. Undefined for the song playing and
+ * the songs played.
+ */
+export function queuePlace(offset: number, queued: number, suggested: number): QueuePosition | undefined {
+  if (offset <= 0) return undefined;
+  if (offset <= queued) return { index: offset - 1, total: queued, autoplay: false };
+  return { index: offset - 1 - queued, total: suggested, autoplay: true };
+}
+
+/** What selecting a cover does: play or pause the song playing, go back, or play another song now. */
+export type CoverPick = 'playPause' | 'previous' | 'queueEntry' | 'again';
+
+/**
+ * The one playing plays and pauses; the one before goes back to it, as the remote's previous
+ * does; a song further back is played again; a song ahead is played from the queue, skipping
+ * those before it.
+ */
+export function coverPick(offset: number): CoverPick {
+  if (offset === 0) return 'playPause';
+  if (offset === -1) return 'previous';
+  return offset < 0 ? 'again' : 'queueEntry';
 }
 
 /**
@@ -118,18 +182,18 @@ export const idleAfterMs = 6000;
  */
 export type Chrome = 'shown' | 'menu' | 'idle';
 
-/** The panel beside the cover: none (the carousel), the lyrics, or the queue. */
+/**
+ * What Now Playing shows, chosen with the Lyrics and Queue buttons: the lyrics beside the cover,
+ * the queue as covers from left to right, or neither (the song playing alone, in the middle).
+ */
 export type Panel = 'none' | 'lyrics' | 'queue';
 
-/** The Lyrics and Up Next buttons open their panel, and close it when it is the one open. */
+/** The Lyrics and Queue buttons choose their view, and go back to neither when it is the one shown. */
 export function togglePanel(open: Panel, pressed: Exclude<Panel, 'none'>): Panel {
   return open === pressed ? 'none' : pressed;
 }
 
-/**
- * Whether the controls may fade by themselves: only while music plays, nothing is wrong, and the
- * queue is not open (a list being browsed is not idle).
- */
-export function canIdle({ playing, panel, failed }: { playing: boolean; panel: Panel; failed: boolean }): boolean {
-  return playing && !failed && panel !== 'queue';
+/** Whether the controls may fade by themselves: only while music plays and nothing is wrong. */
+export function canIdle({ playing, failed }: { playing: boolean; failed: boolean }): boolean {
+  return playing && !failed;
 }
