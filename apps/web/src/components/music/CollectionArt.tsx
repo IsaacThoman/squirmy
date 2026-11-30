@@ -10,6 +10,7 @@ const edge = 'pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring
 export function PlaylistCover({ artworks, className }: { artworks: Artwork[]; className?: string }) {
   return (
     <Mosaic artworks={artworks} className={className}>
+      {/* PLAYLIST_GRADIENT (lib/backdrop.ts): its page's backdrop is made of the same colors. */}
       <GradientArt className={className} colors="from-[#49665F] via-[#324747] to-[#212F3B]">
         <ListMusic aria-hidden strokeWidth={1.8} />
       </GradientArt>
@@ -26,6 +27,7 @@ export function MixCover({ artworks, label, className }: { artworks: Artwork[]; 
   return (
     <div className={cn('@container relative', className)}>
       <Mosaic artworks={artworks}>
+        {/* MIX_GRADIENT (lib/backdrop.ts). */}
         <GradientArt colors="from-[#5E5A7A] via-[#3D3A56] to-[#252338]">
           <AudioLines aria-hidden strokeWidth={1.8} />
         </GradientArt>
@@ -74,12 +76,10 @@ function Mosaic({ artworks, className, children }: { artworks: Artwork[]; classN
 
 /**
  * The theme's action color as a gradient for Liked Songs: lifted toward white at the top left, held
- * toward black below, so the white heart reads on it in every theme and appearance.
+ * toward black below, so the white heart reads on it in every theme and appearance. Its page's
+ * backdrop is made of the same colors (`likedGradientColors`, lib/backdrop.ts).
  */
-export const likedGradient = 'from-[color-mix(in_oklab,var(--primary)_72%,white)] via-[color-mix(in_oklab,var(--primary)_68%,black)] to-[color-mix(in_oklab,var(--primary)_38%,black)]'
-
-/** The tint of the Liked Songs page, the middle of its cover's gradient. */
-export const likedTint = 'color-mix(in oklab, var(--primary) 68%, black)'
+export const likedGradient = 'from-[color-mix(in_oklab,var(--theme-primary)_72%,white)] via-[color-mix(in_oklab,var(--theme-primary)_68%,black)] to-[color-mix(in_oklab,var(--theme-primary)_38%,black)]'
 
 /** The Liked Songs cover: the theme's color, rings and a heart. */
 export function LikedCover({ className }: { className?: string }) {
