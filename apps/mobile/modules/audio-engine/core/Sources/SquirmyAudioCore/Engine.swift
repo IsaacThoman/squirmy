@@ -30,9 +30,19 @@ enum EngineEvent {
   case cache(CacheReport)
 }
 
+/// Where the sound goes, as the audio session describes it.
+struct OutputRoute: Equatable {
+  var airPlay: Bool
+  var sampleRate: Double
+  /// Seconds between the output taking a frame and the frame being heard: the route's latency
+  /// and the hardware's I/O buffer. About 5 to 20 ms on the speaker and wired headphones,
+  /// 0.1 to 0.3 s on Bluetooth, and a second or two on AirPlay.
+  var latency: Double = 0
+}
+
 /// The audio session, on iOS and tvOS (`AudioSessionController`).
 protocol EngineSession: AnyObject {
-  var route: (airPlay: Bool, sampleRate: Double) { get }
+  var route: OutputRoute { get }
   /// Before sound: makes the session active. False when the system refuses.
   func activate() -> Bool
   /// With nothing to play.
@@ -59,6 +69,10 @@ struct EngineConfig {
   /// Silence kept ahead while an entry loads, so the session stays active without delaying
   /// the first sample by more than this.
   var silenceLead = 0.06
+  // The lead, the silence (not on AirPlay, see `fill`), the underrun and the resume above are
+  // counted from the frame being heard, and each has the route's latency added: the output
+  // takes frames that long before they are heard, and one it finds missing is lost.
+
   /// A start that is not gapless (a load, a seek) fades in over this, so it does not click.
   var fadeIn = 0.005
   /// A transport command fades the outgoing audio over this.
@@ -247,6 +261,13 @@ final class Engine {
   private var seeking = false
   private var buffering = false
   private var rebuilds = 0
+  /// The route's latency, in seconds (`OutputRoute.latency`).
+  private var latency = 0.0
+  /// For the log: when buffering began, when the feed loop last ran, and whether the output
+  /// has been found with less queued than the route takes ahead.
+  private var bufferingSince: TimeInterval?
+  private var lastTick: TimeInterval?
+  private var ranDry = false
 
   init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
        queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive),
@@ -320,10 +341,11 @@ final class Engine {
   func interruptionEnded(shouldResume: Bool) { queue.async { self.doInterruptionEnded(shouldResume) } }
   /// The output went away (headphones unplugged): paused for good, as in every iOS player.
   func outputLost() { queue.async { self.doOutputLost() } }
-  /// The route changed. AirPlay receivers buffer, so the engine renders further ahead there.
-  func routeChanged(airPlay: Bool, sampleRate: Double) {
+  /// The route changed. AirPlay receivers buffer, so the engine renders further ahead there,
+  /// and every route's latency is added to how far ahead it keeps the output.
+  func routeChanged(airPlay: Bool, sampleRate: Double, latency: Double = 0) {
     queue.async {
-      self.updateRoute(airPlay: airPlay, sampleRate: sampleRate)
+      self.updateRoute(OutputRoute(airPlay: airPlay, sampleRate: sampleRate, latency: latency))
       self.tick()
     }
   }
@@ -542,10 +564,12 @@ final class Engine {
       }
       return rebuildOutput()
     }
+    noteLateTick()
     finishOutgoing()
     advance()
     checkFailures()
     checkUnderrun()
+    noteDryOutput()
     fill()
     runClock()
     requestDecoding()
@@ -626,22 +650,34 @@ final class Engine {
       }
       let ahead = feeding.map { $0.pipeline.decoded.end - $0.nextFrame } ?? 0
       let done = feeding == nil || feeding!.pipeline.decoded.ended || feeding!.pipeline.error != nil
-      if ahead >= frames(seconds: config.resumeAfter * effectiveRate) || done {
+      if ahead >= withLatency(config.resumeAfter) || done {
         buffering = false
-        log("\(current.entryId) buffered, playing on at \(Int(makeStatus().positionMs)) ms")
+        let waited = bufferingSince.map { " after \(Int((now() - $0) * 1000)) ms" } ?? ""
+        bufferingSince = nil
+        log("\(current.entryId) buffered\(waited), playing on at \(Int(makeStatus().positionMs)) ms")
         setState(.playing)
       }
       return
     }
-    guard wantsPlay, state == .playing, !seeking, output.rate > 0 else { return }
+    guard wantsPlay, state == .playing, !seeking, output.rate > 0, starving(current, playhead: playhead) else { return }
+    // The renderer's clock runs on when it runs dry, which would skip what comes next.
+    output.setRate(0, at: playhead)
+    startBuffering(current, playhead: playhead)
+  }
+
+  /// Less is queued than the route takes ahead and the underrun margin, and nothing more is
+  /// decoded to queue: the clock must not run on, or start.
+  private func starving(_ current: Slot, playhead: Int64) -> Bool {
     let atEnd = current.pipeline.decoded.ended && current.nextFrame >= current.pipeline.decoded.end && next == nil
-    if (replayFrame ?? enqueued) - playhead < frames(seconds: config.underrun * effectiveRate), !atEnd, nextRun(planning: false) == nil {
-      // The renderer's clock runs on when it runs dry, which would skip what comes next.
-      output.setRate(0, at: playhead)
-      buffering = true
-      log("\(current.entryId) buffering at \(Int(makeStatus().positionMs)) ms")
-      setState(.buffering)
-    }
+    return (replayFrame ?? enqueued) - playhead < withLatency(config.underrun) && !atEnd && nextRun(planning: false) == nil
+  }
+
+  private func startBuffering(_ current: Slot, playhead: Int64) {
+    buffering = true
+    bufferingSince = now()
+    log("\(current.entryId) buffering at \(Int(makeStatus().positionMs)) ms (\(Int(ms((replayFrame ?? enqueued) - playhead))) ms queued, "
+      + "route latency \(Int(latency * 1000)) ms)")
+    setState(.buffering)
   }
 
   /// Keeps the output `lead` ahead: the entries' frames, silence while one loads (so the
@@ -650,8 +686,12 @@ final class Engine {
   private func fill() {
     guard editFlush == nil else { return }
     let playhead = Int64(output.currentFrame())
-    let lead = frames(seconds: airPlay ? config.airPlayLead : config.lead * effectiveRate)
-    let silenceLead = frames(seconds: config.silenceLead * effectiveRate)
+    // On AirPlay the rate is always 1.
+    let lead = withLatency(airPlay ? config.airPlayLead : config.lead)
+    // The clock runs on through the silence into the first frames, which must land past what
+    // the route has taken. AirPlay stops the clock for them instead and waits for the
+    // renderer's preroll (`enqueue`), so more silence would only delay them.
+    let silenceLead = airPlay ? frames(seconds: config.silenceLead) : withLatency(config.silenceLead)
     while let frame = replayFrame {
       guard frame < playhead + lead, output.isReadyForMoreMediaData else { return }
       guard let chunk = pcmHistory.chunk(at: frame) else {
@@ -689,6 +729,35 @@ final class Engine {
       enqueuePCM([Float](repeating: 0, count: count * 2)[...], at: enqueued)
       append(Segment(start: enqueued, end: enqueued + Int64(count), slot: nil, itemStart: 0))
       enqueued += Int64(count)
+    }
+  }
+
+  /// For the log: a feed step that came much later than the timer's, which can leave the
+  /// output with too little queued.
+  private func noteLateTick() {
+    let time = now()
+    defer { lastTick = time }
+    guard !config.manualTicks, let last = lastTick, output.rate > 0, time - last > max(0.1, config.tick * 5) else { return }
+    log("feed loop late: \(Int((time - last) * 1000)) ms since its last step, \(Int(ms(enqueued - Int64(output.currentFrame())))) ms queued")
+  }
+
+  /// For the log: the output has less queued than the route takes ahead of what is heard, so
+  /// it is playing silence, or about to, where there should be music.
+  private func noteDryOutput() {
+    let playhead = Int64(output.currentFrame())
+    guard let current, wantsPlay, state == .playing, !buffering, !seeking, output.rate > 0, replayFrame == nil, editFlush == nil,
+          outgoing.map({ playhead >= $0.end }) ?? true else {
+      ranDry = false
+      return
+    }
+    let decoded = current.pipeline.decoded
+    let atEnd = decoded.ended && current.nextFrame >= decoded.end && next == nil
+    let short = playhead + frames(seconds: latency * effectiveRate) - enqueued
+    if short > 0, !atEnd {
+      if !ranDry { log("\(current.entryId) output ran dry at \(Int(makeStatus().positionMs)) ms: \(Int(ms(short))) ms short of the route's \(Int(latency * 1000)) ms") }
+      ranDry = true
+    } else {
+      ranDry = false
     }
   }
 
@@ -798,11 +867,25 @@ final class Engine {
     if airPlay, wantsPlay, state == .loading || seeking, output.rate > 0 {
       // The clock may already be playing silence to keep the session active. Give the
       // renderer a chance to buffer the music before letting it play that as well.
-      output.setRate(0, at: Int64(output.currentFrame()))
+      let playhead = Int64(output.currentFrame())
+      output.setRate(0, at: playhead)
+      if outgoing.map({ playhead >= $0.end }) ?? true, !segments.contains(where: { $0.slot != nil && $0.end > playhead }) {
+        // Only silence is queued ahead, and AirPlay has taken seconds of it already: drop it,
+        // so the music starts at the playhead once the renderer has prerolled it, rather than
+        // after that silence or inside what the receivers took while it ran.
+        flushOutput()
+        enqueued = playhead
+        pcmHistory.discard(from: playhead)
+        segments.removeAll { $0.start >= playhead }
+        if let last = segments.last, last.end > playhead { segments[segments.count - 1].end = playhead }
+        marks.removeAll { $0.frame > playhead }
+      }
     }
     var samples = chunk.samples
     let count = samples.count / 2
-    let limited = chunk.limited || equalizer.isActive
+    // Frames that would pass still go through it while it lets go of a reduction, so the gain
+    // eases back to 1 rather than jumping there between two buffers.
+    let limited = chunk.limited || equalizer.isActive || !limiter.isAtRest
     marks.append(Mark(frame: enqueued, limiterGain: limiter.gain, equalizer: equalizer, fade: heardFade))
     applyFade(&samples)
     equalizer.process(&samples)
@@ -936,9 +1019,14 @@ final class Engine {
     let shouldRun = !systemInterrupted && (sounding || fading || (current == nil && holding))
     let rate = sounding || fading ? Float(effectiveRate) : 1
     if shouldRun, output.rate == 0, (replayFrame ?? enqueued) > playhead {
+      if let current, sounding, state == .playing, !seeking, starving(current, playhead: playhead) {
+        // Started now, it would run dry within the route's latency (AirPlay's renderer gives up
+        // waiting for its preroll after `airPlayStartTimeout`): wait for more instead.
+        return startBuffering(current, playhead: playhead)
+      }
       if startDeadline == nil {
         guard session?.activate() ?? true else { return }
-        if let route = session?.route, updateRoute(airPlay: route.airPlay, sampleRate: route.sampleRate) { return }
+        if let route = session?.route, updateRoute(route) { return }
       }
       if airPlay && !output.hasSufficientMediaDataForReliablePlaybackStart {
         let time = now()
@@ -1196,7 +1284,15 @@ final class Engine {
 
   /// Returns whether the queued lead was reset and must be filled before the clock runs.
   @discardableResult
-  private func updateRoute(airPlay: Bool, sampleRate: Double) -> Bool {
+  private func updateRoute(_ route: OutputRoute) -> Bool {
+    let airPlay = route.airPlay
+    let sampleRate = route.sampleRate
+    let latency = route.latency.isFinite ? min(5, max(0, route.latency)) : 0
+    if abs(latency - self.latency) >= 0.001 {
+      // Only more is queued for it: what is queued already stays.
+      log("route latency \(Int(latency * 1000)) ms")
+      self.latency = latency
+    }
     let leavingAirPlay = self.airPlay && !airPlay
     if self.airPlay != airPlay {
       self.airPlay = airPlay
@@ -1256,7 +1352,8 @@ final class Engine {
       log("output flushed itself at frame \(frame)")
       recoverOutput(from: frame)
     case .configurationChanged:
-      if let route = session?.route, updateRoute(airPlay: route.airPlay, sampleRate: route.sampleRate) {
+      log("output configuration changed")
+      if let route = session?.route, updateRoute(route) {
         tick()
       } else {
         recoverOutput(from: Int64(output.currentFrame()))
@@ -1299,6 +1396,8 @@ final class Engine {
   }
 
   private func frames(ms: Double) -> Int64 { Int64((ms / 1000 * output.sampleRate).rounded()) }
+  /// `seconds` of the timeline at the playback rate, and the route's latency on top.
+  private func withLatency(_ seconds: Double) -> Int64 { frames(seconds: (seconds + latency) * effectiveRate) }
   private func frames(seconds: Double) -> Int64 { Int64((seconds * output.sampleRate).rounded()) }
   private func ms(_ frames: Int64) -> Double { Double(frames) / output.sampleRate * 1000 }
 
