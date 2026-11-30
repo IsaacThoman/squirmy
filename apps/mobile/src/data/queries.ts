@@ -6,7 +6,7 @@ import {
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
@@ -33,7 +33,9 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
     getNextPageParam: last => last.nextCursor ?? undefined,
     enabled: Boolean(api) && enabled,
   });
-  const items = query.data?.pages.flatMap(page => page.items) ?? [];
+  // The same array until a page arrives: lists key their rows by it, and a new one redraws them all.
+  const pages = query.data?.pages;
+  const items = useMemo(() => pages?.flatMap(page => page.items) ?? [], [pages]);
   return { ...query, items, loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); } };
 }
 

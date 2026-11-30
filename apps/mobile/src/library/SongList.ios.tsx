@@ -1,7 +1,7 @@
-import { Button, ContextMenu, Host, HStack, Image, List, ProgressView, RNHostView, Spacer, SwipeActions, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Button, Host, HStack, Image, List, ProgressView, RNHostView, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityHidden, accessibilityLabel, alignmentGuide, background, buttonStyle, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame,
-  labelStyle, lineLimit, listRowBackground, listRowInsets, listRowSeparator, listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, padding,
+  lineLimit, listRowBackground, listRowInsets, listRowSeparator, listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, padding,
   scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
 } from '@expo/ui/swift-ui/modifiers';
 import { librarySave } from '@squirmy/client-core';
@@ -15,7 +15,10 @@ import { useRatingsEnabled } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { downloadSymbol, unavailableReason } from '../downloads/model';
-import { IconButton, TrackActionButtons, TrackActionsMenu, TrackCover, hitShape } from '../native/Controls';
+import { ActionMenu } from '../native/ActionMenu';
+import { SwipeRow, type SwipeEntry } from '../native/SwipeRow';
+import { IconButton, TrackActionsMenu, TrackCover, hitShape } from '../native/Controls';
+import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { isAccessibilitySize } from '../fontScale';
@@ -46,7 +49,13 @@ const rowHeight = 56;
 const measuresRows = parseInt(String(Platform.Version), 10) >= 18;
 const listModifiers = [listStyle('plain'), scrollContentBackground('hidden'), scrollDisabled(),
   ...(measuresRows ? [] : [dynamicTypeSize({ max: 'xxLarge' })])];
-const swipeLabelStyle = labelStyle('iconOnly');
+
+/** A row's swipe actions: Play next leads, and trails before Add to queue; Remove from playlist trails first. */
+const swipes: Record<'next' | 'last' | 'remove', SwipeEntry> = {
+  next: { id: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', tint: '#8071D4' },
+  last: { id: 'last', title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', tint: '#3D826D' },
+  remove: { id: 'remove', title: 'Remove from playlist', icon: 'trash', destructive: true },
+};
 
 const quick = {
   next: { id: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward' },
@@ -82,11 +91,10 @@ function useListHeight(rows: number) {
  * playlist being reordered. Long lists go through `useSongListItems` instead.
  */
 export function SongList(props: SongListProps) {
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
+  const { tracks, playlist } = props;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
-  const opens = Boolean(onUnavailable);
-  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const rows = useSongRows(props);
   const onMove = moveHandler(playlist);
   const list = useListHeight(tracks.length);
   // React Native handles screen insets; the list keeps every row while its host scrolls through them.
@@ -100,6 +108,19 @@ export function SongList(props: SongListProps) {
       </List>
     </Host>
   );
+}
+
+/**
+ * The rows of a list, the same array while what they show is the same: a playlist page's edit
+ * mode or its handlers changing redraws none, and a long list keeps its native rows.
+ */
+function useSongRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable }: SongListProps) {
+  const opens = Boolean(onUnavailable);
+  const playlistId = playlist?.id;
+  const itemIds = playlist?.itemIds;
+  return useMemo(() => songRows({
+    tracks, numbered, playlist: playlistId && itemIds ? { id: playlistId, itemIds } : undefined, album, artist, kind, addedByNames, forceUnavailable, opens,
+  }), [album, artist, forceUnavailable, numbered, playlistId, itemIds, tracks, kind, addedByNames, opens]);
 }
 
 /** Moves a playlist's dragged row, from `List.ForEach`'s indices (which count the row before it is taken out). */
@@ -124,11 +145,10 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
   const { width } = useWindowDimensions();
   // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
   const span = inset ? width - inset * 2 : undefined;
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = songs;
+  const { tracks, playlist } = songs;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(songs, usePlaybackActions().toggleIfCurrent);
-  const opens = Boolean(onUnavailable);
-  const rows = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const rows = useSongRows(songs);
   const renderRow = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} run={run} handlers={handlers} inset={inset} span={span} />, [handlers, inset, run, span]);
   const endReached = useRef(onEndReached);
   endReached.current = onEndReached;
@@ -176,11 +196,9 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
  */
 export function useSongListItems(props: SongListProps): SongListItems {
   const span = useWindowDimensions().width - songListInset - gutter;
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
   const { run } = useTrackActionRunner();
   const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
-  const opens = Boolean(onUnavailable);
-  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const data = useSongRows(props);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongListItem item={item} run={run} handlers={handlers} span={span} />, [handlers, run, span]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
@@ -225,20 +243,27 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   const actions = trackActions(track, { liked, likeFailure, playable, offline, current: playing, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, options);
   const heart = heartButton(liked, track.title, likeFailure);
   const perform = (action: TrackAction) => run(track, action, options);
+  const trailing = [playlist && swipes.remove, playable && !current && swipes.next, playable && swipes.last]
+    .filter((swipe): swipe is SwipeEntry => Boolean(swipe));
+  const swiped = (id: string) => {
+    if (id !== swipes.remove.id) perform(id === swipes.next.id ? quick.next : quick.last);
+    else if (playlist) handlers.remove(playlist.itemId);
+  };
 
   return (
-    <SwipeActions modifiers={[
-      listRowInsets({ top: 0, bottom: 0, leading: inset, trailing: inset }),
-      listRowBackground('clear'),
-      listRowSeparator(current ? 'hidden' : 'visible', 'bottom'),
-      listRowSeparatorTint(colors.stroke, 'bottom'),
-    ]}>
+    <SwipeRow leading={playable && !current && !noSwipes ? [swipes.next] : undefined} trailing={noSwipes ? undefined : trailing}
+      trailingFullSwipe={false} onSelect={swiped} modifiers={[
+        listRowInsets({ top: 0, bottom: 0, leading: inset, trailing: inset }),
+        listRowBackground('clear'),
+        listRowSeparator(current ? 'hidden' : 'visible', 'bottom'),
+        listRowSeparatorTint(colors.stroke, 'bottom'),
+      ]}>
       <HStack spacing={0} modifiers={[
         padding({ leading: number !== undefined ? numberedRowLead : songRowLead, trailing: 0 }), rowFrame,
         ...(span ? [alignmentGuide('listRowSeparatorTrailing', span - separatorEnd)] : []),
       ]}>
-        <ContextMenu>
-          <ContextMenu.Trigger>
+        {/* The long press's menu and the ⋯ menu list the same actions, built only when one opens. */}
+        <ActionMenu trigger="longPress" entries={trackMenuEntries(actions)} onSelect={id => runTrackEntry(actions, id, perform)} anchor={
             <Button onPress={playable ? () => handlers.play(item.index) : item.opens ? () => handlers.unavailable(item.index) : undefined}
               modifiers={[buttonStyle('plain'), accessibilityLabel(`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
                 track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
@@ -279,26 +304,12 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
                 <Spacer minLength={5} />
               </HStack>
             </Button>
-          </ContextMenu.Trigger>
-          <ContextMenu.Items><TrackActionButtons actions={actions} onRun={perform} /></ContextMenu.Items>
-        </ContextMenu>
+        } />
         <IconButton symbol={heart.icon} size={18} width={38} label={heart.label} selected={heart.selected}
           color={heartColor(heart, colors, colors.muted)} onPress={() => perform(liked ? quick.unlike : quick.like)} />
         <TrackActionsMenu actions={actions} onRun={perform} color={colors.text} label={`More options for ${track.title}`} />
       </HStack>
-      {playable && !current && !noSwipes && <SwipeActions.Actions edge="leading">
-        <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
-          onPress={() => perform(quick.next)} />
-      </SwipeActions.Actions>}
-      {!noSwipes && <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
-        {playlist && <Button label="Remove from playlist" systemImage="trash" role="destructive" modifiers={[swipeLabelStyle]}
-          onPress={() => handlers.remove(playlist.itemId)} />}
-        {playable && !current && <Button label="Play next" systemImage="text.line.first.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#8071D4')]}
-          onPress={() => perform(quick.next)} />}
-        {playable && <Button label={quick.last.title} systemImage="text.line.last.and.arrowtriangle.forward" modifiers={[swipeLabelStyle, tint('#3D826D')]}
-          onPress={() => perform(quick.last)} />}
-      </SwipeActions.Actions>}
-    </SwipeActions>
+    </SwipeRow>
   );
 }, sameRowProps);
 

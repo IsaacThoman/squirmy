@@ -1,6 +1,6 @@
-import { Fragment, useImperativeHandle, useRef, type ComponentProps } from 'react';
+import { Fragment, useImperativeHandle, useRef } from 'react';
 import {
-  Button, ContextMenu, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
+  Button, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
@@ -11,6 +11,7 @@ import {
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
+import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
@@ -20,11 +21,11 @@ import { collectionLabel } from './collectionLabel';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
-type ButtonSymbol = ComponentProps<typeof Button>['systemImage'];
-
 const footnote = font({ textStyle: 'footnote' });
 const labelFont = font({ textStyle: 'subheadline', weight: 'semibold' });
 const iconGlass = [buttonStyle('glass'), buttonBorderShape('circle')] as const;
+/** Between the tiles of a grid row. */
+const gridGap = 12;
 
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
   const colors = useColors();
@@ -127,9 +128,13 @@ function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; si
   </RNHostView>;
 }
 
-function menuItems(actions: readonly RowAction[]) {
-  return actions.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as ButtonSymbol}
-    role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />);
+/** A collection's actions as `ActionMenu` entries; titles name them, as they are unique in a menu. */
+function menuEntries(actions: readonly RowAction[]): MenuEntry[] {
+  return actions.map(action => ({ id: action.title, title: action.title, icon: action.icon, destructive: action.destructive }));
+}
+
+function runAction(actions: readonly RowAction[], title: string) {
+  actions.find(action => action.title === title)?.onPress();
 }
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
@@ -140,10 +145,16 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
   </Host>;
 }
 
+/**
+ * One host for the row's tiles, side by side and top-aligned as separate tiles were: a host is
+ * a hosting controller of its own, which made a tile's host most of what it cost to show.
+ */
 export function CollectionGridRow({ items }: CollectionGridRowProps) {
-  return <View style={styles.gridRow}>
-    {items.map(({ id, ...item }) => <CollectionTile key={id} {...item} />)}
-  </View>;
+  return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.gridRow}>
+    <HStack alignment="top" spacing={gridGap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
+      {items.map(({ id, ...item }) => <CollectionTileButton key={id} {...item} />)}
+    </HStack>
+  </Host>;
 }
 
 function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
@@ -177,10 +188,9 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     </VStack>
   </Button>;
   // A long press shows what can be done with it, as on a song row, rather than opening it.
-  return actions?.length ? <ContextMenu>
-    <ContextMenu.Trigger>{button}</ContextMenu.Trigger>
-    <ContextMenu.Items>{menuItems(actions)}</ContextMenu.Items>
-  </ContextMenu> : button;
+  return actions?.length
+    ? <ActionMenu trigger="longPress" entries={menuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
+    : button;
 }
 
 export function CollectionRow({ href, ...props }: CollectionButtonProps) {
@@ -191,7 +201,8 @@ export function CollectionRow({ href, ...props }: CollectionButtonProps) {
 
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useColors();
-  const menu = actions?.length ? menuItems(actions) : null;
+  const menu = actions?.length ? menuEntries(actions) : null;
+  const select = (title: string) => actions && runAction(actions, title);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned }))]} onPress={() => { onSelect?.(); onPress?.(); }}>
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
@@ -206,14 +217,9 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
   </Button>;
   return <VStack spacing={0}>
     {menu ? <HStack spacing={0}>
-      <ContextMenu>
-        <ContextMenu.Trigger>{button}</ContextMenu.Trigger>
-        <ContextMenu.Items>{menu}</ContextMenu.Items>
-      </ContextMenu>
-      <Menu label={<Symbol name="ellipsis" size={19} color={colors.muted} />}
-        modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`More options for ${title}`), frame({ width: 44, height: 44 }), hitShape]}>
-        {menu}
-      </Menu>
+      <ActionMenu trigger="longPress" entries={menu} onSelect={select} anchor={button} />
+      <ActionMenu trigger="tap" entries={menu} onSelect={select} anchor={<Symbol name="ellipsis" size={19} color={colors.muted} />}
+        modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`More options for ${title}`), frame({ width: 44, height: 44 }), hitShape]} />
     </HStack> : button}
     <Divider modifiers={[padding({ leading: size + 12 })]} />
   </VStack>;
@@ -257,5 +263,5 @@ function GenreTileButton({ title, color, width, cover, onPress }: GenreCardProps
 const styles = StyleSheet.create({
   search: { height: 46 },
   title: { flex: 1 },
-  gridRow: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
+  gridRow: { marginBottom: 19 },
 });
