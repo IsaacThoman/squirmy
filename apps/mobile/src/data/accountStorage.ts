@@ -4,6 +4,7 @@ import Storage from 'expo-sqlite/kv-store';
 
 /** Things kept for one account (a server and user) in app storage, and the device's own settings. */
 type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLimit' | 'playbackEngine' | 'equalizer' | 'crossfade' | 'smartTransitions'
+  | 'tvNowPlayingView'
   | 'tvIdleReturn';
 const accountNames: readonly ItemName[] = ['likes', 'session', 'sessionQueue'];
 

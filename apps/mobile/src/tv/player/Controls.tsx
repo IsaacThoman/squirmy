@@ -13,9 +13,6 @@ import { ink } from './ink';
 import type { Panel } from './model';
 import { PLAYBACK_SPEEDS } from '../../player/speed';
 
-/** A mode that is on shows in the accent; filled would read as focused. */
-const on = (active: boolean) => active ? colors.accent : undefined;
-
 type ModesProps = {
   track: TrackSummary | undefined;
   shuffle: boolean;
@@ -26,15 +23,17 @@ type ModesProps = {
   heart: HeartButton;
   onHeart: () => void;
   actions: PlaybackActions;
+  /** True, having said so, when only the host of a listening session may change playback. */
+  hostOnly: () => boolean;
   awake: () => boolean;
 };
 
 /**
  * The row above the scrubber, at the right as in the system's music app: Shuffle, Repeat and
- * Autoplay (in the accent while on), then the song’s heart and its menu, which ends with the
+ * Autoplay (on a lighter platter while on, as the Lyrics and Queue buttons are while chosen), then the song’s heart and its menu, which ends with the
  * sleep timer. While a timer is set, a moon and the time left come first.
  */
-export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, awake }: ModesProps) {
+export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, songOnly, heart, onHeart, actions, hostOnly, awake }: ModesProps) {
   const songMenu = useTrackMenu(track);
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
@@ -56,22 +55,23 @@ export const Modes = memo(function Modes({ track, shuffle, repeat, autoplay, son
     },
   };
   const guard = (run: () => void) => () => { if (awake()) run(); };
+  const mode = (run: () => void) => guard(() => { if (!hostOnly()) run(); });
   return <View style={styles.modes}>
     {sleep.label && <View style={styles.sleep} accessible accessibilityLabel={sleep.spoken ?? undefined}>
       <Icon name="moon.zzz.fill" size={26} color={ink.muted} />
       <Text style={styles.sleepText}>{sleep.label}</Text>
     </View>}
     {!songOnly && <>
-      <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} tint={on(shuffle)}
-        onPress={guard(actions.toggleShuffle)} />
-      <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} tint={on(repeat !== 'off')}
+      <SystemButton icon="shuffle" accessibilityLabel={shuffle ? 'Shuffle, on' : 'Shuffle, off'} selected={shuffle}
+        onPress={mode(actions.toggleShuffle)} />
+      <SystemButton icon={repeat === 'one' ? 'repeat.1' : 'repeat'} selected={repeat !== 'off'}
         accessibilityLabel={repeat === 'off' ? 'Repeat, off' : repeat === 'all' ? 'Repeat, all' : 'Repeat, one song'}
-        onPress={guard(actions.cycleRepeat)} />
-      <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} tint={on(autoplay)}
-        onPress={guard(actions.toggleAutoplay)} />
+        onPress={mode(actions.cycleRepeat)} />
+      <SystemButton icon="infinity" accessibilityLabel={autoplay ? 'Autoplay, on' : 'Autoplay, off'} selected={autoplay}
+        onPress={mode(actions.toggleAutoplay)} />
     </>}
     <SystemButton icon={heart.icon} accessibilityLabel={heart.label} disabled={!track}
-      tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined} onPress={guard(onHeart)} />
+      tint={heart.failed ? colors.danger : undefined} onPress={guard(onHeart)} />
     <SystemButton icon="ellipsis" accessibilityLabel={track ? `More options for ${track.title}` : 'More options'} disabled={!track || !menu.actions.length}
       menu={menu} />
   </View>;
@@ -86,16 +86,19 @@ type PanelsProps = {
   awake: () => boolean;
 };
 
-/** The bottom row: where the music plays, then the Lyrics and Up Next panels, filled while open. */
+/**
+ * The bottom row: where the music plays, then Lyrics and Queue, which choose what Now Playing
+ * shows, on a lighter platter while chosen. Neither chosen leaves the cover playing alone.
+ */
 export const Panels = memo(function Panels({ panel, onPanel, outputIcon, elsewhere, awake }: PanelsProps) {
   const router = useRouter();
   return <View style={styles.panels}>
     <SystemButton icon={elsewhere ? outputIcon : 'airplay.audio'} accessibilityLabel="Playback device" prominent={elsewhere}
       onPress={() => { if (awake()) router.push('/devices' as Href); }} />
     <View style={styles.gap} />
-    <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Lyrics'} prominent={panel === 'lyrics'}
+    <SystemButton icon="quote.bubble" accessibilityLabel={panel === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} selected={panel === 'lyrics'}
       onPress={() => { if (awake()) onPanel('lyrics'); }} />
-    <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Up next'} prominent={panel === 'queue'}
+    <SystemButton icon="list.bullet" accessibilityLabel={panel === 'queue' ? 'Hide queue' : 'Show queue'} selected={panel === 'queue'}
       onPress={() => { if (awake()) onPanel('queue'); }} />
   </View>;
 });

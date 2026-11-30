@@ -1,30 +1,32 @@
+import type { TrackSummary } from '@squirmy/contracts';
 import { useIsFocused, useRouter, type Href } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { useLoading, usePlaybackState } from '../../playback';
 import { whereItPlays } from '../../player/session';
 import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
-import { usePlaybackStatus } from '../../player/usePlaybackStatus';
+import { HOST_CONTROLS_MESSAGE } from '../../player/playbackStatus';
+import { playbackStatus, usePlaybackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
-import { Button } from '../Button';
+import { Button, SystemButton } from '../Button';
 import { TabRoot } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
-import { Carousel, coverSize, sideLeft } from './Carousel';
+import { Carousel, coverSize, sideLeft, type CoverRef } from './Carousel';
 import { ink } from './ink';
 import { Modes, Panels } from './Controls';
 import { Lyrics } from './Lyrics';
-import { canIdle, carouselSlots, containerTitle, statusLine, togglePanel, type Panel, type Slot } from './model';
+import { canIdle, carouselSlots, containerTitle, coverPick, statusLine, togglePanel, type Panel, type Slot } from './model';
 import { Scrubber } from './Scrubber';
 import { QualityBadge } from './TrackInfo';
-import { UpNext } from './UpNext';
 import { useChrome } from './useChrome';
 import { useMenuKey } from './useMenuKey';
+import { useNowPlayingView } from './viewSetting';
 
 /**
- * Now Playing, a tab of its own as in the system's music app: the covers of the songs around the
- * one playing over a backdrop made from its colours, the transport under them, and the lyrics or
- * the queue beside the cover on request. Left alone while music plays, the controls fade and
+ * Now Playing, a tab of its own as in the system's music app: over a backdrop made from the song's
+ * colours, the queue as covers from left to right, the lyrics beside the cover, or the cover
+ * alone, with the transport under them. Left alone while music plays, the controls fade and
  * leave the covers. When another device plays, this is its remote: the same screen, saying where.
  */
 export function NowPlayingScreen() {
@@ -35,34 +37,47 @@ export function NowPlayingScreen() {
 
 function Playing() {
   const focused = useIsFocused();
-  const { session, queue, track, actions, output, remote, detached, signal } = usePlaybackState();
+  const { session, queue, track, actions, output, remote, detached, signal, hostControls } = usePlaybackState();
   const { heart, toggle: toggleHeart } = useCurrentTrackHeart();
-  const [panel, setPanel] = useState<Panel>('none');
+  const [panel, setPanel] = useNowPlayingView();
   const failed = session.current?.state === 'failed';
-  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, panel, failed }));
-  const shift = useIdleShift(focused && chrome === 'idle' && panel === 'none');
+  const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, failed }));
+  const shift = useIdleShift(focused && chrome === 'idle' && panel !== 'lyrics');
   const { current, autoplay } = session;
   const { history, queue: upNext, autoplayQueue } = queue;
   const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, queue: upNext, autoplayQueue }),
     [autoplay, autoplayQueue, current, history, upNext]);
 
-  // The cover moves aside for a panel; the panel fades in beside it.
-  const aside = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.spring(aside, { toValue: panel === 'none' ? 0 : 1, speed: 12, bounciness: 0, useNativeDriver: true }).start();
-  }, [aside, panel]);
-  // Menu closes an open panel, then hides the controls; once they are hidden it is the system's again.
-  useMenuKey(focused && (panel !== 'none' || chrome === 'shown'), () => {
-    if (panel !== 'none') setPanel('none');
-    else hide();
-  });
-  const onPanel = useCallback((pressed: Exclude<Panel, 'none'>) => setPanel(open => togglePanel(open, pressed)), []);
+  const [cover, setCover] = useState<CoverRef | null>(null);
 
-  const onSelect = useCallback(({ entry, offset }: Slot) => {
-    if (offset === 0) actions.playPause();
-    else if (offset < 0) actions.previousTrack();
-    else actions.playQueueEntry(entry.id);
-  }, [actions]);
+  // The cover moves aside for the lyrics, which fade in beside it; the queue's covers fade in around it.
+  const aside = useRef(new Animated.Value(panel === 'lyrics' ? 1 : 0)).current;
+  const spread = useRef(new Animated.Value(panel === 'queue' ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(aside, { toValue: panel === 'lyrics' ? 1 : 0, speed: 12, bounciness: 0, useNativeDriver: true }),
+      Animated.timing(spread, { toValue: panel === 'queue' ? 1 : 0, duration: panel === 'queue' ? 380 : 220, useNativeDriver: true }),
+    ]).start();
+  }, [aside, panel, spread]);
+  // Menu hides the controls; once they are hidden it is the system's again.
+  useMenuKey(focused && chrome === 'shown', hide);
+  const onPanel = useCallback((pressed: Exclude<Panel, 'none'>) => setPanel(togglePanel(panel, pressed)), [panel, setPanel]);
+
+  // In someone else's listening session the host plays, pauses and skips; the controls say so.
+  const hostOnly = useCallback(() => {
+    if (hostControls) playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+    return hostControls;
+  }, [hostControls]);
+
+  const onSelect = useCallback(({ entry, offset }: Slot, picked: TrackSummary | undefined) => {
+    if (hostOnly()) return;
+    switch (coverPick(offset)) {
+      case 'playPause': return actions.playPause();
+      case 'previous': return actions.previousTrack();
+      case 'queueEntry': return actions.playQueueEntry(entry.id);
+      case 'again': if (picked) actions.playNow(picked);
+    }
+  }, [actions, hostOnly]);
 
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
@@ -71,28 +86,34 @@ function Playing() {
     <Ambience artwork={track?.album?.artwork} />
     <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { transform: [{ translateX: shift.x }, { translateY: shift.y }] }]}>
       <Animated.Text numberOfLines={1} style={[styles.container, {
-        // A panel takes the top of the screen; the line gives way to it, as in the system's lyrics.
+        // The lyrics take the top of the screen; the line gives way to them, as in the system's lyrics.
         opacity: aside.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' }),
         transform: [{ translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }],
       }]}>
         {containerTitle(session.context, track?.album?.title)}
       </Animated.Text>
-      <Carousel slots={slots} aside={aside} settled={settled} panelOpen={panel !== 'none'} awake={awake} onSelect={onSelect} />
+      <Carousel slots={slots} queued={upNext.length} suggested={autoplay ? autoplayQueue.length : 0} view={panel}
+        spread={spread} aside={aside} settled={settled} awake={awake} onSelect={onSelect} onCurrentCover={setCover} />
       <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
         <Status remote={elsewhere} where={where} detached={detached} />
-        <QualityBadge signal={signal} />
       </Animated.View>
     </Animated.View>
-    {panel !== 'none' && <PanelView key={panel}>
-      {panel === 'lyrics' ? <Lyrics track={track} live={focused} /> : <UpNext />}
+    {/* Alone, the cover is in the middle, not above the buttons at the right: up from them leads to it. */}
+    {panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
+    {panel === 'lyrics' && <PanelView>
+      <Lyrics track={track} live={focused} />
     </PanelView>}
     <View style={styles.controls}>
       <Animated.View style={{ opacity: controls }}>
         <Modes track={track} shuffle={session.shuffle} repeat={session.repeat} autoplay={session.autoplay} songOnly={panel === 'lyrics'}
-          heart={heart} onHeart={toggleHeart} actions={actions} awake={awake} />
+          heart={heart} onHeart={toggleHeart} actions={actions} hostOnly={hostOnly} awake={awake} />
       </Animated.View>
       <Animated.View style={[styles.scrubber, { opacity: scrubber }]}>
-        <Scrubber awake={awake} disabled={failed} live={focused} hasTVPreferredFocus />
+        <Scrubber awake={awake} disabled={failed} live={focused} hostOnly={hostOnly} hasTVPreferredFocus />
+      </Animated.View>
+      {/* Centred under the progress bar, in the bottom row's empty middle, where the elapsed time riding the playhead cannot reach it. */}
+      <Animated.View pointerEvents="none" style={[styles.badge, { opacity: scrubber }]}>
+        <QualityBadge signal={signal} />
       </Animated.View>
       <Animated.View style={{ opacity: controls }}>
         <Panels panel={panel} onPanel={onPanel} outputIcon={output.icon} elsewhere={elsewhere || detached} awake={awake} />
@@ -142,7 +163,7 @@ function useIdleShift(idle: boolean) {
   return { x, y };
 }
 
-/** The lyrics or the queue, fading in to the right of the cover. */
+/** The lyrics, fading in to the right of the cover. */
 function PanelView({ children }: { children: ReactNode }) {
   const appear = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -156,6 +177,8 @@ function PanelView({ children }: { children: ReactNode }) {
 /**
  * The line under the titles: what playback has to report, a song slow to load, or where the
  * music plays when it is not here. It reads the status store itself, so a notice redraws only it.
+ * A notice that can be taken back (a song removed from the queue, the queue cleared) has its
+ * button beside it, as on the phone.
  */
 const Status = memo(function Status({ remote, where, detached }: { remote: boolean; where: string; detached: boolean }) {
   const notice = usePlaybackStatus();
@@ -167,6 +190,7 @@ const Status = memo(function Status({ remote, where, detached }: { remote: boole
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
     </Text>
+    {line.tone === 'notice' && notice?.action && <SystemButton label={notice.action.label} onPress={notice.action.run} />}
   </View>;
 });
 
@@ -193,8 +217,11 @@ const styles = StyleSheet.create({
   notice: { color: ink.text, fontWeight: '600' },
   statusDetail: { color: ink.muted, fontWeight: '500' },
   panel: { position: 'absolute', top: 40, bottom: 300, left: sideLeft + coverSize + 168, right: 180 },
+  // Above the buttons at the right of the controls; a press up from them lands on it.
+  toCover: { position: 'absolute', left: 1250, right: tv.gutter, top: 780, height: 16 },
   controls: { position: 'absolute', left: 0, right: 0, top: 803 },
   scrubber: { marginTop: 17, marginBottom: 16 },
+  badge: { position: 'absolute', left: 0, right: 0, top: 70 + 17 + 70 + 16, height: 70, alignItems: 'center', justifyContent: 'center' },
   nothing: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: tv.gutter },
   nothingTitle: { ...type.title1, color: ink.text },
   nothingDetail: { ...type.body, color: ink.muted, textAlign: 'center', marginBottom: 20 },
