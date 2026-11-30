@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { Cover } from '@/components/music/Cover'
 import { IconButton } from '@/components/ui/icon-button'
+import { apiArtUrl, ArtUrlContext, serverArtUrl, useArtUrl } from '@/lib/artwork'
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
@@ -14,7 +15,14 @@ import { PlayPauseButton } from './Transport'
 
 /** The player in its own window: the artwork, the song, the transport and the heart. */
 export function PopOutPlayer({ target }: { target: Window }) {
-  return createPortal(<PopOutContent target={target} />, target.document.body)
+  // The service worker does not control the window, so its covers come from the server's route.
+  const pageArtUrl = useArtUrl()
+  return createPortal(
+    <ArtUrlContext value={pageArtUrl === apiArtUrl ? serverArtUrl : pageArtUrl}>
+      <PopOutContent target={target} />
+    </ArtUrlContext>,
+    target.document.body,
+  )
 }
 
 function PopOutContent({ target }: { target: Window }) {
