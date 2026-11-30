@@ -602,6 +602,19 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
   );
 }
 
+/**
+ * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, and the slider
+ * is hidden so the side buttons show the system's volume indicator, which a slider in the
+ * window would keep away.
+ */
+function PlayerSystemVolume() {
+  const styles = useStyles();
+  const colors = useColors();
+  const shown = usePlayerShown();
+  if (!SystemVolumeSlider) return null;
+  return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={shown} style={styles.systemVolume} />;
+}
+
 /** The only part of the transport that follows the playback clock, so each tick redraws just this. */
 function Scrubber() {
   const styles = useStyles();
@@ -707,7 +720,7 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
         <View style={styles.volumeSlider}>
           {/* This phone's volume is the system's, which the side buttons move too; another device's is the session's. */}
           {!remote && SystemVolumeSlider
-            ? <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} style={styles.systemVolume} />
+            ? <PlayerSystemVolume />
             : <TransportSlider label={`Volume, ${output.name}`} value={shownVolume} maximum={1} accessibilityStep={0.1} onChange={setVolume} />}
         </View>
         <Icon name="speaker.wave.3.fill" size={15} color={colors.muted} style={styles.volumeHigh} />
