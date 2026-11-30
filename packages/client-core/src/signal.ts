@@ -21,7 +21,7 @@ export function audioQualityLabel(quality: AudioQuality): string {
 }
 
 /**
- * The format pill of Now Playing and an album's header: `label` is what the pill says ("FLAC",
+ * The format in Now Playing's pill and on an album's header: `label` is what it says ("FLAC",
  * "AAC 320kbps"), `accessibilityLabel` what a screen reader says for it.
  */
 export type AudioFormat = { label: string; accessibilityLabel: string }
