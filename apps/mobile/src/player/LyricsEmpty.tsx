@@ -1,23 +1,15 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { loadFailure } from '../data/errors';
 import type { useLyrics } from '../data/queries';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { selectionFeedback } from './design';
+import { lyricsEmptyState } from './lyricsEmptyState';
 
-/**
- * The page with no lines to show. Loading, none and failed look different: a failed request
- * is not a song without lyrics. A request waiting for the connection (paused) has failed for now, too.
- */
+/** The page with no lines to show (`lyricsEmptyState`): loading, none and failed look different. */
 export default function LyricsEmpty({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
   const colors = useColors();
   const styles = useStyles();
-  const failure = lyrics.isError || (lyrics.isPending && lyrics.fetchStatus === 'paused') ? loadFailure(lyrics.error) : null;
-  const empty: { icon: string; title: string; detail?: string; retry?: boolean } | null = lyrics.data?.instrumental
-    ? { icon: 'music.note', title: 'Instrumental' }
-    : failure ? { icon: failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle', title: 'Couldn’t load lyrics',
-      detail: failure.description, retry: failure.retry }
-      : lyrics.isLoading ? null : { icon: 'quote.bubble', title: 'No lyrics available' };
+  const empty = lyricsEmptyState(lyrics);
 
   return empty ? (
     <View style={styles.noLyrics}>

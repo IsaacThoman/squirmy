@@ -7,7 +7,7 @@ import {
   ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { gradientThumbhash } from '../backdrop';
-import { loadFailure } from '../data/errors';
+import { loadFailureMessage } from '../data/errors';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import type { Collection } from './collections';
@@ -16,6 +16,7 @@ import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
+import { stationSubtitle } from './pageText';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
@@ -186,7 +187,7 @@ export function CollectionRail({ items, size: baseSize = 131, stations }: { item
 
 function StationTile({ station, size, playback }: { station: StationSummary; size: number; playback: StationPlayback }) {
   const starting = playback.starting === station.id;
-  return <CollectionTile title={station.title} subtitle={starting ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'} size={size}
+  return <CollectionTile title={station.title} subtitle={stationSubtitle(playback, station.id)} size={size}
     dim={playback.offline} busy={starting} disabled={playback.offline || playback.starting !== null}
     onPress={() => { tapFeedback(); void playback.play(station); }}
     cover={<View>
@@ -258,8 +259,8 @@ export function QueryState({ query, what }: {
   const styles = useStyles();
   if (query.isPending) return <View style={styles.loading}><ActivityIndicator color={colors.muted} /></View>;
   if (query.isError) {
-    const failure = loadFailure(query.error);
-    return <EmptyState icon={failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle'} title={`Couldn’t load ${what}`}
+    const failure = loadFailureMessage(query.error, what);
+    return <EmptyState icon={failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle'} title={failure.title}
       description={failure.description} action={failure.retry ? { title: 'Try again', onPress: () => void query.refetch() } : undefined} />;
   }
   return null;

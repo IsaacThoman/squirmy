@@ -15,6 +15,14 @@ export function loadFailure(error: unknown): { connection: boolean; description:
   return { connection: true, description: 'Check your connection to the server.', retry: true };
 }
 
+/**
+ * `loadFailure` with the heading a screen puts over it, "Couldn’t load this album", as the
+ * phone's `QueryState` and the TV's `PageState` show it. Try again is offered only when `retry`.
+ */
+export function loadFailureMessage(error: unknown, what: string): ReturnType<typeof loadFailure> & { title: string } {
+  return { title: `Couldn’t load ${what}`, ...loadFailure(error) };
+}
+
 /** The server says the thing is not there (deleted, or never was). */
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
