@@ -13,7 +13,7 @@ import type { RowAction } from './BrowseControls';
 import { loadFailure } from '../data/errors';
 import { collectionActions, pinTarget, type CollectionRunners } from './collectionMenu';
 import { useStartGuard } from './pending';
-import { confirmQueued } from './queued';
+import { reportQueued } from './queued';
 import type { Collection } from './shared';
 
 /**
@@ -43,7 +43,7 @@ export function useAlbumPlayer() {
     if (!api) return;
     starts.run(`${albumId}:${placement}`, () => load(api, albumId).then(({ list }) => {
       actions.enqueue(list, placement);
-      confirmQueued(placement);
+      reportQueued(title, placement);
     }, () => playbackStatus.report({ message: `Couldn’t queue “${title}”` })));
   };
   return { play, enqueue, pending: starts.pending };

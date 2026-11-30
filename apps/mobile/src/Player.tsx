@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatRemaining } from '@squirmy/client-core';
+import { formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
@@ -24,12 +24,12 @@ import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
-import { QualityBadge } from './player/QualityBadge';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
+import { FormatPill } from './FormatPill';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle } from './player/LyricsPage';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
@@ -653,7 +653,7 @@ function Scrubber() {
       <View style={styles.timeRow}>
         <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
         <View style={styles.timeCenter} pointerEvents="box-none">
-          <QualityBadge signal={signal} onPress={() => router.push('/track-info')} />
+          <FormatPill format={streamFormat(signal)} onPress={() => router.push('/track-info')} />
         </View>
         <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
           {formatRemaining(shown, duration)}
@@ -785,7 +785,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
   timeEnd: { transformOrigin: 'right top' },
-  timeCenter: { position: 'absolute', left: 0, right: 0, top: 1, alignItems: 'center' },
+  // The format pill, a little taller than the times, centred on their line.
+  timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
   primaryButton: { width: 66, height: 66 },
   primaryButtonCompact: { width: 56, height: 56 },

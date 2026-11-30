@@ -1,7 +1,7 @@
 import type { PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { sleepTimerChoices } from '@squirmy/client-core';
-import { chosenCredit, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
 
@@ -115,5 +115,24 @@ describe('sleepTimerSubmenu', () => {
     expect(chosenSleepTimer(inline!.children![6]!.id, choices)).toEqual({ kind: 'track' });
     expect(chosenSleepTimer(off!.id, choices)).toBeNull();
     expect(chosenSleepTimer('0', choices)).toBeUndefined();
+  });
+});
+
+describe('choicesMenu', () => {
+  const choices = [
+    { heading: 'Plays by default', options: [{ id: 'automatic', title: 'Automatic', checked: true, onPress: () => undefined }] },
+    { options: [{ id: 'v1', title: 'Deluxe', subtitle: 'FLAC · 18 songs', checked: false, onPress: () => undefined }] },
+  ];
+
+  it('shows each group in place under its heading, with the current choice checked', () => {
+    expect(choicesMenu(choices)).toEqual([
+      { id: 'choices-0', title: 'Plays by default', inline: true, children: [{ id: 'choice:automatic', title: 'Automatic', subtitle: undefined, checked: true }] },
+      { id: 'choices-1', title: '', inline: true, children: [{ id: 'choice:v1', title: 'Deluxe', subtitle: 'FLAC · 18 songs', checked: false }] },
+    ]);
+  });
+
+  it('finds the option an entry stands for', () => {
+    expect(chosenOption('choice:v1', choices)?.title).toBe('Deluxe');
+    expect(chosenOption('v1', choices)).toBeUndefined();
   });
 });

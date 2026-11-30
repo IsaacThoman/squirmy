@@ -1,6 +1,7 @@
 import type { SleepTimerChoice } from '@squirmy/client-core';
 import type { PlaylistSummary, SleepTimerRequest, TrackSummary } from '@squirmy/contracts';
 import { creditEntries, trackActionKey, type TrackAction } from '../library/trackActionList';
+import type { AlbumNavProps } from '../library/AlbumButtons';
 import type { RowAction } from '../library/BrowseControls';
 import type { MenuAction } from '../../modules/tv-menu';
 
@@ -60,7 +61,24 @@ export function chosenPlaylist(id: string, playlists: readonly PlaylistSummary[]
 /** Turns the phone's menu rows into menu entries; the row whose `onPress` is `addToPlaylist` becomes the playlists submenu. */
 export function rowMenu(rows: readonly RowAction[], playlists: readonly PlaylistSummary[], addToPlaylist?: () => void): MenuAction[] {
   return rows.map((row, index) => row.onPress === addToPlaylist ? playlistSubmenu(playlists)
-    : { id: String(index), title: row.title, image: row.icon });
+    : { id: String(index), title: row.title, image: row.icon, destructive: row.destructive });
+}
+
+type Choices = NonNullable<AlbumNavProps['choices']>;
+
+/**
+ * A menu of choices, such as an album's Versions: each group in place under its heading, the
+ * current choice checked. `chosenOption` finds what an entry stands for.
+ */
+export function choicesMenu(choices: Choices): MenuAction[] {
+  return choices.map((group, index) => ({
+    id: `choices-${index}`, title: group.heading ?? '', inline: true,
+    children: group.options.map(option => ({ id: `choice:${option.id}`, title: option.title, subtitle: option.subtitle, checked: option.checked })),
+  }));
+}
+
+export function chosenOption(id: string, choices: Choices) {
+  return choices.flatMap(group => group.options).find(option => `choice:${option.id}` === id);
 }
 
 const sleepPrefix = 'sleep:';
