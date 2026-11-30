@@ -24,10 +24,17 @@ import { createThemedStyles, radii, useColors } from '../theme';
 export const gutter = 22;
 /**
  * How far a list of songs sits from the screen's edges. Less than the page's gutter, as in
- * Apple Music: a row pads its own number or cover in, so the titles still line up with the
- * page, and the menu and the separators reach nearer the edge.
+ * Apple Music: a row pads its own number or cover in (`numberedRowLead`, `songRowLead`), so they line up
+ * with the page, and the menu and the separators reach nearer the edge.
  */
 export const songListInset = 8;
+/** How far a song row pads its cover in, from `songListInset` to the page's gutter. */
+export const songRowLead = gutter - songListInset;
+/**
+ * How far a numbered row pads its number column in. The number is centred in a column wider
+ * than it, which starts a little before the gutter so that the digits sit on it.
+ */
+export const numberedRowLead = songRowLead - 4;
 
 /** What an album's type is called in a subtitle ("Single · Tate McRae"). */
 export const albumTypeLabels: Record<AlbumSummary['type'], string> = {

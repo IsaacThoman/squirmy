@@ -36,7 +36,7 @@ import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import { ScrollEdge } from './ScrollEdge';
 import {
-  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches, songListInset,
+  albumCollection, albumTypeLabels, artistCollection, CollectionCover, CollectionRail, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches, songListInset, songRowLead,
   homeItemCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
@@ -614,8 +614,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   libraryBody: { paddingHorizontal: gutter },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
   libraryActions: { flexDirection: 'row', marginLeft: 'auto' },
-  searchMatchDetail: { color: colors.muted, fontSize: 13, marginStart: resultCover + 12, marginBottom: 8 },
-  songs: { marginHorizontal: -4 },
+  // Under the title: past the row's lead, its cover and the space after it.
+  searchMatchDetail: { color: colors.muted, fontSize: 13, marginStart: songRowLead + resultCover + 12, marginBottom: 8 },
+  // Among rows on the gutter, a song row starts where song lists do (`songListInset`) and pads its
+  // cover back to the gutter, so covers, titles and separators line up; its menu ends on the gutter too, as theirs do.
+  songs: { marginStart: -songRowLead },
   songsHeading: { marginHorizontal: -gutter, marginTop: 18 },
   more: { marginVertical: 20 },
   matchNote: { color: colors.quiet, fontSize: 13, textAlign: 'center', marginVertical: 18, marginHorizontal: 12 },
