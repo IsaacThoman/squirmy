@@ -2,7 +2,7 @@ import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { backdropColor, backdropImage, backdropPixel, gradientThumbhash, type BackdropAppearance } from './backdrop';
 import { contrastRatio, over } from './faded';
-import { artworkText as artworkPalettes } from './artworkText';
+import { artworkText as artworkPalettes, pillFill, pillLabel } from './artworkText';
 
 const hex = ([r, g, b]: readonly number[]) => `#${[r, g, b].map(c => c!.toString(16).padStart(2, '0')).join('')}`;
 /** A `#RRGGBBAA` text colour as it shows over `under`. */
@@ -23,6 +23,9 @@ describe('backdropPixel', () => {
         // Quieter text and a gray song's credit are large or secondary, as in the plain palettes: 3:1.
         expect(contrastRatio(shown(palette.quiet, under), under)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(shown(palette.fadedCredit, under), under)).toBeGreaterThanOrEqual(3);
+        // The format pill's label over its fill (`FormatPill`).
+        const fill = shown(`${palette.text}${pillFill}`, under);
+        expect(contrastRatio(shown(`${palette.text}${pillLabel}`, fill), fill)).toBeGreaterThanOrEqual(secondary);
       }
     });
 

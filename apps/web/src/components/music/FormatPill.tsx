@@ -1,7 +1,7 @@
 import type { AudioFormat } from '@squirmy/client-core'
 import { cn } from '@/lib/utils'
 
-const pill = 'inline-flex items-center rounded-[5px] bg-foreground/12 px-1.5 py-px text-[11px] font-semibold leading-4 tracking-wide whitespace-nowrap text-muted-foreground'
+const pill = 'inline-flex items-center rounded-[5px] bg-foreground/12 px-1.5 py-px text-[11px] font-semibold leading-4 tracking-wide whitespace-nowrap text-foreground/85'
 
 /**
  * The format in a small pill, as Apple Music badges what it plays but in words alone: "FLAC",
