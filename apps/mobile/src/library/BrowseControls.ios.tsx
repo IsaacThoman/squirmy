@@ -1,12 +1,12 @@
 import { Fragment, useImperativeHandle, useRef, type ComponentProps } from 'react';
 import {
-  Button, ContextMenu, Divider, Grid, Host, HStack, Menu, Picker, RNHostView, Spacer, Text, TextField, VStack, ZStack, useNativeState,
+  Button, ContextMenu, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, controlSize, disabled, dynamicTypeSize, fixedSize,
-  font, foregroundStyle, frame, kerning, lineLimit, menuIndicator, offset, padding, pickerStyle, shadow, truncationMode,
-  rotationEffect, submitLabel, tag, textInputAutocapitalization,
+  accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, disabled, dynamicTypeSize, fixedSize,
+  font, foregroundStyle, frame, kerning, lineLimit, menuIndicator, offset, padding, shadow, truncationMode,
+  rotationEffect, submitLabel, textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -73,36 +73,6 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   </Host>;
 }
 
-/**
- * Search's filters. Like the other controls here, they ignore the container safe area: otherwise,
- * near the status bar, SwiftUI can keep the chips moved down by the inset, over what is beneath them.
- */
-export function LibraryFilters<T extends string>({ options, value, onChange }: FilterProps<T>) {
-  const colors = useColors();
-  const { fontScale } = useWindowDimensions();
-  // A segmented control keeps its labels at one size whatever the reader chose, and five
-  // larger ones would not fit across. At accessibility sizes the filter is a menu instead,
-  // its label as large as the text around it.
-  if (isAccessibilitySize(fontScale)) {
-    return <Host ignoreSafeArea="container" matchContents style={styles.filterMenu}>
-      <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`Show, ${value}`)]}
-        label={<HStack spacing={8} modifiers={[frame({ minHeight: 44 }), hitShape]}>
-          <Text modifiers={[font({ textStyle: 'headline' }), foregroundStyle(colors.accent)]}>{value}</Text>
-          <Symbol name="chevron.up.chevron.down" size={15} color={colors.accent} />
-        </HStack>}>
-        {options.map(option => <Button key={option} label={option} systemImage={option === value ? 'checkmark' : undefined}
-          onPress={() => onChange(option)} />)}
-      </Menu>
-    </Host>;
-  }
-  // The large segmented control is 44 tall, the smallest target Apple recommends; the regular one is 32.
-  return <Host ignoreSafeArea="container" style={styles.filters}>
-    <Picker label="Collections" selection={value} onSelectionChange={onChange} modifiers={[pickerStyle('segmented'), controlSize('large')]}>
-      {options.map(option => <Text key={option} modifiers={[tag(option)]}>{option}</Text>)}
-    </Picker>
-  </Host>;
-}
-
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" matchContents>
@@ -119,24 +89,26 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
 }
 
 /**
- * A page's large title that is also a menu of what the page shows: tapping it lists `options`,
- * and the title names the one chosen. It is as large as the other pages' titles, and grows
- * with the reader's text size as far as they do.
+ * A page's large title that is also a menu of what the page shows: tapping it lists the
+ * `sections`' options, and the title names the one chosen. It is as large as the other pages'
+ * titles, and grows with the reader's text size as far as they do.
  */
-export function LibraryTitle<T extends string>({ title, options, value, onChange }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
   const size = 37 * Math.min(fontScale, displayFontScale);
+  const buttons = (options: readonly T[]) => options.map(option => <Button key={option} label={label(option)}
+    systemImage={option === value ? 'checkmark' : undefined} onPress={() => onChange(option)} />);
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
     <HStack spacing={0}>
-      <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(title), accessibilityHint('Chooses what the library shows'),
-        accessibilityAddTraits(['isHeader'])]}
+      <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(title), accessibilityHint(hint), accessibilityAddTraits(['isHeader'])]}
         label={<HStack spacing={7} modifiers={[frame({ minHeight: 48 }), hitShape]}>
           <Text modifiers={[font({ size, weight: 'heavy' }), kerning(-1.65), foregroundStyle(colors.text), lineLimit(2)]}>{title}</Text>
           <Symbol name="chevron.down" size={Math.round(size * 0.45)} color={colors.accent} />
         </HStack>}>
-        {options.map(option => <Button key={option} label={option} systemImage={option === value ? 'checkmark' : undefined}
-          onPress={() => onChange(option)} />)}
+        {sections.map((section, index) => section.title
+          ? <Section key={section.title} title={section.title}>{buttons(section.options)}</Section>
+          : <Fragment key={index}>{buttons(section.options)}</Fragment>)}
       </Menu>
       <Spacer minLength={0} />
     </HStack>
@@ -284,8 +256,6 @@ function GenreTileButton({ title, color, width, cover, onPress }: GenreCardProps
 
 const styles = StyleSheet.create({
   search: { height: 46 },
-  filters: { height: 48 },
-  filterMenu: { alignSelf: 'flex-start' },
   title: { flex: 1 },
   gridRow: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
 });

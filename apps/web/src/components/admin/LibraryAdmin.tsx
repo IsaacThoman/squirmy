@@ -255,7 +255,7 @@ function RootRow({ root, live, onScan, onEdit, onToggle, onRemove }: RootRowProp
   return (
     <li className="px-4 py-3" aria-label={root.name}>
       <div className="flex items-start gap-3">
-        <div className={cn('mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground', !root.enabled && 'opacity-50')}><FolderOpen className="size-4" /></div>
+        <div className={cn('flex size-5 shrink-0 items-center justify-center text-muted-foreground', !root.enabled && 'opacity-50')}><FolderOpen aria-hidden className="size-5" /></div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h4 className="text-sm font-medium">{root.name}</h4>

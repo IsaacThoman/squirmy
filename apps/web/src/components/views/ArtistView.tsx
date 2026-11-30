@@ -39,9 +39,7 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
   return (
     <div role="status" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-muted/60 px-4 py-3.5 sm:px-5">
       <div className="flex min-w-0 items-start gap-3">
-        <span aria-hidden className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-background text-muted-foreground ring-1 ring-border">
-          <Ban className="size-4" />
-        </span>
+        <Ban aria-hidden className="size-5 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
           <p className="text-sm font-semibold text-foreground">You’ve blocked this artist</p>
           <p className="mt-0.5 text-sm text-muted-foreground">

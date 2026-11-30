@@ -18,6 +18,7 @@ import {
 } from './rows';
 import { useTrackActionRunner, type TrackAction } from './trackActions';
 import { spokenDuration } from './duration';
+import { numberedRowLead, songRowLead } from './shared';
 import { Cover, Icon } from '../ui';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 
@@ -158,7 +159,7 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
       }} />
     )}
   >
-    <View style={styles.songRow}>
+    <View style={[styles.songRow, typeof number === 'number' && styles.numberedRow]}>
       <Pressable accessibilityRole="button"
         accessibilityLabel={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
           spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`}
@@ -208,7 +209,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   fadedTitle: { color: colors.fadedTitle },
   fadedCredit: { color: colors.fadedCredit },
   subtitle: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: 10, minHeight: 56 },
+  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: songRowLead, minHeight: 56 },
+  numberedRow: { paddingLeft: numberedRowLead },
   songInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 54, gap: 12 },
   songPosition: { width: 26, alignItems: 'center' },
   songNumber: { fontSize: 17, color: colors.muted, fontVariant: ['tabular-nums'] },

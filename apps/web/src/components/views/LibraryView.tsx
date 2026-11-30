@@ -1,6 +1,5 @@
 import type { AlbumSummary, ArtistSummary, LibraryItemsSort, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
-import { CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Server, Sparkles, X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
@@ -88,8 +87,6 @@ export type LibraryViewProps = {
   count?: string
   /** "24 songs" under Liked Songs. */
   likedCount?: string
-  /** Nothing is in the library yet (no albums): the page says where music comes from. */
-  libraryEmpty: boolean
   /** The search's answer for what is typed is on its way. */
   pending: boolean
   /** The search hit its limit: more letters narrow it. */
@@ -97,7 +94,7 @@ export type LibraryViewProps = {
   /** The next page is loading. */
   loadingMore: boolean
   onEndReached?: () => void
-  /** Admins are also pointed at the library settings when it is empty. */
+  /** Admins are also pointed at the library settings when the server has no music. */
   canAddMusic: boolean
   onPlayAlbum: (album: AlbumSummary) => void
   onPlayPlaylist: (playlist: PlaylistSummary) => void
@@ -123,7 +120,9 @@ function itemPin(item: LibraryItem, onPin: LibraryViewProps['onPin']): CardPin |
 }
 
 const empties = {
-  albums: { icon: <Disc3 />, title: 'Add music to your library', description: 'Albums and songs you save show up here, with the music you upload. Find something you love and tap the heart.' },
+  all: { icon: <Disc3 />, title: 'Nothing here yet', description: 'Music you save shows up here.' },
+  playlists: { icon: <ListMusic />, title: 'No playlists yet', description: 'Playlists you make or save show up here.' },
+  albums: { icon: <Disc3 />, title: 'No albums yet', description: 'Albums you save show up here, with the albums you upload.' },
   artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Artists you save, and the artists of albums in your library, show up here.' },
   songs: { icon: <ListMusic />, title: 'No songs yet', description: 'Songs you save, and the songs of albums you save, show up here.' },
 }
@@ -222,7 +221,6 @@ export function LibraryView(props: LibraryViewProps) {
                   </>
                 )}
 
-        {!searchFailure && shown !== undefined && shown.length > 0 && filter === 'all' && props.libraryEmpty && !searching && <LibraryEmpty canAddMusic={props.canAddMusic} />}
         {(loadingMore || (searching && pending && (shown?.length ?? 0) > 0)) && <div className="flex justify-center py-6"><Spinner /></div>}
         {props.moreFailure && !searching && !listFailed && Boolean(shown?.length) && (
           <LoadError title={`More ${filter === 'all' ? 'of your library' : filterLabels[filter].toLowerCase()} didn’t load`} {...props.moreFailure} className="mt-4" />
@@ -317,25 +315,18 @@ function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic,
   if (genre) {
     return <EmptyState icon={<SearchX />} title={`Nothing tagged “${genre}”`} action={<Button variant="primary" onClick={onClearGenre}>Show every genre</Button>} />
   }
-  if (server) return <LibraryEmpty canAddMusic={canAddMusic} server {...serverEmpty} />
-  if (filter === 'artists' || filter === 'songs') return <LibraryEmpty canAddMusic={canAddMusic} {...empties[filter]} />
-  return <LibraryEmpty canAddMusic={canAddMusic} />
+  if (server) return <ServerEmpty canAddMusic={canAddMusic} />
+  return <EmptyState {...empties[filter]} />
 }
 
-/**
- * An empty library is an invitation: Search is where music is found and saved, and the
- * server's own music is a page away.
- */
-function LibraryEmpty({ canAddMusic, icon = empties.albums.icon, title = empties.albums.title, description = empties.albums.description, server = false }: { canAddMusic: boolean; icon?: ReactNode; title?: string; description?: string; server?: boolean }) {
+/** A server with no music yet: Search finds some, and an admin can add a folder. */
+function ServerEmpty({ canAddMusic }: { canAddMusic: boolean }) {
   return (
     <EmptyState
-      icon={icon}
-      title={title}
-      description={description}
+      {...serverEmpty}
       action={(
         <div className="flex flex-wrap justify-center gap-2">
           <Button asChild variant="primary"><Link to="/search"><Search />Find music</Link></Button>
-          {!server && <Button asChild variant="outline"><Link to="/collection"><Server />Browse this server</Link></Button>}
           {canAddMusic && <Button asChild variant="outline"><Link to="/admin/library"><FolderPlus />Add a music folder</Link></Button>}
         </div>
       )}
