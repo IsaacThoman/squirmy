@@ -1,4 +1,4 @@
-import { audioQualityLabel, signalQuality, type TrackInfoSection } from '@squirmy/client-core';
+import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
 import type { SignalPath } from '@squirmy/contracts';
 import { BlurView } from 'expo-blur';
 import { useIsFocused, useRouter } from 'expo-router';
@@ -12,9 +12,9 @@ import { usePlaybackState } from '../../playback';
 import { analysisLine, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
+import { FormatPill } from '../FormatPill';
 import { Focusable } from '../Focusable';
 import { colors, type } from '../theme';
-import { ink } from './ink';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 1120;
@@ -129,14 +129,9 @@ function Section({ section }: { section: TrackInfoSection }) {
   </View>;
 }
 
-/** "Lossless" or "Hi-Res Lossless" under Now Playing's titles, as the system's music app badges it; nothing for a lossy stream. */
+/** What reaches the device, as a format pill under Now Playing's titles: "FLAC", "AAC 256kbps". */
 export function QualityBadge({ signal }: { signal: SignalPath | null }) {
-  const quality = signalQuality(signal);
-  if (!quality) return null;
-  return <View accessible accessibilityLabel={audioQualityLabel(quality)} style={styles.badge}>
-    <Icon name="waveform" size={20} color={ink.muted} />
-    <Text style={styles.badgeText}>{audioQualityLabel(quality)}</Text>
-  </View>;
+  return <FormatPill format={streamFormat(signal)} style={styles.badge} />;
 }
 
 const styles = StyleSheet.create({
@@ -166,9 +161,5 @@ const styles = StyleSheet.create({
   versionsNote: { ...type.footnote, color: colors.secondary, marginTop: 10 },
   failure: { color: colors.danger },
   done: { position: 'absolute', left: 44, bottom: 44 },
-  badge: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingHorizontal: 12, paddingVertical: 4,
-    borderRadius: 8, borderWidth: 2, borderColor: ink.quiet,
-  },
-  badgeText: { ...type.footnote, fontWeight: '700', color: ink.muted },
+  badge: { marginTop: 12 },
 });
