@@ -1,6 +1,6 @@
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { audioQualityOf, codecLabel, formatBitrate, formatGain, formatLoudness, formatSampleRate, signalQuality, signalReport, signalSections } from './signal.js'
+import { audioFormat, audioQualityOf, bitrateStep, codecLabel, formatBitrate, formatGain, formatLoudness, formatSampleRate, signalReport, signalSections, streamFormat } from './signal.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -27,20 +27,53 @@ describe('audioQualityOf', () => {
     expect(audioQualityOf({ lossless: true, sampleRate: null, bitDepth: null })).toBe('lossless')
   })
 
-  it('gives lossy streams no badge', () => {
+  it('gives lossy streams no tier', () => {
     expect(audioQualityOf({ lossless: false, sampleRate: 96_000, bitDepth: null })).toBeNull()
     expect(audioQualityOf(null)).toBeNull()
   })
 })
 
+describe('audioFormat', () => {
+  it('names a lossless codec alone, with no resolution', () => {
+    expect(audioFormat({ codec: 'flac', lossless: true, bitrate: 4_608_000 })).toEqual({ label: 'FLAC', accessibilityLabel: 'FLAC, lossless' })
+    expect(audioFormat({ codec: 'alac', lossless: true, bitrate: null })).toEqual({ label: 'ALAC', accessibilityLabel: 'Apple Lossless' })
+    expect(audioFormat({ codec: 'wav', lossless: true, bitrate: 1_411_200 })?.label).toBe('WAV')
+  })
+
+  it('gives a lossy codec its bitrate, in the familiar step', () => {
+    expect(audioFormat({ codec: 'aac', lossless: false, bitrate: 320_000 })).toEqual({ label: 'AAC 320kbps', accessibilityLabel: 'AAC, 320 kilobits per second' })
+    expect(audioFormat({ codec: 'mp3', lossless: false, bitrate: 128_000 })?.label).toBe('MP3 128kbps')
+    expect(audioFormat({ codec: 'opus', lossless: false, bitrate: 160_000 })?.label).toBe('Opus 160kbps')
+    expect(audioFormat({ codec: 'vorbis', lossless: false, bitrate: 192_000 })?.label).toBe('Vorbis 192kbps')
+    expect(audioFormat({ codec: 'mp3', lossless: false, bitrate: 251_340 })?.label).toBe('MP3 256kbps')
+  })
+
+  it('names the codec alone without a bitrate, and nothing without a codec', () => {
+    expect(audioFormat({ codec: 'mp3', lossless: false, bitrate: null })).toEqual({ label: 'MP3', accessibilityLabel: 'MP3' })
+    expect(audioFormat({ codec: '', lossless: false, bitrate: 128_000 })).toBeNull()
+    expect(audioFormat(null)).toBeNull()
+  })
+})
+
+describe('bitrateStep', () => {
+  it('rounds to the steps encoders offer, and keeps a rate well past them', () => {
+    expect(bitrateStep(317_000)).toBe(320)
+    expect(bitrateStep(165_000)).toBe(160)
+    expect(bitrateStep(96_400)).toBe(96)
+    expect(bitrateStep(500_000)).toBe(500)
+    expect(bitrateStep(24_000)).toBe(24)
+  })
+})
+
 describe('signalReport', () => {
-  it('badges what is delivered, not the file', () => {
+  it('names the format delivered, not the file', () => {
     const transcoded = descriptor({ profile: 'aac_256', transcoded: true, codec: 'aac', lossless: false, bitrate: 256_000, sampleRate: 48_000, bitDepth: null, transcodeReason: 'quality' })
     const report = signalReport('e1', transcoded, off, false)
-    expect(signalQuality(report)).toBeNull()
+    expect(streamFormat(report)?.label).toBe('AAC 256kbps')
     expect(report.source.bitDepth).toBe(24)
     expect(report.delivery).toMatchObject({ profile: 'aac_256', reason: 'quality', local: false })
-    expect(signalQuality(signalReport('e1', descriptor(), off, false))).toBe('hi_res_lossless')
+    expect(streamFormat(signalReport('e1', descriptor(), off, false))?.label).toBe('FLAC')
+    expect(streamFormat(null)).toBeNull()
   })
 
   it('states the gain applied in dB, rounded', () => {

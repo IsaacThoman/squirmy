@@ -1,6 +1,6 @@
 import type { AlbumDetail, AlbumVersion, AudioTier, TrackVersion, VersionQuality } from '@squirmy/contracts'
 import { plural } from './format.js'
-import { audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioQuality } from './signal.js'
+import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioFormat } from './signal.js'
 
 /**
  * Labels for the versions of an album or a song the server holds (an edition in one quality
@@ -11,19 +11,22 @@ import { audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type Au
 const tierRank: Record<AudioTier, number> = { lossy: 0, lossless: 1, hi_res_lossless: 2 }
 
 /**
- * "Lossless" or "Hi-Res Lossless" under an album's title, as Apple Music badges an album: the
- * tier of the version that plays. A picked version says its own; Automatic plays each song from
- * its best copy, so it says the best tier held for the whole edition, and nothing when no
- * lossless version has every song. Lossy, the ordinary case, has no badge.
+ * The format pill of an album's header ("FLAC", "MP3 320kbps"): the format of the version that
+ * plays. A picked version says its own. Automatic plays each song from its best copy, so it says
+ * the best version that has every song, or the best held at all when none has. The bitrate is
+ * the version's mean, in the familiar step it rounds to. Null when the server holds no files.
  */
-export function albumQuality(album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>): AudioQuality | null {
+export function albumFormat(album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>): AudioFormat | null {
   const versions = album.ownedVersions
   const picked = album.versionId ? versions.find(version => version.id === album.versionId) : undefined
-  const candidates = picked ? [picked] : versions.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
-  let best: AudioTier = 'lossy'
-  for (const version of candidates) if (tierRank[version.quality.tier] > tierRank[best]) best = version.quality.tier
-  return best === 'lossy' ? null : best
+  const complete = versions.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
+  const candidates = picked ? [picked] : complete.length > 0 ? complete : versions.filter(version => version.ownedTrackCount > 0)
+  const best = candidates.reduce<AlbumVersion | null>((best, version) => !best || better(version.quality, best.quality) ? version : best, null)
+  return best ? audioFormat({ codec: best.quality.codec, lossless: best.quality.tier !== 'lossy', bitrate: best.quality.bitrate }) : null
 }
+
+const better = (a: VersionQuality, b: VersionQuality) =>
+  tierRank[a.tier] !== tierRank[b.tier] ? tierRank[a.tier] > tierRank[b.tier] : (a.bitrate ?? 0) > (b.bitrate ?? 0)
 
 /** Whether the album page shows a Versions control: the server holds two versions or more. */
 export function hasVersions(album: Pick<AlbumDetail, 'ownedVersions'>): boolean {

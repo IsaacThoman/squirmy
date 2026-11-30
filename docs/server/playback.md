@@ -40,7 +40,7 @@ After the source has been measured, the descriptor's `gapless` object gives the 
 
 ### Seeing what plays
 
-Now Playing shows a **Lossless** badge while the device playing receives a lossless file as it is, and **Hi-Res Lossless** when that file is above 48 kHz or 16-bit. A lossy stream has no badge, and neither has a lossless file converted on its way (by **High**, **Data saver**, or a device that can't play its format). The badge and **Track info** in the song's menu open the song's details: its file (format, sample rate, bit depth, bitrate, channels, size), what the device receives (the file as it is, or a conversion and why), the volume normalization applied, and the device playing. Each device says this itself, so a phone controlling a TV shows what the TV plays. A device running an older version of Squirmy doesn't say, and its listeners see no badge.
+Now Playing names the format the device playing receives in a small pill: the codec of a lossless stream (**FLAC**, **ALAC**), or a lossy one's codec and bitrate rounded to the usual steps (**AAC 256kbps**, **MP3 320kbps**). A file converted on its way (by **High**, **Data saver**, or a device that can't play its format) shows what it was converted to. The pill and **Track info** in the song's menu open the song's details: its file (format, sample rate, bit depth, bitrate, channels, size), what the device receives (the file as it is, or a conversion and why), the volume normalization applied, and the device playing. Each device says this itself, so a phone controlling a TV shows what the TV plays. A device running an older version of Squirmy doesn't say, and its listeners see no pill.
 
 ### The transcode cache
 

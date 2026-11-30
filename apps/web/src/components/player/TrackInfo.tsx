@@ -1,34 +1,14 @@
-import { audioQualityLabel, signalQuality, signalSections, versionQuality, versionTitle } from '@squirmy/client-core'
-import { queryKeys, type SignalPath, type TrackVersion } from '@squirmy/contracts'
+import { signalSections, versionQuality, versionTitle } from '@squirmy/client-core'
+import { queryKeys, type TrackVersion } from '@squirmy/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, Check, CircleAlert } from 'lucide-react'
+import { Check, CircleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { errorMessage } from '@/api/errors'
 import { useApi } from '@/api/services'
 import { Cover } from '@/components/music/Cover'
 import { Spinner } from '@/components/ui/feedback'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
-import { Badge } from '@/components/ui/feedback'
-import { cn } from '@/lib/utils'
 import { labelDevice, type Player } from '@/player/player-context'
-
-/**
- * "Lossless" or "Hi-Res Lossless" for what reaches the device that plays, as music apps badge
- * it under the seek bar; nothing for a lossy stream, the ordinary case. It opens Track info.
- */
-export function QualityBadge({ signal, onOpen, className }: { signal: SignalPath | null | undefined; onOpen: () => void; className?: string }) {
-  const quality = signalQuality(signal)
-  if (!quality) return null
-  const label = audioQualityLabel(quality)
-  return (
-    <button type="button" aria-haspopup="dialog" aria-label={`${label}, track info`} onClick={onOpen} className={cn('group rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring', className)}>
-      <Badge tone="outline" className="border-current/25 bg-transparent px-1.5 py-px text-[11px] transition-colors group-hover:text-foreground">
-        <AudioLines aria-hidden />
-        {label}
-      </Badge>
-    </button>
-  )
-}
 
 /** Where the current song plays, as the devices list names it. */
 function playingOn(player: Player): string | null {
