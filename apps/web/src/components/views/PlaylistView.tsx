@@ -1,11 +1,11 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
-import type { MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
+import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
 import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
-import { LikedCover, likedTint, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
+import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { mixSlot } from '@/components/music/mix-menu'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
@@ -17,7 +17,10 @@ import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
+import { useAppearance } from '@/lib/appearance'
+import { collectionBackdrop, gradientArtwork, likedGradientColors, MIX_GRADIENT, PLAYLIST_GRADIENT } from '@/lib/backdrop'
 import { isPlayable } from '@/lib/catalog'
+import { findColorTheme, resolvePalette } from '@/lib/color-themes'
 import { formatTotalDuration, plural } from '@/lib/format'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { useLibrary } from '@/player/library-context'
@@ -70,7 +73,7 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       kind={playlist.collaborative ? 'Collaborative playlist' : smart ? (playlist.isPublic ? 'Public smart playlist' : 'Smart playlist') : playlist.isPublic ? 'Public playlist' : 'Playlist'}
       title={playlist.name}
       art={<PlaylistCover artworks={playlist.artworks} />}
-      tint={playlist.artworks[0]?.color}
+      backdrop={collectionBackdrop(playlist.artworks, PLAYLIST_GRADIENT)}
       byline={<><span className="text-muted-foreground">{playlist.ownerName}</span><DownloadedBadge target={target} /></>}
       description={playlist.description}
       tracks={tracks}
@@ -137,7 +140,7 @@ export function MixView({ mix, menu }: MixViewProps) {
       kind="Mix"
       title={mix.name}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
-      tint={mix.artworks[0]?.color}
+      backdrop={collectionBackdrop(mix.artworks, MIX_GRADIENT)}
       byline={<span className="text-muted-foreground">{mix.description}</span>}
       tracks={mix.tracks}
       durationMs={mix.durationMs}
@@ -160,12 +163,15 @@ type LikedViewProps = {
 }
 
 export function LikedView({ tracks, complete, onEndReached, moreFailure, onPlay }: LikedViewProps) {
+  // Its tile is the theme's action color, and so is its backdrop.
+  const { theme, resolved } = useAppearance()
+  const backdrop = useMemo(() => gradientArtwork(likedGradientColors(resolvePalette(findColorTheme(theme)[resolved]).action)), [theme, resolved])
   return (
     <TrackCollection
       kind="Playlist"
       title="Liked Songs"
       art={<LikedCover />}
-      tint={likedTint}
+      backdrop={backdrop}
       tracks={tracks}
       count={complete ? undefined : `${tracks.length.toLocaleString()}+ songs`}
       durationMs={complete ? tracks.reduce((sum, track) => sum + track.durationMs, 0) : null}
@@ -182,7 +188,8 @@ type TrackCollectionProps = {
   kind: string
   title: string
   art: ReactNode
-  tint?: string | null
+  /** The artwork the page sits on: its first cover, or its tile's gradient. */
+  backdrop: Artwork
   byline?: ReactNode
   description?: string | null
   tracks: TrackSummary[]
@@ -210,7 +217,7 @@ type TrackCollectionProps = {
   failure?: string
 }
 
-function TrackCollection({ kind, title, art, tint, byline, description, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, menuEntries, empty, failure }: TrackCollectionProps) {
+function TrackCollection({ kind, title, art, backdrop, byline, description, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, menuEntries, empty, failure }: TrackCollectionProps) {
   const controls = usePlayerControls()
   const viewer = useViewer()
   const play = onPlay ?? ((index: number, options?: PlayOptions) => controls.playTracks(tracks, index, context, options))
@@ -233,7 +240,7 @@ function TrackCollection({ kind, title, art, tint, byline, description, tracks, 
         kind={kind}
         title={title}
         art={art}
-        tint={tint}
+        backdrop={backdrop}
         byline={byline}
         meta={[size]}
         description={description}
