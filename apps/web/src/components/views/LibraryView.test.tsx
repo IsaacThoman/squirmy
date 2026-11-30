@@ -550,22 +550,22 @@ describe('Library', () => {
   })
 
   describe('empty', () => {
-    it('says the heart is how music gets in', async () => {
+    it('says no albums are saved yet, with no invitation', async () => {
       const fake = fakeServices()
       fake.api.catalog.albums.mockResolvedValue({ items: [], nextCursor: null })
       await renderLibrary('/library?filter=albums', fake)
-      expect(await screen.findByRole('heading', { name: 'Add music to your library' })).toBeInTheDocument()
-      expect(screen.getByText(/tap the heart\.$/)).toBeInTheDocument()
-      expect(document.body.textContent).not.toMatch(/Add to library/)
+      expect(await screen.findByRole('heading', { name: 'No albums yet' })).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Browse this server|Find music/ })).toBeNull()
     })
 
-    it('still shows Liked Songs under All', async () => {
+    it('shows only Liked Songs under All', async () => {
       const fake = fakeServices()
       fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }], nextCursor: null })
       await renderLibrary('/library?filter=all', fake)
       const list = await main().findByRole('list', { name: 'Library' })
-      expect(titles(list)[0]).toBe('Liked Songs')
-      expect(screen.getByRole('heading', { name: 'Add music to your library' })).toBeInTheDocument()
+      expect(titles(list)).toEqual(['Liked Songs'])
+      expect(screen.queryByRole('heading', { level: 3 })).toBeNull()
+      expect(screen.queryByRole('link', { name: /Browse this server|Find music/ })).toBeNull()
     })
 
     it('offers every genre again when a genre matched nothing', async () => {
