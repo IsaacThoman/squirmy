@@ -37,6 +37,11 @@ describe('applyGain', () => {
     const after = s32(400, 400)
     expect(applyGain(after, wide, 1, fade)).toBe(after)
   })
+
+  it('scales a buffer view with an unaligned byte offset', () => {
+    const chunk = Buffer.concat([Buffer.from([0xff]), s32(400, -400), Buffer.from([0xff])]).subarray(1, -1)
+    expect(read32(applyGain(chunk, wide, 0.5))).toEqual([200, -200])
+  })
 })
 
 describe('planDecode', () => {

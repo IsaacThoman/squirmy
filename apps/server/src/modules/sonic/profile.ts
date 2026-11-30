@@ -137,18 +137,18 @@ export async function fileTimings(recordingIds: readonly string[]): Promise<Map<
 export async function trackSonic(trackId: string): Promise<TrackSonic> {
   const id = await resolveOne('recordings', trackId)
   if (!id) throw notFound('No such track')
-  const [files, points] = await Promise.all([fileRows([id]), sonicPoints([id])])
-  const point = points.get(id)
+  const [files, hints] = await Promise.all([fileRows([id]), deezerTempos([id])])
+  const point = pointOf(id, files, hints[0]?.bpm ?? null)
   return {
-    analyzed: point?.analyzed ?? false,
-    bpm: point?.bpm ? Math.round(point.bpm * 10) / 10 : null,
-    bpmSource: point?.bpmSource ?? null,
-    key: point?.key ? keyName(point.key) : null,
-    camelot: point?.key ? camelot(point.key) : null,
-    keySource: point?.keySource ?? null,
-    energy: point?.energy ?? null,
-    danceability: point?.danceability ?? null,
-    moods: point?.moods ?? [],
+    analyzed: point.analyzed,
+    bpm: point.bpm ? Math.round(point.bpm * 10) / 10 : null,
+    bpmSource: point.bpmSource,
+    key: point.key ? keyName(point.key) : null,
+    camelot: point.key ? camelot(point.key) : null,
+    keySource: point.keySource,
+    energy: point.energy,
+    danceability: point.danceability,
+    moods: point.moods,
     files: files.map(timing),
   }
 }

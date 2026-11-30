@@ -300,10 +300,23 @@ export function plan(input: PlanInput): Plan {
   return { start, cancel, keep };
 }
 
+/** The device a Storage setting speaks of. Apple TV keeps no downloads, and calls its accounts profiles. */
+export type CacheDevice = 'iPhone' | 'phone' | 'Apple TV';
+
+const hasDownloads = (device: CacheDevice) => device !== 'Apple TV';
+
 /**
  * What Clear in Settings takes away, said before it happens: the cached songs stop playing
  * offline. Downloads are kept apart and stay.
  */
-export function clearCacheMessage({ count, usedBytes }: { count: number; usedBytes: number }, device: string): string {
-  return `The ${plural(count, 'song')} (${formatBytes(usedBytes)}) kept from streaming will be removed from this ${device} and won’t play without a connection until you play them again. Downloads stay.`;
+export function clearCacheMessage({ count, usedBytes }: { count: number; usedBytes: number }, device: CacheDevice): string {
+  return `The ${plural(count, 'song')} (${formatBytes(usedBytes)}) kept from streaming will be removed from this ${device} and won’t play without a connection until you play them again.${
+    hasDownloads(device) ? ' Downloads stay.' : ''}`;
+}
+
+/** What the streaming cache is, under its setting, on the phone and the TV. */
+export function cacheNote(device: CacheDevice): string {
+  return hasDownloads(device)
+    ? `Keeps the songs you played most recently, and the next ones in your queue, on this ${device}. They start at once, play without a connection and use no data the second time. The oldest are removed to stay under the limit. Downloads are separate and never removed. The limit is for every account on this ${device} together.`
+    : `Keeps the songs you played most recently, and the next ones in your queue, on this ${device}. They start at once and play without a connection. The oldest are removed to stay under the limit, which is for every profile on this ${device} together. ${device} may also reclaim this space.`;
 }

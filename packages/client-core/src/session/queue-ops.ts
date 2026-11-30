@@ -65,8 +65,7 @@ export function applyQueueOps(base: SessionQueue, ops: readonly QueueOp[], lengt
   const entries = new Entries(base)
   const lists: Partial<Record<QueueListName, Item[]>> = {}
   for (const op of ops) {
-    const items = lists[op.list] ?? base[op.list]
-    const applied = applyOp(op, items, entries)
+    const applied = applyOp(op, base[op.list], entries, lists[op.list])
     if (!applied) return null
     lists[op.list] = applied
   }
@@ -75,8 +74,9 @@ export function applyQueueOps(base: SessionQueue, ops: readonly QueueOp[], lengt
   return result
 }
 
-/** One operation on one list. Never changes `items`. */
-function applyOp(op: QueueOp, items: readonly Item[], entries: Entries): Item[] | null {
+/** One operation on one list. Patches can reuse a copy created by earlier operations. */
+function applyOp(op: QueueOp, base: readonly Item[], entries: Entries, copy?: Item[]): Item[] | null {
+  const items = copy ?? base
   switch (op.op) {
     case 'splice': {
       if (op.at + op.remove > items.length) return null
@@ -109,7 +109,7 @@ function applyOp(op: QueueOp, items: readonly Item[], entries: Entries): Item[] 
       if (op.list === 'playOrder' || current === undefined) return null
       const entry = resolve(op.list, op.entry, entries)
       if (entry === undefined || keyOf(entry) !== keyOf(current)) return null
-      const result = [...items]
+      const result = copy ?? [...base]
       result[op.at] = entry
       return result
     }
@@ -144,9 +144,9 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
     if (before === after) continue
     // Applied as they are made, with the same resolver the client uses, so what a ref
     // names and what still needs a patch are what the client will see.
-    let items: readonly Item[] = before
+    let copy: Item[] | undefined
     const push = (op: QueueOp) => {
-      items = applyOp(op, items, entries)!
+      copy = applyOp(op, before, entries, copy)!
       ops.push(op)
       if (op.op === 'splice') inlined += op.insert.filter(item => typeof item !== 'string' && !('ref' in item)).length
       if (op.op === 'patch' && !('ref' in op.entry)) inlined += 1
@@ -154,15 +154,18 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
     for (const op of reshape(list, before, after, entries)) {
       if (op.op === 'permute' && op.from.length > limits.permute) return null
       push(op)
+      if (inlined > limits.inline) return null
     }
     if (list !== 'playOrder') {
       for (let at = 0; at < after.length; at += 1) {
         const want = after[at] as QueueEntry
-        const have = items[at] as QueueEntry
-        if (have !== want && !sameEntry(have, want)) push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })
+        const have = (copy ?? before)[at] as QueueEntry
+        if (have !== want && !sameEntry(have, want)) {
+          push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })
+          if (inlined > limits.inline) return null
+        }
       }
     }
-    if (inlined > limits.inline) return null
   }
   return JSON.stringify(ops).length > limits.bytes ? null : ops
 }

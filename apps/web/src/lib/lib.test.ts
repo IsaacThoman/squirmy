@@ -52,6 +52,13 @@ describe('lyrics', () => {
     expect(lines[0].startMs).toBe(8_500)
     expect(activeLine(lines, 9_000)).toBe(0)
   })
+
+  it('uses the last line when several lines start at the playback position', () => {
+    const lines = [1, 2, 2, 3].map(startMs => ({ startMs, text: 'Line' }))
+    expect(activeLine(lines, 0)).toBe(-1)
+    expect(activeLine(lines, 2)).toBe(2)
+    expect(activeLine(lines, 4)).toBe(3)
+  })
 })
 
 describe('reorder', () => {

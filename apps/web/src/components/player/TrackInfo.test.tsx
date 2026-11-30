@@ -1,3 +1,4 @@
+import { streamFormat } from '@squirmy/client-core'
 import type { SignalPath } from '@squirmy/contracts'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -8,7 +9,8 @@ import { devices, thisDeviceId } from '@/fixtures/server'
 import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
-import { QualityBadge, TrackInfoDialog } from './TrackInfo'
+import { FormatPill } from '@/components/music/FormatPill'
+import { TrackInfoDialog } from './TrackInfo'
 
 const song = track('amber')
 
@@ -42,23 +44,22 @@ function BadgeAndInfo({ value }: { value: Player }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <QualityBadge signal={value.state.signal} onOpen={() => setOpen(true)} />
+      <FormatPill format={streamFormat(value.state.signal)} onOpen={() => setOpen(true)} />
       <TrackInfoDialog player={value} open={open} onOpenChange={setOpen} />
     </>
   )
 }
 
-describe('quality badge', () => {
-  it('says Hi-Res Lossless or Lossless for a lossless stream, and nothing for a lossy one', () => {
-    const { unmount } = renderWithApp(<QualityBadge signal={hiRes} onOpen={() => {}} />)
-    expect(screen.getByRole('button', { name: 'Hi-Res Lossless, track info' })).toBeInTheDocument()
+describe('format pill', () => {
+  it('names what reaches the device: a lossless codec alone, a lossy one with its bitrate', () => {
+    const { unmount } = renderWithApp(<FormatPill format={streamFormat(hiRes)} onOpen={() => {}} />)
+    expect(screen.getByRole('button', { name: 'FLAC, lossless, track info' })).toHaveTextContent(/^FLAC$/)
     unmount()
-    const cd = { ...hiRes.delivery, sampleRate: 44_100, bitDepth: 16 }
-    const second = renderWithApp(<QualityBadge signal={{ ...hiRes, delivery: cd }} onOpen={() => {}} />)
-    expect(screen.getByRole('button', { name: 'Lossless, track info' })).toBeInTheDocument()
+    // A lossless file transcoded on its way plays as the transcode.
+    const second = renderWithApp(<FormatPill format={streamFormat(transcoded)} onOpen={() => {}} />)
+    expect(screen.getByRole('button', { name: 'AAC, 256 kilobits per second, track info' })).toHaveTextContent(/^AAC 256kbps$/)
     second.unmount()
-    // A lossless file transcoded on its way is not lossless where it plays.
-    renderWithApp(<QualityBadge signal={transcoded} onOpen={() => {}} />)
+    renderWithApp(<FormatPill format={streamFormat(null)} onOpen={() => {}} />)
     expect(screen.queryByRole('button')).toBeNull()
   })
 })
@@ -66,7 +67,7 @@ describe('quality badge', () => {
 describe('track info', () => {
   it('opens from the badge with what the device playing it says, named as the devices list names it', async () => {
     renderWithApp(<BadgeAndInfo value={player({ activeDeviceId: 'living-room', signal: hiRes })} />)
-    await userEvent.click(screen.getByRole('button', { name: 'Hi-Res Lossless, track info' }))
+    await userEvent.click(screen.getByRole('button', { name: 'FLAC, lossless, track info' }))
     const dialog = screen.getByRole('dialog', { name: 'Track info' })
     expect(within(dialog).getByText(song.title)).toBeInTheDocument()
     expect(within(dialog).getByText('Living Room')).toBeInTheDocument()

@@ -1,16 +1,18 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
-import { contextLabel } from '@squirmy/client-core'
+import { contextLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, MonitorSpeaker } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
+import { FormatPill } from '@/components/music/FormatPill'
 import { SaveHeart } from '@/components/music/LibrarySave'
 import { Dialog } from '@/components/ui/dialog'
 import { IconButton } from '@/components/ui/icon-button'
 import type { MenuEntry } from '@/components/ui/menu'
-import { AMBIENT_WASH } from '@/lib/ambient'
+import { useAppearance } from '@/lib/appearance'
+import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { hostControls, playingElsewhere, usePlayer, type Player } from '@/player/player-context'
@@ -25,7 +27,7 @@ import { QueueContent } from './Queue'
 import { SleepTimerButton } from './SleepTimer'
 import { playbackSpeedMenuEntries } from './playback-speed'
 import { SongContextMenu, SongMenuButton } from './SongMenu'
-import { QualityBadge, TrackInfoDialog } from './TrackInfo'
+import { TrackInfoDialog } from './TrackInfo'
 import { SeekBar, TransportButtons, VolumeControl } from './Transport'
 import { useNowPlayingWheel } from './use-now-playing-wheel'
 import './now-playing.css'
@@ -38,15 +40,6 @@ type NowPlayingProps = {
   pane: NowPlayingPane
   onPaneChange: (pane: NowPlayingPane) => void
 }
-
-/** The theme's background over the ambient artwork: a tint at the top, solid under the controls (`AMBIENT_WASH`). */
-const wash = `linear-gradient(to bottom, color-mix(in srgb, var(--background) ${AMBIENT_WASH.top * 100}%, transparent), color-mix(in srgb, var(--background) ${AMBIENT_WASH.middle * 100}%, transparent) 40%, var(--background))`
-
-/**
- * Secondary words over the backdrop are `--color-tint-muted-foreground`'s mix rather than the
- * theme's muted text, which can fall under 4.5:1 over a bright cover (color-themes.test.ts).
- */
-const mutedOverArt = '[--muted-foreground:color-mix(in_oklab,var(--foreground)_80%,var(--background))]'
 
 /**
  * Lean-back mode fills the screen when the browser lets a page do that, and the window
@@ -93,7 +86,7 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
       </div>
       <div className="now-playing-details relative min-h-0 min-w-0">
         <div data-now-playing-scroll id="now-playing-lyrics" inert={pane !== 'lyrics'} aria-hidden={pane !== 'lyrics'} className="now-playing-pane now-playing-lyrics overflow-clip">
-          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} />}
+          {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={pane === 'lyrics'} />}
         </div>
         <div data-now-playing-scroll id="now-playing-queue" inert={pane !== 'queue'} aria-hidden={pane !== 'queue'} className="now-playing-pane now-playing-queue flex flex-col overflow-hidden">
           {visited.has('queue') && <QueueContent player={player} modes={false} shown={pane === 'queue'} onNavigate={onClose} className="h-full" />}
@@ -105,7 +98,7 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
 
 /**
  * Full-screen player: big artwork over its slowly turning colors, with lyrics or the queue beside
- * it. Full screen (the button, or F) is lean-back mode: the cover and lyrics large, the controls
+ * it. Everything on it takes the artwork palette (`artworkVariables`), as on iOS. Full screen (the button, or F) is lean-back mode: the cover and lyrics large, the controls
  * hiding while the music plays.
  */
 export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayingProps) {
@@ -157,7 +150,7 @@ export function NowPlaying({ open, onOpenChange, pane, onPaneChange }: NowPlayin
             event.preventDefault()
             target.focus()
           }}
-          className={cn('now-playing-slide fixed inset-0 z-40 flex flex-col overflow-clip bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-foreground outline-none', mutedOverArt)}
+          className="now-playing-slide fixed inset-0 z-40 flex flex-col overflow-clip bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] text-foreground outline-none"
         >
           <NowPlayingContent pane={pane} onPaneChange={onPaneChange} onOpenChange={onOpenChange} leanBack={lean.leanBack} onLeanBack={lean.enter} onLeaveLeanBack={lean.exit} />
         </DialogPrimitive.Content>
@@ -187,6 +180,8 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const label = contextLabel(state.context)
   const late = useStillLoading(item?.entry, state.waiting)
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
+  const appearance = useAppearance().resolved
+  const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
   const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={() => onOpenChange(false)}>{children}</SongContextMenu> : children)
   const onToggleLike = () => {
     if (!item) return
@@ -195,15 +190,15 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   }
 
   return (
-    <>
+    // The tokens give way to the artwork palette for everything here; the box itself lays out nothing.
+    <div className="contents text-foreground" style={onArtwork}>
       <div aria-hidden className="absolute inset-0">
-        <AmbientArtwork artwork={artwork} playing={state.playing} />
-        <div className="absolute inset-0" style={{ backgroundImage: wash }} />
+        <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />
       </div>
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>
       {leanBack
-        ? <LeanBack player={player} onExit={onLeaveLeanBack} onNavigate={() => onOpenChange(false)} />
+        ? <LeanBack player={player} onExit={onLeaveLeanBack} onNavigate={() => onOpenChange(false)} onInfo={() => setInfo(true)} />
         : (
           <>
             <div className="relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 md:px-5">
@@ -258,7 +253,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
                   {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
                 </div>
-                <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} center={<QualityBadge signal={state.signal} onOpen={() => setInfo(true)} />} />
+                <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} center={<FormatPill format={streamFormat(state.signal)} onOpen={() => setInfo(true)} />} />
                 <div className="mt-1 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">
                   <div className="order-2 flex gap-8 md:order-1 md:w-40 md:gap-1 short-landscape:order-2! short-landscape:w-auto! short-landscape:gap-8!">
                     <IconButton label={pane === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} aria-controls="now-playing-lyrics" pressed={pane === 'lyrics'} onClick={() => toggle('lyrics')} className="max-md:size-11 pointer-coarse:size-11"><MessageSquareQuote /></IconButton>
@@ -275,6 +270,6 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
           </>
         )}
       <TrackInfoDialog player={player} open={info} onOpenChange={setInfo} />
-    </>
+    </div>
   )
 }

@@ -17,6 +17,12 @@ final class AudioSessionController: EngineSession {
     self.engine = engine
     self.log = log
     observe()
+  }
+
+  /// Tells the engine (and the log) the route it starts on. Separate from `init`, which runs
+  /// while whoever makes the engine holds its lock: logging and the engine's events take that
+  /// lock again, and on the same thread that is a deadlock.
+  func reportRoute() {
     report()
   }
 
@@ -84,8 +90,9 @@ final class AudioSessionController: EngineSession {
     observers += [
       center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] note in
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-        if raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable { self?.engine?.outputLost() }
-        self?.report()
+        let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+        if reason == .oldDeviceUnavailable { self?.engine?.outputLost() }
+        self?.report(reason: reason)
       },
       center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
         self?.configured = false
@@ -95,16 +102,23 @@ final class AudioSessionController: EngineSession {
     ]
   }
 
-  /// The route's kind and rate, which set how far ahead the engine renders and at what rate.
-  var route: (airPlay: Bool, sampleRate: Double) {
+  /// The route's kind, rate and latency, which set how far ahead the engine renders and at
+  /// what rate. The latency is what the output holds before a frame is heard: Bluetooth and
+  /// AirPlay take frames well ahead of the clock.
+  var route: OutputRoute {
     let session = AVAudioSession.sharedInstance()
     let airPlay = session.currentRoute.outputs.contains { $0.portType == .airPlay }
-    return (airPlay, session.sampleRate)
+    return OutputRoute(airPlay: airPlay, sampleRate: session.sampleRate, latency: session.outputLatency + session.ioBufferDuration)
   }
 
-  private func report() {
+  private func report(reason: AVAudioSession.RouteChangeReason? = nil) {
     let route = route
-    engine?.routeChanged(airPlay: route.airPlay, sampleRate: route.sampleRate)
+    let session = AVAudioSession.sharedInstance()
+    // For the log: dropouts can depend on the route (Bluetooth, AirPlay) and its buffering.
+    let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue) “\($0.portName)”" }.joined(separator: ", ")
+    log("route\(reason.map { " changed (\($0.rawValue))" } ?? ""): \(outputs.isEmpty ? "none" : outputs), \(Int(route.sampleRate)) Hz, "
+      + "output latency \(Int(session.outputLatency * 1000)) ms, I/O buffer \(Int(session.ioBufferDuration * 1000)) ms")
+    engine?.routeChanged(airPlay: route.airPlay, sampleRate: route.sampleRate, latency: route.latency)
   }
 }
 #endif

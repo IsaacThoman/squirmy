@@ -1,4 +1,4 @@
-import { audioQualityLabel, signalQuality, type TrackInfoSection } from '@squirmy/client-core';
+import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
 import { queryKeys, type SignalPath } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { BlurView } from 'expo-blur';
@@ -8,10 +8,9 @@ import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSignedInApi } from '../../account/AccountProvider';
 import { usePlaybackState } from '../../playback';
 import { trackInfoNote, trackInfoSections } from '../../player/trackInfo';
-import { Icon } from '../../ui';
 import { Button } from '../Button';
+import { FormatPill } from '../FormatPill';
 import { colors, type } from '../theme';
-import { ink } from './ink';
 import { useMenuKey } from './useMenuKey';
 
 const panelWidth = 1120;
@@ -76,14 +75,9 @@ function Section({ section }: { section: TrackInfoSection }) {
   </View>;
 }
 
-/** "Lossless" or "Hi-Res Lossless" under Now Playing's titles, as the system's music app badges it; nothing for a lossy stream. */
+/** What reaches the device, as a format pill under Now Playing's titles: "FLAC", "AAC 256kbps". */
 export function QualityBadge({ signal }: { signal: SignalPath | null }) {
-  const quality = signalQuality(signal);
-  if (!quality) return null;
-  return <View accessible accessibilityLabel={audioQualityLabel(quality)} style={styles.badge}>
-    <Icon name="waveform" size={20} color={ink.muted} />
-    <Text style={styles.badgeText}>{audioQualityLabel(quality)}</Text>
-  </View>;
+  return <FormatPill format={streamFormat(signal)} style={styles.badge} />;
 }
 
 const styles = StyleSheet.create({
@@ -105,9 +99,5 @@ const styles = StyleSheet.create({
   value: { ...type.caption, color: colors.text, flexShrink: 1, textAlign: 'right' },
   note: { ...type.body, color: colors.secondary, marginTop: 30 },
   done: { position: 'absolute', left: 44, bottom: 44 },
-  badge: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingHorizontal: 12, paddingVertical: 4,
-    borderRadius: 8, borderWidth: 2, borderColor: ink.quiet,
-  },
-  badgeText: { ...type.footnote, fontWeight: '700', color: ink.muted },
+  badge: { marginTop: 12 },
 });

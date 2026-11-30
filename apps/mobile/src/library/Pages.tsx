@@ -1,8 +1,8 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumNote, albumQuality, ARTIST_BLOCKED_LABEL, audioQualityLabel, artistAvailabilityNote, formatReleaseDate, isArtistBlocked, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
@@ -10,7 +10,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
-import { awaitsTrackList, trackListWaitMs } from '../data/albums';
+import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
@@ -28,6 +28,7 @@ import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { useClaimEdgeColor } from '../edgeColor';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
+import { FormatPill } from '../FormatPill';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
@@ -45,14 +46,21 @@ import { albumActions, albumMixAvailable, playActions } from './albumActions';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
-import { confirmQueued } from './queued';
+import { reportQueued } from './queued';
 import { uniqueTracks } from './loadAll';
 import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
+import { artistFacts } from './artistFacts';
+import { releasesId, songsId, splitId } from './pageIds';
+import { albumFooter, blockedArtistBody, blockedArtistTitle, discHeading } from './pageText';
+import { releaseTile } from './releaseTile';
+import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
+import { songCount } from './songCount';
+import { useOverdue } from './useOverdue';
+import { emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { LongSongList, SongList, type SongListProps } from './SongList';
-import { besideArtist } from './collectionMenu';
 import { chunk } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
@@ -247,11 +255,6 @@ function SongCountLine({ text }: { text: string }) {
   return <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.songCount} accessibilityLabel={text}>{text.toUpperCase()}</Text>;
 }
 
-/** `1,234 songs · 3 hr`; `60+ songs` for a list still to load more pages, whose total would undercount. */
-function songCount(tracks: readonly TrackSummary[], durationMs = tracks.reduce((sum, track) => sum + track.durationMs, 0), complete = true) {
-  return songCountLabel(tracks.length, { durationMs, complete });
-}
-
 function share(message: string) {
   tapFeedback();
   void Share.share({ message }).catch(() => Alert.alert('Sharing unavailable'));
@@ -264,17 +267,6 @@ function useShare() {
     tapFeedback();
     shareItem(target, text);
   };
-}
-
-/** True once the page has waited `trackListWaitMs` for the songs of the album `id`. As on web. */
-function useOverdue(awaiting: boolean, id: string): boolean {
-  const [overdue, setOverdue] = useState<string | null>(null);
-  useEffect(() => {
-    if (!awaiting) return;
-    const timer = setTimeout(() => setOverdue(id), trackListWaitMs);
-    return () => clearTimeout(timer);
-  }, [awaiting, id]);
-  return awaiting && overdue === id;
 }
 
 export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
@@ -358,7 +350,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     play: shuffle => play(shuffle),
     enqueue: placement => {
       actions.enqueue(tracks, placement);
-      confirmQueued(placement);
+      reportQueued(data.title, placement);
     },
     openSimilar: albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
     addToPlaylist: () => onOpen(albumPlaylistSheet(data.id)),
@@ -383,19 +375,17 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const versions = album.data && !album.isPlaceholderData && !offline
     ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion) : false;
 
-  const quality = album.isPlaceholderData ? null : albumQuality(data);
+  const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
   return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
     details={<>
-      {quality && <View style={styles.detailLine} accessible accessibilityLabel={audioQualityLabel(quality)}>
-        <Icon name="waveform" size={13} color={colors.muted} />
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{audioQualityLabel(quality)}</Text>
-      </View>}
       {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
       {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
+      {/* On its own line under the count, at the start of the column beside the cover (in its middle under it). */}
+      {format && <View style={styles.formatRow}><FormatPill format={format} /></View>}
     </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
@@ -493,7 +483,7 @@ function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
       offset += disc.tracks.length;
       return <View key={disc.disc}>
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.discHeader}>
-          {disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}
+          {discHeading(disc)}
         </Text>
         <SongList tracks={disc.tracks} numbered album={page} onPlay={index => onPlay(start + index)} onTrackMenu={onTrackMenu} />
       </View>;
@@ -504,9 +494,7 @@ function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
 /** Under the tracklist, as on a record's back: when it came out, and who put it out. Shown with no songs listed too, as on web. */
 function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
   const styles = useStyles();
-  const date = album.releaseDate ? formatReleaseDate(album.releaseDate) : null;
-  const year = album.year ?? (album.releaseDate ? Number(album.releaseDate.slice(0, 4)) || null : null);
-  const label = album.label ? ['℗', year, album.label].filter(Boolean).join(' ') : null;
+  const { date, label } = albumFooter(album);
   if (!date && !label) return null;
   return <View style={styles.albumFooter}>
     {date && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{date}</Text>}
@@ -561,7 +549,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     play: shuffle => play(shuffle),
     enqueue: placement => withAll(false, undefined, all => {
       actions.enqueue(all, placement);
-      confirmQueued(placement);
+      reportQueued(title, placement);
     }),
   });
   // Playing could load only part of the list: it says so under the header, for a few seconds.
@@ -594,7 +582,7 @@ function LikedScreen(props: PageProps) {
     complete={!liked.data || !liked.hasNextPage}
     playAll={liked.data ? playAll : undefined}
     context={{ type: 'liked', id: null, title: 'Liked Songs' }} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
-    empty={{ title: 'No liked songs yet', description: 'Tap the heart on any song to add it to Liked Songs.' }} props={props} />;
+    empty={emptyLiked('phone')} props={props} />;
 }
 
 function HistoryScreen(props: PageProps) {
@@ -605,7 +593,7 @@ function HistoryScreen(props: PageProps) {
   return <TrackListPage item={recentCollection(props.link)} title="Recently Played" info="Listening history"
     tracks={tracks} complete={!history.hasNextPage} playAll={playAll} context={{ type: 'history', id: null, title: 'Recently Played' }}
     loadMore={history.loadMore} loadingMore={history.isFetchingNextPage}
-    empty={{ title: 'Nothing played yet', description: 'Play a song and it will appear in your history.' }} props={props} />;
+    empty={emptyHistory} props={props} />;
 }
 
 function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
@@ -630,10 +618,11 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   // The kept copy has no item ids, and edits need the server.
-  const mine = Boolean(data) && state.status === 'signedIn' && data!.ownerId === state.user.id && Boolean(playlist.data) && !offline;
+  const viewer = state.status === 'signedIn' ? state.user.id : null;
+  const mine = Boolean(data) && data!.ownerId === viewer && Boolean(playlist.data) && !offline;
   // A smart playlist's songs come from its rules (Edit Rules): none are moved or removed here.
   const smart = Boolean(data?.smart);
-  const editsItems = !smart && (mine || (Boolean(playlist.data) && !offline && data?.collaboratorRole === 'edit'));
+  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: Boolean(playlist.data), offline });
   const play = (shuffle?: boolean, start?: number) => {
     if (!data) return;
     tapFeedback();
@@ -642,7 +631,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const itemIds = useMemo(() => items?.map(item => item.itemId) ?? [], [items]);
   const songListProps: SongListProps = {
     tracks,
-    addedByNames: data?.collaborative ? items?.map(item => item.addedByName) : undefined,
+    addedByNames: data ? addedByNames(data) : undefined,
     onPlay: start => play(undefined, start),
     onTrackMenu: (track, index) => onTrackMenu(track, editsItems ? { id, itemId: itemIds[index]! } : undefined),
     playlist: editsItems ? {
@@ -672,7 +661,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       play: shuffle => play(shuffle),
       enqueue: placement => {
         actions.enqueue(tracks, placement);
-        confirmQueued(placement);
+        reportQueued(data.name, placement);
       },
     }),
     ...mine ? [
@@ -686,7 +675,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playlistItem = playlistCollection(data, link);
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
     details={tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
-    artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={data.collaborative ? 'Collaborative Playlist' : smart ? 'Smart Playlist' : 'Playlist'}
+    artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
     description={data.description}
     status={<>{failure && <FailureLine message={failure} />}{control.status}</>}
     nav={[
@@ -699,9 +688,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { props: songListProps } : undefined}>
-    {tracks.length ? null : smart ? <EmptyState icon="music.note.list" title="No songs match yet"
-      description="Songs show up here as soon as music that fits its rules arrives." /> : <EmptyState icon="music.note.list" title="No songs yet"
-      description="Add songs from any song’s menu with Add to playlist." />}
+    {tracks.length ? null : <EmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
   </DetailPage>;
 }
 
@@ -711,9 +698,9 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
   return <View style={styles.blockedBanner} accessibilityRole="summary">
     <View style={styles.blockedBannerHeader}>
       <Icon name="nosign" size={18} color={colors.muted} />
-      <Text style={styles.blockedBannerTitle}>You’ve blocked this artist</Text>
+      <Text style={styles.blockedBannerTitle}>{blockedArtistTitle}</Text>
     </View>
-    <Text style={styles.blockedBannerBody}>Songs by {name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+    <Text style={styles.blockedBannerBody}>{blockedArtistBody(name)}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={`Unblock ${name}`} onPress={() => { tapFeedback(); onUnblock(); }}
       style={({ pressed }) => [styles.blockedBannerButton, pressed && styles.pressed]}>
       <Text style={styles.blockedBannerButtonText}>Unblock artist</Text>
@@ -788,7 +775,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
   return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={data.image?.color ?? null} title={data.name}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
-    info={[blocked ? 'Artist · Blocked' : 'Artist', data.disambiguation, ...data.genres.slice(0, 2), !placeholder && artistAvailabilityNote(data, viewer)].filter(Boolean).join('  ·  ')}
+    info={artistFacts(data, { blocked, placeholder, viewer, lead: true })}
     status={<>
       {radioFailed && <FailureLine message={`${radioFailure}.`} />}
       {downloadError && !kept && <FailureLine message={downloadError} />}
@@ -840,7 +827,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
         onPress={group.total > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
       {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
-      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseCollection(album, group.key, link, artist.id, blocked))} />
+      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseTile(album, group.key, link, artist.id, blocked))} />
     </View>)}
     {artist.similar.length > 0 && <View style={styles.section}>
       <SectionTitle title="Similar Artists" />
@@ -859,25 +846,6 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
 }
 
 /**
- * A release tile on an artist's pages: its year and type, or for another artist's release its
- * year and who made it (web says both too). The year leads, as in `releaseSubtitle`, so a long
- * credit cut short does not take it.
- */
-function releaseCollection(album: AlbumSummary, group: string, link: PageProps['link'], artistId: string, blocked = false) {
-  const item = besideArtist(albumCollection(album, link, group === appearsOnKey ? [album.year, album.artistCredit].filter(Boolean).join(' · ') : releaseSubtitle(album)), artistId);
-  return blocked ? { ...item, dim: true } : item;
-}
-
-/** The id of a page of one discography heading, `<artist>~<heading>`. */
-const releasesId = (artistId: string, group: string) => `${artistId}~${group}`;
-/** The id of a page of songs, `<source>~<id>`: an artist's top songs, a Home section, or a mix (`mix~<id>`, from `mixCollection`). */
-const songsId = (source: 'top' | 'home', id: string) => `${source}~${id}`;
-const splitId = (id: string) => {
-  const at = id.indexOf('~');
-  return at < 0 ? [id, ''] as const : [id.slice(0, at), id.slice(at + 1)] as const;
-};
-
-/**
  * Every release under one heading of an artist's discography, from "See all": paged from the
  * server for one of its sections.
  */
@@ -891,7 +859,7 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
-  const items = useMemo(() => albums.map(album => releaseCollection(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
+  const items = useMemo(() => albums.map(album => releaseTile(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData;
   return <CollectionGridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} items={items} onBack={onBack}
     bottomInset={bottomInset}
@@ -938,7 +906,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   const data = mix.data;
   return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}
     context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'Nothing in this mix plays right now', description: 'Its songs are back once their music is on the server again.' }} props={props} />;
+    empty={emptyMix} props={props} />;
 }
 
 function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProps }) {
@@ -947,7 +915,7 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
   const data = artist.data;
   return <TrackListPage item={artistCollection(data, props.link)} title="Top Songs" info={data.name} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'No top songs', description: 'The server has no top songs for this artist yet.' }} props={props} />;
+    empty={emptyTopSongs} props={props} />;
 }
 
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {
@@ -957,7 +925,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
   const item: Collection = { key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id) };
   return <TrackListPage item={item} title={section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'Nothing here yet', description: 'Play some music and it shows up here.' }} props={props} />;
+    empty={emptyHomeSongs} props={props} />;
 }
 
 const noop = () => undefined;
@@ -1040,7 +1008,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
   centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
-  detailLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  formatRow: { flexDirection: 'row', marginTop: 6 },
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
