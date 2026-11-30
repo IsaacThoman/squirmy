@@ -11,7 +11,7 @@ import { useRealtime } from './data/realtime';
 import { useCanPlay, useViewer } from './downloads/DownloadsProvider';
 import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
-import { useAlbum, useAllPlaylists, useTrackVersions } from './data/queries';
+import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from './data/queries';
 import { usePageLinks } from './library/links';
 import { matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
@@ -24,7 +24,7 @@ import NowPlaying, { SystemVolumeSlider } from '../modules/now-playing';
 import {
   SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
-import { trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from './player/trackInfo';
+import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from './player/trackInfo';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from './player/detach';
 import { announce } from './inlineFeedback';
 import { playlistAddFailure } from './library/failures';
@@ -205,11 +205,14 @@ export function TrackInfoSheet() {
   const { track, signal, output, session, current } = usePlaybackState();
   const where = { signal, output: session.activeDeviceId ? output : null };
   const note = trackInfoNote(where);
+  const analysis = analysisRows(useTrackSonic(track?.id).data);
   return (
     <Sheet title="Track info">
       <TrackSummary track={track} subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
       {trackInfoSections(where).map(section => <SheetFacts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <SheetNote>{note}</SheetNote>}
+      {/* The song's tempo and key, as the TV shows them, once the server has analysed it. */}
+      {analysis.length > 0 && <SheetFacts title="Analysis" rows={analysis} />}
       {current && <TrackVersionsSection trackId={current.trackId} albumId={current.albumId ?? null}
         playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </Sheet>
