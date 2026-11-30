@@ -18,7 +18,7 @@ import {
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { libraryRows, type LibraryRow } from './library/libraryRows';
-import { emptyLibrary, emptyServer, listsNothing } from './library/libraryEmpty';
+import { emptyServer } from './library/libraryEmpty';
 import { shownMatches } from './library/librarySearch';
 import { localResults } from './library/localSearch';
 import { useLocalSearch } from './library/useLocalSearch';
@@ -182,7 +182,6 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
   const contentGap = 12;
   const { width, fontScale } = useWindowDimensions();
   const actions = usePlaybackActions();
-  const router = useRouter();
   const list = useAnimatedRef<Animated.FlatList<LibraryRow>>();
   const scrollOffset = useScrollOffset(list);
   useTabRetap(() => list.current?.scrollToOffset({ offset: 0, animated: true }));
@@ -271,8 +270,8 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
     onPlay: start => actions.playTracks(tracks, { start, context: { type: 'other', id: null, title: 'Songs' } }),
   });
   const empty = !items.length && !tracks.length;
-  const libraryEmpty = category === 'Library' && !query && library.data && !library.hasNextPage
-    && listsNothing(server ? { server, items: serverAlbums.items } : { server, items: libraryItems.items });
+  // The Library always lists Liked Songs, so only the server's music can be empty here.
+  const serverEmpty = server && category === 'Library' && !query && library.data && !library.hasNextPage && !serverAlbums.items.length;
   // Counted before what is outside the library is left out: the server stopped at the limit either way.
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
@@ -293,11 +292,6 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
         cover={<CollectionCover item={row.item} size={50} radius={radii.rowCover} />} href={row.item.href} actions={collectionActions(row.item)} />;
     }
   }, [collectionActions, renderSong, size, styles]);
-  // An empty library is an invitation: the server's music is a page away, and Search finds the rest.
-  const emptyActions = [
-    { title: 'Browse this server', onPress: () => { tapFeedback(); onOpen(serverMusicHref('library')); } },
-    { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } },
-  ];
   const title = server ? 'On this server' : currentFolder?.name ?? category;
   const scrollToTop = () => list.current?.scrollToOffset({ offset: 0, animated: false });
   const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
@@ -358,7 +352,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && libraryEmpty && (server ? <EmptyState {...emptyServer} /> : <EmptyState {...emptyLibrary('phone')} actions={emptyActions} />)}
+        {!playlistScope && serverEmpty && <EmptyState {...emptyServer} />}
         {!playlistScope && category !== 'Library' && !query && active.data && empty && !loadMore
           && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
             description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
