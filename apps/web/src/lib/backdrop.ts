@@ -54,6 +54,9 @@ export function artworkVariables(appearance: ThemeAppearance, flat: string): Rec
     '--faded-foreground': palette.fadedTitle,
     // The action color is the text's here, so a pressed toggle (lyrics, the queue) is filled as well.
     '--pressed-fill': palette.chip,
+    // The format pill (`FormatPill`): its fill and label, from the shared palette.
+    '--format-pill': palette.formatPill,
+    '--format-pill-foreground': palette.formatPillLabel,
   }
 }
 

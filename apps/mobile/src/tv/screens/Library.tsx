@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import type { Api } from '../../account/AccountProvider';
-import { useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylists, useServerAlbums } from '../../data/queries';
+import { useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { emptyLibrary, emptyServer, listsNothing } from '../../library/libraryEmpty';
@@ -11,19 +11,21 @@ import { pageHref, type Page } from '../../library/links';
 import {
   albumCollection, artistCollection, likedCollection, playlistCollection, recentCollection, type Collection,
 } from '../../library/shared';
+import { pinnedFirst, playlistsShown } from '../../library/playlistFolders';
 import { sortOptions, type SortName } from '../../library/sorting';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Button, SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
+import { OfflineMark } from '../OfflineMark';
 import { Backdrop, InlineFailure } from '../Page';
 import { TabRoot } from '../Sidebar';
 import { SongRow } from '../SongRow';
 import { colors, tv, type } from '../theme';
 import { CollectionGrid, MoreSpinner } from '../pages/CollectionGrid';
 import {
-  categories, categorySort, categorySorts, countLabel, genreCategory, genreOf, listSort, serverCategory, type Category, type CategoryId,
+  categories, categorySort, categorySorts, countLabel, defaultCategorySort, genreCategory, genreOf, listSort, serverCategory, type Category, type CategoryId,
 } from './libraryCategories';
 
 /** Where the categories and the page beside them begin, under the sidebar's pill. */
@@ -85,6 +87,7 @@ export function LibraryScreen() {
     <TVFocusGuideView autoFocus style={styles.content}>
       <CategoryContent key={category.id} category={category} sort={sort} onSort={setSort} onChoose={choose} />
     </TVFocusGuideView>
+    <OfflineMark />
   </View></TabRoot>;
 }
 
@@ -142,8 +145,7 @@ function AllContent({ category, sort, onSort, onChoose }: ContentProps) {
   }), [list.items, sort]);
   const empty = list.data && !list.hasNextPage && listsNothing({ server: false, items: list.items });
   return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={empty ? [] : items}
-    empty={<Empty icon={emptyLibrary.icon} title={emptyLibrary.title}
-      description="Albums and songs you save show up here, with the music you upload. Find something you love on this server or in Search, and choose the heart.">
+    empty={<Empty {...emptyLibrary('tv')}>
       <View style={styles.emptyButtons}>
         <Button label="Browse this server" onPress={() => onChoose('server')} />
         <Button label="Find music" icon="magnifyingglass" onPress={() => router.navigate('/(tabs)/(search)')} />
@@ -151,12 +153,31 @@ function AllContent({ category, sort, onSort, onChoose }: ContentProps) {
     </Empty>} />;
 }
 
-/** Liked Songs and history, then the playlists the viewer can see. */
+/**
+ * Liked Songs and history, then the playlists the viewer can see, as the phone lists them: the
+ * pins first, the folders as buttons over them, and a folder's playlists once it is opened.
+ */
 function PlaylistsContent({ category, sort, onSort }: ContentProps) {
-  const list = usePlaylists();
-  const items = useMemo(() => [likedCollection(link), recentCollection(link), ...list.items.map(playlist => playlistCollection(playlist, link))],
-    [list.items]);
-  return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'playlist')} sort={sort} onSort={onSort} list={list} items={items} />;
+  const list = useAllPlaylists();
+  const folders = usePlaylistFolders(true);
+  // The Library's own list says which playlists are pinned; All has it already.
+  const library = useLibraryItems(sortOptions[defaultCategorySort('all')]);
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const folder = folders.data?.find(item => item.id === folderId);
+  const pins = useMemo(() => new Set(library.items.flatMap(item => !item.pinned ? []
+    : item.kind === 'liked' ? [likedCollection(link).key] : item.kind === 'playlist' ? [item.playlist.id] : [])), [library.items]);
+  const items = useMemo(() => {
+    const shown = playlistsShown(list.items, { folder, folders: folders.data, searching: false }).map(playlist => playlistCollection(playlist, link));
+    return pinnedFirst(folder ? shown : [likedCollection(link), recentCollection(link), ...shown], pins);
+  }, [folder, folders.data, list.items, pins]);
+  const shownFolders = folder ? [] : folders.data ?? [];
+  return <Grid category={category} title={folder?.name} detail={countLabel(folder ? items.length : list.items.length, !list.hasNextPage, 'playlist')}
+    sort={sort} onSort={onSort} list={list} items={items}
+    buttons={folder && <Button label="All folders" icon="chevron.left" onPress={() => setFolderId(null)} />}
+    extra={shownFolders.length > 0 && <View style={styles.folders}>
+      {shownFolders.map(item => <Button key={item.id} label={item.name} icon="folder" accessibilityLabel={`Open folder ${item.name}`} onPress={() => setFolderId(item.id)} />)}
+    </View>}
+    empty={folder && <Empty icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />} />;
 }
 
 function ArtistsContent({ category, sort, onSort }: ContentProps) {
@@ -190,13 +211,19 @@ function GenreContent({ category, sort, onSort, genre }: ContentProps & { genre:
 }
 
 /** A category's tiles, under its title, how many there are, and its sorts. */
-function Grid({ category, detail, sort, onSort, list, items, empty }: {
-  category: Category; detail: string; sort: SortName; onSort: (name: SortName) => void; list: Paged; items: readonly Collection[]; empty?: ReactElement;
+function Grid({ category, title, detail, sort, onSort, list, items, buttons, extra, empty }: {
+  category: Category; title?: string; detail: string; sort: SortName; onSort: (name: SortName) => void; list: Paged; items: readonly Collection[];
+  /** Beside the sorts, such as All folders inside a playlist folder. */
+  buttons?: ReactNode;
+  /** Over the tiles, such as the playlist folders. */
+  extra?: ReactNode;
+  empty?: ReactElement | false;
 }) {
   return <CollectionGrid items={items} columns={columns} size={tile} onEndReached={list.loadMore} contentStyle={styles.listContent}
     header={<>
-      <Header category={category} detail={list.data ? detail : undefined} sort={sort} onSort={onSort} />
-      <ListState list={list} what={libraryWhat(category)} empty={list.data && !items.length && !list.hasNextPage ? empty : undefined} />
+      <Header category={category} title={title} detail={list.data ? detail : undefined} sort={sort} onSort={onSort} buttons={buttons} />
+      {extra}
+      <ListState list={list} what={libraryWhat(category)} empty={list.data && !items.length && !list.hasNextPage && empty ? empty : undefined} />
     </>}
     footer={<MoreSpinner loading={list.isFetchingNextPage} />} />;
 }
@@ -254,13 +281,13 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
  * system's music app heads its library's lists. The buttons are one focus target from below,
  * however far right they sit.
  */
-function Header({ category, detail, sort, onSort, buttons }: {
-  category: Category; detail?: string; sort: SortName; onSort: (name: SortName) => void; buttons?: ReactNode;
+function Header({ category, title, detail, sort, onSort, buttons }: {
+  category: Category; title?: string; detail?: string; sort: SortName; onSort: (name: SortName) => void; buttons?: ReactNode;
 }) {
   const sorts = categorySorts(category.id);
   return <View style={styles.header}>
     <View style={styles.headerWords}>
-      <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{category.title}</Text>
+      <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title ?? category.title}</Text>
       <Text style={styles.detail} numberOfLines={1}>{detail ?? ' '}</Text>
     </View>
     <TVFocusGuideView autoFocus style={styles.headerButtons}>
@@ -320,4 +347,5 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', gap: 18, paddingVertical: 100, paddingHorizontal: 40 },
   emptyText: { ...type.body, color: colors.secondary, textAlign: 'center', maxWidth: 1000 },
   emptyButtons: { flexDirection: 'row', gap: 24, marginTop: 20 },
+  folders: { flexDirection: 'row', flexWrap: 'wrap', gap: 24, marginTop: -10, marginBottom: 40 },
 });

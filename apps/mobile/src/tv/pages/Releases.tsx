@@ -9,8 +9,8 @@ import { InlineFailure } from '../Page';
 import { useNavigate } from '../routes';
 import { colors, type } from '../theme';
 import { GridPage } from './CollectionGrid';
-import { splitId } from './pageIds';
-import { releaseTile } from './releaseTile';
+import { splitId } from '../../library/pageIds';
+import { releaseTile } from '../../library/releaseTile';
 
 /**
  * Every release under one heading of an artist's discography, from its See all: paged from the
@@ -27,10 +27,7 @@ export function ReleasesPage({ id }: { id: string }) {
   const paged = isArtistSectionKey(key) && Boolean(artist.data);
   const releases = useArtistReleases(artistId, isArtistSectionKey(key) ? key : 'album', paged);
   const albums = paged ? releases.items : group?.albums ?? [];
-  const items = useMemo(() => albums.map(album => {
-    const tile = releaseTile(album, key, link, artistId);
-    return blocked ? { ...tile, dim: true } : tile;
-  }), [albums, artistId, blocked, key, link]);
+  const items = useMemo(() => albums.map(album => releaseTile(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData || (paged && !releases.data);
   const failed = (artist.isError && !artist.data) ? artist : paged && releases.isError && !releases.data ? releases : null;
   const state = failed

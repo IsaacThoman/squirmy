@@ -1,22 +1,21 @@
-import { albumTypeLabel, artistAvailabilityNote, isArtistBlocked, plural } from '@squirmy/client-core';
+import { albumTypeLabel, isArtistBlocked, plural } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
-import { useSignedInApi } from '../../account/AccountProvider';
 import { releaseGroups } from '../../data/artists';
 import { useArtworkImage } from '../../data/artwork';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { artistFacts } from '../../library/artistFacts';
 import { heartButton } from '../../library/heart';
+import { useArtistRadio } from '../../library/useArtistRadio';
+import { blockedArtistBody, blockedArtistTitle } from '../../library/pageText';
 import { pageHref } from '../../library/links';
-import { useStartGuard } from '../../library/pending';
 import { albumCollection, artistCollection, useCollectionDim, type Collection } from '../../library/shared';
-import { radioStartingNotice } from '../../library/trackActionList';
 import { usePlaybackActions } from '../../playback';
-import { playbackStatus } from '../../player/usePlaybackStatus';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -26,11 +25,13 @@ import { useCollectionMenu } from '../menus';
 import { Backdrop, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { compactCardHeight, SongCard } from '../screens/ResultCard';
+import { OfflineMark } from '../OfflineMark';
 import { Shelf } from '../Shelf';
+import { TextCard } from '../TextCard';
 import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
-import { releasesId, songsId } from './pageIds';
-import { releaseTile } from './releaseTile';
+import { releasesId, songsId } from '../../library/pageIds';
+import { releaseTile } from '../../library/releaseTile';
 import { SeeAllTile } from './SeeAllTile';
 
 /** Where the name sits over the artist's picture, as the system's music app sets it. */
@@ -54,13 +55,11 @@ export function ArtistPage({ id }: { id: string }) {
 }
 
 function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder: boolean }) {
-  const api = useSignedInApi();
   const actions = usePlaybackActions();
   const { canPlay, offline, viewer } = useAvailability();
   const liked = useLiked('artist', artist.id, artist.liked);
   const likeFailure = useLikeFailure('artist', artist.id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
-  const starts = useStartGuard();
   const { tab, open } = useNavigate();
   const menu = useCollectionMenu();
   const dim = useCollectionDim();
@@ -79,18 +78,12 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   const playable = !blocked && top.some(canPlay);
   // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
   const radioOffered = !placeholder && !offline && !blocked && artist.radio;
+  const artistRadio = useArtistRadio();
   const radio = () => {
-    if (!api || blocked) return;
-    starts.run('radio', () => {
-      const starting = playbackStatus.report(radioStartingNotice);
-      return api.radio.artist(artist.id).then(answer => {
-        playbackStatus.withdraw(starting);
-        actions.playRadio(answer);
-      }, () => playbackStatus.report({ message: `Couldn’t start a radio for ${artist.name}` }));
-    });
+    if (!blocked) artistRadio.start(artist);
   };
   const heart = heartButton(liked, artist.name, likeFailure);
-  const facts = [blocked ? 'Blocked' : null, artist.disambiguation, ...artist.genres.slice(0, 2), !placeholder && artistAvailabilityNote(artist, viewer)].filter(Boolean).join(' · ');
+  const facts = artistFacts(artist, { blocked, placeholder, viewer, lead: false });
   const hasImage = Boolean(artist.image);
 
   return <View style={styles.page}>
@@ -121,8 +114,8 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
       {blocked && (
         <View style={styles.blockedBanner}>
           <View style={styles.blockedText}>
-            <Text style={styles.blockedTitle}>You’ve blocked this artist</Text>
-            <Text style={styles.blockedBody}>Songs by {artist.name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+            <Text style={styles.blockedTitle}>{blockedArtistTitle}</Text>
+            <Text style={styles.blockedBody}>{blockedArtistBody(artist.name)}</Text>
           </View>
           <SystemButton label="Unblock artist" icon="nosign" prominent onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
         </View>
@@ -131,10 +124,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         {row.length > 0 && <TopRow artistId={artist.id} items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
           onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} link={link} />}
         {groups.map(group => {
-          const items = group.albums.slice(0, shelfLimit).map(album => {
-            const tile = dim(releaseTile(album, group.key, link, artist.id));
-            return blocked ? { ...tile, dim: true } : tile;
-          });
+          const items = group.albums.slice(0, shelfLimit).map(album => dim(releaseTile(album, group.key, link, artist.id, blocked)));
           const more = group.total > items.length;
           return <Shelf<Collection | null> key={group.key} title={group.title} items={more ? [...items, null] : items}
             keyOf={item => item?.key ?? 'see-all'}
@@ -143,12 +133,13 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         })}
         {artist.similar.length > 0 && <Shelf title="Similar Artists" items={artist.similar.map(similar => artistCollection(similar, link))}
           keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} size={220} />} />}
-        {artist.bio ? <About name={artist.name} bio={artist.bio} /> : null}
+        {artist.bio ? <TextCard title="About" label={`About ${artist.name}`} text={artist.bio} /> : null}
         {!top.length && !groups.length && !artist.similar.length && <Text style={styles.note}>
           {artist.detailPending ? 'Still gathering this artist’s music…' : 'The server has no music by this artist yet.'}
         </Text>}
       </>}
     </Animated.ScrollView>
+    <OfflineMark />
   </View>;
 }
 
@@ -225,18 +216,6 @@ function LatestCard({ album, collection, onPress }: { album: AlbumSummary; colle
   </Menu>;
 }
 
-/** The biography, a few lines of it; choosing it shows all of it, and again fewer. */
-function About({ name, bio }: { name: string; bio: string }) {
-  const [open, setOpen] = useState(false);
-  return <View style={styles.about}>
-    <Text style={styles.aboutTitle}>About</Text>
-    <Focusable accessibilityLabel={`About ${name}`} accessibilityHint={open ? 'Shows less' : 'Shows the whole biography'} onPress={() => setOpen(!open)}
-      scale={1.02} liftStyle={({ focused }) => [styles.aboutCard, focused && styles.aboutFocused]}>
-      <Text style={styles.bio} numberOfLines={open ? undefined : 4}>{bio}</Text>
-    </Focusable>
-  </View>;
-}
-
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   scroll: { flex: 1, overflow: 'visible' },
@@ -260,11 +239,6 @@ const styles = StyleSheet.create({
   latestYear: { ...type.caption },
   latestTitle: { ...type.headline, fontSize: 34 },
   latestFacts: { ...type.subhead },
-  about: { marginHorizontal: tv.gutter, marginBottom: tv.shelfGap },
-  aboutTitle: { ...type.section, marginBottom: 22 },
-  aboutCard: { maxWidth: 1300, padding: 32, borderRadius: 18, backgroundColor: colors.platter },
-  aboutFocused: { backgroundColor: 'rgba(255,255,255,0.22)' },
-  bio: { ...type.body, color: colors.text, lineHeight: 42 },
   blockedBanner: {
     marginHorizontal: tv.gutter, marginBottom: tv.shelfGap, padding: 32, borderRadius: 20,
     backgroundColor: colors.platter, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 32,

@@ -1,40 +1,62 @@
-import { albumNote, formatReleaseDate, relatedAlbums, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
-import type { AlbumDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { useCallback, useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { albumNote, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import { useCallback, useMemo, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useWantlistEnabled } from '../../account/AccountProvider';
 import { awaitsTrackList } from '../../data/albums';
-import { useLibraryActions, useLiked } from '../../data/library';
-import { useAlbum, useArtist } from '../../data/queries';
+import { useLibraryActions, useLiked, useLikeFailure, useWanted, useWantFailure } from '../../data/library';
+import { useAlbum, useArtist, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { useBriefFailures } from '../../inlineFeedback';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
+import { wantFailure as wantFailureMessage } from '../../library/failures';
+import { heartButton } from '../../library/heart';
 import { pageHref } from '../../library/links';
+import { useStartGuard } from '../../library/pending';
 import { albumCollection, albumTypeLabels, useCollectionDim } from '../../library/shared';
 import { similarSongsId } from '../../library/similarSongs';
+import { songCount } from '../../library/songCount';
+import { albumFooter, discHeading } from '../../library/pageText';
+import { reportQueued } from '../../library/queued';
+import { useOverdue } from '../../library/useOverdue';
+import { useVersionPick } from '../../library/useVersionPick';
+import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
 import { Artwork } from '../Artwork';
-import { SystemButton } from '../Button';
+import { Button, SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
 import { artworkInk } from '../ink';
-import { chosenPlaylist, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPage, useOwnPlaylists } from '../menus';
+import { chosenOption, chosenPlaylist, choicesMenu, rowMenu, useAddToPlaylist, useCollectionMenu, useOpenPage, useOwnPlaylists } from '../menus';
 import { Page, QueryPageState } from '../Page';
 import { useNavigate } from '../routes';
 import { Shelf } from '../Shelf';
 import { SongRow } from '../SongRow';
-import { tv, type } from '../theme';
+import { SongTile } from '../SongTile';
+import { TextCard } from '../TextCard';
+import { colors, tv, type } from '../theme';
+import { SeeAllTile } from './SeeAllTile';
+import { SongCountText } from './TrackListPage';
 
 const coverSize = 800;
+/** Songs of the album's Similar songs mix shown in its shelf before See all, as on the phone. */
+const similarLimit = 16;
 
 /**
  * An album, as the system's music app lays one out: the cover on the left, and beside it the
- * title, artist, a line of facts, Play, Shuffle, the heart and More, then the songs. Under them
- * the release date and label, and the album's other versions and more by its artist.
+ * title, artist, a line of facts, Play, Shuffle, the heart, Versions, the
+ * wantlist and More, then the songs. Under them the release date, the count and the label, then
+ * the description, the album's other versions, more by its artist, and songs like it.
  */
 export function AlbumPage({ id }: { id: string }) {
-  const { query: album } = useAlbum(id);
+  const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
   const actions = usePlaybackActions();
   const liked = useLiked('album', id, album.data?.liked);
-  const { setLiked } = useLibraryActions();
+  const likeFailure = useLikeFailure('album', id);
+  const wanted = useWanted(id, album.data?.wanted);
+  const wantFailure = useWantFailure(id);
+  const wantlist = useWantlistEnabled();
+  const { setLiked, setWanted } = useLibraryActions();
   const playlists = useOwnPlaylists();
   const addToPlaylist = useAddToPlaylist();
   const openPage = useOpenPage();
@@ -47,21 +69,43 @@ export function AlbumPage({ id }: { id: string }) {
   const lead = useArtist(leadId ?? '', { enabled: Boolean(leadId), poll: false });
   const leadData = lead.isPlaceholderData ? undefined : lead.data;
   const related = useMemo(() => data ? relatedAlbums(data, leadData) : { versions: [], more: [] }, [data, leadData]);
+  const pickVersion = useVersionPick();
+  const versionPicks = useStartGuard();
+  const versionFailures = useBriefFailures<true>();
+  const [checking, setChecking] = useState(false);
+  const lookingUp = !album.isPlaceholderData && awaitsTrackList(data);
+  const overdue = useOverdue(lookingUp, id);
+  const similar = useSimilarMix({ type: 'album', id }, {
+    enabled: Boolean(data && !album.isPlaceholderData && !offline && albumMixAvailable(data, viewer)),
+  });
 
   if (!data) return <QueryPageState query={album} what="this album" />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context });
   const playable = tracks.some(canPlay);
-  const looking = album.isPlaceholderData || awaitsTrackList(data);
+  const awaiting = album.isPlaceholderData || lookingUp;
+  const checkNow = () => {
+    setChecking(true);
+    void checkAgain().finally(() => setChecking(false));
+  };
+  // The wantlist is for music this viewer can't play, as on the phone.
+  const wants = !offline && wantlist && !awaiting && !playable;
+  const toggleWanted = () => setWanted('album', data.id, !wanted, data.title);
+  const heart = heartButton(liked, data.title, likeFailure);
   const addRow = () => undefined;
   const rows = albumActions({
-    plays: playable, offline, songsKnown: tracks.length > 0, artists: data.artists,
+    plays: playable, offline, songsKnown: !album.isPlaceholderData && tracks.length > 0, artists: data.artists,
+    want: wants ? { wanted, failed: wantFailure !== undefined } : undefined,
   }, {
     play,
-    enqueue: placement => actions.enqueue(tracks, placement),
+    enqueue: placement => {
+      actions.enqueue(tracks, placement);
+      reportQueued(data.title, placement);
+    },
     openSimilar: albumMixAvailable(data, viewer) ? () => openPage('songs', similarSongsId('album', data.id)) : undefined,
     addToPlaylist: addRow,
+    setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.
   }).slice(playable ? 2 : 0);
@@ -73,7 +117,16 @@ export function AlbumPage({ id }: { id: string }) {
       rows[Number(choice)]?.onPress();
     },
   };
-  const facts = [albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
+  // Which edition plays by default, as on the phone; only from the server's answer, and online.
+  const versionFailed = versionFailures.failures.has('version');
+  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, versionId => {
+    versionFailures.drop('version');
+    versionPicks.run('version', () => pickVersion('album', data.id, versionId).catch(() => versionFailures.fail('version', true)));
+  });
+  // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
+  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
+  const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
+  const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
 
   return <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
     <View style={styles.top}>
@@ -85,28 +138,63 @@ export function AlbumPage({ id }: { id: string }) {
         <View style={styles.buttons}>
           <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
           <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
-          {/* Filled or not says whether it is saved; over the cover's colours it keeps the system's white, not the accent. */}
-          {!album.isPlaceholderData && <SystemButton icon={liked ? 'heart.fill' : 'heart'}
-            accessibilityLabel={liked ? 'Remove from library' : 'Save to library'} onPress={() => setLiked('album', data.id, !liked, data.title)} />}
+          {/* Over the cover's colours the heart keeps the system's white, not the accent; a refused change shows in the error colour. */}
+          {!album.isPlaceholderData && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined}
+            accessibilityLabel={heart.label} onPress={() => setLiked('album', data.id, !liked, data.title)} />}
+          {versions && versions.choices && <SystemButton icon={versions.icon} tint={versions.failed ? colors.danger : undefined} accessibilityLabel={versions.label}
+            disabled={versions.busy} menu={{ actions: choicesMenu(versions.choices), onAction: choice => chosenOption(choice, versions.choices!)?.onPress() }} />}
+          {wants && <SystemButton icon={wantFailure !== undefined ? 'exclamationmark.circle' : wanted ? 'star.fill' : 'star'}
+            tint={wantFailure !== undefined ? colors.danger : undefined}
+            accessibilityLabel={wanted ? 'Remove from wantlist' : 'Add to wantlist'} onPress={toggleWanted} />}
           <View style={styles.spacer} />
           {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
         </View>
-        <Tracks album={data} tracks={tracks} looking={looking} onPlay={start => play(false, start)} />
-        <AlbumFooter album={data} count={tracks.length} />
+        {failure && <Text style={styles.failure}>{failure}</Text>}
+        <Tracks album={data} tracks={tracks} awaiting={awaiting && !overdue} overdue={overdue} offline={offline} checking={checking}
+          onCheck={checkNow} onPlay={start => play(false, start)} />
+        <AlbumFooter album={data} tracks={tracks} />
       </View>
     </View>
+    {data.description ? <TextCard label={`About ${data.title}`} text={data.description} lines={6} /> : null}
     {related.versions.length > 0 && <Shelf title="Other versions" items={related.versions.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
       keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
     {related.more.length > 0 && leadData && <Shelf title={`More by ${leadData.name}`}
       items={related.more.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
       keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
+    {similar.data && similarTracks.length > 0 && <SimilarSongs mix={similar.data} tracks={similarTracks}
+      onSeeAll={() => openPage('songs', similarSongsId('album', data.id))} />}
   </Page>;
 }
 
-function Tracks({ album, tracks, looking, onPlay }: { album: AlbumDetail; tracks: TrackSummary[]; looking: boolean; onPlay: (start: number) => void }) {
+/** The mix opens on the album's own best-known song, which the page has just listed, so the shelf starts after it. */
+function similarShown(mix: MixDetail, albumId: string) {
+  return mix.tracks.filter(track => track.album?.id !== albumId).slice(0, similarLimit);
+}
+
+/** Songs like the album, as a shelf: a song plays the whole mix from there, and See all opens it. */
+function SimilarSongs({ mix, tracks, onSeeAll }: { mix: MixDetail; tracks: readonly TrackSummary[]; onSeeAll: () => void }) {
+  const actions = usePlaybackActions();
+  const context = { type: 'mix' as const, id: mix.id, title: mix.name };
+  return <Shelf<TrackSummary | null> title="Similar songs" items={[...tracks, null]} keyOf={track => track?.id ?? 'see-all'}
+    render={track => track
+      ? <SongTile track={track} onPlay={() => actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context })} />
+      : <SeeAllTile size={tv.tile} onPress={onSeeAll} />} />;
+}
+
+function Tracks({ album, tracks, awaiting, overdue, offline, checking, onCheck, onPlay }: {
+  album: AlbumDetail; tracks: TrackSummary[]; awaiting: boolean; overdue: boolean; offline: boolean; checking: boolean;
+  onCheck: () => void; onPlay: (start: number) => void;
+}) {
   const discs = album.discs.filter(disc => disc.tracks.length);
   if (!tracks.length) {
-    return <Text style={styles.note}>{looking ? 'Looking up the songs…' : 'The server doesn’t know this album’s songs yet.'}</Text>;
+    if (awaiting) return <Text style={styles.note}>Looking up the songs…</Text>;
+    // After a minute of looking the page says the songs are late, and offers to check again, as on the phone.
+    return <View style={styles.missing}>
+      <Text style={styles.missingTitle}>{overdue ? 'Still looking for the songs' : 'No songs listed'}</Text>
+      <Text style={styles.note}>{overdue ? 'This is taking longer than usual. They will show up here when they arrive.' : 'The server doesn’t know this album’s songs yet.'}</Text>
+      {(overdue || !offline) && (checking ? <ActivityIndicator style={styles.checking} color={artworkInk.secondary} />
+        : <Button label="Check again" icon="arrow.clockwise" onPress={onCheck} style={styles.checking} />)}
+    </View>;
   }
   let offset = 0;
   return <View style={styles.tracks}>
@@ -114,7 +202,7 @@ function Tracks({ album, tracks, looking, onPlay }: { album: AlbumDetail; tracks
       const start = offset;
       offset += disc.tracks.length;
       return <View key={disc.disc}>
-        {discs.length > 1 && <Text style={styles.disc}>{disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}</Text>}
+        {discs.length > 1 && <Text style={styles.disc}>{discHeading(disc)}</Text>}
         {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1}
           subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
           menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
@@ -123,13 +211,14 @@ function Tracks({ album, tracks, looking, onPlay }: { album: AlbumDetail; tracks
   </View>;
 }
 
-function AlbumFooter({ album, count }: { album: AlbumDetail; count: number }) {
-  const date = album.releaseDate ? formatReleaseDate(album.releaseDate) : null;
-  const label = album.label ? ['℗', album.year, album.label].filter(Boolean).join(' ') : null;
-  const lines = [date, count ? songCountLabel(count, { durationMs: album.durationMs, separator: ', ' }) : null, label].filter(Boolean);
-  if (!lines.length) return null;
+function AlbumFooter({ album, tracks }: { album: AlbumDetail; tracks: readonly TrackSummary[] }) {
+  // The phone's rule: the label's year falls back to the release date's.
+  const { date, label } = albumFooter(album);
+  if (!date && !tracks.length && !label) return null;
   return <View style={styles.footer}>
-    {lines.map(line => <Text key={line} style={styles.footerLine}>{line}</Text>)}
+    {date && <Text style={styles.footerLine}>{date}</Text>}
+    {tracks.length > 0 && <SongCountText text={songCount(tracks, album.durationMs)} style={styles.footerLine} />}
+    {label && <Text style={styles.footerLine}>{label}</Text>}
   </View>;
 }
 
@@ -143,9 +232,13 @@ const styles = StyleSheet.create({
   facts: { ...type.callout, color: artworkInk.secondary, marginTop: 14 },
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
   spacer: { flex: 1 },
+  failure: { ...type.callout, color: colors.danger, marginTop: -16, marginBottom: 24 },
   tracks: { marginHorizontal: -30 },
   disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
   note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },
+  missing: { alignItems: 'flex-start', marginTop: 10 },
+  missingTitle: { ...type.title3, color: artworkInk.text },
+  checking: { marginTop: 28 },
   footer: { marginTop: 44, gap: 6 },
   footerLine: { ...type.callout, color: artworkInk.tertiary },
 });
