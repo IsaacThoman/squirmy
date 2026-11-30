@@ -81,6 +81,18 @@ describe('a page on a cover\'s colors', () => {
     }
   })
 
+  it.each(THEME_APPEARANCES)('%s: the format pill keeps its label at 4.5:1 over every color', appearance => {
+    // `FormatPill`: `--format-pill` under `--format-pill-foreground` (`artworkVariables`).
+    const palette = artworkText[appearance]
+    const variables = artworkVariables(appearance, backdropFlat(null, appearance))
+    expect(variables['--format-pill']).toBe(palette.formatPill)
+    expect(variables['--format-pill-foreground']).toBe(palette.formatPillLabel)
+    for (const under of backdrops(appearance)) {
+      const fill = flattenHex(palette.formatPill, under)
+      expect(contrastRatio(flattenHex(palette.formatPillLabel, fill), fill), `pill over ${under}`).toBeGreaterThanOrEqual(READABLE)
+    }
+  })
+
   it.each(THEME_APPEARANCES)('%s: the explicit badge, the switch and the slider stand out', appearance => {
     const palette = artworkText[appearance]
     for (const under of backdrops(appearance)) {
