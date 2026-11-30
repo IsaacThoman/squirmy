@@ -172,7 +172,7 @@ function ArtistBackdrop({ image, scroll }: { image: ArtworkInfo; scroll: Animate
       <Image source={blurred.source} contentFit="cover" contentPosition="top" blurRadius={40} cachePolicy="memory-disk" style={StyleSheet.absoluteFill} />
       <View style={[StyleSheet.absoluteFill, styles.dimmer]} />
     </Animated.View>}
-    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(10,9,14,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
+    <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.25)', 'rgba(14,14,16,0.92)']} locations={[0.3, 0.55, 1]} style={StyleSheet.absoluteFill} />
     <LinearGradient colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0)']} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 0 }} style={StyleSheet.absoluteFill} />
   </View>;
 }
@@ -250,7 +250,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 28 },
   loading: { marginTop: 40 },
   note: { ...type.body, color: colors.secondary, marginHorizontal: tv.gutter, marginTop: 20 },
-  dimmer: { backgroundColor: 'rgba(10,9,14,0.45)' },
+  dimmer: { backgroundColor: 'rgba(14,14,16,0.45)' },
   topRow: { marginBottom: tv.shelfGap, marginTop: -20 },
   topRowContent: { paddingHorizontal: tv.gutter, gap: rowGap, paddingVertical: 20 },
   rowTitle: { ...type.section, marginBottom: 22 },
