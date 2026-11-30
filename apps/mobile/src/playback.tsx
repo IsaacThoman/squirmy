@@ -9,7 +9,7 @@ import type {
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
-  createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 import { useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
@@ -22,7 +22,7 @@ import { useAvailability, useDownloadManager } from './downloads/DownloadsProvid
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, runningEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { followOutputSettings } from './player/engine/output';
-import { wordsStarted } from './player/lyrics';
+import { activeLine, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
   deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
@@ -879,20 +879,40 @@ export function usePlaybackActions(): PlaybackActions {
 
 /**
  * The current entry's position, read every `intervalMs` while it moves, the app is on
- * screen and `enabled`. Unlike `usePosition`, it re-renders for the clock only, not for
- * other session changes.
+ * screen and `enabled`.
  */
 export function usePositionEvery(intervalMs: number, enabled = true): number {
+  return usePositionValue(intervalMs, enabled, identityPosition);
+}
+
+const identityPosition = (position: number) => position;
+
+/** Reads the lyrics' clock at its usual cadence, drawing the page only when the sung line changes. */
+export function useActiveLyricLine(lines: readonly LyricLine[] | undefined, intervalMs: number, enabled: boolean): number {
+  const project = useCallback((position: number) => lines ? activeLine(lines, position) : -1, [lines]);
+  return usePositionValue(intervalMs, enabled, project);
+}
+
+function usePositionValue(intervalMs: number, enabled: boolean, project: (position: number) => number): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
-  // Seeks and track changes move the clock without a tick.
-  const anchor = useSessionValue(({ session }) => `${session.current?.id ?? ''}:${session.positionMs}:${session.anchorAt}`);
+  const clock = useSessionValue(({ session, isActiveDevice }) => {
+    const { current, positionMs, anchorAt, rate } = session;
+    return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
+  });
   const active = useAppActive();
-  const [position, setPosition] = useState(() => runtime?.seeks.position() ?? 0);
+  const [reading, setReading] = useState(() => ({ project, value: project(runtime?.seeks.position() ?? 0) }));
   useEffect(() => {
-    const read = () => setPosition(runtime?.seeks.position() ?? 0);
+    let previous: number | undefined;
+    const read = () => {
+      const next = project(runtime?.seeks.position() ?? 0);
+      if (next === previous) return;
+      previous = next;
+      setReading(current => current.project === project && current.value === next ? current : { project, value: next });
+    };
     read();
     if (!runtime) return;
+    // A seek kept for a song still being fetched moves the position without a session change.
     const stopSeeks = runtime.seeks.subscribe(read);
     if (!enabled || !active || !moving) return stopSeeks;
     const timer = setInterval(read, intervalMs);
@@ -900,8 +920,9 @@ export function usePositionEvery(intervalMs: number, enabled = true): number {
       stopSeeks();
       clearInterval(timer);
     };
-  }, [active, anchor, enabled, intervalMs, moving, runtime]);
-  return position;
+  }, [active, clock, enabled, intervalMs, moving, project, runtime]);
+  // New lyrics can arrive between reads. Use their own line even on that first render.
+  return reading.project === project ? reading.value : project(runtime?.seeks.position() ?? 0);
 }
 
 /**
