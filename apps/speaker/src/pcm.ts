@@ -34,15 +34,18 @@ export function applyGain(chunk: Buffer, format: PcmFormat, gain: number, fade?:
   const min = wide ? -2_147_483_648 : -32_768
   const channels = format.channels
   const frames = framesIn(chunk, format)
+  const input = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+  const output = new DataView(out.buffer, out.byteOffset, out.byteLength)
+  let offset = 0
   for (let frame = 0; frame < frames; frame++) {
     let level = gain
     if (fade && fade.done < fade.frames) level *= fade.done++ / fade.frames
     for (let channel = 0; channel < channels; channel++) {
-      const offset = (frame * channels + channel) * size
-      const sample = wide ? chunk.readInt32LE(offset) : chunk.readInt16LE(offset)
+      const sample = wide ? input.getInt32(offset, true) : input.getInt16(offset, true)
       const scaled = Math.max(min, Math.min(max, Math.round(sample * level)))
-      if (wide) out.writeInt32LE(scaled, offset)
-      else out.writeInt16LE(scaled, offset)
+      if (wide) output.setInt32(offset, scaled, true)
+      else output.setInt16(offset, scaled, true)
+      offset += size
     }
   }
   return out
