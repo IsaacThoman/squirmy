@@ -3,7 +3,7 @@ import { memo, useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { Focusable } from './Focusable';
-import { colors, explicitBadge, tv, type } from './theme';
+import { colors, tv, type } from './theme';
 
 export type LockupProps = {
   artwork: ArtworkInfo | null | undefined;
@@ -72,5 +72,5 @@ const styles = StyleSheet.create({
   resting: { color: 'rgba(255,255,255,0.86)' },
   dimText: { color: colors.tertiary },
   subtitle: { ...type.body, fontSize: 26, color: colors.secondary },
-  badge: explicitBadge,
+  badge: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
 });
