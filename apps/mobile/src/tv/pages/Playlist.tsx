@@ -1,4 +1,3 @@
-import { songCountLabel } from '@squirmy/client-core';
 import type { HistoryItem, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
@@ -11,15 +10,18 @@ import { useRealtime } from '../../data/realtime';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
+import { collectionBackdrop } from '../../library/shared';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { queuedNotice } from '../../library/trackActionList';
 import { playbackStatus } from '../../player/usePlaybackStatus';
 import { SystemButton } from '../Button';
+import { createInkStyles } from '../ink';
 import type { MenuAction } from '../Menu';
 import { PageState } from '../Page';
-import { colors, type } from '../theme';
+import { type } from '../theme';
 import { CollectionArt, type ArtKind } from './CollectionArt';
+import { songCountLine } from './collectionPage';
 import { artSize, TrackListPage } from './TrackListPage';
 
 /** Liked Songs, listening history, or a playlist. */
@@ -66,11 +68,13 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
   latest.current = play;
   const onPlay = useCallback((index: number) => latest.current(false, index), []);
   const playable = tracks.some(canPlay);
-  const count = tracks.length ? songCountLabel(tracks.length, { complete, durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), separator: ', ' }) : null;
   return <TrackListPage
     art={<CollectionArt artworks={[]} special={special} size={artSize} />}
+    // Built-in lists have no cover: they sit on their tile's gradient, as on the phone.
+    backdrop={collectionBackdrop({ special })}
     title={title}
-    facts={[facts, count].filter(Boolean).join(' · ')}
+    facts={facts}
+    count={songCountLine(tracks, { complete })}
     buttons={tracks.length > 0 && <>
       <SystemButton label={playAll.busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />
       <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />
@@ -153,14 +157,14 @@ function UserPlaylistPage({ id }: { id: string }) {
       playbackStatus.report(queuedNotice(data.name, choice));
     }
   };
-  const count = tracks.length ? songCountLabel(tracks.length, { durationMs: data.durationMs, separator: ', ' }) : null;
 
   return <TrackListPage
     art={<CollectionArt artworks={data.artworks} size={artSize} />}
-    tint={data.artworks[0]?.color}
+    backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
-    facts={[smart ? 'Smart Playlist' : 'Playlist', count].filter(Boolean).join(' · ')}
+    facts={data.collaborative ? 'Collaborative Playlist' : smart ? 'Smart Playlist' : 'Playlist'}
+    count={songCountLine(tracks, { durationMs: data.durationMs })}
     buttons={<>
       {tracks.length > 0 && <SystemButton label="Play" icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />}
       {tracks.length > 0 && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" disabled={!playable} onPress={() => play(true)} />}
@@ -177,14 +181,19 @@ function UserPlaylistPage({ id }: { id: string }) {
 }
 
 function Empty({ title, description }: { title: string; description: string }) {
+  const styles = useInkStyles();
   return <View style={styles.empty}>
-    <Text style={type.title3}>{title}</Text>
+    <Text style={styles.emptyTitle}>{title}</Text>
     <Text style={styles.emptyText}>{description}</Text>
   </View>;
 }
 
 const styles = StyleSheet.create({
   spacer: { flex: 1 },
-  empty: { marginTop: 60, gap: 12 },
-  emptyText: { ...type.body, color: colors.secondary },
 });
+
+const useInkStyles = createInkStyles(ink => StyleSheet.create({
+  empty: { marginTop: 60, gap: 12 },
+  emptyTitle: { ...type.title3, color: ink.text },
+  emptyText: { ...type.body, color: ink.secondary },
+}));
