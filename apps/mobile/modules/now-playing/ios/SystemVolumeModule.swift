@@ -245,8 +245,35 @@ class SystemVolumeView: ExpoView {
  * on the slider after its layout: the volume view also moves the slider outside layout, animated,
  * when AirPlay or Bluetooth devices nearby come and go, and the bar then slid up to the stock
  * place until the next layout put it back.
+ *
+ * It is clipped to a capsule the size of the track, as the scrubber's slider is, so the bar's
+ * start stays round at no volume, where the filled part has no width.
  */
 class AlignedVolumeView: MPVolumeView {
+  private let capsule: UIView = {
+    let view = UIView()
+    view.backgroundColor = .black
+    return view
+  }()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    mask = capsule
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    mask = capsule
+  }
+
+  // Laid out inside the spring that moves the view, so the capsule moves with it.
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let height = volumeSlider?.currentMinimumTrackImage?.size.height ?? SliderTrack.restHeight
+    capsule.frame = CGRect(x: bounds.minX, y: bounds.midY - height / 2, width: bounds.width, height: height)
+    capsule.layer.cornerRadius = height / 2
+  }
+
   override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect {
     guard let slider = volumeSlider, bounds.width > 0 else {
       return super.volumeSliderRect(forBounds: bounds)
