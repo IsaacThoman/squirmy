@@ -151,6 +151,26 @@ describe('diffQueue and applyQueueOps', () => {
     expect(applyQueueOps(before, ops!, queueLengths(after))).toEqual(after)
   })
 
+  it('applies successive patches without changing the base or what a base ref resolves to', () => {
+    const session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(5), seed: 1 })
+    const before = splitSession(session).queue
+    const first = before.queue[0]!
+    const second = before.queue[1]!
+    Object.freeze(before.queue)
+    const ops: QueueOp[] = [
+      { op: 'patch', list: 'queue', at: 0, entry: { ...first, state: 'preparing' } },
+      { op: 'patch', list: 'queue', at: 1, entry: { ...second, state: 'failed' } },
+      { op: 'patch', list: 'queue', at: 0, entry: { ref: first.id } },
+    ]
+    const applied = applyQueueOps(before, ops)
+    // An earlier inline entry takes precedence over the base when a ref names it.
+    expect(applied?.queue[0]?.state).toBe('preparing')
+    expect(applied?.queue[1]?.state).toBe('failed')
+    expect(before.queue[0]).toBe(first)
+    expect(before.queue[1]).toBe(second)
+    expect(applyQueueOps(before, [...ops, { op: 'patch', list: 'queue', at: 99, entry: first }])).toBeNull()
+  })
+
   it('reorders with a permutation, and goes whole past the limits', () => {
     const small = run(createInitialSession(), { type: 'playTracks', tracks: seeds(40), seed: 1 }, 0)
     const shuffledSmall = run(small, { type: 'setShuffle', value: true, seed: 7 })
