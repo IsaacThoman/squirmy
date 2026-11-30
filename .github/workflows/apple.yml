@@ -26,7 +26,9 @@ concurrency:
 jobs:
   build:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
-    name: Compile ${{ matrix.name }}
+    # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
+    # an app that compiles can still crash or deadlock as it starts.
+    name: Compile and launch ${{ matrix.name }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -35,9 +37,11 @@ jobs:
         include:
           - name: iOS
             platform: iOS
+            sdk: iphonesimulator
             tv: '0'
           - name: tvOS
             platform: tvOS
+            sdk: appletvsimulator
             tv: '1'
     env:
       EXPO_TV: ${{ matrix.tv }}
@@ -62,6 +66,7 @@ jobs:
         working-directory: apps/mobile
         run: npx expo prebuild --platform ios --clean
 
+      # Release, so the JavaScript is bundled in, for the simulator's architecture only.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
@@ -69,9 +74,18 @@ jobs:
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
             -configuration Release \
-            -destination "generic/platform=${{ matrix.platform }}" \
+            -destination "generic/platform=${{ matrix.platform }} Simulator" \
+            -derivedDataPath ios/build \
+            ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      # Only now: a new simulator's first boot keeps the runner busy for minutes, which more
+      # than doubled the compile's time when it booted alongside.
+      - name: Open the app in a simulator and check that it starts
+        run: |
+          udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})
+          bash .github/scripts/launch-check.sh run "$udid" apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:

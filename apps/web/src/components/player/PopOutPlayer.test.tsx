@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apiArtUrl, ArtUrlContext } from '@/lib/artwork'
 import { usePlayer, PlayerContext } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import { canPopOut, usePopOut } from './pop-out'
@@ -37,6 +38,7 @@ function AsMember({ children }: { children: ReactNode }) {
 
 afterEach(() => {
   Reflect.deleteProperty(window, 'documentPictureInPicture')
+  Reflect.deleteProperty(navigator, 'serviceWorker')
   document.head.querySelector('#test-theme')?.remove()
   document.documentElement.className = ''
 })
@@ -72,6 +74,17 @@ describe('the pop-out player', () => {
     // Its controls are the player's.
     await userEvent.click(popped.getByRole('button', { name: 'Pause' }))
     expect(await popped.findByRole('button', { name: 'Play' })).toBeInTheDocument()
+  })
+
+  it('fetches its cover from the server’s route, which the service worker does not need to answer', async () => {
+    const { target } = pictureInPicture()
+    // The page is under the service worker, so its own covers use the worker's `/art/…` path.
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { controller: {} } })
+    renderWithApp(<ArtUrlContext value={apiArtUrl}><Harness /></ArtUrlContext>)
+    await userEvent.click(screen.getByRole('button', { name: 'Pop out player' }))
+    await within(target.document.body).findByText('Night Swimming')
+    const cover = target.document.body.querySelector('img')
+    expect(cover?.getAttribute('src')).toMatch(/^\/api\/v1\/art\//)
   })
 
   it('dims its transport for a member of someone’s jam, and Space there does nothing', async () => {
