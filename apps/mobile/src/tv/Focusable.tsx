@@ -9,6 +9,14 @@ export type FocusState = { focused: boolean; pressed: boolean };
 /** When the last two focus moves happened, for something that reacts to how focus reached it. */
 export const focusClock = { last: 0, previous: 0 };
 
+type FocusTarget = { requestTVFocus?: () => void };
+
+/**
+ * The last thing focused on a page (not the sidebar's pill or its tabs, which pass `remember={false}`),
+ * for the sidebar to give focus back to when Menu collapses it.
+ */
+export const focusMemory: { last: FocusTarget | null } = { last: null };
+
 type Props = Omit<PressableProps, 'children' | 'style' | 'ref'> & {
   ref?: Ref<ComponentRef<typeof Pressable>>;
   children: ReactNode | ((state: FocusState) => ReactNode);
@@ -21,6 +29,8 @@ type Props = Omit<PressableProps, 'children' | 'style' | 'ref'> & {
   /** A shadow under the lifted part while focused. */
   shadow?: boolean;
   onFocusChange?: (focused: boolean) => void;
+  /** Whether focus coming here is what the sidebar gives focus back to (`focusMemory`). */
+  remember?: boolean;
 };
 
 /**
@@ -29,8 +39,9 @@ type Props = Omit<PressableProps, 'children' | 'style' | 'ref'> & {
  * a function of the focus state, to swap colors.
  */
 export function Focusable(
-  { ref, children, style, liftStyle, scale = tv.focusScale, shadow = true, onFocus, onBlur, onFocusChange, onPressIn, onPressOut, hasTVPreferredFocus, ...props }: Props,
+  { ref, children, style, liftStyle, scale = tv.focusScale, shadow = true, onFocus, onBlur, onFocusChange, onPressIn, onPressOut, hasTVPreferredFocus, remember = true, ...props }: Props,
 ) {
+  const node = useRef<FocusTarget | null>(null);
   const [focused, setFocused] = useState(false);
   // Preferred focus places the first focus on a screen; held on after that, it pulls focus back
   // from whatever opens later, such as the sidebar or a menu.
@@ -50,7 +61,11 @@ export function Focusable(
   const state = { focused, pressed };
   const lift = typeof liftStyle === 'function' ? liftStyle(state) : liftStyle;
   return <Pressable
-    ref={ref}
+    ref={value => {
+      node.current = value as FocusTarget | null;
+      if (typeof ref === 'function') ref(value);
+      else if (ref) ref.current = value;
+    }}
     {...props}
     // A long press is the context menu's (see `Menu`); without a handler of its own, its release would also press.
     onLongPress={props.onLongPress ?? noop}
@@ -59,6 +74,7 @@ export function Focusable(
     onFocus={event => {
       focusClock.previous = focusClock.last;
       focusClock.last = Date.now();
+      if (remember) focusMemory.last = node.current;
       setFocused(true);
       setPlaced(true);
       onFocusChange?.(true);
