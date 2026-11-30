@@ -75,6 +75,8 @@ export type SquirmyAudio = {
   probeCodecs(): string[];
   /** A TestFlight build, which shows the engine setting as development builds do. iOS and tvOS only. */
   readonly isTestFlight?: boolean;
+  /** Opened by CI's launch smoke test (`-SquirmyLaunchCheck`), which `runLaunchCheck` answers. iOS and tvOS only. */
+  readonly launchCheck?: boolean;
   /**
    * Downloads `url` under `cacheKey` without playing it, unless it is downloading already; an
    * item loaded with the same key reads the same download. Ends in `cacheComplete` or
