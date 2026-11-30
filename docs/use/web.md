@@ -194,7 +194,7 @@ To have all of the server's music in your library as well, turn on **Settings â†
 - Menus have **Save to library** or **Remove from library**, which does the same as the heart.
 - With **Show all of this serverâ€™s music in your library** on, music on your server is in your library whether or not you heart it, and its heart shows only your own save.
 
-An empty library says what it holds and how to add to it, with **Find music** and **Browse this server**.
+Until you save something, **All** shows Liked Songs alone.
 
 ## On this server
 

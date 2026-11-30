@@ -1,0 +1,133 @@
+// Bench builds only: metro.config.js adds this file as a polyfill when EXPO_PUBLIC_SQUIRMY_BENCH=1,
+// so it runs before React and the renderer read `__REACT_DEVTOOLS_GLOBAL_HOOK__`. The production
+// renderer calls the hook's `onCommitFiberRoot` after every commit; from the committed tree it
+// counts commits and which components rendered or mounted (as React DevTools does). The
+// profiling renderer (SQUIRMY_BENCH_PROFILING=1) also fills in each commit's render time.
+(function (global) {
+  if (global.__REACT_DEVTOOLS_GLOBAL_HOOK__) return;
+
+  // Fiber tags (react-reconciler/src/ReactWorkTags).
+  var FunctionComponent = 0, ClassComponent = 1, ForwardRef = 11, MemoComponent = 14, SimpleMemoComponent = 15;
+  var PerformedWork = 1;
+
+  var stats = {
+    commits: 0,
+    lastCommitAt: 0,
+    // The latest commit that rendered more than `smallCommit` components or mounted any: a
+    // progress tick re-renders a few, so settling can wait for content and ignore the clock.
+    lastContentCommitAt: 0,
+    smallCommit: 6,
+    rendered: 0,
+    mounted: 0,
+    // What each recent commit rendered: a commit that repeats one of them is a clock tick
+    // (the position, a lyric line), not new content.
+    recent: [],
+    names: null,
+    // Profiling renderer only: the root's actualDuration per commit (time spent rendering).
+    renderMs: 0,
+    worstRenderMs: 0,
+    renders: {},
+    mounts: {},
+    trackComponents: true,
+    roots: [],
+    reset: function () {
+      stats.commits = 0;
+      stats.renderMs = 0;
+      stats.worstRenderMs = 0;
+      stats.renders = {};
+      stats.mounts = {};
+    },
+  };
+
+  function nameOf(fiber) {
+    var type = fiber.type;
+    if (!type) return null;
+    switch (fiber.tag) {
+      case FunctionComponent:
+      case ClassComponent:
+      case SimpleMemoComponent:
+        return type.displayName || type.name || 'Anonymous';
+      case ForwardRef:
+        return type.displayName || (type.render && (type.render.displayName || type.render.name)) || 'ForwardRef';
+      case MemoComponent:
+        return type.displayName || (type.type && (type.type.displayName || type.type.name)) || 'Memo';
+    }
+    return null;
+  }
+
+  function count(map, name) {
+    map[name] = (map[name] || 0) + 1;
+    if (stats.names) stats.names.push(name);
+    if (map === stats.mounts) stats.mounted++;
+    else stats.rendered++;
+  }
+
+  function mountTree(fiber) {
+    // Iterative walk of a newly mounted subtree.
+    var stack = [fiber];
+    while (stack.length) {
+      var node = stack.pop();
+      var name = nameOf(node);
+      if (name) { count(stats.mounts, name); count(stats.renders, name); }
+      var child = node.child;
+      while (child) { stack.push(child); child = child.sibling; }
+    }
+  }
+
+  function updateTree(next, prev) {
+    var name = nameOf(next);
+    if (name && (next.flags & PerformedWork) === PerformedWork) count(stats.renders, name);
+    // Same children as last commit: the subtree bailed out and nothing in it rendered.
+    if (next.child === prev.child) return;
+    var child = next.child;
+    while (child) {
+      var before = child.alternate;
+      if (before) updateTree(child, before);
+      else mountTree(child);
+      child = child.sibling;
+    }
+  }
+
+  global.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    supportsFiber: true,
+    isDisabled: false,
+    renderers: new Map(),
+    inject: function (internals) {
+      var id = this.renderers.size + 1;
+      this.renderers.set(id, internals);
+      return id;
+    },
+    checkDCE: function () {},
+    onScheduleFiberRoot: function () {},
+    onCommitFiberUnmount: function () {},
+    onPostCommitFiberRoot: function () {},
+    onCommitFiberRoot: function (rendererID, root) {
+      stats.commits++;
+      var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      stats.lastCommitAt = now;
+      if (stats.roots.indexOf(root) < 0) stats.roots.push(root);
+      var current = root.current;
+      if (typeof current.actualDuration === 'number') {
+        stats.renderMs += current.actualDuration;
+        if (current.actualDuration > stats.worstRenderMs) stats.worstRenderMs = current.actualDuration;
+      }
+      if (!stats.trackComponents) {
+        stats.lastContentCommitAt = now;
+        return;
+      }
+      var rendered = stats.rendered, mounted = stats.mounted;
+      stats.names = [];
+      var prev = current.alternate;
+      if (prev && prev.memoizedState && prev.memoizedState.element != null) updateTree(current, prev);
+      else mountTree(current);
+      var signature = stats.names.sort().join(',');
+      stats.names = null;
+      var repeat = stats.recent.indexOf(signature) >= 0;
+      stats.recent.push(signature);
+      if (stats.recent.length > 8) stats.recent.shift();
+      if (!repeat && (stats.mounted > mounted || stats.rendered - rendered > stats.smallCommit)) stats.lastContentCommitAt = now;
+    },
+  };
+  global.__squirmyBenchReact = stats;
+  global.__squirmyBenchBundleStart = Date.now();
+})(typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : this);

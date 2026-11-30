@@ -163,7 +163,7 @@ function ProviderRow({ provider, onToggle, onTest, onClearMisses, onEdit, onDele
   return (
     <li aria-label={provider.name} className="flex flex-col gap-3 px-4 py-3">
       <div className="flex items-start gap-3">
-        <div className={cn('mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground', !provider.enabled && 'opacity-50')}><PlugZap className="size-4" /></div>
+        <div className={cn('flex size-5 shrink-0 items-center justify-center text-muted-foreground', !provider.enabled && 'opacity-50')}><PlugZap aria-hidden className="size-5" /></div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="text-sm font-medium">{provider.name}</h3>

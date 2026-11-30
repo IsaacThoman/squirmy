@@ -69,8 +69,8 @@ export function DeviceList({ player, onTransferred }: { player: Player; onTransf
     <div>
       <div className="px-2 pb-1.5 pt-2">
         <div className="flex items-center gap-3">
-          <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-md', active ? 'bg-primary/10 text-primary' : 'bg-secondary text-muted-foreground')}>
-            {active ? <DeviceIcon kind={active.kind} className="size-4" /> : away?.device ? <DeviceIcon kind={away.device.kind} className="size-4" /> : <MonitorSpeaker aria-hidden className="size-4" />}
+          <div className={cn('flex size-9 shrink-0 items-center justify-center', active ? 'text-primary' : 'text-muted-foreground')}>
+            {active ? <DeviceIcon kind={active.kind} className="size-5" /> : away?.device ? <DeviceIcon kind={away.device.kind} className="size-5" /> : <MonitorSpeaker aria-hidden className="size-5" />}
           </div>
           <div className="min-w-0">
             {/* Never "listening" to a session that is paused: Play here and the picker keep it paused. */}
@@ -183,7 +183,7 @@ function DetachedList({ player, separate, onDone }: { player: Player; separate: 
     <div>
       <div className="px-2 pb-1.5 pt-2">
         <div className="flex items-center gap-3">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"><Unlink2 aria-hidden className="size-4" /></div>
+          <div className="flex size-9 shrink-0 items-center justify-center text-primary"><Unlink2 aria-hidden className="size-5" /></div>
           <div className="min-w-0">
             <p className="text-sm font-medium text-primary">{playing ? 'Playing only on this device' : 'Only on this device'}</p>
             <p className="truncate text-xs text-muted-foreground">{current ? current.track.title : 'Nothing playing'}</p>
