@@ -1,5 +1,5 @@
 import { signalSections, versionQuality, versionTitle, type TrackInfoSection } from '@squirmy/client-core';
-import type { SignalPath, TrackVersions } from '@squirmy/contracts';
+import type { SignalPath, TrackSonic, TrackVersions } from '@squirmy/contracts';
 import type { DeviceRow } from './session';
 
 type Where = {
@@ -15,6 +15,22 @@ type Where = {
 export function trackInfoSections({ signal, output }: Where): TrackInfoSection[] {
   const where: TrackInfoSection[] = output ? [{ title: 'Playing on', rows: [{ label: 'Device', value: output.name }] }] : [];
   return [...where, ...(signal ? signalSections(signal) : [])];
+}
+
+/**
+ * What the server's sonic analysis found of the song, for Track info on the phone and the TV:
+ * its tempo and key, each when known; none for a song not analysed.
+ */
+export function analysisRows(sonic: Pick<TrackSonic, 'bpm' | 'key'> | undefined): { label: string; value: string }[] {
+  return [
+    ...sonic?.bpm != null ? [{ label: 'Tempo', value: `${Math.round(sonic.bpm)} BPM` }] : [],
+    ...sonic?.key ? [{ label: 'Key', value: sonic.key }] : [],
+  ];
+}
+
+/** The same as one line, "120 BPM · A minor", as the TV shows it under the song. */
+export function analysisLine(sonic: Pick<TrackSonic, 'bpm' | 'key'> | undefined): string {
+  return analysisRows(sonic).map(row => row.value).join(' · ');
 }
 
 /** Why Track info has nothing to say of the audio, when it has not; null when it has. */

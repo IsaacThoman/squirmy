@@ -1,4 +1,4 @@
-import { creditGroups, plural, type SessionMoveResult } from '@squirmy/client-core';
+import { plural, type SessionMoveResult } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
@@ -11,9 +11,10 @@ import { useRealtime } from './data/realtime';
 import { useCanPlay, useViewer } from './downloads/DownloadsProvider';
 import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
-import { useAlbum, useAllPlaylists, useTrackVersions } from './data/queries';
+import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from './data/queries';
 import { usePageLinks } from './library/links';
 import { matches } from './library/shared';
+import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
@@ -23,7 +24,7 @@ import NowPlaying, { SystemVolumeSlider } from '../modules/now-playing';
 import {
   SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
-import { trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from './player/trackInfo';
+import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from './player/trackInfo';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring, moveFailure, separateRows } from './player/detach';
 import { announce } from './inlineFeedback';
 import { playlistAddFailure } from './library/failures';
@@ -180,16 +181,15 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
 export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
   const track = useTrack(id, albumId || null);
   const { open } = useTrackActionRunner(true);
-  const groups = creditGroups(track?.credits);
   return (
     <Sheet title="Credits">
       <TrackSummary track={track} subtitle={track?.artistCredit} />
       <SheetRows>
-        {groups.flatMap(group => group.credits.map(({ artist, name }) => <SheetRow key={`${group.role}:${artist.id}:${name}`} title={name}
-          subtitle={group.label} icon="music.mic" onPress={() => {
+        {creditEntries(track ?? {}).map(credit => <SheetRow key={credit.key} title={credit.name}
+          subtitle={credit.role} icon="music.mic" onPress={() => {
             void Haptics.selectionAsync();
-            open({ id: 'artist', title: name, icon: 'music.mic', page: { page: 'artist', id: artist.id } });
-          }} />))}
+            open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } });
+          }} />)}
       </SheetRows>
     </Sheet>
   );
@@ -205,11 +205,14 @@ export function TrackInfoSheet() {
   const { track, signal, output, session, current } = usePlaybackState();
   const where = { signal, output: session.activeDeviceId ? output : null };
   const note = trackInfoNote(where);
+  const analysis = analysisRows(useTrackSonic(track?.id).data);
   return (
     <Sheet title="Track info">
       <TrackSummary track={track} subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
       {trackInfoSections(where).map(section => <SheetFacts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <SheetNote>{note}</SheetNote>}
+      {/* The song's tempo and key, as the TV shows them, once the server has analysed it. */}
+      {analysis.length > 0 && <SheetFacts title="Analysis" rows={analysis} />}
       {current && <TrackVersionsSection trackId={current.trackId} albumId={current.albumId ?? null}
         playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </Sheet>

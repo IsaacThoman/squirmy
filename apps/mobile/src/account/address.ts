@@ -39,9 +39,18 @@ export function displayAddress(url: string): string {
   return url.replace(/^https:\/\//, '');
 }
 
-/** The server's version for display: `Version 1.4.0`. A server built from source reports `dev`. */
+/**
+ * The server's version for display, on the phone's sign-in and account sheet and in the TV's
+ * Settings: `Version 1.4.0`, or `Development build` for a server built from source, which
+ * reports `dev`.
+ */
 export function serverVersion(version: string): string {
   return version === 'dev' ? 'Development build' : `Version ${version}`;
+}
+
+/** This app's version and build: `1.0.0 (12)`. */
+export function appVersion(version: string | undefined, build: string | null | undefined): string {
+  return `${version ?? ''}${build ? ` (${build})` : ''}`.trim();
 }
 
 /**

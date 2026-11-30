@@ -95,12 +95,4 @@ export function canToggleScrobbling(service: ScrobbleService): boolean {
   return service.connected && !service.needsAttention;
 }
 
-/** This app's version and build: `1.0.0 (12)`. */
-export function appVersion(version: string | undefined, build: string | null | undefined): string {
-  return `${version ?? ''}${build ? ` (${build})` : ''}`.trim();
-}
 
-/** The server's version as a row value. A server built from source reports `dev`. */
-export function serverVersionValue(version: string): string {
-  return version === 'dev' ? 'Development Build' : version;
-}

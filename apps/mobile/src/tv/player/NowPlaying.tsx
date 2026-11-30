@@ -8,7 +8,7 @@ import { useCurrentTrackHeart } from '../../player/useCurrentTrackHeart';
 import { HOST_CONTROLS_MESSAGE } from '../../player/playbackStatus';
 import { playbackStatus, usePlaybackStatus } from '../../player/usePlaybackStatus';
 import { Icon } from '../../ui';
-import { Button } from '../Button';
+import { Button, SystemButton } from '../Button';
 import { TabRoot } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
@@ -183,6 +183,8 @@ function PanelView({ children }: { children: ReactNode }) {
 /**
  * The line under the titles: what playback has to report, a song slow to load, or where the
  * music plays when it is not here. It reads the status store itself, so a notice redraws only it.
+ * A notice that can be taken back (a song removed from the queue, the queue cleared) has its
+ * button beside it, as on the phone.
  */
 const Status = memo(function Status({ remote, where, detached }: { remote: boolean; where: string; detached: boolean }) {
   const notice = usePlaybackStatus();
@@ -194,6 +196,7 @@ const Status = memo(function Status({ remote, where, detached }: { remote: boole
     <Text numberOfLines={2} style={[styles.statusText, line.tone === 'notice' && styles.notice]}>
       {line.text}{line.detail ? <Text style={styles.statusDetail}>{`\n${line.detail}`}</Text> : null}
     </Text>
+    {line.tone === 'notice' && notice?.action && <SystemButton label={notice.action.label} onPress={notice.action.run} />}
   </View>;
 });
 

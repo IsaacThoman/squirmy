@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayAddress, isExposedHttp, parseServerAddress, serverVersion, socketAddress } from './address';
+import { appVersion, displayAddress, isExposedHttp, parseServerAddress, serverVersion, socketAddress } from './address';
 
 describe('parseServerAddress', () => {
   it('tries https before http when the scheme is missing', () => {
@@ -71,5 +71,13 @@ describe('serverVersion', () => {
   it('reads as a version, not a second name', () => {
     expect(serverVersion('1.4.0')).toBe('Version 1.4.0');
     expect(serverVersion('dev')).toBe('Development build');
+  });
+});
+
+describe('appVersion', () => {
+  it('says the version and the build', () => {
+    expect(appVersion('1.2.0', '34')).toBe('1.2.0 (34)');
+    expect(appVersion('1.2.0', null)).toBe('1.2.0');
+    expect(appVersion(undefined, undefined)).toBe('');
   });
 });
