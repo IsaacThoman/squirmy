@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
+import { createInkStyles } from './ink';
 import { tv, type } from './theme';
 
 type Props<T> = {
@@ -17,6 +18,7 @@ type Props<T> = {
  * returns to the tile last focused in it, as the system's shelves do.
  */
 export function Shelf<T>({ title, items, keyOf, render, lift = 40, gap = tv.tileGap }: Props<T>) {
+  const styles = useStyles();
   if (!items.length) return null;
   return <View style={styles.shelf}>
     {title ? <Text accessibilityRole="header" style={styles.title}>{title}</Text> : null}
@@ -37,8 +39,8 @@ export function Shelf<T>({ title, items, keyOf, render, lift = 40, gap = tv.tile
   </View>;
 }
 
-const styles = StyleSheet.create({
+const useStyles = createInkStyles(ink => StyleSheet.create({
   shelf: { marginBottom: tv.shelfGap },
-  title: { ...type.section, marginHorizontal: tv.gutter, marginBottom: 22 },
+  title: { ...type.section, color: ink.sectionTitle, marginHorizontal: tv.gutter, marginBottom: 22 },
   list: { overflow: 'visible' },
-});
+}));
