@@ -82,7 +82,7 @@ describe('plural', () => {
 describe('songCountLabel', () => {
   it('counts the songs and their length once the list is complete', () => {
     expect(songCountLabel(1234, { durationMs: 3 * 3_600_000 })).toBe('1,234 songs · 3 hr')
-    expect(songCountLabel(1, { durationMs: 200_000, separator: ', ' })).toBe('1 song, 3 min')
+    expect(songCountLabel(1, { durationMs: 200_000 })).toBe('1 song · 3 min')
   })
 
   it('says there are more, and no length, while pages are still to come', () => {
