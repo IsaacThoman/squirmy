@@ -77,7 +77,12 @@ export function playActions(plays: boolean, run: Pick<AlbumMenuRunners, 'play' |
   ];
 }
 
-function libraryEntry({ liked, failed }: { liked: boolean; failed?: boolean }, setSaved: (saved: boolean) => void): RowAction {
+/**
+ * The heart's menu entry for an album or artist, wherever its menu is (a page, a tile, a Search
+ * row, on the phone or the TV), by client-core's rule: Save to library or Remove from library,
+ * and after a refused change the entry that makes it again says it failed (as the song menu does).
+ */
+export function libraryEntry({ liked, failed }: { liked: boolean; failed?: boolean }, setSaved: (saved: boolean) => void): RowAction {
   const { saved, label } = librarySave({ liked });
   const onPress = () => setSaved(!saved);
   if (failed) return { title: `Couldn’t ${saved ? 'remove from' : 'save to'} library. Try again`, icon: 'exclamationmark.circle', onPress };

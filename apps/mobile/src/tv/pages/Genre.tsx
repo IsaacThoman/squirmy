@@ -1,10 +1,9 @@
 import { useCallback, useMemo } from 'react';
 import { ActivityIndicator, StyleSheet, Text } from 'react-native';
-import { loadFailure } from '../../data/errors';
 import { useGenreAlbums } from '../../data/queries';
 import { pageHref } from '../../library/links';
 import { albumCollection } from '../../library/shared';
-import { Button } from '../Button';
+import { InlineFailure } from '../Page';
 import { useNavigate } from '../routes';
 import { colors, type } from '../theme';
 import { GridPage } from './CollectionGrid';
@@ -17,10 +16,7 @@ export function GenrePage({ id }: { id: string }) {
   const items = useMemo(() => albums.items.map(album => albumCollection(album, link)), [albums.items, link]);
   const state = !albums.data
     ? albums.isError
-      ? <>
-        <Text style={styles.note}>{loadFailure(albums.error).description}</Text>
-        <Button label="Try again" icon="arrow.clockwise" onPress={() => void albums.refetch()} hasTVPreferredFocus style={styles.retry} />
-      </>
+      ? <InlineFailure query={albums} what={id} />
       : <ActivityIndicator style={styles.loading} color={colors.secondary} />
     : !items.length ? <Text style={styles.note}>{`Albums tagged ${id} show up here.`}</Text> : null;
   return <GridPage title={id} items={items} state={state} onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} />;
@@ -29,5 +25,4 @@ export function GenrePage({ id }: { id: string }) {
 const styles = StyleSheet.create({
   loading: { marginTop: 80, alignSelf: 'flex-start' },
   note: { ...type.body, color: colors.secondary, marginTop: 24 },
-  retry: { marginTop: 32, alignSelf: 'flex-start' },
 });
