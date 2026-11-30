@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import SquirmyAudioCore
 
@@ -423,5 +424,51 @@ final class EngineTests: XCTestCase {
     let steps = zip(gains, gains.dropFirst()).map { abs($0 - $1) }
     XCTAssertLessThan(steps.max()!, 0.01)
     XCTAssertTrue(gains.contains { $0 > 0.6 && $0 < 0.9 }, "no ramp between the two gains")
+  }
+
+  /// Back at unity gain an entry plays as the file is, past the limiter; until the limiter has
+  /// let go of what it was turning down, it still goes through it, so its gain eases back to 1
+  /// instead of jumping there at a buffer's edge (a click).
+  func testTheLimiterLetsGoSmoothlyWhenTheGainReturnsToUnity() throws {
+    let rate = 8_000.0
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("loud-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    // Made in memory and played to a fake output only: loud enough that twice it goes over.
+    let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let count = AVAudioFrameCount(rate * 3)
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+    buffer.frameLength = count
+    for frame in 0..<Int(count) {
+      let value = 0.6 * Float(sin(2 * Double.pi * 110 * Double(frame) / rate + 0.5))
+      buffer.floatChannelData![0][frame] = value
+      buffer.floatChannelData![1][frame] = value
+    }
+    try file.write(from: buffer)
+
+    let harness = Harness(rate: rate)
+    harness.engine.load(harness.item("a", url, gain: 2), autoplay: true)
+    harness.settle()
+    harness.run(seconds: 0.6)
+    harness.engine.setGain(1)
+    harness.settle()
+    harness.run(seconds: 1.5)
+    let whole = decodeFile(url)
+    // After the silence a played load starts with; the tone is off zero at its first frame.
+    let first = try XCTUnwrap(stride(from: 0, to: harness.output.heard.count, by: 2).first { harness.output.heard[$0] != 0 }) / 2
+    let heard = Array(harness.output.heard[(first * 2)...])
+    // The gain at each frame away from the tone's zero crossings, past the limiter's attack on
+    // the first peak.
+    var gains: [(frame: Int, gain: Float)] = []
+    for frame in Int(rate * 0.1)..<min(heard.count, whole.count) / 2 where abs(whole[frame * 2]) > 0.05 {
+      gains.append((frame, heard[frame * 2] / whole[frame * 2]))
+    }
+    XCTAssertTrue(gains.prefix(2000).allSatisfy { $0.gain < 1.6 }, "the limiter should turn the boost down")
+    // At unity in the end, the file as it is.
+    XCTAssertEqual(gains.last!.gain, 1, accuracy: 1e-6)
+    // Per frame: the 10 ms ramp from 2 to 1 moves about 0.01 a frame at this rate; the jump to
+    // unity was 0.2 at once.
+    let steps = zip(gains, gains.dropFirst()).map { abs($1.gain - $0.gain) / Float($1.frame - $0.frame) }
+    XCTAssertLessThan(steps.max()!, 0.015, "the gain jumped")
   }
 }

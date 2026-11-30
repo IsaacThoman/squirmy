@@ -8,9 +8,9 @@ import {
 } from 'react-native';
 import { loadFailure } from '../../data/errors';
 import { useLyrics } from '../../data/queries';
-import { usePlaybackActions, usePositionEvery, useWordsStarted } from '../../playback';
+import { useActiveLyricLine, usePlaybackActions, useWordsStarted } from '../../playback';
 import {
-  activeLine, blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, writtenBy, type LyricLine, type LineLook,
+  blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, writtenBy, type LyricLine, type LineLook,
 } from '../../player/lyrics';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
@@ -80,8 +80,8 @@ function useScrollFrame() {
 function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; credit: string | null; live: boolean }) {
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shown, setShown] = useState({ translation: true, romanized: false });
-  const position = usePositionEvery(150, live);
-  const sung = activeLine(lines, position);
+  // The page draws again only when the sung line changes; the sung line itself follows its words (`SungText`).
+  const sung = useActiveLyricLine(lines, 150, live);
   const { seek } = usePlaybackActions();
   const blurs = useBlurs();
   const frame = useScrollFrame();
