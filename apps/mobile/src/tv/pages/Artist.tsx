@@ -4,7 +4,6 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo, useRef } from 'react';
 import { ActivityIndicator, Animated, FlatList, StyleSheet, Text, View } from 'react-native';
-import { useSignedInApi } from '../../account/AccountProvider';
 import { releaseGroups } from '../../data/artists';
 import { useArtworkImage } from '../../data/artwork';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
@@ -12,12 +11,11 @@ import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { artistFacts } from '../../library/artistFacts';
 import { heartButton } from '../../library/heart';
+import { useArtistRadio } from '../../library/useArtistRadio';
+import { blockedArtistBody, blockedArtistTitle } from '../../library/pageText';
 import { pageHref } from '../../library/links';
-import { useStartGuard } from '../../library/pending';
 import { albumCollection, artistCollection, useCollectionDim, type Collection } from '../../library/shared';
-import { radioStartingNotice } from '../../library/trackActionList';
 import { usePlaybackActions } from '../../playback';
-import { playbackStatus } from '../../player/usePlaybackStatus';
 import { Artwork } from '../Artwork';
 import { SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -33,7 +31,7 @@ import { TextCard } from '../TextCard';
 import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from '../../library/pageIds';
-import { releaseTile } from './releaseTile';
+import { releaseTile } from '../../library/releaseTile';
 import { SeeAllTile } from './SeeAllTile';
 
 /** Where the name sits over the artist's picture, as the system's music app sets it. */
@@ -57,13 +55,11 @@ export function ArtistPage({ id }: { id: string }) {
 }
 
 function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder: boolean }) {
-  const api = useSignedInApi();
   const actions = usePlaybackActions();
   const { canPlay, offline, viewer } = useAvailability();
   const liked = useLiked('artist', artist.id, artist.liked);
   const likeFailure = useLikeFailure('artist', artist.id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
-  const starts = useStartGuard();
   const { tab, open } = useNavigate();
   const menu = useCollectionMenu();
   const dim = useCollectionDim();
@@ -82,15 +78,9 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   const playable = !blocked && top.some(canPlay);
   // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
   const radioOffered = !placeholder && !offline && !blocked && artist.radio;
+  const artistRadio = useArtistRadio();
   const radio = () => {
-    if (!api || blocked) return;
-    starts.run('radio', () => {
-      const starting = playbackStatus.report(radioStartingNotice);
-      return api.radio.artist(artist.id).then(answer => {
-        playbackStatus.withdraw(starting);
-        actions.playRadio(answer);
-      }, () => playbackStatus.report({ message: `Couldn’t start a radio for ${artist.name}` }));
-    });
+    if (!blocked) artistRadio.start(artist);
   };
   const heart = heartButton(liked, artist.name, likeFailure);
   const facts = artistFacts(artist, { blocked, placeholder, viewer, lead: false });
@@ -124,8 +114,8 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
       {blocked && (
         <View style={styles.blockedBanner}>
           <View style={styles.blockedText}>
-            <Text style={styles.blockedTitle}>You’ve blocked this artist</Text>
-            <Text style={styles.blockedBody}>Songs by {artist.name} won’t play and will be skipped in queues, mixes, and autoplay.</Text>
+            <Text style={styles.blockedTitle}>{blockedArtistTitle}</Text>
+            <Text style={styles.blockedBody}>{blockedArtistBody(artist.name)}</Text>
           </View>
           <SystemButton label="Unblock artist" icon="nosign" prominent onPress={() => void setArtistBlocked(artist.id, false, artist.name)} />
         </View>
@@ -134,10 +124,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         {row.length > 0 && <TopRow artistId={artist.id} items={row} top={top} blocked={blocked} onPlay={start => play(false, start)}
           onSeeAll={() => open('songs', songsId('top', artist.id))} onOpenAlbum={albumId => open('album', albumId)} link={link} />}
         {groups.map(group => {
-          const items = group.albums.slice(0, shelfLimit).map(album => {
-            const tile = dim(releaseTile(album, group.key, link, artist.id));
-            return blocked ? { ...tile, dim: true } : tile;
-          });
+          const items = group.albums.slice(0, shelfLimit).map(album => dim(releaseTile(album, group.key, link, artist.id, blocked)));
           const more = group.total > items.length;
           return <Shelf<Collection | null> key={group.key} title={group.title} items={more ? [...items, null] : items}
             keyOf={item => item?.key ?? 'see-all'}
