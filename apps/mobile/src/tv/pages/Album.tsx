@@ -1,4 +1,4 @@
-import { albumNote, formatReleaseDate, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import { albumNote, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
@@ -16,6 +16,7 @@ import { useStartGuard } from '../../library/pending';
 import { albumCollection, albumTypeLabels, useCollectionDim } from '../../library/shared';
 import { similarSongsId } from '../../library/similarSongs';
 import { songCount } from '../../library/songCount';
+import { albumFooter, discHeading } from '../../library/pageText';
 import { reportQueued } from '../../library/queued';
 import { useOverdue } from '../../library/useOverdue';
 import { useVersionPick } from '../../library/useVersionPick';
@@ -201,7 +202,7 @@ function Tracks({ album, tracks, awaiting, overdue, offline, checking, onCheck, 
       const start = offset;
       offset += disc.tracks.length;
       return <View key={disc.disc}>
-        {discs.length > 1 && <Text style={styles.disc}>{disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`}</Text>}
+        {discs.length > 1 && <Text style={styles.disc}>{discHeading(disc)}</Text>}
         {disc.tracks.map((track, index) => <SongRow key={`${track.id}:${index}`} track={track} number={track.position ?? index + 1}
           subtitle={track.artistCredit !== album.artistCredit ? track.artistCredit : undefined}
           menu={{ album: album.id }} onPress={() => onPlay(start + index)} />)}
@@ -211,8 +212,8 @@ function Tracks({ album, tracks, awaiting, overdue, offline, checking, onCheck, 
 }
 
 function AlbumFooter({ album, tracks }: { album: AlbumDetail; tracks: readonly TrackSummary[] }) {
-  const date = album.releaseDate ? formatReleaseDate(album.releaseDate) : null;
-  const label = album.label ? ['℗', album.year, album.label].filter(Boolean).join(' ') : null;
+  // The phone's rule: the label's year falls back to the release date's.
+  const { date, label } = albumFooter(album);
   if (!date && !tracks.length && !label) return null;
   return <View style={styles.footer}>
     {date && <Text style={styles.footerLine}>{date}</Text>}

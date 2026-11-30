@@ -23,10 +23,12 @@ describe('listsNothing', () => {
 
 describe('empty wording', () => {
   it('says the library is your saves and uploads, and points to the server’s music and the heart', () => {
-    expect(emptyLibrary.description).not.toMatch(/stored on your server/);
-    expect(emptyLibrary.description).toMatch(/you upload/);
-    expect(emptyLibrary.description).toMatch(/on this server/);
-    expect(emptyLibrary.description).toMatch(/heart/);
+    expect(emptyLibrary('phone').description).not.toMatch(/stored on your server/);
+    expect(emptyLibrary('phone').description).toMatch(/you upload/);
+    expect(emptyLibrary('phone').description).toMatch(/on this server/);
+    expect(emptyLibrary('phone').description).toMatch(/tap the heart\.$/);
+    // The TV's rows have no hearts: it names the menu entry.
+    expect(emptyLibrary('tv').description).toMatch(/choose the heart on its page, or Save to library in its menu\.$/);
   });
 
   it('says what On this server would list, as on web', () => {

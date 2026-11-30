@@ -1,11 +1,11 @@
-import { albumPresentation, canFetch, librarySave, searchContext, searchFilters, searchItemKey, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { albumPresentation, canFetch, searchContext, searchFilters, searchItemKey, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, HomeSection, LibraryItem, StationSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedRef, useScrollOffset } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useAccount, useSignedInApi, useWantlistEnabled } from './account/AccountProvider';
+import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
   libraryMatchLimit, libraryMatchMinLength, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
@@ -22,17 +22,15 @@ import { emptyLibrary, emptyServer, listsNothing } from './library/libraryEmpty'
 import { shownMatches } from './library/librarySearch';
 import { localResults } from './library/localSearch';
 import { useLocalSearch } from './library/useLocalSearch';
-import { searchEnd, searchFilterLabels, searchNotice } from './library/search';
+import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { useBriefFailures } from './inlineFeedback';
 import { radioFailure } from './library/failures';
-import { radioStartingNotice } from './library/trackActionList';
-import { playbackStatus } from './player/usePlaybackStatus';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import { serverMusicHref, type Page } from './library/links';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer, useCollectionActions } from './library/collectionActions';
-import { albumActions } from './library/albumActions';
+import { albumActions, libraryEntry } from './library/albumActions';
+import { useArtistRadio } from './library/useArtistRadio';
 import { similarSongsId } from './library/similarSongs';
 import { scrollEdgeFade } from './edgeFade';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
@@ -358,7 +356,7 @@ export function LibraryScreen({ link, onTrackMenu, onOpen, onOpenDownloads, onBa
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && libraryEmpty && (server ? <EmptyState {...emptyServer} /> : <EmptyState {...emptyLibrary} actions={emptyActions} />)}
+        {!playlistScope && libraryEmpty && (server ? <EmptyState {...emptyServer} /> : <EmptyState {...emptyLibrary('phone')} actions={emptyActions} />)}
         {!playlistScope && category !== 'All' && !query && active.data && empty && !loadMore
           && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
             description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
@@ -439,12 +437,11 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
   const { offline } = useRealtime();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
-  const api = useSignedInApi();
   const viewer = useViewer();
   const { setLiked } = useLibraryActions();
   const likeFailures = useLikeFailures();
   // An artist's radio that didn't start: its menu entry says so for a few seconds, and choosing it tries again.
-  const radioFailures = useBriefFailures<true>();
+  const radio = useArtistRadio();
 
   useTabRetap(() => searchInput.current?.focus());
 
@@ -472,17 +469,10 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
     },
   });
 
-  /** The heart's entry, worded by client-core's rule; nothing when the answer does not say. */
+  /** The heart's entry (`libraryEntry`); nothing when the answer does not say. */
   const saveAction = (type: 'album' | 'artist', id: string, name: string, liked: boolean | undefined): RowAction[] => {
     if (liked === undefined) return [];
-    const { saved, label } = librarySave({ liked });
-    // A refused change was set back; the entry that makes it again says so (as the track menu does).
-    const failed = likeFailures.has(`${type}:${id}`);
-    return [{
-      title: failed ? `Couldn’t ${saved ? 'remove from' : 'save to'} library. Try again` : label,
-      icon: failed ? 'exclamationmark.circle' : saved ? 'heart.slash' : 'heart',
-      onPress: () => { tapFeedback(); setLiked(type, id, !saved, name); },
-    }];
+    return [libraryEntry({ liked, failed: likeFailures.has(`${type}:${id}`) }, saved => { tapFeedback(); setLiked(type, id, saved, name); })];
   };
   const menuFor = (item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
     if (offline) return [];
@@ -502,22 +492,13 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
       });
     }
     if (item.type === 'artist') {
-      const radioFailed = radioFailures.failures.has(item.artist.id);
+      // The menu has closed, so the player says the radio is on its way, and that it failed if it
+      // does (VoiceOver hears both from there).
+      const radioFailed = radio.failed(item.artist.id);
       return [{
         title: radioFailed ? radioFailure : 'Start radio', icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', onPress: () => {
           tapFeedback();
-          radioFailures.drop(item.artist.id);
-          if (!api) return;
-          // The menu has closed, so the player says the radio is on its way, and that it failed
-          // if it does (VoiceOver hears both from there).
-          const starting = playbackStatus.report(radioStartingNotice);
-          api.radio.artist(item.artist.id).then(radio => {
-            playbackStatus.withdraw(starting);
-            actions.playRadio(radio);
-          }, () => {
-            radioFailures.fail(item.artist.id, true);
-            playbackStatus.report({ message: `Couldn’t start a radio for ${item.artist.name}` });
-          });
+          radio.start(item.artist);
         },
       }, ...saveAction('artist', item.artist.id, item.artist.name, item.artist.liked)];
     }
@@ -565,22 +546,15 @@ export function SearchScreen({ link, onOpen, onTrackMenu, bottomInset = 155 }: B
 
   const retry = () => void list.refetch();
   const notice = active ? searchNotice(list, offline) : null;
+  const noticeText = searchNoticeText(notice, { term, filter, device: Platform.OS === 'ios' ? 'iPhone' : 'phone' });
   const end = active ? searchEnd(list) : null;
   const header = active ? <>
-    {notice === 'offline' ? <EmptyState icon="wifi.slash" title="Nothing on this iPhone matches"
-      description="While you’re offline, Search finds your downloads and the library saved on this iPhone." />
-      : notice === 'failed' ? <EmptyState icon="wifi.exclamationmark" title="Search isn’t available" description="Check your connection to the server."
-        action={{ title: 'Try again', onPress: () => { tapFeedback(); retry(); } }} />
-        : notice === 'searching' ? <View style={styles.searching}><ActivityIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
-          : notice === 'catalogEmpty' ? <EmptyState icon="wifi.exclamationmark" title="Couldn’t search the catalog"
-            description={`Nothing on your server matches “${term}”.`}
-            action={{ title: 'Try again', busy: list.retrying, onPress: () => { tapFeedback(); retry(); } }} />
-            : notice === 'noResults' ? <EmptyState icon="magnifyingglass" title="No results"
-              description={filter === 'all' ? 'Try a different song, album, or artist.' : 'Try All, or another spelling.'} />
-              : notice === 'catalogNote' && <RetryNote message="Couldn’t search the catalog. Only music on your server is listed."
-                retrying={Boolean(list.retrying)} onRetry={retry} />}
+    {noticeText ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}
+      action={noticeText.retry ? { title: 'Try again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } } : undefined} />
+      : notice === 'searching' ? <View style={styles.searching}><ActivityIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
+        : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
   </> : undefined;
-  const footer = active ? (end === 'moreFailed' ? <RetryNote message="More results didn’t load." retrying={false} onRetry={list.retryMore!} />
+  const footer = active ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
     : genreNames.length === 0 ? rows.length ? undefined : genres.data

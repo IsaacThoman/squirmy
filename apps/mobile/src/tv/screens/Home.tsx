@@ -9,6 +9,7 @@ import { useScanProgress } from '../../data/realtime';
 import { useViewer } from '../../downloads/DownloadsProvider';
 import { homeEmpty } from '../../library/homeEmpty';
 import { homeSeeAll } from '../../library/homeSeeAll';
+import { stationSubtitle } from '../../library/pageText';
 import { useStationPlayback, type StationPlayback } from '../../library/stationPlayback';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, useCollectionDim, type Collection } from '../../library/shared';
@@ -109,7 +110,7 @@ export function HomeScreen() {
 }
 
 function StationTile({ station, playback, size, preferred }: { station: StationSummary; playback: StationPlayback; size: number; preferred: boolean }) {
-  return <Lockup artwork={station.artwork} title={station.title} subtitle={playback.starting === station.id ? 'Starting…' : playback.failures.has(station.id) ? 'Couldn’t start' : 'Station'}
+  return <Lockup artwork={station.artwork} title={station.title} subtitle={stationSubtitle(playback, station.id)}
     icon="dot.radiowaves.left.and.right" color="#563A3D" dim={playback.offline} size={size}
     hasTVPreferredFocus={preferred} onPress={() => void playback.play(station)} />;
 }
