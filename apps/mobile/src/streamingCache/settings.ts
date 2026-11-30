@@ -3,14 +3,15 @@ import { Alert, Platform } from 'react-native';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { tapFeedback } from '../library/shared';
 import { StreamingCacheContext } from './context';
-import { clearCacheMessage } from './model';
+import { cacheNote as cacheNoteFor, clearCacheMessage, type CacheDevice } from './model';
 import type { CacheSummary } from './manager';
 
 export { limitOptions } from './model';
 
-const device = Platform.OS === 'ios' ? 'iPhone' : 'phone';
+// tvOS reports its OS as `ios` too.
+const device: CacheDevice = Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'phone';
 
-export const cacheNote = `Keeps the songs you played most recently, and the next ones in your queue, on this ${device}. They start at once, play without a connection and use no data the second time. The oldest are removed to stay under the limit. Downloads are separate and never removed. The limit is for every account on this ${device} together.`;
+export const cacheNote = cacheNoteFor(device);
 
 /** Under an account kept for switching back to, in Settings → Storage. */
 export const accountNote = `Kept on this ${device} while you use another account, so switching back finds its downloads and library as they were.`;
