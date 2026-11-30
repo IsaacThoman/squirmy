@@ -4,7 +4,8 @@ import { useIsFocused } from 'expo-router';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
-import { backdropColor, backdropImage } from '../../backdrop';
+import { backdropColor } from '@squirmy/client-core';
+import { backdropImage } from '../../backdrop';
 import { fallbackTint } from '../../data/color';
 import { useIsPlaying } from '../../playback';
 
