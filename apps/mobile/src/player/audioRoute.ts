@@ -10,6 +10,8 @@ export type AudioRoute = {
 
 /** The phone itself: its speaker, or the earpiece during a call. */
 const builtIn = new Set(['Speaker', 'Receiver']);
+/** An Apple TV's own: the television it is plugged into. */
+const tvBuiltIn = new Set(['HDMI']);
 
 /** Bluetooth devices, wired or USB audio and the like, told apart by their names (as is AirPlay). */
 const named = new Set(['BluetoothA2DPOutput', 'BluetoothHFP', 'BluetoothLE', 'Headphones', 'USBAudio', 'LineOut']);
@@ -67,10 +69,12 @@ function byType(type: string): readonly string[] {
 /**
  * The output this phone's sound goes to, with its icon, or null while it plays on the phone
  * itself (or it cannot be told). `hasSymbol` says which SF Symbols this system has; the last
- * of each list is one every supported iOS has.
+ * of each list is one every supported iOS has. On an Apple TV (`tv`), the television it is
+ * plugged into is its own output too, and AirPlay or Bluetooth is where else it plays.
  */
-export function audioRoute(outputs: readonly AudioOutput[] | null | undefined, hasSymbol: (name: string) => boolean): AudioRoute | null {
-  const output = outputs?.find(candidate => !builtIn.has(candidate.type));
+export function audioRoute(outputs: readonly AudioOutput[] | null | undefined, hasSymbol: (name: string) => boolean, tv = false): AudioRoute | null {
+  const own = tv ? tvBuiltIn : builtIn;
+  const output = outputs?.find(candidate => !own.has(candidate.type));
   if (!output) return null;
   // A car's own port (CarPlay) or a display says what it is by its type, whatever it is called.
   const specific = output.type === 'AirPlay' || named.has(output.type) ? byName.find(([pattern]) => pattern.test(output.name))?.[1] : undefined;
