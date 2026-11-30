@@ -58,6 +58,15 @@ describe('Library', () => {
     expect(screen.queryByRole('combobox', { name: 'Genre' })).toBeNull()
   })
 
+  it('is All at its bare address, which it keeps, and its chips link there', async () => {
+    await renderLibrary('/library')
+    await main().findByRole('list', { name: 'Library' })
+    expect(chosenFilter()).toEqual(['All'])
+    expect(`${where().pathname}${where().search}`).toBe('/library')
+    expect(filters().getByRole('link', { name: 'All' })).toHaveAttribute('href', '/library')
+    expect(filters().getByRole('link', { name: 'Albums' })).toHaveAttribute('href', '/library?filter=albums')
+  })
+
   it('shows every chip on a phone, wrapping under the header rather than scrolling out of sight', async () => {
     vi.stubGlobal('matchMedia', (media: string) => ({
       media, matches: media === '(width < 768px)', addEventListener() {}, removeEventListener() {},
@@ -166,7 +175,7 @@ describe('Library', () => {
       const { api } = await renderLibrary('/library?filter=albums&genre=Dream%20Pop')
       await main().findByRole('list', { name: 'Albums' })
       expect(filters().getByRole('link', { name: 'Songs' })).toHaveAttribute('href', '/library?filter=songs&genre=Dream+Pop')
-      expect(filters().getByRole('link', { name: 'All' })).toHaveAttribute('href', '/library?filter=all&genre=Dream+Pop')
+      expect(filters().getByRole('link', { name: 'All' })).toHaveAttribute('href', '/library?genre=Dream+Pop')
       // Playlists and artists take no genre: a chip there would change nothing.
       expect(filters().getByRole('link', { name: 'Playlists' })).toHaveAttribute('href', '/library?filter=playlists')
       expect(filters().getByRole('link', { name: 'Artists' })).toHaveAttribute('href', '/library?filter=artists')
@@ -186,27 +195,23 @@ describe('Library', () => {
   })
 
   describe('the filter', () => {
-    it('opens /library on the filter this browser chose last', async () => {
-      await renderLibrary('/library?filter=all')
+    it('puts a chosen filter in the address, and All back at the bare address', async () => {
+      await renderLibrary('/library')
       await main().findByRole('list', { name: 'Library' })
       await userEvent.click(filters().getByRole('link', { name: 'Artists' }))
       expect(await main().findByRole('list', { name: 'Artists' })).toBeInTheDocument()
-      expect(localStorage.getItem('squirmy.library.filter')).toBe('artists')
+      expect(where().searchParams.get('filter')).toBe('artists')
+      await userEvent.click(filters().getByRole('link', { name: 'All' }))
+      expect(await main().findByRole('list', { name: 'Library' })).toBeInTheDocument()
+      expect(`${where().pathname}${where().search}`).toBe('/library')
     })
 
-    it('restores the saved filter on /library', async () => {
-      localStorage.setItem('squirmy.library.filter', 'songs')
-      await renderLibrary('/library')
-      await waitFor(() => expect(where().searchParams.get('filter')).toBe('songs'))
-      expect(await main().findByRole('list', { name: 'Songs' })).toBeInTheDocument()
-    })
-
-    it('opens on All when the browser keeps nothing, or refuses storage', async () => {
+    it('opens /library on All, and keeps working when the browser refuses storage', async () => {
       vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
       vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
       await renderLibrary('/library')
-      await waitFor(() => expect(where().searchParams.get('filter')).toBe('all'))
       expect(await main().findByRole('list', { name: 'Library' })).toBeInTheDocument()
+      expect(where().searchParams.get('filter')).toBeNull()
       await userEvent.click(screen.getByRole('button', { name: 'Show list view' }))
       expect(screen.getByRole('button', { name: 'Show grid view' })).toBeInTheDocument()
     })
