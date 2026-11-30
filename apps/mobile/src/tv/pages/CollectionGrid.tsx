@@ -4,6 +4,7 @@ import { chunk } from '../../library/rows';
 import { useCollectionDim, type Collection } from '../../library/shared';
 import { CollectionLockup } from '../CollectionLockup';
 import { useCollectionMenu } from '../menus';
+import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
 import { colors, tv, type } from '../theme';
 import { useFirstFocus } from '../screens/useFirstFocus';
@@ -89,6 +90,7 @@ export function GridPage({ title, detail, items, state, onEndReached, loadingMor
         {state}
       </View>}
       footer={<MoreSpinner loading={loadingMore} />} />
+    <OfflineMark />
   </View>;
 }
 

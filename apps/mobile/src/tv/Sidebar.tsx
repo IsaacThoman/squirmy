@@ -6,7 +6,8 @@ import { BackHandler, Pressable, StyleSheet, Text, TVEventControl, TVFocusGuideV
 import { useAccount } from '../account/AccountProvider';
 import { BrandMark } from '../BrandMark';
 import { Icon } from '../ui';
-import { Focusable, focusClock } from './Focusable';
+import { Focusable, focusClock, focusMemory } from './Focusable';
+import { sidebarMenuPress } from './sidebarModel';
 import { colors } from './theme';
 
 /** The tabs, in the sidebar's order, with their symbols. Route names are the folders in `tv-app/(tabs)`. */
@@ -34,6 +35,21 @@ type Chrome = {
 
 const ChromeContext = createContext<Chrome | null>(null);
 
+/**
+ * Focus back on what had it on the page before the sidebar opened, once the sidebar's tabs are
+ * gone. Something that has left the page meanwhile is left to the focus engine.
+ */
+function returnFocus() {
+  const target = focusMemory.last;
+  requestAnimationFrame(() => {
+    try {
+      target?.requestTVFocus?.();
+    } catch {
+      // Gone from the screen: the focus engine picks the page's first item instead.
+    }
+  });
+}
+
 /** What a tab's screens tell the sidebar, and how they open it. */
 export function useSidebarChrome(): Chrome | null {
   return useContext(ChromeContext);
@@ -50,10 +66,10 @@ function useCurrentSidebarTab() {
 }
 
 /**
- * The sidebar's state for the tabs, and Menu on a tab's first page: it scrolls the page back to
- * its top, then opens the sidebar. With the sidebar open the system takes Menu and leaves the
- * app, as it does in the system's apps. The pill and the panel themselves are drawn by each
- * tab's first screen (`TabRoot`): the focus engine only reaches what lies inside the screen on show.
+ * The sidebar's state for the tabs, and Menu on a tab's first page (`sidebarMenuPress`): it
+ * scrolls the page back to its top, then opens the sidebar; with the sidebar open it collapses
+ * it and gives focus back to what had it on the page. The pill and the panel themselves are drawn
+ * by each tab's first screen (`TabRoot`): the focus engine only reaches what lies inside the screen on show.
  */
 export function SidebarProvider({ children }: { children: ReactNode }) {
   const { atRoot } = useCurrentSidebarTab();
@@ -71,25 +87,36 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   // Leaving a tab's first page (a page pushed over it, a modal) closes the sidebar.
   useEffect(() => { if (!atRoot) setOpen(false); }, [atRoot]);
 
-  // The app keeps the Menu key while a screen owns Menu too, so a press is never the system's
-  // (which leaves the app) while the sidebar hands Menu over or takes it back. It is asked for
-  // again whenever what Menu does changes, as the native side may not be listening at launch.
-  const holdsKey = atRoot && !isOpen;
-  const handlesMenu = holdsKey && !menuOwned;
+  // The app keeps the Menu key on a tab's first page, open or not, and while a screen owns Menu
+  // too, so a press is never the system's (which leaves the app) while the sidebar hands Menu over
+  // or takes it back. It is asked for again whenever what Menu does changes, as the native side
+  // may not be listening at launch.
   useEffect(() => {
-    if (!holdsKey) return;
+    if (!atRoot) return;
     TVEventControl.enableTVMenuKey();
     return () => TVEventControl.disableTVMenuKey();
-  }, [holdsKey, handlesMenu, scrolled]);
+  }, [atRoot, isOpen, menuOwned, scrolled]);
+  // Added again as the sidebar opens, so it is the newest listener and hears Menu before a
+  // screen that owns it: an open sidebar closes before anything under it does.
   useEffect(() => {
-    if (!handlesMenu) return;
+    if (!atRoot) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (scrolled && scrollToTop.current) scrollToTop.current();
-      else setOpen(true);
-      return true;
+      switch (sidebarMenuPress({ open: isOpen, owned: menuOwned, scrolled: scrolled && scrollToTop.current !== null })) {
+        case 'close':
+          setOpen(false);
+          returnFocus();
+          return true;
+        case 'owner': return false;
+        case 'scrollToTop':
+          scrollToTop.current?.();
+          return true;
+        case 'open':
+          setOpen(true);
+          return true;
+      }
     });
     return () => listener.remove();
-  }, [handlesMenu, scrolled]);
+  }, [atRoot, isOpen, menuOwned, scrolled]);
 
   const chrome = useMemo<Chrome>(() => ({
     setScrolled,
@@ -138,7 +165,7 @@ export function SidebarPill() {
     {/* Under the pill, across the screen: moving up from the first row lands here and goes on to the pill. */}
     {pill && !chrome.settling && <TVFocusGuideView destinations={[pill]} style={styles.upGuide} />}
     <View style={styles.pillLayer}>
-    <Focusable ref={setPill} accessibilityLabel={`${tab.label}, open the sidebar`} scale={1.06} focusable={!chrome.settling}
+    <Focusable ref={setPill} accessibilityLabel={`${tab.label}, open the sidebar`} scale={1.06} focusable={!chrome.settling} remember={false}
       onFocus={opened} onPress={() => chrome.setOpen(true)}
       liftStyle={({ focused }) => [styles.pill, focused && styles.itemFocused]}>
       {({ focused }) => <>
@@ -193,11 +220,11 @@ export function SidebarPanel() {
         {sidebarTabs.map(item => {
           const current = item.route === tab.route;
           return <Focusable key={item.route} accessibilityLabel={item.label} accessibilityState={{ selected: current }}
-            hasTVPreferredFocus={current} scale={1.04} onFocus={entered} onBlur={left} onPress={() => choose(item.route)}
+            hasTVPreferredFocus={current} scale={1.04} remember={false} onFocus={entered} onBlur={left} onPress={() => choose(item.route)}
             liftStyle={({ focused }) => [styles.item, current && styles.itemCurrent, focused && styles.itemFocused]}>
             {({ focused }) => <>
-              <View style={styles.itemIcon}><Icon name={item.icon} size={28} color={focused ? colors.onFocused : colors.text} /></View>
-              <Text style={[styles.label, focused && styles.labelFocused]}>{item.label}</Text>
+              <View style={styles.itemIcon}><Icon name={item.icon} size={26} color={focused ? colors.onFocused : colors.text} /></View>
+              <Text style={[styles.itemLabel, focused && styles.labelFocused]}>{item.label}</Text>
             </>}
           </Focusable>;
         })}
@@ -206,9 +233,12 @@ export function SidebarPanel() {
   </View>;
 }
 
-/** Liquid Glass where tvOS has it (26 and later), a dark blur before. */
+/**
+ * The system's Liquid Glass where tvOS has it (26 and later): its own material, rim and corner,
+ * nothing drawn over or clipped from it. A dark blur with a hairline rim before.
+ */
 function Glass({ style, children }: { style: object; children: ReactNode }) {
-  if (isLiquidGlassAvailable()) return <GlassView glassEffectStyle="regular" colorScheme="dark" style={style}>{children}</GlassView>;
+  if (isLiquidGlassAvailable()) return <GlassView glassEffectStyle="regular" style={style}>{children}</GlassView>;
   return <BlurView intensity={80} tint="dark" style={[style, styles.blurFallback]}>{children}</BlurView>;
 }
 
@@ -227,17 +257,20 @@ const styles = StyleSheet.create({
   pillLayer: { position: 'absolute', top: 60, left: 37, zIndex: 1 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 52, paddingHorizontal: 22, borderRadius: 26, backgroundColor: 'rgba(255,255,255,0.10)' },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
-  panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-  blurFallback: { backgroundColor: 'rgba(36,36,38,0.55)' },
+  // The system's sidebar: 355 wide, 37 from the corner, a 40 pt corner.
+  panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40 },
+  blurFallback: { overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(36,36,38,0.55)' },
   items: { paddingHorizontal: 13, paddingTop: 23, paddingBottom: 26, gap: 2 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 76, paddingHorizontal: 12, marginBottom: 14 },
   avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },
   name: { flex: 1, fontSize: 25, fontWeight: '500', color: colors.text },
   clock: { fontSize: 22, color: colors.secondary },
-  item: { flexDirection: 'row', alignItems: 'center', height: 74, borderRadius: 37, paddingHorizontal: 24, gap: 16 },
+  item: { flexDirection: 'row', alignItems: 'center', height: 74, borderRadius: 37, paddingHorizontal: 24, gap: 13 },
   itemCurrent: { backgroundColor: 'rgba(255,255,255,0.15)' },
   itemFocused: { backgroundColor: colors.focused },
-  itemIcon: { width: 30, alignItems: 'center' },
+  // The system's rows: a 26 pt symbol at 74, the label at 113, 25 pt medium.
+  itemIcon: { width: 26, alignItems: 'center' },
+  itemLabel: { fontSize: 25, fontWeight: '500', color: colors.text },
   label: { fontSize: 27, fontWeight: '600', color: colors.text },
   labelFocused: { color: colors.onFocused },
 });

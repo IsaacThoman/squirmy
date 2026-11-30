@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
-import { splitId } from '../tv/pages/pageIds';
+import { splitId } from '../library/pageIds';
 import { useSimilarMix } from './queries';
 
 const fake = vi.hoisted(() => ({

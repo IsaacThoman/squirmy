@@ -28,10 +28,23 @@ const keyOf = (track: TrackSummary) => offlineTrackKey(track.id, track.album?.id
 export const downloadKey = (target: DownloadTarget) =>
   target.kind === 'track' ? 'track:' + keyOf(target.summary) : target.kind + ':' + target.summary.id
 
+// A download index replaces its track map on changes. Album-free lookups can reuse one
+// index per map while album-specific lookups continue to require that exact copy.
+const tracksById = new WeakMap<DownloadIndex['tracks'], Map<string, OfflineTrack>>()
+
 export function downloadedTrack(index: DownloadIndex, id: string, albumId?: string | null): OfflineTrack | undefined {
-  return index.tracks[offlineTrackKey(id, albumId)] ?? (albumId == null
-    ? Object.values(index.tracks).find(item => item.track.id === id)
-    : undefined)
+  const { tracks } = index
+  const exact = tracks[offlineTrackKey(id, albumId)]
+  if (exact || albumId != null) return exact
+  let byId = tracksById.get(tracks)
+  if (!byId) {
+    byId = new Map()
+    for (const item of Object.values(tracks)) {
+      if (!byId.has(item.track.id)) byId.set(item.track.id, item)
+    }
+    tracksById.set(tracks, byId)
+  }
+  return byId.get(id)
 }
 
 let database: Promise<IDBDatabase> | undefined

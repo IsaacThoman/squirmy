@@ -477,3 +477,17 @@ export function useUpdateSettings() {
 export function useScrobbling() {
   return useApiQuery(queryKeys.scrobbling(), api => api.scrobble.status());
 }
+
+/**
+ * What the server's sonic analysis found of a song (its tempo and key, `analysisRows`), for
+ * Track info on the phone and the TV. A song not analysed yet is not asked for again.
+ */
+export function useTrackSonic(trackId: string | undefined) {
+  const api = useSignedInApi();
+  return useQuery({
+    queryKey: [...queryKeys.track(trackId ?? ''), 'sonic'],
+    queryFn: () => api!.catalog.sonic(trackId!),
+    enabled: Boolean(api && trackId),
+    retry: false,
+  });
+}

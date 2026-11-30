@@ -2,7 +2,7 @@ import { createInitialSession, reduceSession, type Session } from '@squirmy/clie
 import type { QueueSeed, SessionCommand, StreamQuality } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  clearCacheMessage, estimateBytes, evictions, inUse, limitOptions, defaultLimitBytes, minFreeBytes, outlookOf, pick, plan, policyFor, reconcile,
+  cacheNote, clearCacheMessage, estimateBytes, evictions, inUse, limitOptions, defaultLimitBytes, minFreeBytes, outlookOf, pick, plan, policyFor, reconcile,
   sameOutlook, type CacheRow, type Near, type Outlook, type PlanInput,
 } from './model';
 
@@ -253,5 +253,13 @@ describe('clearCacheMessage', () => {
   it('says how much goes and that it stops playing offline', () => {
     expect(clearCacheMessage({ count: 21, usedBytes: 233 * 1024 * 1024 }, 'iPhone')).toMatch(/^The 21 songs \(.+\) kept from streaming will be removed from this iPhone and won’t play without a connection/);
     expect(clearCacheMessage({ count: 1, usedBytes: 1 }, 'phone')).toMatch(/^The 1 song \(/);
+    expect(clearCacheMessage({ count: 1, usedBytes: 1 }, 'iPhone')).toMatch(/Downloads stay\.$/);
+  });
+
+  it('calls an Apple TV by its name, without downloads it does not have', () => {
+    expect(clearCacheMessage({ count: 2, usedBytes: 1 }, 'Apple TV')).toMatch(/removed from this Apple TV and won’t play without a connection until you play them again\.$/);
+    expect(cacheNote('Apple TV')).toContain('every profile on this Apple TV');
+    expect(cacheNote('Apple TV')).not.toContain('Downloads');
+    expect(cacheNote('iPhone')).toContain('Downloads are separate');
   });
 });

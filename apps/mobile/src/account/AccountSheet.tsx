@@ -8,7 +8,7 @@ import { useUserSettings } from '../data/queries';
 import { useDownloadsSummary } from '../downloads/DownloadsProvider';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
-import { displayAddress, serverVersion } from './address';
+import { appVersion, displayAddress, serverVersion } from './address';
 import { unsavedSignIn, useAccount, useSignedInApi } from './AccountProvider';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
@@ -20,10 +20,9 @@ import { useShowsUploads } from './uploads';
 const dismissMs = 400;
 
 /** This app's version and build, for bug reports: `Squirmy for iOS 1.0.0 (12)`. */
-function appVersion(): string {
-  const version = Constants.expoConfig?.version ?? '';
+function appLine(): string {
   const build = Platform.OS === 'ios' ? Constants.platform?.ios?.buildNumber : null;
-  return `Squirmy for ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${version}${build ? ` (${build})` : ''}`.trim();
+  return `Squirmy for ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${appVersion(Constants.expoConfig?.version, build)}`.trim();
 }
 
 export function AccountSheet() {
@@ -80,12 +79,12 @@ export function AccountSheet() {
           onPress={() => router.push('/your-uploads')} />}
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
-        <SheetRow title="Sign out" icon="rectangle.portrait.and.arrow.right" destructive onPress={() => confirm(
+        <SheetRow title="Sign Out" icon="rectangle.portrait.and.arrow.right" destructive onPress={() => confirm(
           `Sign out of ${server.name}?`, signOutMessage, 'Sign Out', leave(signOut),
         )} />
       </SheetRows>
       {Platform.OS === 'ios' && !Platform.isTV && <ListeningNow />}
-      <SheetNote mark>{`${appVersion()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
+      <SheetNote mark>{`${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
     </SheetFrame>
   );
 }
