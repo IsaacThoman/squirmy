@@ -36,7 +36,7 @@ import { ArtistReleasesView, ArtistView } from '@/components/views/ArtistView'
 import { HomeView, type ScanProgress } from '@/components/views/HomeView'
 import { LibraryView, type LibraryItem } from '@/components/views/LibraryView'
 import {
-  defaultSort, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryFilter, readLibraryLayout, sortFor, sortsFor, writeLibraryFilter, writeLibraryLayout,
+  defaultSort, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout,
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { mixMenuEntries } from '@/components/music/mix-menu'
@@ -513,16 +513,18 @@ const GENRE_FILTERS: readonly LibraryFilterName[] = ['all', 'albums', 'songs']
 /**
  * Where a filter chip goes: the filter, with the chosen sort kept for when it applies again, and
  * the genre kept between the filters it narrows until it is cleared. Playlists and artists take
- * no genre, so they leave it behind rather than show a chip that changes nothing.
+ * no genre, so they leave it behind rather than show a chip that changes nothing. The page's
+ * own filter (All in the Library, Albums on the server's) is the bare address.
  */
 function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = '/library') {
-  const next = new URLSearchParams({ filter })
+  const next = new URLSearchParams()
+  if (filter !== (base === '/collection' ? 'albums' : 'all')) next.set('filter', filter)
   const sort = params.get('sort')
   // Each filter opens in its own default, so a sort is carried only when it is not that.
   if (isLibrarySort(sort) && sort !== defaultSort(filter)) next.set('sort', sort)
   const genre = params.get('genre')
   if (genre && GENRE_FILTERS.includes(filter)) next.set('genre', genre)
-  return `${base}?${next}`
+  return next.size ? `${base}?${next}` : base
 }
 
 /**
@@ -536,16 +538,11 @@ export function LibraryRedirect({ filter }: { filter: LibraryFilterName }) {
   return <Navigate to={`/library?${next}`} replace />
 }
 
-/** `/library` without a filter opens on the one this browser chose last. */
+/** `/library`: All, unless the address names another filter. */
 export function LibraryPage() {
   const [params] = useSearchParams()
   const filter = params.get('filter')
-  if (!isLibraryFilter(filter)) {
-    const next = new URLSearchParams(params)
-    next.set('filter', readLibraryFilter())
-    return <Navigate to={`/library?${next}`} replace />
-  }
-  return <CombinedLibrary filter={filter} />
+  return <CombinedLibrary filter={isLibraryFilter(filter) ? filter : 'all'} />
 }
 
 /** How many songs after the one played go into the queue with it. */
@@ -588,8 +585,6 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const chosen = params.get('sort')
   const sort = sortFor(filter, isLibrarySort(chosen) ? chosen : null)
   const genre = params.get('genre') ?? undefined
-
-  useEffect(() => writeLibraryFilter(filter), [filter])
 
   const showsPlaylists = filter === 'all' || filter === 'playlists'
   const showsAlbums = filter === 'all' || filter === 'albums'
@@ -734,16 +729,11 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
 type ServerFilter = 'albums' | 'artists' | 'songs'
 const isServerFilter = (value: string | null): value is ServerFilter => value === 'albums' || value === 'artists' || value === 'songs'
 
-/** `/collection`: the server's music, Home's See all. Opens on its albums. */
+/** `/collection`: the server's music, Home's See all. Its albums, unless the address names another filter. */
 export function CollectionPage() {
   const [params] = useSearchParams()
   const filter = params.get('filter')
-  if (!isServerFilter(filter)) {
-    const next = new URLSearchParams(params)
-    next.set('filter', 'albums')
-    return <Navigate to={`/collection?${next}`} replace />
-  }
-  return <ServerMusic filter={filter} />
+  return <ServerMusic filter={isServerFilter(filter) ? filter : 'albums'} />
 }
 
 /**

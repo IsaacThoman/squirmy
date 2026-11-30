@@ -303,6 +303,6 @@ describe('library', () => {
   it('links Recently added to all of the server’s albums', async () => {
     renderHome(home)
     await screen.findByRole('heading', { level: 2, name: 'Recently added' })
-    expect(screen.getAllByRole('link').filter(link => link.getAttribute('href') === '/collection?filter=albums')).toHaveLength(1)
+    expect(screen.getAllByRole('link').filter(link => link.getAttribute('href') === '/collection')).toHaveLength(1)
   })
 })
