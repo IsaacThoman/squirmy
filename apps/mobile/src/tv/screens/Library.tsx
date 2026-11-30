@@ -20,7 +20,6 @@ import { Button, SystemButton } from '../Button';
 import { Focusable } from '../Focusable';
 import { Backdrop } from '../Page';
 import { TabRoot } from '../Sidebar';
-import { SeparatedRows } from '../rowSeparators';
 import { SongRow } from '../SongRow';
 import { colors, tv, type } from '../theme';
 import { CollectionGrid, MoreSpinner } from '../pages/CollectionGrid';
@@ -219,11 +218,11 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
   // `playAll` is new each render; the rows reach the latest through a ref, so they are not all drawn again.
   const latest = useRef(play);
   latest.current = play;
-  const render = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover album index={index}
+  const render = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover album
     onPress={() => latest.current(false, index)} />, []);
   const playable = list.items.some(canPlay);
   const { height } = useWindowDimensions();
-  return <SeparatedRows><FlatList
+  return <FlatList
     data={list.items}
     renderItem={render}
     keyExtractor={track => track.id}
@@ -248,7 +247,7 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
         ? <Empty icon="music.note" title="No songs yet" description="Songs you save, and the songs of albums you save, show up here." /> : undefined} />
     </View>}
     ListFooterComponent={<MoreSpinner loading={list.isFetchingNextPage} />}
-  /></SeparatedRows>;
+  />;
 }
 
 /**
