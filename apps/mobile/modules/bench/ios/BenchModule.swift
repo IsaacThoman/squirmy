@@ -1,0 +1,246 @@
+import Darwin
+import ExpoModulesCore
+import QuartzCore
+
+/**
+ * Instruments for bench builds (`EXPO_PUBLIC_SQUIRMY_BENCH=1`). Nothing here runs until
+ * JavaScript asks: other builds link the module and never call it.
+ */
+public class BenchModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("SquirmyBench")
+
+    /** The launch environment's `SQUIRMY_BENCH_*` variables (`SIMCTL_CHILD_…` on a simulator, `devicectl --environment-variables` on a phone). */
+    Function("environment") { () -> [String: String] in
+      ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("SQUIRMY_BENCH_") }
+    }
+
+    /** When the process started, in milliseconds since 1970: launch time counts from here. */
+    Function("processStart") { () -> Double in
+      var info = kinfo_proc()
+      var size = MemoryLayout<kinfo_proc>.stride
+      var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+      guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return 0 }
+      let start = info.kp_proc.p_starttime
+      return Double(start.tv_sec) * 1000 + Double(start.tv_usec) / 1000
+    }
+
+    /** Starts the frame monitor and the image counter. Nothing runs before this call. */
+    Function("start") {
+      FrameMonitor.shared.start()
+      ImageCounter.shared.observe()
+    }
+
+    /** Starts a new window: the counts below are from here on. */
+    Function("resetFrames") {
+      FrameMonitor.shared.reset()
+    }
+
+    Function("readFrames") { () -> [String: Any] in
+      FrameMonitor.shared.read()
+    }
+
+    /** The main thread's latest frames (up to 10 s of them), in `mediaTime()` milliseconds. */
+    Function("recentFrames") { () -> [Double] in
+      FrameMonitor.shared.recent()
+    }
+
+    /** `CACurrentMediaTime()` in milliseconds: the clock of `recentFrames()`. */
+    Function("mediaTime") { () -> Double in
+      CACurrentMediaTime() * 1000
+    }
+
+    /** Milliseconds of CPU the main thread, this (JavaScript) thread and the whole process have used. */
+    Function("cpuTimes") { () -> [String: Double] in
+      let js = mach_thread_self()
+      defer { mach_port_deallocate(mach_task_self_, js) }
+      var usage = rusage()
+      getrusage(RUSAGE_SELF, &usage)
+      let process = milliseconds(usage.ru_utime) + milliseconds(usage.ru_stime)
+      return ["mainMs": mainThread == 0 ? -1 : threadCpuMs(mainThread), "jsMs": threadCpuMs(js), "processMs": process]
+    }
+
+    /** The footprint Xcode's memory gauge and the jetsam limit use, in bytes. */
+    Function("memory") { () -> Double in
+      var info = task_vm_info_data_t()
+      var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+      let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+      }
+      return result == KERN_SUCCESS ? Double(info.phys_footprint) : 0
+    }
+
+    /** Images expo-image (SDWebImage) downloaded since the last reset, and when the first finished. */
+    Function("readImages") { () -> [String: Any] in
+      ImageCounter.shared.read()
+    }
+
+    Function("resetImages") {
+      ImageCounter.shared.reset()
+    }
+
+    /** Writes `contents` to `Documents/bench/<path>` and returns the absolute path. */
+    Function("writeFile") { (relativePath: String, contents: String) throws -> String in
+      let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+      let url = documents.appendingPathComponent("bench").appendingPathComponent(relativePath)
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try contents.write(to: url, atomically: true, encoding: .utf8)
+      return url.path
+    }
+  }
+}
+
+/** The main thread's port, taken on the main thread when the monitors start. */
+private var mainThread: thread_act_t = 0
+
+private func milliseconds(_ time: timeval) -> Double {
+  Double(time.tv_sec) * 1000 + Double(time.tv_usec) / 1000
+}
+
+private func threadCpuMs(_ thread: thread_act_t) -> Double {
+  var info = thread_basic_info()
+  var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
+  let result = withUnsafeMutablePointer(to: &info) {
+    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) }
+  }
+  guard result == KERN_SUCCESS else { return -1 }
+  return Double(info.user_time.seconds + info.system_time.seconds) * 1000
+    + Double(info.user_time.microseconds + info.system_time.microseconds) / 1000
+}
+
+/**
+ * A display link on the main run loop (in common modes, so it keeps ticking while a scroll view
+ * tracks a finger). The time between its callbacks is how long the main thread took to come back
+ * for the next frame: a long interval is a hitch the user saw.
+ */
+private final class FrameMonitor: NSObject {
+  static let shared = FrameMonitor()
+
+  private var link: CADisplayLink?
+  private let lock = NSLock()
+  private var last: CFTimeInterval = 0
+  private var windowStart: CFTimeInterval = 0
+  private var intervals: [Double] = []
+  private var expected: [Double] = []
+  private var stamps = [Double](repeating: 0, count: 1200)
+  private var stampCount = 0
+
+  func start() {
+    DispatchQueue.main.async {
+      guard self.link == nil else { return }
+      mainThread = mach_thread_self()
+      let link = CADisplayLink(target: self, selector: #selector(self.tick(_:)))
+      link.add(to: .main, forMode: .common)
+      self.link = link
+    }
+  }
+
+  func reset() {
+    lock.lock()
+    intervals.removeAll(keepingCapacity: true)
+    expected.removeAll(keepingCapacity: true)
+    windowStart = CACurrentMediaTime()
+    lock.unlock()
+  }
+
+  @objc private func tick(_ link: CADisplayLink) {
+    let now = link.timestamp
+    let duration = link.targetTimestamp - link.timestamp
+    lock.lock()
+    stamps[stampCount % stamps.count] = now * 1000
+    stampCount += 1
+    if last > 0 && now > windowStart {
+      intervals.append((now - last) * 1000)
+      expected.append(duration * 1000)
+    }
+    last = now
+    lock.unlock()
+  }
+
+  func recent() -> [Double] {
+    lock.lock(); defer { lock.unlock() }
+    let count = min(stampCount, stamps.count)
+    return (0..<count).map { stamps[(stampCount - count + $0) % stamps.count] }
+  }
+
+  func read() -> [String: Any] {
+    lock.lock()
+    let values = intervals
+    let targets = expected
+    let start = windowStart
+    lock.unlock()
+    let elapsed = (CACurrentMediaTime() - start) * 1000
+    guard !values.isEmpty else { return ["frames": 0, "elapsedMs": elapsed] }
+    let frame = targets.sorted()[targets.count / 2]
+    var hitches = 0
+    var hitchMs = 0.0
+    // Buckets in multiples of the frame: on time, one frame late, 2-3, 4-7, 8-15, 16 and more.
+    var histogram = [0, 0, 0, 0, 0, 0]
+    for value in values {
+      let late = value / frame
+      if value > frame * 1.5 {
+        hitches += 1
+        hitchMs += value - frame
+      }
+      switch late {
+      case ..<1.5: histogram[0] += 1
+      case ..<2.5: histogram[1] += 1
+      case ..<4.5: histogram[2] += 1
+      case ..<8.5: histogram[3] += 1
+      case ..<16.5: histogram[4] += 1
+      default: histogram[5] += 1
+      }
+    }
+    let sorted = values.sorted()
+    let total = values.reduce(0, +)
+    return [
+      "frames": values.count,
+      "elapsedMs": elapsed,
+      "measuredMs": total,
+      "frameMs": frame,
+      "hitches": hitches,
+      "hitchMs": hitchMs,
+      "hitchRatio": total > 0 ? hitchMs / (total / 1000) : 0,
+      "worstMs": sorted.last ?? 0,
+      "p95Ms": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))],
+      "p99Ms": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))],
+      "histogram": histogram,
+    ]
+  }
+}
+
+/** Counts SDWebImage's downloads (expo-image loads through it) by its notifications. */
+private final class ImageCounter {
+  static let shared = ImageCounter()
+  private let lock = NSLock()
+  private var started = 0
+  private var finished = 0
+  private var firstFinishedAt: Double = 0
+  private var observing = false
+
+  func observe() {
+    guard !observing else { return }
+    observing = true
+    let center = NotificationCenter.default
+    center.addObserver(forName: Notification.Name("SDWebImageDownloadStartNotification"), object: nil, queue: nil) { [weak self] _ in
+      guard let self else { return }
+      self.lock.lock(); self.started += 1; self.lock.unlock()
+    }
+    center.addObserver(forName: Notification.Name("SDWebImageDownloadFinishNotification"), object: nil, queue: nil) { [weak self] _ in
+      guard let self else { return }
+      self.lock.lock()
+      self.finished += 1
+      if self.firstFinishedAt == 0 { self.firstFinishedAt = Date().timeIntervalSince1970 * 1000 }
+      self.lock.unlock()
+    }
+  }
+
+  func reset() {
+    lock.lock(); started = 0; finished = 0; firstFinishedAt = 0; lock.unlock()
+  }
+
+  func read() -> [String: Any] {
+    lock.lock(); defer { lock.unlock() }
+    return ["started": started, "finished": finished, "firstFinishedAt": firstFinishedAt]
+  }
+}
