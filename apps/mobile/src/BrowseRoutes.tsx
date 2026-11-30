@@ -1,20 +1,15 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import { useCallback, type ReactNode } from 'react';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
-import { PageWithEdge } from './edgeColor';
 
 export function BrowseStack() {
   const colors = useColors();
-  const { edgeHeight } = useTabChrome();
-  // Each page draws its own edge under the bars, so it moves with the page (`edgeColor.tsx`).
-  const screenLayout = useCallback(({ children }: { children: ReactNode }) => <PageWithEdge height={edgeHeight}>{children}</PageWithEdge>, [edgeHeight]);
-  return <Stack screenLayout={screenLayout} screenOptions={{
+  return <Stack screenOptions={{
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
