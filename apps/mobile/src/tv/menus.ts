@@ -6,6 +6,7 @@ import { useAccount, useSignedInApi } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { useAlbumPlayer, usePinCollection } from '../library/collectionActions';
+import type { RowAction } from '../library/BrowseControls';
 import { collectionActions } from '../library/collectionMenu';
 import type { Collection } from '../library/shared';
 import { usePlaylistActions } from '../data/library';
@@ -15,9 +16,9 @@ import { tabIn } from '../library/tabs';
 import { trackActionKey, useTrackActions, type TrackActionOptions } from '../library/trackActions';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { MenuAction } from './Menu';
-import { chosenCredit, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
+import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, creditsSubmenu, playlistSubmenu, rowMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
-export { chosenPlaylist, playlistSubmenu, rowMenu };
+export { choicesMenu, chosenOption, chosenPlaylist, playlistSubmenu, rowMenu };
 
 const noPlaylists: PlaylistSummary[] = [];
 const OwnPlaylistsContext = createContext<PlaylistSummary[]>(noPlaylists);
@@ -59,6 +60,11 @@ export function useAddToPlaylist() {
       () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
     );
   };
+}
+
+/** A menu of the phone's rows as they are, such as a list's ⋯ (Play next, Add to queue). */
+export function rowsMenu(rows: readonly RowAction[]): { actions: MenuAction[]; onAction: (id: string) => void } {
+  return { actions: rowMenu(rows, []), onAction: id => rows[Number(id)]?.onPress() };
 }
 
 /**

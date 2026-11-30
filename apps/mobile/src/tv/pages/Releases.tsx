@@ -9,7 +9,7 @@ import { InlineFailure } from '../Page';
 import { useNavigate } from '../routes';
 import { colors, type } from '../theme';
 import { GridPage } from './CollectionGrid';
-import { splitId } from './pageIds';
+import { splitId } from '../../library/pageIds';
 import { releaseTile } from './releaseTile';
 
 /**

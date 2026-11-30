@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { categorySort, categorySorts, countLabel, genreCategory, genreOf, listSort } from './libraryCategories';
+import { categories, categorySort, categorySorts, countLabel, genreCategory, genreOf, listSort } from './libraryCategories';
 
 describe('library categories', () => {
+  it('lists the kinds in the phone’s order', () => {
+    expect(categories.map(category => category.title)).toEqual(['All', 'Playlists', 'Albums', 'Artists', 'Songs']);
+  });
+
   it('offers Recently played only on All, and no year for songs', () => {
     expect(categorySorts('all')).toEqual(['Recently played', 'Recently added', 'Title', 'Artist', 'Year']);
     expect(categorySorts('albums')).toEqual(['Recently added', 'Title', 'Artist', 'Year']);
