@@ -42,6 +42,8 @@ export type TVButtonProps = ViewProps & {
   systemImage?: string;
   /** Filled, for the main action beside quieter ones. */
   prominent?: boolean;
+  /** A toggle that is on: a lighter platter with dark ink while resting. */
+  selected?: boolean;
   /** The ink of the title and symbol while resting. */
   tint?: string;
   enabled?: boolean;
