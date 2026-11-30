@@ -339,7 +339,8 @@ const styles = StyleSheet.create({
   aside: { width: asideWidth, marginLeft: tv.gutter, alignItems: 'center', paddingTop: 120 },
   mark: { borderRadius: 84, shadowColor: colors.shadow, shadowOpacity: 0.5, shadowRadius: 40, shadowOffset: { width: 0, height: 24 } },
   note: { ...type.body, color: colors.secondary, textAlign: 'center', marginTop: 56, maxWidth: 620, lineHeight: 40 },
-  list: { flex: 1, overflow: 'visible' },
+  // Clipped, so rows scrolled up go under the title rather than over it; the padding leaves a focused row room to grow.
+  list: { flex: 1, overflow: 'hidden' },
   // Room at the sides for a focused row to grow into.
   listContent: { paddingLeft: 80, paddingRight: tv.gutter + 20, paddingTop: 40, paddingBottom: 160 },
   section: { marginBottom: 48 },
