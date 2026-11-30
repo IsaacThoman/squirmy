@@ -445,6 +445,9 @@ describe('DownloadManager queue', () => {
     await capped.settle();
     expect(capped.files.transfers).toHaveLength(3);
     expect(capped.manager.track(id(4))).toEqual({ state: 'queued', wait: 'storage' });
+    capped.manager.removeCollection(albumCollectionId(albumId));
+    expect(capped.manager.summary().usedBytes).toBe(0);
+    expect(capped.manager.track(id(4))).toEqual({ state: 'queued', wait: null });
   });
 
   it('counts the other accounts’ downloads toward the device’s storage limit', async () => {
@@ -758,6 +761,7 @@ describe('DownloadManager removal and reconciliation', () => {
     const manager = new DownloadManager({ index: first.index, files, network: first.network, source: first.source, options: { quality: 'original', wifiOnly: true, capBytes: null, canFetch: false } });
     manager.start();
     expect(files.disk.has('stray.flac')).toBe(false);
+    expect(manager.summary().usedBytes).toBe(1000);
     expect(first.index.row(id(1))).toMatchObject({ state: 'done' });
     expect(first.index.row(id(2))).toMatchObject({ state: 'queued', file: null });
     expect(first.index.row(id(3))).toMatchObject({ state: 'queued' });
