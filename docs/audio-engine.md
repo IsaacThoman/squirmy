@@ -287,6 +287,16 @@ The Kotlin Expo module implements the native playback interface with Media3. A s
 - **Server connection.** Android accepts HTTP server addresses entered in Connect, including self-hosted servers on the local network.
 - **Android Auto.** The service exposes the live queue's current and preloaded entries to a media browser. Launch Squirmy and start a session on the phone to browse this queue. Browsing the full server library and restoring playback after the app process exits are follow-up work. Vehicle and Desktop Head Unit validation is pending.
 
+## Playing bars
+
+The bars beside the song playing dance to what the device plays: six capsules, low notes on the left and high on the right, each as tall as its band is loud. Every platform moves them the same way (`apps/web/src/player/visualizer.ts`, `PlayingBarsMotion` in `Spectrum.swift` and the Android module); keep the numbers in step.
+
+- **Bands.** A 2048-frame Hann window of the mono mix, as power (`|X|²/N²`, what a Web Audio `AnalyserNode` reports) summed over 40–120, 120–240, 240–530, 530–1800, 1800–4700 and 4700–12000 Hz, plus an offset per band (−2, −3, 4, 5, 10 and 7 dB) so a typical mix moves every bar.
+- **Motion.** A ceiling follows the loudest band and falls back 3 dB a second (never under −50 dB); a bar spans the 24 dB below it, from a dot to full height, and follows with a 30 ms time constant. Quiet songs still move, and a loud chorus stands taller than the verse. Paused, the bars settle at uneven resting heights; under reduced motion they stay there.
+- **Fitted to a reference.** The bands, offsets, range and time constants were fitted to a screen recording of the look we wanted, against its own audio: bar for bar the heights correlate 0.65 to 0.86 with the recording's, within 3.3 px of 27 on average.
+- **Where they listen.** The web reads an `AnalyserNode` on the `OutputChain`'s bus, after the equalizer. The iOS and tvOS engine measures what it queues (`SpectrumMeter`, a step every 1024 frames) and keys each step to the output timeline, so the bars read the frame being heard from the clock it publishes each tick; AirPlay's seconds of lead are lined up too. Android measures in its PCM sink.
+- **Music played elsewhere.** When the music plays where the device cannot hear it (on another device, or on the classic engine), the bars move to a steady beat of their own instead of lying flat.
+
 ## Server streaming
 
 ### Delivery

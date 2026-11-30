@@ -382,6 +382,10 @@ export class MseEngine implements BrowserEngine {
     void this.ensureContext().resume().catch(() => {})
   }
 
+  analyser(): AnalyserNode | null {
+    return this.output.analyser()
+  }
+
   setEqualizer(gains: EqGains | null): void {
     this.output.setEqualizer(gains)
   }
