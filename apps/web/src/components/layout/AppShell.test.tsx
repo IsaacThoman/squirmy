@@ -865,8 +865,8 @@ describe('AppShell', () => {
       await renderShell()
       await userEvent.click(opener())
       await userEvent.click(within(sidebar()).getByRole('link', { name: 'Library' }))
-      // The Library opens on the filter last chosen in this browser: All the first time.
-      await waitFor(() => expect(where()).toBe('/library?filter=all'))
+      // The Library opens on All, at its bare address.
+      await waitFor(() => expect(where()).toBe('/library'))
       expect(drawerOpen()).toBe(false)
     })
 
