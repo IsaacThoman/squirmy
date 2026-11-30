@@ -3,7 +3,6 @@ import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contrac
 import { useCallback, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useAccount, useWantlistEnabled } from '../../account/AccountProvider';
-import { loadFailure } from '../../data/errors';
 import { useHome } from '../../data/queries';
 import { useScanProgress } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
@@ -17,7 +16,7 @@ import { CollectionLockup } from '../CollectionLockup';
 import { Lockup } from '../Lockup';
 import { Menu } from '../Menu';
 import { useCollectionMenu, useOpenPage, useTrackMenu } from '../menus';
-import { EmptyMessage, Page, PageState } from '../Page';
+import { EmptyMessage, Page, QueryPageState } from '../Page';
 import { Shelf } from '../Shelf';
 import { TabRoot } from '../Sidebar';
 import { colors, tv } from '../theme';
@@ -55,9 +54,7 @@ export function HomeScreen() {
 
   // A tab's first screen, so Menu opens the sidebar over its loading and its error too.
   if (!home.data) {
-    return <TabRoot>{home.isError
-      ? <PageState message={loadFailure(home.error).description} onRetry={() => void home.refetch()} />
-      : <PageState loading />}</TabRoot>;
+    return <TabRoot><QueryPageState query={home} what="your music" /></TabRoot>;
   }
   if (!sections.length) {
     const empty = homeEmpty({ canFindMusic: canFetch(viewer), isAdmin: state.status === 'signedIn' && state.user.role === 'admin', scan });
@@ -123,7 +120,7 @@ function SongTile({ track, onPlay }: { track: TrackSummary; onPlay: () => void }
     else if (track.album) openPage('album', track.album.id);
   };
   return <Menu actions={actions} onAction={onAction} title={track.title}>
-    <Lockup artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} badge={track.explicit ? 'E' : undefined}
+    <Lockup artwork={track.album?.artwork} title={track.title} subtitle={track.artistCredit} explicit={track.explicit ?? false}
       dim={!playable} onPress={press} />
   </Menu>;
 }

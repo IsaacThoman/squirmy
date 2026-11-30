@@ -165,7 +165,7 @@ type ResultProps = { item: SearchItem; term: RefObject<string>; stale: boolean; 
 /** A result as a card. An earlier search's results, faded while this one's load, do nothing when chosen. */
 const Result = memo(function Result({ item, term, stale, onViewed }: ResultProps) {
   switch (item.type) {
-    case 'track': return <TrackResult track={item.track} term={term} stale={stale} onViewed={onViewed} />;
+    case 'track': return <TrackResult track={item.track} matchDetail={item.matchDetail} term={term} stale={stale} onViewed={onViewed} />;
     case 'album': return <AlbumResult album={item.album} stale={stale} onViewed={onViewed} />;
     case 'artist': return <ArtistResult artist={item.artist} stale={stale} onViewed={onViewed} />;
     case 'playlist': return <PlaylistResult playlist={item.playlist} stale={stale} onViewed={onViewed} />;
@@ -177,11 +177,14 @@ function useLink() {
   return useCallback((page: Page, id: string) => pageHref(tab, page, id), [tab]);
 }
 
-function TrackResult({ track, term, stale, onViewed }: { track: TrackSummary; term: ResultProps['term']; stale: boolean; onViewed: ResultProps['onViewed'] }) {
+/** A song found by its lyrics or credits says what matched ("Producer · Name", or the lyric) under its artist, as on the phone. */
+function TrackResult({ track, matchDetail, term, stale, onViewed }: {
+  track: TrackSummary; matchDetail?: string; term: ResultProps['term']; stale: boolean; onViewed: ResultProps['onViewed'];
+}) {
   const playable = useCanPlay(track);
   const actions = usePlaybackActions();
   const { open } = useNavigate();
-  return <SongCard track={track} width={cardWidth} onPress={() => {
+  return <SongCard track={track} detail={matchDetail} width={cardWidth} onPress={() => {
     if (stale) return;
     onViewed({ type: 'track', track });
     // The song playing (or paused) pauses or resumes rather than starting over, as its row does.

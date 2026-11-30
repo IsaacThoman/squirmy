@@ -7,7 +7,7 @@ import {
   ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { gradientThumbhash } from '../backdrop';
-import { loadFailure } from '../data/errors';
+import { loadFailureMessage } from '../data/errors';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import type { Collection } from './collections';
@@ -258,8 +258,8 @@ export function QueryState({ query, what }: {
   const styles = useStyles();
   if (query.isPending) return <View style={styles.loading}><ActivityIndicator color={colors.muted} /></View>;
   if (query.isError) {
-    const failure = loadFailure(query.error);
-    return <EmptyState icon={failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle'} title={`Couldn’t load ${what}`}
+    const failure = loadFailureMessage(query.error, what);
+    return <EmptyState icon={failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle'} title={failure.title}
       description={failure.description} action={failure.retry ? { title: 'Try again', onPress: () => void query.refetch() } : undefined} />;
   }
   return null;
