@@ -69,16 +69,17 @@ run() {
 
   xcrun simctl bootstatus "$udid" -b
   xcrun simctl install "$udid" "$app"
-  started=$(date +%s)
   pid=$(xcrun simctl launch "$udid" "$bundle" -SquirmyLaunchCheck | awk '{print $NF}')
+  # From here: on a runner still busy with a new simulator, `simctl launch` alone can take a minute.
+  started=$(date +%s)
   echo "Opened $bundle (pid $pid)."
   container=$(xcrun simctl get_app_container "$udid" "$bundle" data)
   marker="$container/Documents/launch-check.json"
 
-  # A cold first launch on a busy runner loads the bundle in a few seconds; a minute is plenty.
+  # An idle runner gets there in about 5 s; one still busy with the new simulator took 41 s.
   until [ -f "$marker" ]; do
     kill -0 "$pid" 2>/dev/null || fail "$executable exited before it started the audio engine."
-    [ $(($(date +%s) - started)) -lt 60 ] || fail "$executable did not start the audio engine within 60 s: it is hung, probably deadlocked."
+    [ $(($(date +%s) - started)) -lt 120 ] || fail "$executable did not start the audio engine within 120 s: it is hung, probably deadlocked."
     sleep 1
   done
   echo "After $(($(date +%s) - started)) s: $(cat "$marker")"
