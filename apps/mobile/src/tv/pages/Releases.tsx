@@ -2,11 +2,10 @@ import { isArtistBlocked } from '@squirmy/client-core';
 import { useCallback, useMemo } from 'react';
 import { ActivityIndicator, StyleSheet, Text } from 'react-native';
 import { isArtistSectionKey, releaseGroups } from '../../data/artists';
-import { loadFailure } from '../../data/errors';
 import { useArtist, useArtistReleases } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { pageHref } from '../../library/links';
-import { Button } from '../Button';
+import { InlineFailure } from '../Page';
 import { useNavigate } from '../routes';
 import { colors, type } from '../theme';
 import { GridPage } from './CollectionGrid';
@@ -35,10 +34,7 @@ export function ReleasesPage({ id }: { id: string }) {
   const loading = !artist.data || artist.isPlaceholderData || (paged && !releases.data);
   const failed = (artist.isError && !artist.data) ? artist : paged && releases.isError && !releases.data ? releases : null;
   const state = failed
-    ? <>
-      <Text style={styles.note}>{loadFailure(failed.error).description}</Text>
-      <Button label="Try again" icon="arrow.clockwise" onPress={() => void failed.refetch()} hasTVPreferredFocus style={styles.retry} />
-    </>
+    ? <InlineFailure query={failed} what="these releases" />
     : loading ? <ActivityIndicator style={styles.loading} color={colors.secondary} />
       : !albums.length ? <Text style={styles.note}>This artist has no releases under this heading.</Text> : null;
   return <GridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} items={items} state={state}
@@ -48,5 +44,4 @@ export function ReleasesPage({ id }: { id: string }) {
 const styles = StyleSheet.create({
   loading: { marginTop: 80, alignSelf: 'flex-start' },
   note: { ...type.body, color: colors.secondary, marginTop: 24 },
-  retry: { marginTop: 32, alignSelf: 'flex-start' },
 });

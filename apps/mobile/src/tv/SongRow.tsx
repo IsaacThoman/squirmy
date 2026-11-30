@@ -1,17 +1,22 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { useCanPlay } from '../downloads/DownloadsProvider';
+import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
+import { useRealtime } from '../data/realtime';
+import { unavailableReason } from '../downloads/model';
 import { trackDuration } from '../library/duration';
 import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import type { TrackActionOptions } from '../library/trackActions';
 import { Icon } from '../ui';
 import { Artwork } from './Artwork';
+import { ExplicitMark } from './ExplicitMark';
 import { Focusable } from './Focusable';
 import { createInkStyles, useInk } from './ink';
 import { Menu } from './Menu';
 import { useOpenPage, useTrackMenu } from './menus';
-import { colors, type } from './theme';
+import { NowIndicator } from './NowIndicator';
+import { songRowSecondLine } from './rowModel';
+import { type } from './theme';
 
 type Props = {
   track: TrackSummary;
@@ -23,6 +28,8 @@ type Props = {
   cover?: boolean;
   /** Say the album after the artist. */
   album?: boolean;
+  /** Who added it, in a collaborative playlist. */
+  addedBy?: string | null;
   onPress: () => void;
   menu?: TrackActionOptions;
   hasTVPreferredFocus?: boolean;
@@ -33,12 +40,14 @@ type Props = {
  * A song in a list. Focus lays a frosted platter under it and its number becomes a play glyph,
  * as in the system's music app; holding the click opens the song's menu.
  */
-export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, onPress, menu, hasTVPreferredFocus, onFocus }: Props) {
+export const SongRow = memo(function SongRow({ track, number, subtitle, cover, album, addedBy, onPress, menu, hasTVPreferredFocus, onFocus }: Props) {
   const styles = useStyles();
   const ink = useInk();
   const playable = useCanPlay(track);
   const current = useCurrentTrackState(track.id);
   const loading = useTrackLoading(track.id);
+  const { offline } = useRealtime();
+  const viewer = useViewer();
   const { actions, onAction } = useTrackMenu(track, menu);
   const { toggleIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
@@ -50,9 +59,12 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
     else if (track.album && track.album.id !== menu?.album) openPage('album', track.album.id);
   };
   const credit = subtitle ?? (album && track.album ? `${track.artistCredit} · ${track.album.title}` : undefined);
+  // As on the phone: the song playing says when it has waited long for its audio, in place of its credit.
+  const secondLine = songRowSecondLine({ credit, addedBy, loading: current ? loading : 'none' });
   return <Menu actions={actions} onAction={onAction} title={track.title}>
     <Focusable
-      accessibilityLabel={[track.title, credit, playable ? null : 'Not available'].filter(Boolean).join(', ')}
+      accessibilityLabel={[track.title, credit, addedBy && `added by ${addedBy}`, track.explicit && 'Explicit',
+        playable ? null : unavailableReason(track, offline, viewer)].filter(Boolean).join(', ')}
       onPress={press}
       hasTVPreferredFocus={hasTVPreferredFocus}
       onFocusChange={focused => { if (focused) onFocus?.(); }}
@@ -62,7 +74,7 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
       {({ focused }) => {
         const color = focused || playable ? ink.text : ink.tertiary;
         const marker = current
-          ? <Icon name={current === 'playing' && loading === 'none' ? 'waveform' : 'speaker.fill'} size={26} color={focused ? ink.text : ink.accent} />
+          ? <NowIndicator playing={current === 'playing'} loading={loading !== 'none'} color={focused || cover ? ink.text : ink.accent} />
           : focused && playable ? <Icon name="play.fill" size={24} color={ink.text} />
             : <Text style={[styles.number, !playable && styles.faded]}>{number ?? ''}</Text>;
         return <>
@@ -75,9 +87,9 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
           <View style={styles.words}>
             <View style={styles.titleLine}>
               <Text numberOfLines={1} style={[styles.title, { color: current && !focused ? ink.accent : color }]}>{track.title}</Text>
-              {track.explicit && <Text style={styles.explicit}>E</Text>}
+              {track.explicit && <ExplicitMark color={playable ? ink.secondary : ink.tertiary} />}
             </View>
-            {credit ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{credit}</Text> : null}
+            {secondLine ? <Text numberOfLines={1} style={[styles.credit, !playable && styles.faded]}>{secondLine}</Text> : null}
           </View>
           <Text style={[styles.duration, focused && styles.durationFocused, !playable && styles.faded]}>
             {track.durationMs ? trackDuration(track.durationMs) : ''}
@@ -100,7 +112,6 @@ const useStyles = createInkStyles(ink => StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { ...type.body, fontWeight: '500', flexShrink: 1 },
   credit: { ...type.caption, fontSize: 25, color: ink.secondary },
-  explicit: { fontSize: 17, fontWeight: '800', color: colors.background, backgroundColor: colors.secondary, borderRadius: 4, paddingHorizontal: 5, overflow: 'hidden' },
   duration: { ...type.body, color: ink.secondary, fontVariant: ['tabular-nums'] },
   durationFocused: { color: ink.text },
   faded: { color: ink.tertiary },

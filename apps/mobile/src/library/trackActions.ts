@@ -166,7 +166,9 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     ...options.playlist,
     onRemove: options.playlist.onRemove ?? ((itemId: string) => playlists.removeItem(options.playlist!.id, itemId)),
   };
-  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, { playlist })
+  // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
+  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+    { playlist, album: options.album, artist: options.artist })
     .map(function bind(action): TrackAction {
       return { ...action, run: () => perform(track, action, { playlist }), children: action.children?.map(bind) };
     });

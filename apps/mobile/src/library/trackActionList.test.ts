@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { queuedNotice, radioStartingNotice, ratingAction, trackActionKey, trackActions, trackLinks, type TrackActionState } from './trackActionList';
+import { creditEntries, queuedNotice, radioStartingNotice, ratingAction, trackActionKey, trackActions, trackLinks, type TrackActionState } from './trackActionList';
 
 const track = (parts: Partial<TrackSummary> = {}): TrackSummary => ({
   id: 't', mbid: null, title: 'Song', artistCredit: 'Artist', artists: [{ id: 'ar', name: 'Artist' }], durationMs: 1,
@@ -134,6 +134,24 @@ describe('trackActions', () => {
     const blocked = trackActions(track(), state({ playable: false, viewer }));
     expect(blocked.find(action => action.id === 'unblockArtist')).toMatchObject({ title: 'Unblock artist', artistRef: { id: 'ar', name: 'Artist' } });
     expect(blocked.some(action => action.id === 'blockArtist')).toBe(false);
+  });
+
+  it('offers neither Go to artist nor Block artist on that artist’s own page', () => {
+    expect(ids(track(), state(), { artist: 'ar' })).not.toContain('artist');
+    expect(ids(track(), state(), { artist: 'ar' })).not.toContain('blockArtist');
+    expect(ids(track(), state(), { album: 'al' })).not.toContain('album');
+  });
+
+  it('lists each credit once, grouped by role, with the artist it opens', () => {
+    const credits = [
+      { artist: { id: 'p', name: 'Pat' }, role: 'producer' as const },
+      { artist: { id: 'd', name: 'Dee' }, role: 'performer' as const, instrument: 'Bass' },
+    ];
+    expect(creditEntries(track({ credits }))).toEqual([
+      { key: 'producer:p:Pat', name: 'Pat', role: 'Producer', artistId: 'p' },
+      { key: 'performer:d:Dee · Bass', name: 'Dee · Bass', role: 'Performer', artistId: 'd' },
+    ]);
+    expect(creditEntries(track())).toEqual([]);
   });
 
   it('leaves out what needs the server while offline', () => {
