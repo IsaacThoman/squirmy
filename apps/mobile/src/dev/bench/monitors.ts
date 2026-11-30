@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import Bench, { type CpuTimes, type FrameStats } from '../../../modules/bench';
 import { gapStats, round, topCounts, type GapStats } from './stats';
 
@@ -36,18 +37,41 @@ export function bundleStart(): number {
 /**
  * The JavaScript thread's animation frames. A gap between two of them is the time the thread
  * was busy: a long one is a stall the user feels as a late tap or a stuck list.
+ *
+ * Paused while the app is not active: there React Native serves animation frames from a timer
+ * that fires at once, so the loop would spin (100,000 frames a second were seen) and its own
+ * work would be what the JS thread's CPU measures. Time in the background is no stall either.
  */
 class JsFrames {
   private gaps: number[] = [];
   private last = 0;
   private running = false;
+  private active = true;
+  /** Each loop's number: a frame of a loop from before the app left ends that loop. */
+  private generation = 0;
   /** The display's frame interval; the native monitor knows it, 60 Hz until then. */
   frameMs = 1000 / 60;
 
   start() {
     if (this.running) return;
     this.running = true;
+    // `unknown` until iOS says, at launch: counted as active, as the app is launched in front.
+    this.active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
+    AppState.addEventListener('change', state => {
+      const active = state === 'active';
+      if (active === this.active) return;
+      this.active = active;
+      if (active) this.loop();
+    });
+    if (this.active) this.loop();
+  }
+
+  /** A loop of frames from the next one on; a frame after the app came back starts a new run. */
+  private loop() {
+    this.last = 0;
+    const generation = ++this.generation;
     const tick = (now: number) => {
+      if (!this.active || generation !== this.generation) return;
       if (this.last) this.gaps.push(now - this.last);
       this.last = now;
       requestAnimationFrame(tick);
