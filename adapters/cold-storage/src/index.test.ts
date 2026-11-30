@@ -118,9 +118,17 @@ describe('cold storage', () => {
 
   it('rescans only what changed', async () => {
     await tone(folder, 'Later/New.flac', 2, { title: 'New Arrival', artist: 'Echo' })
+    await tone(folder, 'Mixed/Twice A.flac', 4, { title: 'Retagged', artist: 'Echo', album: 'Replacements' })
     await unlink(path.join(folder, 'Mixed/Twice B.flac'))
-    expect(await provider.index.scan()).toEqual({ files: 5, read: 1 })
-    expect(provider.index.all().map((file) => file.title).sort()).toEqual(['Café Noir', 'Dawn', 'Dusk', 'New Arrival', 'Twice'])
+    expect(await provider.index.scan()).toEqual({ files: 5, read: 2 })
+    expect(provider.index.all().map((file) => file.title).sort()).toEqual(['Café Noir', 'Dawn', 'Dusk', 'New Arrival', 'Retagged'])
+    expect(provider.index.matchRecording(query({ title: 'Twice', artist: 'Echo' }))).toBeNull()
+    expect(provider.index.matchRecording(query({ title: 'New Arrival', artist: 'Echo' }))?.relPath).toBe('Later/New.flac')
+    expect(provider.index.matchRecording(query({ title: 'Retagged', artist: 'Echo' }))?.relPath).toBe('Mixed/Twice A.flac')
+    const album = { mbid: null, title: 'Replacements', artist: 'Echo', year: null, barcode: null, tracks: [] }
+    expect(provider.index.matchAlbum(album).map((file) => file.title)).toEqual(['Retagged'])
+    expect(provider.index.matchAlbum({ ...album, title: 'First' })).toEqual([])
+    expect(provider.index.matchAlbum({ ...album, title: 'Second' })).toEqual([])
   })
 
   it('speaks the protocol: secret, capabilities, resolve and acquire with delivery', async () => {

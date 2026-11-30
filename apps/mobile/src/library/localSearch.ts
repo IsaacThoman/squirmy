@@ -61,61 +61,77 @@ const editionSuffix = /\s*[([](?:feat\.?|ft\.?|featuring)\s[^)\]]*[)\]]\s*$|\s*[
 
 /** The keys a name is matched by: as written, and without a trailing edition or guest credit. */
 function forms(name: string): string[] {
-  const keys = new Set([searchKey(name), searchKey(name.replace(editionSuffix, ''))]);
-  keys.delete('');
-  return [...keys];
+  const key = searchKey(name);
+  const base = name.replace(editionSuffix, '');
+  if (base === name) return key ? [key] : [];
+  return [...new Set([key, searchKey(base)].filter(Boolean))];
 }
 
-function nameRelevance(query: string, form: string): number {
+type SearchTerm = { key: string; bare: string; compactKey: string; length: number };
+
+function searchTerm(query: string): SearchTerm {
+  const key = searchKey(query);
+  return { key, bare: withoutArticle(key), compactKey: compact(key), length: [...key].length };
+}
+
+function nameRelevance({ key: query, bare: bareQuery, compactKey, length }: SearchTerm, form: string): number {
   if (form === query) return relevance.exact;
-  const bareQuery = withoutArticle(query);
   const bare = withoutArticle(form);
   if (bare === bareQuery) return relevance.article;
-  if (compact(form) === compact(query)) return relevance.compact;
+  if (compact(form) === compactKey) return relevance.compact;
   if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.wordPrefix;
   if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.prefix;
   if (` ${form}`.includes(` ${query}`)) return relevance.word;
-  if ([...query].length >= minTypoLength && (oneEditApart(form, query) || oneEditApart(bare, bareQuery))) return relevance.typo;
+  if (length >= minTypoLength && (oneEditApart(form, query) || oneEditApart(bare, bareQuery))) return relevance.typo;
   return 0;
 }
 
-function artistRelevance(query: string, form: string): number {
-  if (form === query || withoutArticle(form) === withoutArticle(query)) return relevance.artistExact;
-  if (form.startsWith(`${query} `) || withoutArticle(form).startsWith(`${withoutArticle(query)} `)) return relevance.artistPrefix;
-  if (form.startsWith(query) || withoutArticle(form).startsWith(withoutArticle(query))) return relevance.artistPartial;
+function artistRelevance({ key: query, bare: bareQuery }: SearchTerm, form: string): number {
+  if (form === query) return relevance.artistExact;
+  const bare = withoutArticle(form);
+  if (bare === bareQuery) return relevance.artistExact;
+  if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.artistPrefix;
+  if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.artistPartial;
   return 0;
 }
 
 /** "artist title" and "title artist", for a query that names both. */
-function pairRelevance(query: string, title: string, artist: string): number {
+function pairRelevance({ key: query, bare, length }: SearchTerm, title: string, artist: string): number {
   let best = 0;
   for (const pair of [`${artist} ${title}`, `${title} ${artist}`]) {
     if (pair === query) return relevance.exact;
-    if (withoutArticle(pair) === withoutArticle(query)) best = Math.max(best, relevance.article);
+    if (withoutArticle(pair) === bare) best = Math.max(best, relevance.article);
     // Only a query that goes past the first part is about the pair, not the artist or title alone.
     const first = pair.startsWith(artist) ? artist : title;
-    if ([...query].length > [...first].length + 1 && pair.startsWith(query)) best = Math.max(best, relevance.pairPrefix);
+    if (pair.startsWith(query) && length > [...first].length + 1) best = Math.max(best, relevance.pairPrefix);
   }
   return best;
 }
 
 /** How well a name, and for an album or song its artists, match `query`: 0 when nothing does. */
 export function localMatch(query: string, name: string, artists: readonly string[] | null): number {
-  const key = searchKey(query);
-  if (!key) return 0;
+  const term = searchTerm(query);
+  return term.key ? match(term, name, artists) : 0;
+}
+
+function match(term: SearchTerm, name: string, artists: readonly string[] | null): number {
   const titles = forms(name);
   let best = 0;
-  for (const title of titles) best = Math.max(best, nameRelevance(key, title));
+  for (const title of titles) best = Math.max(best, nameRelevance(term, title));
   if (artists) {
     for (const artist of new Set(artists.flatMap(forms))) {
-      best = Math.max(best, artistRelevance(key, artist));
-      for (const title of titles) best = Math.max(best, pairRelevance(key, title, artist));
+      best = Math.max(best, artistRelevance(term, artist));
+      for (const title of titles) best = Math.max(best, pairRelevance(term, title, artist));
     }
   }
   return best;
 }
 
-const creditNames = (item: { artistCredit: string; artists: readonly { name: string }[] }) => [item.artistCredit, ...item.artists.map(artist => artist.name)];
+function creditNames({ artistCredit, artists }: { artistCredit: string; artists: readonly { name: string }[] }): string[] {
+  const names = [artistCredit];
+  for (const { name } of artists) if (name !== artistCredit) names.push(name);
+  return names;
+}
 
 export type LocalSearchOptions = {
   /** What can't play now (offline: what isn't on the phone) ranks lower. */
@@ -130,7 +146,8 @@ export type LocalSearchOptions = {
  * item is listed once, by id, the first copy found.
  */
 export function localSearch(query: string, library: LocalLibrary, { plays, limit = 50 }: LocalSearchOptions): SearchItem[] {
-  if (!searchKey(query)) return [];
+  const term = searchTerm(query);
+  if (!term.key) return [];
   const scored: { item: SearchItem; score: number; order: number }[] = [];
   const seen = new Set<string>();
   const counts: Record<SearchItem['type'], number> = { artist: 0, album: 0, playlist: 0, track: 0 };
@@ -143,10 +160,10 @@ export function localSearch(query: string, library: LocalLibrary, { plays, limit
     const score = match * (0.5 + 0.5 * prominence) * (plays(item) ? 1 : unplayablePenalty);
     scored.push({ item, score, order: order++ });
   };
-  for (const artist of library.artists) consider({ type: 'artist', artist }, artist.id, localMatch(query, artist.name, null), artist.liked);
-  for (const album of library.albums) consider({ type: 'album', album }, album.id, localMatch(query, album.title, creditNames(album)), album.liked);
-  for (const playlist of library.playlists) consider({ type: 'playlist', playlist }, playlist.id, localMatch(query, playlist.name, null), false);
-  for (const track of library.tracks) consider({ type: 'track', track }, track.id, localMatch(query, track.title, creditNames(track)), track.liked);
+  for (const artist of library.artists) consider({ type: 'artist', artist }, artist.id, match(term, artist.name, null), artist.liked);
+  for (const album of library.albums) consider({ type: 'album', album }, album.id, match(term, album.title, creditNames(album)), album.liked);
+  for (const playlist of library.playlists) consider({ type: 'playlist', playlist }, playlist.id, match(term, playlist.name, null), false);
+  for (const track of library.tracks) consider({ type: 'track', track }, track.id, match(term, track.title, creditNames(track)), track.liked);
   scored.sort((a, b) => b.score - a.score || kindOrder[a.item.type] - kindOrder[b.item.type] || a.order - b.order);
   return scored.flatMap(({ item }) => {
     if (counts[item.type] >= limit) return [];

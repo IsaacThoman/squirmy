@@ -1,16 +1,16 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTrackLyrics } from './useTrackLyrics';
 import { secondaryFontScale } from '../fontScale';
-import { usePlaybackState, usePosition } from '../playback';
+import { useActiveLyricLine, usePlaybackState } from '../playback';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { LyricButton } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import LyricsEmpty from './LyricsEmpty';
 import { selectionFeedback } from './design';
-import { activeLine, lineInView, lyricLines } from './lyrics';
+import { lineInView, lyricLines } from './lyrics';
 import { usePlayerShown } from './visibility';
 
 /** What Now Playing can tell the lyrics page: a touch on the transport, which keeps it up. */
@@ -36,11 +36,11 @@ export default function LyricsPage({ selected }: LyricsProps) {
   const visible = selected && shown;
   const { track, actions } = usePlaybackState();
   const lyrics = useTrackLyrics(track);
-  const { lines, synced } = lyricLines(lyrics.data);
-  const alternates = availableLyricAlternates(lines);
+  const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
+  const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  const position = usePosition(visible && synced);
-  const active = synced ? Math.max(0, activeLine(lines, position)) : -1;
+  const sung = useActiveLyricLine(synced ? lines : undefined, 250, visible && synced);
+  const active = synced ? Math.max(0, sung) : -1;
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const lineCenters = useRef<number[]>([]);
   const [viewport, setViewport] = useState(0);
