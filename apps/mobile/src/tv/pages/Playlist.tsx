@@ -11,6 +11,7 @@ import { useRealtime } from '../../data/realtime';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { uniqueTracks } from '../../library/loadAll';
+import { collectionBackdrop } from '../../library/shared';
 import { usePlayAll } from '../../library/usePlayAll';
 import { usePlaybackActions } from '../../playback';
 import { queuedNotice } from '../../library/trackActionList';
@@ -18,7 +19,8 @@ import { playbackStatus } from '../../player/usePlaybackStatus';
 import { SystemButton } from '../Button';
 import type { MenuAction } from '../Menu';
 import { PageState } from '../Page';
-import { colors, type } from '../theme';
+import { artworkInk } from '../ink';
+import { type } from '../theme';
 import { CollectionArt, type ArtKind } from './CollectionArt';
 import { artSize, TrackListPage } from './TrackListPage';
 
@@ -69,6 +71,8 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
   const count = tracks.length ? songCountLabel(tracks.length, { complete, durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0), separator: ', ' }) : null;
   return <TrackListPage
     art={<CollectionArt artworks={[]} special={special} size={artSize} />}
+    // Built-in lists have no cover: they sit on their tile's gradient, as on the phone.
+    backdrop={collectionBackdrop({ special })}
     title={title}
     facts={[facts, count].filter(Boolean).join(' · ')}
     buttons={tracks.length > 0 && <>
@@ -157,7 +161,7 @@ function UserPlaylistPage({ id }: { id: string }) {
 
   return <TrackListPage
     art={<CollectionArt artworks={data.artworks} size={artSize} />}
-    tint={data.artworks[0]?.color}
+    backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
     facts={[smart ? 'Smart Playlist' : 'Playlist', count].filter(Boolean).join(' · ')}
@@ -178,13 +182,15 @@ function UserPlaylistPage({ id }: { id: string }) {
 
 function Empty({ title, description }: { title: string; description: string }) {
   return <View style={styles.empty}>
-    <Text style={type.title3}>{title}</Text>
+    <Text style={styles.emptyTitle}>{title}</Text>
     <Text style={styles.emptyText}>{description}</Text>
   </View>;
 }
 
 const styles = StyleSheet.create({
   spacer: { flex: 1 },
+  // Over the list's backdrop, in the artwork ink.
   empty: { marginTop: 60, gap: 12 },
-  emptyText: { ...type.body, color: colors.secondary },
+  emptyTitle: { ...type.title3, color: artworkInk.text },
+  emptyText: { ...type.body, color: artworkInk.secondary },
 });
