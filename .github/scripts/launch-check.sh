@@ -76,10 +76,11 @@ run() {
   container=$(xcrun simctl get_app_container "$udid" "$bundle" data)
   marker="$container/Documents/launch-check.json"
 
-  # An idle runner gets there in about 5 s; one still busy with the new simulator took 41 s.
+  # An idle runner gets there in a few seconds; iOS runs, still busy with the new simulator's
+  # first boot, took 20 to 55 s.
   until [ -f "$marker" ]; do
     kill -0 "$pid" 2>/dev/null || fail "$executable exited before it started the audio engine."
-    [ $(($(date +%s) - started)) -lt 120 ] || fail "$executable did not start the audio engine within 120 s: it is hung, probably deadlocked."
+    [ $(($(date +%s) - started)) -lt 180 ] || fail "$executable did not start the audio engine within 180 s: it is hung, probably deadlocked."
     sleep 1
   done
   echo "After $(($(date +%s) - started)) s: $(cat "$marker")"
