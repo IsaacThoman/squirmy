@@ -3,7 +3,7 @@ import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
   type AcquisitionPolicy, type AlbumPage, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
-  type DuplicatePage, type HealthPage, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
+  type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
   type ScrobblingStatus, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
@@ -12,7 +12,7 @@ import {
   albumDetail, allTracks, artistDetail, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
   searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
-import { accountSecurity, appPasswords, authSessions, currentUser, invites, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
+import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, invites, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
 
 type Listener = (...args: never[]) => void
 
@@ -365,6 +365,8 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       blockedArtists: vi.fn(async () => list([])),
       blockArtist: vi.fn(async () => ok),
       unblockArtist: vi.fn(async () => ok),
+      historyImports: vi.fn(async (): Promise<HistoryImports> => ({ items: [historyImport] })),
+      importHistory: vi.fn(async (source: HistoryImportSource): Promise<HistoryImport> => ({ ...historyImport, id: '00000000-0000-4000-8900-000000000002', source, status: 'queued', processed: 0, matched: 0, unmatched: 0 })),
     },
     search: {
       library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => {

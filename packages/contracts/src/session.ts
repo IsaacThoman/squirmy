@@ -948,7 +948,6 @@ export const queryKeys = {
   playlist: (id: string) => ['playlists', id] as const,
   playlistFolders: () => ['playlists', 'folders'] as const,
   history: () => ['history'] as const,
-  replay: () => ['history', 'replay'] as const,
   wants: () => ['wants'] as const,
   /** The user's blocked artists (`GET /me/blocked-artists`). */
   blockedArtists: () => ['blocked-artists'] as const,
