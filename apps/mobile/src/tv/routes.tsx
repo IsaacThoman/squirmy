@@ -11,6 +11,7 @@ import { GenrePage } from './pages/Genre';
 import { PlaylistPage } from './pages/Playlist';
 import { ReleasesPage } from './pages/Releases';
 import { SongsPage } from './pages/Songs';
+import { IdleReturn } from './ReturnToNowPlaying';
 import { SidebarProvider, sidebarTabs } from './Sidebar';
 import { colors } from './theme';
 
@@ -25,6 +26,7 @@ export function TvTabs() {
         screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
         {sidebarTabs.map(item => <Tabs.Screen key={item.route} name={item.route} options={{ title: item.label }} />)}
       </Tabs>
+      <IdleReturn />
     </View>
   </SidebarProvider>;
 }

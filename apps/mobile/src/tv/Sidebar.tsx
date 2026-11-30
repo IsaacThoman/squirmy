@@ -122,14 +122,17 @@ export function TabRoot({ children, pill = true }: { children: ReactNode; pill?:
  */
 export function SidebarPill() {
   const chrome = useSidebarChrome();
+  const onScreen = useIsFocused();
   const { tab } = useCurrentSidebarTab();
   const [pill, setPill] = useState<ComponentRef<typeof Pressable> | null>(null);
   const [shownAt] = useState(() => Date.now());
   if (!chrome || chrome.isOpen) return null;
   // Moving onto the pill opens the sidebar; landing on it first, on a page with nothing else to
   // focus (an empty Home), does not, and a click opens it there.
+  // A tab left behind keeps its pill; focus that lands there while another tab shows (as the app
+  // goes back to Now Playing by itself) opens nothing.
   const opened = () => {
-    if (focusClock.previous > shownAt) chrome.setOpen(true);
+    if (onScreen && focusClock.previous > shownAt) chrome.setOpen(true);
   };
   return <>
     {/* Under the pill, across the screen: moving up from the first row lands here and goes on to the pill. */}
