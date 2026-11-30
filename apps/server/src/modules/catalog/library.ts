@@ -92,6 +92,15 @@ export function albumIsMember(album: string, userId: Members): SQL {
   )`
 }
 
+/** Condition: the artist is saved or credited on a library album. See `albumIsMember`. */
+export function artistIsMember(artist: string, userId: Members): SQL {
+  return sql`exists (
+    select 1 from album_artists aa where aa.artist_id = ${sql.raw(artist)} and ${albumIsMember('aa.album_id', userId)}
+    ${withSaves(userId, (user) => sql`
+      select 1 from likes own where own.user_id = ${user} and own.entity_type = 'artist' and own.entity_id = ${sql.raw(artist)}`)}
+  )`
+}
+
 /** Condition: the recording (expression) is in the library; see `albumIsMember`. */
 export function recordingIsMember(recording: string, userId: Members): SQL {
   return sql`exists (
@@ -458,10 +467,9 @@ const artistOrdering: Ordering = {
 export function libraryArtistsQuery(userId: Members, query: PageQuery, shape: LibraryShape): SQL {
   // An artist the user saved with the heart is in the library whatever albums it has.
   const own = (user: string) => sql`select own.entity_id from likes own where own.user_id = ${user} and own.entity_type = 'artist'`
-  const credited = sql`exists (select 1 from album_artists aa where aa.artist_id = ar.id and ${albumIsMember('aa.album_id', userId)})`
   const member = shape === 'small'
     ? sql`ar.id = any(array(select aa.artist_id from album_artists aa where aa.album_id = any(array(${libraryAlbumIds(userId)})) ${withSaves(userId, own)}))`
-    : userId ? sql`(ar.id in (${own(userId)}) or ${credited})` : credited
+    : artistIsMember('ar.id', userId)
   return sql`
     select ar.id, ${cursorKeys(artistOrdering)}
     from artists ar

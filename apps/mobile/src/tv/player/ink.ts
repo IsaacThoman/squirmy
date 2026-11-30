@@ -1,4 +1,4 @@
-import { artworkText } from '../../artworkText';
+import { artworkText } from '@squirmy/client-core';
 
 /**
  * Type over Now Playing's backdrop: white at Apple's opacities, as on the phone's Now Playing,

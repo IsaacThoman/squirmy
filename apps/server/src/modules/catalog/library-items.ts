@@ -26,7 +26,7 @@ import { db } from '../../database/client.js'
 import { sortKey } from '../../lib/text.js'
 import { playlistSummaries } from '../userdata/playlists.js'
 import { collectionCounts, collectionFile } from './availability.js'
-import { albumIsMember, hasGenre, libraryAlbumIds, libraryAlbumsQuery, libraryShape, neverPlayed, type LibraryShape } from './library.js'
+import { albumIsMember, artistIsMember, hasGenre, libraryAlbumIds, libraryAlbumsQuery, libraryShape, neverPlayed, type LibraryShape } from './library.js'
 import { after, cursorKeys, decode, encode, leadingBound, orderBy, toPage, type Ordering, type SortKey } from './pagination.js'
 import { isoTime, sortKeys, uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries } from './summaries.js'
@@ -73,15 +73,6 @@ function typed(branch: SQL, types: KeyShape[], options: { kind?: Kind; prefix?: 
   return sql`select ${kind} as kind, b.id, ${sql.join(columns, sql`, `)} from (${branch}) b`
 }
 
-/** Condition: the artist (expression) is in the user's library: saved, or credited on a library album. */
-function artistIsMember(artist: string, userId: string): SQL {
-  return sql`(exists (
-    select 1 from likes own where own.user_id = ${userId} and own.entity_type = 'artist' and own.entity_id = ${sql.raw(artist)}
-  ) or exists (
-    select 1 from album_artists credited where credited.artist_id = ${sql.raw(artist)} and ${albumIsMember('credited.album_id', userId)}
-  ))`
-}
-
 /** Condition: the user may see the playlist (expression). */
 function playlistIsVisible(playlist: string, userId: string): SQL {
   return sql`exists (select 1 from playlists visible where visible.id = ${sql.raw(playlist)} and ${playlistVisibleTo(userId, 'visible')})`
@@ -93,7 +84,7 @@ function artistsByName(userId: string, sort: 'title' | 'artist' | 'year', cursor
   const own = sql`select own.entity_id from likes own where own.user_id = ${userId} and own.entity_type = 'artist'`
   const member = shape === 'small'
     ? sql`ar.id = any(array(select aa.artist_id from album_artists aa where aa.album_id = any(array(${libraryAlbumIds(userId)})) union all ${own}))`
-    : sql`(ar.id in (${own}) or exists (select 1 from album_artists aa where aa.artist_id = ar.id and ${albumIsMember('aa.album_id', userId)}))`
+    : artistIsMember('ar.id', userId)
   let order = ordering(sort, sort === 'title' ? [name, 'ar.id'] : [name, "''::text", 'ar.id'])
   if (sort === 'year') {
     // Every artist's year is 0, so the branch is in name order: after an album with a year
