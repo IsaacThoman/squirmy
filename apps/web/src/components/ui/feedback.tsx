@@ -63,7 +63,7 @@ export function EmptyState({ icon, title, description, action, className, headin
   const Heading = `h${headingLevel}` as const
   return (
     <div className={cn('flex flex-col items-center px-6 py-14 text-center', className)}>
-      <div className="mb-4 flex size-11 items-center justify-center rounded-xl border bg-card text-muted-foreground shadow-xs [&_svg]:size-5">{icon}</div>
+      <div aria-hidden className="mb-3 text-muted-foreground [&_svg]:size-8 [&_svg]:stroke-[1.5]">{icon}</div>
       {/* Titles can echo what was typed: a long unbroken word wraps instead of widening the page. */}
       <Heading className="max-w-full text-base font-semibold [overflow-wrap:anywhere]">{title}</Heading>
       {description && <p className="mt-1 max-w-sm text-sm text-muted-foreground [overflow-wrap:anywhere]">{description}</p>}

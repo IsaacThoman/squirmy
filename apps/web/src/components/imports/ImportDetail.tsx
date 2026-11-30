@@ -54,7 +54,7 @@ export function ImportDetail({ item, owner, albums, isAdmin, onCancel, children 
     <div className="flex flex-col gap-6">
       <div className="overflow-hidden rounded-xl border bg-card">
         <div className="flex items-start gap-3 p-4">
-          <div className={cn('flex size-10 shrink-0 items-center justify-center rounded-lg border', item.status === 'failed' && !isCancelled(item) ? 'border-destructive/30 bg-destructive/10 text-destructive' : 'bg-muted/50 text-muted-foreground')}><ImportKindIcon kind={item.kind} className="size-5" /></div>
+          <ImportKindIcon kind={item.kind} className={cn('mt-0.5 size-5 shrink-0', item.status === 'failed' && !isCancelled(item) ? 'text-destructive' : 'text-muted-foreground')} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="min-w-0 truncate text-base font-semibold">{item.label ?? `${kindLabels[item.kind]} import`}</h2>
