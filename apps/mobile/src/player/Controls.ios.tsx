@@ -12,6 +12,7 @@ import { IconButton, Symbol, TrackMenu, hitShape, plainButton } from '../native/
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
 import { PLAYBACK_SPEEDS } from './speed';
+import { writtenBy } from './lyrics';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
@@ -161,7 +162,7 @@ export function LyricCredits({ credits, opacity: shown }: { credits: string; opa
       <Text modifiers={[
         foregroundStyle(colors.text), font({ textStyle: 'subheadline', weight: 'semibold' }), opacity(shown),
         frame({ maxWidth: Infinity, alignment: 'leading' }), padding({ top: 8, bottom: 20 }),
-      ]}>{`Written By: ${credits}`}</Text>
+      ]}>{writtenBy(credits)}</Text>
     </Host>
   </View>;
 }
