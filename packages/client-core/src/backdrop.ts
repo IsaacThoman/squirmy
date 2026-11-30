@@ -1,0 +1,145 @@
+/**
+ * The colours behind a page drawn over a cover (an album page, Now Playing), made from the
+ * cover: its colours twice as saturated and blurred past recognition, as Apple Music's pages
+ * are. A cover's ThumbHash is already that blur, so a backdrop is the ThumbHash decoded and
+ * passed through `backdropPixels`, which keeps it in a band of brightness where the artwork
+ * palette (`artworkText`) reads. The iOS, Apple TV and web apps draw it the same way.
+ */
+export type BackdropAppearance = 'dark' | 'light'
+
+/** How much more saturated than the cover. */
+export const backdropSaturation = 2
+
+/**
+ * The brightest a dark backdrop gets, and the dimmest a light one, as relative luminance.
+ * White text keeps 8:1 or more over every pixel of a dark backdrop, and `artworkText`'s
+ * secondary text 4.5:1 (`backdrop.test.ts`). The light band holds the same for black text.
+ */
+export const backdropBand: Readonly<Record<BackdropAppearance, number>> = { dark: 0.085, light: 0.62 }
+
+const toLinear = (value: number) => {
+  const c = value / 255
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+const toByte = (linear: number) => {
+  const c = Math.min(1, Math.max(0, linear))
+  return Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055))
+}
+
+/**
+ * One pixel of the backdrop from one of the cover: saturated as SwiftUI's `saturation` and CSS's
+ * `saturate()` do (away from its luma, in the encoded values), then darkened (or lightened)
+ * toward the band, keeping its hue.
+ */
+export function backdropPixel(r: number, g: number, b: number, appearance: BackdropAppearance): [number, number, number] {
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const saturated = [r, g, b].map(c => Math.min(255, Math.max(0, luma + backdropSaturation * (c - luma))))
+  const linear = saturated.map(toLinear) as [number, number, number]
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+  const band = backdropBand[appearance]
+  if (appearance === 'dark') {
+    if (luminance <= band) return saturated.map(Math.round) as [number, number, number]
+    const scale = band / luminance
+    return linear.map(c => toByte(c * scale)) as [number, number, number]
+  }
+  if (luminance >= band) return saturated.map(Math.round) as [number, number, number]
+  // Toward white: scaling the distance from white keeps the hue, and luminance is linear in it.
+  const keep = (1 - band) / (1 - luminance)
+  return linear.map(c => toByte(1 - (1 - c) * keep)) as [number, number, number]
+}
+
+/** Makes RGBA pixels (a decoded ThumbHash, a cover drawn small) a backdrop, in place. */
+export function backdropPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance): void {
+  for (let at = 0; at < rgba.length; at += 4) {
+    const [r, g, b] = backdropPixel(rgba[at]!, rgba[at + 1]!, rgba[at + 2]!, appearance)
+    rgba[at] = r
+    rgba[at + 1] = g
+    rgba[at + 2] = b
+    // A cover with transparency still fills the page.
+    rgba[at + 3] = 255
+  }
+}
+
+/** `#RRGGBB` through `backdropPixel`: the backdrop's flat colour, for a cover with no picture to draw or before it draws. */
+export function backdropColor(hex: string, appearance: BackdropAppearance): string {
+  const match = /^#?([0-9a-f]{6})/i.exec(hex)
+  const value = match ? parseInt(match[1]!, 16) : 0x3f4854
+  const pixel = backdropPixel(value >> 16 & 255, value >> 8 & 255, value & 255, appearance)
+  return `#${pixel.map(c => c.toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * A `size`-pixel square of a diagonal gradient through `colors` (`#RRGGBB`), as RGBA: what a
+ * list with no cover of its own (Liked Songs, history) draws its backdrop from, its tile's colours.
+ */
+export function gradientPixels(colors: readonly string[], size = 16): Uint8Array {
+  const stops = colors.map(hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)))
+  const rgba = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = (x + y) / (2 * (size - 1)) * (stops.length - 1)
+      const from = stops[Math.min(stops.length - 2, Math.floor(t))]!
+      const to = stops[Math.min(stops.length - 1, Math.floor(t) + 1)]!
+      const mix = t - Math.min(stops.length - 2, Math.floor(t))
+      const at = (y * size + x) * 4
+      for (let channel = 0; channel < 3; channel++) rgba[at + channel] = Math.round(from[channel]! + (to[channel]! - from[channel]!) * mix)
+      rgba[at + 3] = 255
+    }
+  }
+  return rgba
+}
+
+/**
+ * The colours that change over a backdrop. Text there is white, or black in light appearance,
+ * at the opacities Apple's pages use, rather than an app's tinted grays, which would read as a
+ * second colour against the cover's. The backdrop is kept dark (or light) enough that each keeps
+ * its contrast over it (`backdrop.test.ts`).
+ */
+export const artworkText = {
+  dark: {
+    text: '#FFFFFF',
+    muted: '#FFFFFFBF',
+    quiet: '#FFFFFF94',
+    stroke: '#FFFFFF24',
+    sliderTrack: '#FFFFFF5C',
+    overlay: '#FFFFFF14',
+    chip: '#FFFFFF29',
+    selection: '#FFFFFF1F',
+    surface: '#FFFFFF24',
+    fadedTitle: '#FFFFFF99',
+    fadedCredit: '#FFFFFF8F',
+    nowPlaying: '#FFFFFF',
+    // Links, the slider's fill and toggles that are on: white, as Apple's are over a cover, not the app's accent.
+    accent: '#FFFFFF',
+    onAccent: '#000000',
+    // The format pill ("FLAC", "AAC 256kbps"): the text at `formatPillAlpha`.
+    formatPill: '#FFFFFF1F',
+    formatPillLabel: '#FFFFFFD9',
+  },
+  light: {
+    text: '#000000',
+    muted: '#000000A3',
+    quiet: '#00000085',
+    stroke: '#0000001C',
+    sliderTrack: '#00000047',
+    overlay: '#0000000D',
+    chip: '#0000001A',
+    selection: '#00000012',
+    surface: '#FFFFFF66',
+    fadedTitle: '#00000080',
+    fadedCredit: '#0000007A',
+    nowPlaying: '#000000',
+    accent: '#000000',
+    onAccent: '#FFFFFF',
+    formatPill: '#0000001F',
+    formatPillLabel: '#000000D9',
+  },
+} as const satisfies Record<BackdropAppearance, Record<string, string>>
+
+/**
+ * The format pill's fill and label, as hex alpha over the text colour (`artworkText`'s
+ * `formatPill` and `formatPillLabel`; a page off the backdrop puts its own text under them). The
+ * label is 85%, not the muted 75%, which on the lightest dark backdrop drops under 4.5:1 over
+ * the fill (`backdrop.test.ts`).
+ */
+export const formatPillAlpha = { fill: '1F', label: 'D9' } as const

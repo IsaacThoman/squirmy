@@ -5,7 +5,7 @@ import { AppError } from '../../lib/errors.js'
 import { matchKey } from '../../lib/text.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
 import { recordingOwned } from '../catalog/availability.js'
-import { blockedRecordingsFor, recordingByBlockedArtist } from '../catalog/blocked.js'
+import { blockedRecordingsFor, recordingWithoutBlockedArtists } from '../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
 import { sonicPoints, type SonicPoint } from '../sonic/index.js'
@@ -157,7 +157,7 @@ async function decadeOpeners(userId: string, allowed: boolean) {
     join recordings r on r.id = f.recording_id and r.merged_into_id is null
     where f.missing_since is null and a.year between 1000 and 9999
       ${allowedRecordings(allowed)}
-      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
+      and ${recordingWithoutBlockedArtists(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by decade desc, uuid_hash_extended(r.id, (now() at time zone 'UTC')::date - date '2000-01-01'),
       r.id, f.added_at, f.id`)
 }
@@ -183,7 +183,7 @@ async function moodCandidates(userId: string, allowed: boolean, requester: boole
     select r.id, p.album_id as "albumId", r.primary_artist_id as "primaryArtistId", p.owned
     from pool p join recordings r on r.id = p.recording_id and r.merged_into_id is null
     where true ${allowedRecordings(allowed)}
-      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
+      and ${recordingWithoutBlockedArtists(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by r.id`)
   return withCoverage(rows)
 }
@@ -195,7 +195,7 @@ async function deepCutsOpener(userId: string, allowed: boolean, requester: boole
     from media_files f join recordings r on r.id = f.recording_id and r.merged_into_id is null
     left join recent on recent.recording_id = r.id
     where f.missing_since is null and coalesce(recent.plays, 0) <= 1 ${allowedRecordings(allowed)}
-      and not ${recordingByBlockedArtist(sql`r.id`, sql`r.primary_artist_id`, userId)}
+      and ${recordingWithoutBlockedArtists(sql`r.id`, sql`r.primary_artist_id`, userId)}
     order by coalesce(recent.plays, 0), coalesce(r.popularity, 0.5), r.id, f.album_id is null, f.added_at, f.id
     limit 1`)
   if (owned || !requester) return owned

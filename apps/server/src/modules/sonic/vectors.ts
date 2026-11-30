@@ -87,19 +87,26 @@ async function signature(): Promise<string> {
 /** Standardizes raw vectors over the set and weights each element by its group. */
 export function buildIndex(rows: readonly { id: string; vector: readonly number[] }[]): SonicIndex {
   const width = WIDTH
+  const count = rows.length
   const mean = new Float64Array(width)
   const deviation = new Float64Array(width)
-  for (const row of rows) for (let d = 0; d < width; d++) mean[d]! += row.vector[d]! / rows.length
-  for (const row of rows) for (let d = 0; d < width; d++) deviation[d]! += (row.vector[d]! - mean[d]!) ** 2 / rows.length
+  for (const row of rows) for (let d = 0; d < width; d++) mean[d]! += row.vector[d]! / count
+  for (const row of rows) for (let d = 0; d < width; d++) deviation[d]! += (row.vector[d]! - mean[d]!) ** 2 / count
   for (let d = 0; d < width; d++) deviation[d] = Math.sqrt(deviation[d]!)
-  const data = new Float32Array(rows.length * width)
-  rows.forEach((row, index) => data.set(standardize(row.vector, mean, deviation), index * width))
-  return { ids: rows.map((row) => row.id), rows: new Map(rows.map((row, index) => [row.id, index])), data, mean, deviation }
-}
-
-function standardize(vector: readonly number[], mean: Float64Array, deviation: Float64Array): Float32Array {
-  // An element that does not vary in the library says nothing about similarity.
-  return Float32Array.from({ length: WIDTH }, (_, d) => (deviation[d]! > 1e-9 ? ((vector[d]! - mean[d]!) / deviation[d]!) * WEIGHTS[d]! : 0))
+  const data = new Float32Array(count * width)
+  const ids: string[] = new Array(count)
+  const rowOf = new Map<string, number>()
+  for (let index = 0; index < count; index++) {
+    const { id, vector } = rows[index]!
+    ids[index] = id
+    rowOf.set(id, index)
+    const offset = index * width
+    for (let d = 0; d < width; d++) {
+      // An element that does not vary in the library says nothing about similarity.
+      if (deviation[d]! > 1e-9) data[offset + d] = ((vector[d]! - mean[d]!) / deviation[d]!) * WEIGHTS[d]!
+    }
+  }
+  return { ids, rows: rowOf, data, mean, deviation }
 }
 
 /** The current index; rebuilt as described at the top of this file. */

@@ -1,7 +1,5 @@
-import type { AudioFormat } from '@squirmy/client-core';
+import { artworkText, type AudioFormat } from '@squirmy/client-core';
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import { pillFill, pillLabel } from '../artworkText';
-import { ink } from './player/ink';
 import { type } from './theme';
 
 /**
@@ -17,6 +15,6 @@ export function FormatPill({ format, style }: { format: AudioFormat | null; styl
 }
 
 const styles = StyleSheet.create({
-  pill: { alignSelf: 'center', paddingHorizontal: 14, paddingVertical: 4, borderRadius: 10, backgroundColor: `${ink.text}${pillFill}` },
-  label: { ...type.footnote, fontWeight: '600', letterSpacing: 0.3, color: `${ink.text}${pillLabel}` },
+  pill: { alignSelf: 'center', paddingHorizontal: 14, paddingVertical: 4, borderRadius: 10, backgroundColor: artworkText.dark.formatPill },
+  label: { ...type.footnote, fontWeight: '600', letterSpacing: 0.3, color: artworkText.dark.formatPillLabel },
 });
