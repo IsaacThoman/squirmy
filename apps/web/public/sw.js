@@ -7,7 +7,9 @@ const shellPaths = new Set(SHELL_PATHS)
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(shellCache)
-    await cache.addAll(SHELL_PATHS.map(path => new Request(path, { cache: 'reload' })))
+    // Fingerprinted build assets can reuse what the page just loaded. The HTML and public
+    // files can change at the same URL and must come from the current deployment.
+    await cache.addAll(SHELL_PATHS.map(path => new Request(path, { cache: path.startsWith('/assets/') ? 'default' : 'reload' })))
   })())
 })
 
@@ -28,21 +30,25 @@ self.addEventListener('fetch', event => {
 
   if ((request.destination === 'image' || request.mode === 'navigate') && /^\/art\/[\w-]+\/\d+\.webp$/.test(path)) {
     // This alias only serves public, immutable renditions. API requests pass through above.
-    event.respondWith((async () => {
+    const artwork = (async () => {
       const cache = await caches.open(artworkCache)
       const cached = await cache.match(path)
-      if (cached) return cached
+      if (cached) return { response: cached }
       const response = await fetch('/api/v1' + path, { credentials: 'omit' })
       if (response.ok && response.headers.get('content-type')?.startsWith('image/')) {
         const copy = response.clone()
-        await (async () => {
+        const save = (async () => {
           const keys = await cache.keys()
           await Promise.all(keys.slice(0, Math.max(0, keys.length - maxArtworks + 1)).map(key => cache.delete(key)))
           await cache.put(path, copy)
-        })().catch(() => {})
+        })()
+        return { response, save }
       }
-      return response
-    })())
+      return { response }
+    })()
+    // Let the browser receive the artwork while the worker writes its copy for offline use.
+    event.respondWith(artwork.then(({ response }) => response))
+    event.waitUntil(artwork.then(({ save }) => save).catch(() => {}))
   } else if (request.mode === 'navigate') {
     event.respondWith(fetch(request).catch(async () => {
       const cache = await caches.open(shellCache)
