@@ -95,6 +95,7 @@ export const apiRoutes = {
   'catalog.artists': 'GET /library/artists',
   'catalog.tracks': 'GET /library/tracks',
   'catalog.genres': 'GET /library/genres',
+  'catalog.genreRecommendations': 'GET /genres/recommended',
   'catalog.collectionAlbums': 'GET /collection/albums',
   'catalog.collectionArtists': 'GET /collection/artists',
   'catalog.collectionTracks': 'GET /collection/tracks',

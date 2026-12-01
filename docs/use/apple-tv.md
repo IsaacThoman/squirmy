@@ -20,7 +20,7 @@ The tabs are in the sidebar at the left, as in Apple's own apps: **Search**, **H
 
 - **Home** has the same rows as the phone, as rows of covers: **Jump back in**, your mixes under **Made for you**, the artists you play and artists like them, your playlists and what is new on the server ([Home](./web.md#home)). Choose a mix for its songs, with **Play** and **Shuffle**. Select a card under **Stations** to start a mood, decade or **Deep cuts** station. A station’s artwork comes from its opening song when available. **Recently played** and song rows of more than five songs end with **See all**, which opens your history or a page of every song. With nothing to show yet, Home says how to start, with **Find music** (Search) when the server can fetch music for you.
 - **Library** has **All**, **Playlists**, **Albums**, **Artists** and **Songs**, in the phone's order. **Playlists** lists the pinned ones first, then Liked Songs, Recently Played and your playlists; your playlist folders are buttons above them, and **All folders** goes back.
-- **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone. Before you type it shows **Recently viewed**, with **Clear all**.
+- **Search** searches your library and the catalog as you type, with the one-row tvOS keyboard or your iPhone. Before you type it shows **Recently viewed**, with **Clear all**, then **Browse by genre**. A genre opens with a **Recommended** row of albums of it that are new to you, as on the phone, above your albums of the genre.
 
 While the server can't be reached, an **Offline** mark shows at the top right of the page.
 

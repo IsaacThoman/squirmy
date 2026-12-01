@@ -355,8 +355,15 @@
     {
       "idx": 50,
       "version": "7",
-      "when": 1796082982722,
-      "tag": "0050_acquisition_job_delivered_at",
+      "when": 1796082169730,
+      "tag": "0050_lyrics_search_vector",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796088550740,
+      "tag": "0051_acquisition_job_delivered_at",
       "breakpoints": true
     }
   ]

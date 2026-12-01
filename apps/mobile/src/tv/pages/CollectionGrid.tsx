@@ -70,10 +70,12 @@ export function MoreSpinner({ loading }: { loading: boolean }) {
  * A page of tiles under a title: a genre's albums, or every release under one heading of an
  * artist's discography.
  */
-export function GridPage({ title, detail, items, state, onEndReached, loadingMore = false }: {
+export function GridPage({ title, detail, lead, items, state, onEndReached, loadingMore = false }: {
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
+  /** Under the title, before the tiles: a shelf, which reaches the screen's edges. */
+  lead?: ReactElement | null;
   items: readonly Collection[];
   /** In place of the tiles: loading, or what to say when there are none. */
   state?: ReactElement | null;
@@ -87,6 +89,7 @@ export function GridPage({ title, detail, items, state, onEndReached, loadingMor
       header={<View style={styles.header}>
         {detail ? <Text style={styles.detail} numberOfLines={1}>{detail}</Text> : null}
         <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title}</Text>
+        {lead ? <View style={styles.lead}>{lead}</View> : null}
         {state}
       </View>}
       footer={<MoreSpinner loading={loadingMore} />} />
@@ -108,4 +111,5 @@ const styles = StyleSheet.create({
   header: { marginBottom: 44 },
   detail: { ...type.title3, color: colors.secondary },
   title: { ...type.title1 },
+  lead: { marginHorizontal: -tv.gutter, marginTop: 44 },
 });

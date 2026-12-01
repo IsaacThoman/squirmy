@@ -1,5 +1,5 @@
 {
-  "id": "605c2480-921d-436d-a5bc-3767dac62049",
+  "id": "2158f2ee-d63f-4875-9644-e95bffe6f2f8",
   "prevId": "aee5b51d-ae10-4561-97c3-5ea4c47b4f53",
   "version": "7",
   "dialect": "postgresql",
@@ -94,12 +94,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'play'"
-        },
-        "delivered_at": {
-          "name": "delivered_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -3860,6 +3854,16 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "search_vector": {
+          "name": "search_vector",
+          "type": "tsvector",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "as": "to_tsvector('simple', search_lyric_text(plain, synced))",
+            "type": "stored"
+          }
         }
       },
       "indexes": {
@@ -3867,9 +3871,9 @@
           "name": "lyrics_search",
           "columns": [
             {
-              "expression": "to_tsvector('simple', search_lyric_text(\"plain\", \"synced\"))",
+              "expression": "search_vector",
+              "isExpression": false,
               "asc": true,
-              "isExpression": true,
               "nulls": "last"
             }
           ],
