@@ -1,39 +1,18 @@
-import { Capsule, HStack } from '@expo/ui/swift-ui';
-import { accessibilityHidden, animation, Animation, foregroundStyle, frame } from '@expo/ui/swift-ui/modifiers';
-import { useEffect, useState } from 'react';
-import { useReducedMotion } from 'react-native-reanimated';
-import { playingBars as bars, playingBarsSize } from '../playingBars';
+import { Platform } from 'react-native';
+import { nativePlayingBars } from '../../modules/audio-engine';
 
-const { barWidth, gap, height } = playingBarsSize;
-/** As good as forever: a song row is long gone before this many bounces. */
-const bounces = 100_000;
+/** Null in a build without the native module (Expo Go). */
+const Bars = nativePlayingBars();
 
 /**
- * The bars beside the song playing (`playingBars`), in a list: moving while it plays, still at
- * uneven heights while it is paused, as Apple's are. SwiftUI runs them, repeating on its own,
- * with nothing sent from JavaScript once they start. They stand still under Reduce Motion.
- * Hidden from VoiceOver; the row says it plays.
+ * The bars beside the song playing, in a list: six capsules dancing to the music, low notes on
+ * the left (`PlayingBarsView` in the audio engine module, which reads what the engine plays).
+ * Still at uneven heights while it is paused, and under Reduce Motion. On iOS and tvOS it is a
+ * SwiftUI view, for an `@expo/ui` tree; on Android a native view. Hidden from VoiceOver, since
+ * the row says it plays.
  */
-export function PlayingBars({ playing, color }: { playing: boolean; color: string }) {
-  const reduceMotion = useReducedMotion();
-  const moving = playing && !reduceMotion;
-  // Drawn low first, then sent high: the change is what SwiftUI animates, and repeats.
-  const [up, setUp] = useState(false);
-  useEffect(() => {
-    if (!moving) return;
-    const request = requestAnimationFrame(() => setUp(true));
-    return () => {
-      cancelAnimationFrame(request);
-      setUp(false);
-    };
-  }, [moving]);
-  // A new view when it stops or starts, so a repeating animation never carries over into the still bars.
-  return <HStack key={moving ? 'moving' : 'still'} spacing={gap} alignment="bottom"
-    modifiers={[frame({ width: barWidth * bars.length + gap * (bars.length - 1), height, alignment: 'bottom' }), accessibilityHidden(true)]}>
-    {bars.map((bar, index) => <Capsule key={index} modifiers={[
-      foregroundStyle(color),
-      frame({ width: barWidth, height: moving ? (up ? bar.high : bar.low) : bar.rest }),
-      ...(moving ? [animation(Animation.easeInOut({ duration: bar.seconds }).repeat({ repeatCount: bounces, autoreverses: true }), up)] : []),
-    ]} />)}
-  </HStack>;
+export function PlayingBars({ playing, color, scale = 1 }: { playing: boolean; color: string; scale?: number }) {
+  // SwiftUI sizes its view itself; React Native lays out Android's only by its style.
+  const style = Platform.OS === 'android' ? { width: 25 * scale, height: 14 * scale } : undefined;
+  return Bars ? <Bars playing={playing} color={color} scale={scale} style={style} /> : null;
 }
