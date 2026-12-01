@@ -37,14 +37,16 @@ export function searchItems(
 }
 
 /**
- * What to show for the query typed: `full` once the catalog has answered (or failed),
- * `partial` once the library's answer has waited `catalogWaitMs` for it, else `wait`, which
- * keeps the last results on screen.
+ * What to show for the query typed: `full` once both the library and the catalog have
+ * answered (either may have failed), `partial` once the library's answer has waited
+ * `catalogWaitMs` for the catalog's, else `wait`, which keeps the last results on screen.
+ * The catalog's answer alone is never shown, though it often comes first: the library's
+ * (the server's own music, ranked among it) would replace the whole list a moment later.
  */
 export function searchStage({ library, catalog, catalogFailed, waited }: {
   library: boolean; catalog: boolean; catalogFailed: boolean; waited: boolean;
 }): 'wait' | 'partial' | 'full' {
-  if (catalog || (library && catalogFailed)) return 'full';
+  if (library && (catalog || catalogFailed)) return 'full';
   return library && waited ? 'partial' : 'wait';
 }
 
@@ -102,4 +104,26 @@ export const moreFailedText = 'More results didn’t load.';
 export function searchEnd(list: NoticeInput): 'moreFailed' | 'loading' | null {
   if (list.moreFailed && !list.stale && !list.pending && list.retryMore) return 'moreFailed';
   return list.pending && list.items?.length ? 'loading' : null;
+}
+
+/** What `reuseUnchanged` keeps between answers: each item shown by its key, and its contents. */
+export type ShownItems = ReadonlyMap<string, { item: SearchItem; json: string }>;
+
+/**
+ * `items`, with each one that says exactly what the last answer's item of the same key said
+ * replaced by that earlier object. Every answer is new objects, even for a result that did not
+ * change; reusing the earlier ones lets a row that stays on screen skip redrawing. Returns the
+ * items and what to pass as `previous` next time.
+ */
+export function reuseUnchanged(previous: ShownItems, items: readonly SearchItem[]): { items: SearchItem[]; shown: ShownItems } {
+  const shown = new Map<string, { item: SearchItem; json: string }>();
+  const reused = items.map(item => {
+    const key = searchItemKey(item);
+    const json = JSON.stringify(item);
+    const earlier = previous.get(key);
+    const kept = earlier?.json === json ? earlier.item : item;
+    shown.set(key, { item: kept, json });
+    return kept;
+  });
+  return { items: reused, shown };
 }

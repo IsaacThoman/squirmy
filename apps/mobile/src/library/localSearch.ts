@@ -59,12 +59,24 @@ export function oneEditApart(a: string, b: string): boolean {
 /** Words that name an edition, not the music: "(Deluxe Edition)", "[2011 Remaster]", "(feat. …)" are left off a name too. */
 const editionSuffix = /\s*[([](?:feat\.?|ft\.?|featuring)\s[^)\]]*[)\]]\s*$|\s*[([][^)\]]*\b(?:deluxe|expanded|remaster(?:ed)?|anniversary|bonus|special edition|explicit)\b[^)\]]*[)\]]\s*$/i;
 
+/** A key a name is matched by, with the variants every query compares, worked out once. */
+type Form = { key: string; bare: string; compactKey: string };
+
+const form = (key: string): Form => ({ key, bare: withoutArticle(key), compactKey: compact(key) });
+
 /** The keys a name is matched by: as written, and without a trailing edition or guest credit. */
-function forms(name: string): string[] {
+function forms(name: string): Form[] {
   const key = searchKey(name);
   const base = name.replace(editionSuffix, '');
-  if (base === name) return key ? [key] : [];
-  return [...new Set([key, searchKey(base)].filter(Boolean))];
+  if (base === name) return key ? [form(key)] : [];
+  return [...new Set([key, searchKey(base)].filter(Boolean))].map(form);
+}
+
+/** The distinct forms of all of `names`. */
+function allForms(names: readonly string[]): Form[] {
+  const seen = new Map<string, Form>();
+  for (const name of names) for (const each of forms(name)) if (!seen.has(each.key)) seen.set(each.key, each);
+  return [...seen.values()];
 }
 
 type SearchTerm = { key: string; bare: string; compactKey: string; length: number };
@@ -74,11 +86,10 @@ function searchTerm(query: string): SearchTerm {
   return { key, bare: withoutArticle(key), compactKey: compact(key), length: [...key].length };
 }
 
-function nameRelevance({ key: query, bare: bareQuery, compactKey, length }: SearchTerm, form: string): number {
+function nameRelevance({ key: query, bare: bareQuery, compactKey, length }: SearchTerm, { key: form, bare, compactKey: compactForm }: Form): number {
   if (form === query) return relevance.exact;
-  const bare = withoutArticle(form);
   if (bare === bareQuery) return relevance.article;
-  if (compact(form) === compactKey) return relevance.compact;
+  if (compactForm === compactKey) return relevance.compact;
   if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.wordPrefix;
   if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.prefix;
   if (` ${form}`.includes(` ${query}`)) return relevance.word;
@@ -86,9 +97,8 @@ function nameRelevance({ key: query, bare: bareQuery, compactKey, length }: Sear
   return 0;
 }
 
-function artistRelevance({ key: query, bare: bareQuery }: SearchTerm, form: string): number {
+function artistRelevance({ key: query, bare: bareQuery }: SearchTerm, { key: form, bare }: Form): number {
   if (form === query) return relevance.artistExact;
-  const bare = withoutArticle(form);
   if (bare === bareQuery) return relevance.artistExact;
   if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.artistPrefix;
   if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.artistPartial;
@@ -111,17 +121,16 @@ function pairRelevance({ key: query, bare, length }: SearchTerm, title: string, 
 /** How well a name, and for an album or song its artists, match `query`: 0 when nothing does. */
 export function localMatch(query: string, name: string, artists: readonly string[] | null): number {
   const term = searchTerm(query);
-  return term.key ? match(term, name, artists) : 0;
+  return term.key ? match(term, forms(name), artists && allForms(artists)) : 0;
 }
 
-function match(term: SearchTerm, name: string, artists: readonly string[] | null): number {
-  const titles = forms(name);
+function match(term: SearchTerm, titles: readonly Form[], artists: readonly Form[] | null): number {
   let best = 0;
   for (const title of titles) best = Math.max(best, nameRelevance(term, title));
   if (artists) {
-    for (const artist of new Set(artists.flatMap(forms))) {
+    for (const artist of artists) {
       best = Math.max(best, artistRelevance(term, artist));
-      for (const title of titles) best = Math.max(best, pairRelevance(term, title, artist));
+      for (const title of titles) best = Math.max(best, pairRelevance(term, title.key, artist.key));
     }
   }
   return best;
@@ -140,30 +149,51 @@ export type LocalSearchOptions = {
   limit?: number;
 };
 
+/** An item to search, with the forms of its name and its artists' names worked out. */
+type Entry = { item: SearchItem; key: string; titles: readonly Form[]; artists: readonly Form[] | null; liked: boolean | undefined };
+
+/**
+ * `library` made ready to search (`searchLocalIndex`): every name's forms worked out once,
+ * so each query only compares them. In the order `localSearch` considers items, copies included.
+ */
+export type LocalIndex = readonly Entry[];
+
+export function localIndex(library: LocalLibrary): LocalIndex {
+  return [
+    ...library.artists.map((artist): Entry => ({ item: { type: 'artist', artist }, key: `artist:${artist.id}`, titles: forms(artist.name), artists: null, liked: artist.liked })),
+    ...library.albums.map((album): Entry => ({ item: { type: 'album', album }, key: `album:${album.id}`, titles: forms(album.title), artists: allForms(creditNames(album)), liked: album.liked })),
+    ...library.playlists.map((playlist): Entry => ({ item: { type: 'playlist', playlist }, key: `playlist:${playlist.id}`, titles: forms(playlist.name), artists: null, liked: false })),
+    ...library.tracks.map((track): Entry => ({ item: { type: 'track', track }, key: `track:${track.id}`, titles: forms(track.title), artists: allForms(creditNames(track)), liked: track.liked })),
+  ];
+}
+
 /**
  * Everything in `library` that matches `query`, best first, every kind mixed as the server
  * ranks them: `match × (0.5 + 0.5 × prominence)`, with what can't play now scored down. Each
  * item is listed once, by id, the first copy found.
  */
-export function localSearch(query: string, library: LocalLibrary, { plays, limit = 50 }: LocalSearchOptions): SearchItem[] {
+export function localSearch(query: string, library: LocalLibrary, options: LocalSearchOptions): SearchItem[] {
+  return searchLocalIndex(query, localIndex(library), options);
+}
+
+/** `localSearch` over a library already made ready (`localIndex`), as typing searches it again for each key. */
+export function searchLocalIndex(query: string, index: LocalIndex, { plays, limit = 50 }: LocalSearchOptions): SearchItem[] {
   const term = searchTerm(query);
   if (!term.key) return [];
   const scored: { item: SearchItem; score: number; order: number }[] = [];
   const seen = new Set<string>();
   const counts: Record<SearchItem['type'], number> = { artist: 0, album: 0, playlist: 0, track: 0 };
   let order = 0;
-  const consider = (item: SearchItem, id: string, match: number, liked: boolean | undefined) => {
-    const key = `${item.type}:${id}`;
-    if (match <= 0 || seen.has(key)) return;
+  for (const { item, key, titles, artists, liked } of index) {
+    // Only the first copy of an item that matches counts; once one has, later copies need no comparing.
+    if (seen.has(key)) continue;
+    const found = match(term, titles, artists);
+    if (found <= 0) continue;
     seen.add(key);
     const prominence = ownedProminence + (liked ? likedBonus : 0);
-    const score = match * (0.5 + 0.5 * prominence) * (plays(item) ? 1 : unplayablePenalty);
+    const score = found * (0.5 + 0.5 * prominence) * (plays(item) ? 1 : unplayablePenalty);
     scored.push({ item, score, order: order++ });
-  };
-  for (const artist of library.artists) consider({ type: 'artist', artist }, artist.id, match(term, artist.name, null), artist.liked);
-  for (const album of library.albums) consider({ type: 'album', album }, album.id, match(term, album.title, creditNames(album)), album.liked);
-  for (const playlist of library.playlists) consider({ type: 'playlist', playlist }, playlist.id, match(term, playlist.name, null), false);
-  for (const track of library.tracks) consider({ type: 'track', track }, track.id, match(term, track.title, creditNames(track)), track.liked);
+  }
   scored.sort((a, b) => b.score - a.score || kindOrder[a.item.type] - kindOrder[b.item.type] || a.order - b.order);
   return scored.flatMap(({ item }) => {
     if (counts[item.type] >= limit) return [];

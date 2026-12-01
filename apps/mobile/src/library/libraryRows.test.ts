@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { libraryRows } from './libraryRows';
+import { libraryRows, reuseRows } from './libraryRows';
 import { songRows } from './rows';
 import type { Collection } from './shared';
 
@@ -26,5 +26,28 @@ describe('libraryRows', () => {
 
   it('has no heading without songs', () => {
     expect(libraryRows({ mode: 'list', items: [item('a')], songs: [], columns: 3 }).map(row => row.kind)).toEqual(['row']);
+  });
+
+  it('keys rows of tiles by place, so filtering or sorting shows other tiles in the same rows', () => {
+    const before = libraryRows({ mode: 'grid', items: [item('a'), item('b'), item('c')], songs: [], columns: 2 });
+    const after = libraryRows({ mode: 'grid', items: [item('c'), item('b')], songs: [], columns: 2 });
+    expect(before.map(row => row.key)).toEqual(['tiles:0', 'tiles:1']);
+    expect(after.map(row => row.key)).toEqual(['tiles:0']);
+    // A list keeps each row with its item.
+    expect(libraryRows({ mode: 'list', items: [item('c'), item('b')], songs: [], columns: 2 }).map(row => row.key)).toEqual(['c', 'b']);
+  });
+});
+
+describe('reuseRows', () => {
+  it('keeps the rows that show the same items, and takes the rows that changed', () => {
+    const [a, b, c, d] = [item('a'), item('b'), item('c'), item('d')];
+    const before = libraryRows({ mode: 'grid', items: [a, b, c], songs, columns: 2 });
+    const after = reuseRows(before, libraryRows({ mode: 'grid', items: [a, b, d], songs: songRows({ tracks: [{ id: 't1', title: 'Song' } as unknown as TrackSummary] }), columns: 2 }));
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+    expect(after[1]).toMatchObject({ key: 'tiles:1', items: [d] });
+    // The same song in a new row object is the same row.
+    expect(after[3]).not.toBe(before[3]);
+    expect(reuseRows(before, libraryRows({ mode: 'grid', items: [a, b, c], songs: songRows({ tracks: songs.map(row => row.track) }), columns: 2 }))[3]).toBe(before[3]);
   });
 });
