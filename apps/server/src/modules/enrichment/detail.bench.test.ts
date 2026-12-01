@@ -183,6 +183,19 @@ describe.skipIf(!enabled)('detail page benchmark', () => {
     { name: 'stale library album', setup: staleLibraryAlbum, open: openAlbum, finish: detail.albumDetailRun },
     { name: 'discography stub album', setup: discographyStub, open: openAlbum, finish: detail.albumDetailRun },
     {
+      // No Deezer copy (Deezer off here): the songs come from MusicBrainz, where background work queues too.
+      name: 'MusicBrainz-only stub album',
+      setup: async () => {
+        await updateServerSettings({ deezerEnabled: false })
+        return (await albumStub({ title: 'Miraculé', artist: 'Niro', mbid: 'a6ccb4c7-5d38-4140-8482-14fc4db43480' })).albumId
+      },
+      open: openAlbum,
+      finish: async (id) => {
+        await detail.albumDetailRun(id)
+        await updateServerSettings({ deezerEnabled: true })
+      },
+    },
+    {
       name: 'warmed stub album',
       setup: discographyStub,
       open: async (id) => {
