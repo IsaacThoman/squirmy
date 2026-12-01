@@ -27,7 +27,6 @@ import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
-import { FormatPill } from '../FormatPill';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
@@ -379,10 +378,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
     details={<>
+      {/* The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name. */}
+      {format && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText} accessibilityLabel={format.accessibilityLabel}>{format.label}</Text>}
       {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
       {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
-      {/* On its own line under the count, at the start of the column beside the cover (in its middle under it). */}
-      {format && <View style={styles.formatRow}><FormatPill format={format} /></View>}
     </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
@@ -1018,7 +1017,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
   centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
-  formatRow: { flexDirection: 'row', marginTop: 6 },
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
