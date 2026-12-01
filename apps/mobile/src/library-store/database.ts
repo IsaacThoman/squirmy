@@ -1,0 +1,184 @@
+import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
+import type { SyncAlbum, SyncArtist, SyncLibrary, SyncPlaylist, TrackSummary } from '@squirmy/contracts';
+import type { Dirty, LibraryIndex, PlaylistHead } from './model';
+
+let opening: Promise<SQLiteDatabase> | undefined;
+
+/**
+ * The synced library, one row per entity and account: albums (with their songs' keys),
+ * artists, playlists (their items in a column of their own, read after the rest), track
+ * rows by key, likes, and where the sync stands. Rows are the server's JSON, so a page
+ * reads as the server answers it. Album songs and playlist items stay inside their row's
+ * JSON: they are only ever read whole, and as rows they would cost a launch thousands
+ * more objects to read.
+ */
+function open(): Promise<SQLiteDatabase> {
+  opening ??= (async () => {
+    const db = await openDatabaseAsync('library.db');
+    await db.execAsync(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS sync_state (account TEXT PRIMARY KEY NOT NULL, seq TEXT, library TEXT, synced_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS albums (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
+      CREATE TABLE IF NOT EXISTS artists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
+      CREATE TABLE IF NOT EXISTS playlists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, items TEXT NOT NULL, PRIMARY KEY (account, id));
+      CREATE TABLE IF NOT EXISTS tracks (account TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, key));
+      CREATE TABLE IF NOT EXISTS likes (account TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, liked_at TEXT NOT NULL, PRIMARY KEY (account, id));
+    `);
+    return db;
+  })();
+  opening.catch(() => { opening = undefined; });
+  return opening;
+}
+
+/** Rows read per query at launch, so the JS thread parses them a slice at a time. */
+const readChunk = 1500;
+/** Rows written per statement: SQLite takes at most 32,766 parameters in one. */
+const writeChunk = 200;
+
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+/** Where the store stands for an account. */
+export type LibraryStorage = {
+  /**
+   * Reads the account's library into `index`: where the sync stands, albums, artists and
+   * playlists first, then playlist items, likes and track rows a slice per task. `stale` is
+   * asked between slices: true drops the read (another account took over).
+   */
+  load: (index: LibraryIndex, stale: () => boolean) => Promise<boolean>;
+  /** Writes the rows `dirty` names as `index` holds them now (absent ones are deleted). */
+  save: (index: LibraryIndex, dirty: Dirty) => Promise<void>;
+  /** Replaces everything kept for the account with `index`, as one transaction. */
+  replace: (index: LibraryIndex) => Promise<void>;
+  /** Removes everything kept for the account. */
+  remove: () => Promise<void>;
+};
+
+export function libraryStorage(account: string): LibraryStorage {
+  const load: LibraryStorage['load'] = async (index, stale) => {
+    const db = await open();
+    const state = await db.getFirstAsync<{ seq: string | null; library: string | null }>('SELECT seq, library FROM sync_state WHERE account = ?', account);
+    if (stale()) return false;
+    if (!state) return true;
+    index.seq = state.seq;
+    index.library = state.library ? JSON.parse(state.library) as SyncLibrary : null;
+    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM albums WHERE account = ?', account)) {
+      const album = JSON.parse(row.data) as SyncAlbum;
+      index.albums.set(album.id, album);
+    }
+    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM artists WHERE account = ?', account)) {
+      const artist = JSON.parse(row.data) as SyncArtist;
+      index.artists.set(artist.id, artist);
+    }
+    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM playlists WHERE account = ?', account)) {
+      const playlist = JSON.parse(row.data) as PlaylistHead;
+      index.playlists.set(playlist.id, playlist);
+    }
+    if (stale()) return false;
+    // The Library can be drawn from here on; the songs follow.
+    index.changed();
+    await nextTask();
+    for (const row of await db.getAllAsync<{ id: string; items: string }>('SELECT id, items FROM playlists WHERE account = ?', account)) {
+      index.items.set(row.id, JSON.parse(row.items) as SyncPlaylist['items']);
+    }
+    for (const row of await db.getAllAsync<{ id: string; key: string; liked_at: string }>('SELECT id, key, liked_at FROM likes WHERE account = ?', account)) {
+      index.likes.set(row.id, { id: row.id, key: row.key, likedAt: row.liked_at });
+    }
+    let after = 0;
+    for (;;) {
+      await nextTask();
+      if (stale()) return false;
+      const rows = await db.getAllAsync<{ rowid: number; data: string }>(
+        'SELECT rowid, data FROM tracks WHERE account = ? AND rowid > ? ORDER BY rowid LIMIT ?', account, after, readChunk);
+      for (const row of rows) index.putTrack(JSON.parse(row.data) as TrackSummary);
+      if (rows.length < readChunk) break;
+      after = rows.at(-1)!.rowid;
+    }
+    // What was read is what is saved.
+    index.takeDirty();
+    return true;
+  };
+
+  /** Inserts or replaces `values` (one array of columns per row) in slices of `writeChunk`. */
+  const insert = async (db: SQLiteDatabase, table: string, columns: string[], values: unknown[][]) => {
+    const row = `(${columns.map(() => '?').join(', ')})`;
+    for (let start = 0; start < values.length; start += writeChunk) {
+      const slice = values.slice(start, start + writeChunk);
+      await db.runAsync(`INSERT OR REPLACE INTO ${table} (${columns.join(', ')}) VALUES ${slice.map(() => row).join(', ')}`,
+        slice.flat() as (string | number | null)[]);
+    }
+  };
+
+  const remove = async (db: SQLiteDatabase, table: string, column: string, ids: string[]) => {
+    for (let start = 0; start < ids.length; start += writeChunk) {
+      const slice = ids.slice(start, start + writeChunk);
+      await db.runAsync(`DELETE FROM ${table} WHERE account = ? AND ${column} IN (${slice.map(() => '?').join(', ')})`, [account, ...slice]);
+    }
+  };
+
+  /** Writes the rows of `ids` in each table; ids the index no longer holds are deleted. */
+  const write = async (db: SQLiteDatabase, index: LibraryIndex, dirty: Dirty) => {
+    const split = <T>(ids: Iterable<string>, get: (id: string) => T | undefined) => {
+      const present: [string, T][] = [];
+      const gone: string[] = [];
+      for (const id of ids) {
+        const value = get(id);
+        if (value === undefined) gone.push(id);
+        else present.push([id, value]);
+      }
+      return { present, gone };
+    };
+    const albums = split(dirty.albums, id => index.albums.get(id));
+    await insert(db, 'albums', ['account', 'id', 'data'], albums.present.map(([id, album]) => [account, id, JSON.stringify(album)]));
+    await remove(db, 'albums', 'id', albums.gone);
+    const artists = split(dirty.artists, id => index.artists.get(id));
+    await insert(db, 'artists', ['account', 'id', 'data'], artists.present.map(([id, artist]) => [account, id, JSON.stringify(artist)]));
+    await remove(db, 'artists', 'id', artists.gone);
+    const playlists = split(dirty.playlists, id => index.playlists.get(id));
+    await insert(db, 'playlists', ['account', 'id', 'data', 'items'],
+      playlists.present.map(([id, head]) => [account, id, JSON.stringify(head), JSON.stringify(index.items.get(id) ?? [])]));
+    await remove(db, 'playlists', 'id', playlists.gone);
+    const tracks = split(dirty.tracks, key => index.tracks.get(key));
+    await insert(db, 'tracks', ['account', 'key', 'data'], tracks.present.map(([key, track]) => [account, key, JSON.stringify(track)]));
+    await remove(db, 'tracks', 'key', tracks.gone);
+    const likes = split(dirty.likes, id => index.likes.get(id));
+    await insert(db, 'likes', ['account', 'id', 'key', 'liked_at'], likes.present.map(([id, like]) => [account, id, like.key, like.likedAt]));
+    await remove(db, 'likes', 'id', likes.gone);
+    if (dirty.state) {
+      await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, synced_at) VALUES (?, ?, ?, ?)',
+        [account, index.seq, index.library ? JSON.stringify(index.library) : null, Date.now()]);
+    }
+  };
+
+  return {
+    load,
+    save: async (index, dirty) => {
+      const db = await open();
+      await db.withExclusiveTransactionAsync(async txn => write(txn, index, dirty));
+    },
+    replace: async index => {
+      const db = await open();
+      const all: Dirty = {
+        albums: new Set(index.albums.keys()), artists: new Set(index.artists.keys()), playlists: new Set(index.playlists.keys()),
+        tracks: new Set(index.tracks.keys()), likes: new Set(index.likes.keys()), state: true,
+      };
+      // Taken before the write: what changes while it runs is left for the next save.
+      index.takeDirty();
+      await db.withExclusiveTransactionAsync(async txn => {
+        for (const table of ['albums', 'artists', 'playlists', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
+        await write(txn, index, all);
+      });
+    },
+    remove: async () => {
+      const db = await open();
+      await db.withExclusiveTransactionAsync(async txn => {
+        for (const table of ['sync_state', 'albums', 'artists', 'playlists', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
+      });
+    },
+  };
+}
+
+/** Removes a library kept for an account that is no longer on the device. */
+export function removeLibrary(account: string): void {
+  void libraryStorage(account).remove().catch(() => undefined);
+}
+

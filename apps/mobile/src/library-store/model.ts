@@ -1,0 +1,418 @@
+import type { ChangePlan } from '@squirmy/client-core';
+import {
+  LIKED_SONGS_ID, syncTrackKey,
+  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type PlaylistDetail, type PlaylistSummary,
+  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLike, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
+} from '@squirmy/contracts';
+
+/**
+ * What the index keeps of a playlist apart from its songs: the Library lists it from this
+ * alone, so a launch reads the songs of every playlist only after the lists are up.
+ */
+export type PlaylistHead = Omit<SyncPlaylist, 'items'>;
+
+/** Rows changed since the last write, by table, so a save writes only those. */
+export type Dirty = {
+  albums: Set<string>;
+  artists: Set<string>;
+  playlists: Set<string>;
+  tracks: Set<string>;
+  likes: Set<string>;
+  state: boolean;
+};
+
+const emptyDirty = (): Dirty => ({ albums: new Set(), artists: new Set(), playlists: new Set(), tracks: new Set(), likes: new Set(), state: false });
+
+/** Likes newest first, as the server lists Liked Songs. */
+const newestFirst = (a: SyncLike, b: SyncLike) => (a.likedAt < b.likedAt ? 1 : a.likedAt > b.likedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+const albumSummaryOf = (row: SyncAlbum): AlbumSummary => ({
+  id: row.id, mbid: row.mbid, title: row.title, artistCredit: row.artistCredit, artists: row.artists, year: row.year, type: row.type,
+  artwork: row.artwork, availability: row.availability, trackCount: row.trackCount, ownedTrackCount: row.ownedTrackCount,
+});
+
+const artistSummaryOf = (row: SyncArtist): ArtistSummary => ({
+  id: row.id, mbid: row.mbid, name: row.name, image: row.image, inLibrary: row.inLibrary, blocked: row.blocked,
+});
+
+const playlistSummaryOf = (row: PlaylistHead): PlaylistSummary => {
+  const { collaborative: _collaborative, rules: _rules, ...summary } = row;
+  return summary;
+};
+
+/** A cached composition and what it was made from, so it is made again only when one of those changed. */
+type Composed<T> = { from: readonly unknown[]; value: T };
+
+const sameInputs = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+
+/**
+ * The user's library as the server synced it: library albums with their songs, library
+ * artists, the playlists they can see with their items, liked songs, and the Library's
+ * order. Pages are composed from rows (`album`, `playlist`, `likedTracks`, `libraryItems`)
+ * as the server answers them, and the same object comes back while nothing it is made of
+ * changed, so a screen re-renders only for a change it shows.
+ *
+ * Pure: the database and the network are elsewhere. Every change bumps `version` and is
+ * remembered in `dirty` until it is written.
+ */
+export class LibraryIndex {
+  seq: string | null = null;
+  library: SyncLibrary | null = null;
+  readonly albums = new Map<string, SyncAlbum>();
+  readonly artists = new Map<string, SyncArtist>();
+  readonly playlists = new Map<string, PlaylistHead>();
+  /** Items of each playlist, read after the rest at launch. */
+  readonly items = new Map<string, SyncPlaylist['items']>();
+  /** Track rows by `syncTrackKey`. */
+  readonly tracks = new Map<string, TrackSummary>();
+  /** Row keys of each recording: a song shows on its album and in Liked Songs under different albums. */
+  private readonly keysOf = new Map<string, Set<string>>();
+  /** Liked songs by recording id. */
+  readonly likes = new Map<string, SyncLike>();
+  /** Everything the store holds has been read: pages may be composed from it. */
+  loaded = false;
+  version = 0;
+  dirty: Dirty = emptyDirty();
+  private likesVersion = 0;
+  private likedOrder: Composed<SyncLike[]> | null = null;
+  private readonly composed = new Map<string, Composed<unknown>>();
+  private readonly listeners = new Set<() => void>();
+
+  /** Whether a snapshot has been taken: `seq` says where the next changes start. */
+  get synced(): boolean {
+    return this.seq !== null && this.library !== null;
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  getVersion = () => this.version;
+
+  /** Tells subscribers once per batch of changes. */
+  changed(): void {
+    this.version += 1;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Takes what was dirty, for a save; a save that fails puts it back with `restoreDirty`. */
+  takeDirty(): Dirty {
+    const dirty = this.dirty;
+    this.dirty = emptyDirty();
+    return dirty;
+  }
+
+  restoreDirty(dirty: Dirty): void {
+    for (const table of ['albums', 'artists', 'playlists', 'tracks', 'likes'] as const) for (const id of dirty[table]) this.dirty[table].add(id);
+    this.dirty.state ||= dirty.state;
+  }
+
+  // Rows in.
+
+  putTrack(track: TrackSummary): void {
+    const key = syncTrackKey(track);
+    if (this.tracks.get(key) === track) return;
+    this.tracks.set(key, track);
+    let keys = this.keysOf.get(track.id);
+    if (!keys) this.keysOf.set(track.id, keys = new Set());
+    keys.add(key);
+    this.dirty.tracks.add(key);
+  }
+
+  putAlbum(album: SyncAlbum): void {
+    this.albums.set(album.id, album);
+    this.dirty.albums.add(album.id);
+  }
+
+  putArtist(artist: SyncArtist): void {
+    this.artists.set(artist.id, artist);
+    this.dirty.artists.add(artist.id);
+  }
+
+  putPlaylist(playlist: SyncPlaylist): void {
+    const { items, ...head } = playlist;
+    this.playlists.set(playlist.id, head);
+    this.items.set(playlist.id, items);
+    this.dirty.playlists.add(playlist.id);
+  }
+
+  putLike(like: SyncLike): void {
+    this.likes.set(like.id, like);
+    this.dirty.likes.add(like.id);
+    this.likesVersion += 1;
+  }
+
+  dropLike(id: string): void {
+    if (!this.likes.delete(id)) return;
+    this.dirty.likes.add(id);
+    this.likesVersion += 1;
+  }
+
+  setLibrary(library: SyncLibrary): void {
+    this.library = library;
+    this.dirty.state = true;
+  }
+
+  setSeq(seq: string): void {
+    this.seq = seq;
+    this.dirty.state = true;
+  }
+
+  /** One page of a snapshot, into an index being filled for it. */
+  addSnapshotPage(page: SyncSnapshotPage): void {
+    this.seq = page.seq;
+    if (page.library) this.library = page.library;
+    for (const track of page.tracks) this.putTrack(track);
+    for (const album of page.albums) this.putAlbum(album);
+    for (const artist of page.artists) this.putArtist(artist);
+    for (const playlist of page.playlists) this.putPlaylist(playlist);
+    for (const like of page.likes) this.putLike(like);
+    this.dirty.state = true;
+  }
+
+  /**
+   * The server's answer to `GET /sync/changes`. Track rows first, so pages composed from the
+   * albums and playlists here find them. The Library's order, when it came, says what is in
+   * the library: rows it no longer lists are dropped.
+   */
+  applyChanges(changes: SyncChanges): void {
+    for (const track of changes.tracks) this.putTrack(track);
+    for (const album of changes.albums) this.putAlbum(album);
+    for (const artist of changes.artists) this.putArtist(artist);
+    for (const playlist of changes.playlists) this.putPlaylist(playlist);
+    for (const id of changes.removedAlbums) this.dropRow('albums', id);
+    for (const id of changes.removedArtists) this.dropRow('artists', id);
+    for (const id of changes.removedPlaylists) this.dropRow('playlists', id);
+    for (const like of changes.likes) {
+      if (like.likedAt) this.putLike({ id: like.id, key: like.key, likedAt: like.likedAt });
+      else this.dropLike(like.id);
+    }
+    if (changes.library) {
+      this.setLibrary(changes.library);
+      this.keepListed(changes.library);
+    }
+    this.setSeq(changes.seq);
+  }
+
+  private dropRow(table: 'albums' | 'artists' | 'playlists', id: string): void {
+    if (!this[table].delete(id)) return;
+    if (table === 'playlists') this.items.delete(id);
+    this.dirty[table].add(id);
+  }
+
+  /** Drops albums, artists and playlists the Library no longer lists. */
+  private keepListed(library: SyncLibrary): void {
+    const listed = new Set([...library.pins, ...Object.values(library.order).flat()]);
+    for (const table of ['albums', 'artists', 'playlists'] as const) {
+      for (const id of [...this[table].keys()]) if (!listed.has(id)) this.dropRow(table, id);
+    }
+  }
+
+  /** Track rows a playlist lists that the index does not hold, to ask the server for. */
+  missingKeys(): string[] {
+    const missing = new Set<string>();
+    for (const items of this.items.values()) for (const item of items) if (!this.tracks.has(item.key)) missing.add(item.key);
+    for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) if (!this.tracks.has(track.key)) missing.add(track.key);
+    for (const like of this.likes.values()) if (!this.tracks.has(like.key)) missing.add(like.key);
+    return [...missing];
+  }
+
+  /** Track rows no album, playlist or like lists any more, so they are not kept for nothing. */
+  dropUnlisted(): void {
+    const listed = new Set<string>();
+    for (const items of this.items.values()) for (const item of items) listed.add(item.key);
+    for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) listed.add(track.key);
+    for (const like of this.likes.values()) listed.add(like.key);
+    for (const [key, track] of [...this.tracks]) {
+      if (listed.has(key)) continue;
+      this.tracks.delete(key);
+      const keys = this.keysOf.get(track.id);
+      keys?.delete(key);
+      if (keys?.size === 0) this.keysOf.delete(track.id);
+      this.dirty.tracks.add(key);
+    }
+  }
+
+  /**
+   * An album page the server answered, when the album is in the library: its rows take the
+   * answer's place, so the page opens as the server last showed it.
+   */
+  absorbAlbum(detail: AlbumDetail): boolean {
+    if (!this.albums.has(detail.id) || detail.detailPending) return false;
+    const { discs, versions: _versions, detailPending: _pending, ...head } = detail;
+    for (const disc of discs) for (const track of disc.tracks) this.putTrack(track);
+    this.putAlbum({
+      ...head,
+      discs: discs.map(disc => ({ disc: disc.disc, title: disc.title, tracks: disc.tracks.map(track => ({ key: syncTrackKey(track), position: track.position })) })),
+    });
+    return true;
+  }
+
+  /** A playlist page the server answered, when the playlist is in the library. */
+  absorbPlaylist(detail: PlaylistDetail): boolean {
+    if (!this.playlists.has(detail.id)) return false;
+    const { items, ...head } = detail;
+    for (const item of items) this.putTrack(item.track);
+    this.putPlaylist({
+      ...head,
+      items: items.map(({ track, ...item }) => ({ ...item, key: syncTrackKey(track) })),
+    });
+    return true;
+  }
+
+  /**
+   * The socket's patches (a heart, a rating, a block, availability), set on every row that
+   * carries the field, as `patchEntities` does on cached answers. A heart on a song also
+   * puts it in Liked Songs or takes it out at once; the changes that follow give its time.
+   */
+  patch(plan: ChangePlan): boolean {
+    let changed = false;
+    for (const [id, fields] of plan.patches) {
+      const keys = this.keysOf.get(id);
+      if (keys) {
+        for (const key of keys) {
+          const track = this.tracks.get(key)!;
+          const next = withFields(track, fields);
+          if (next !== track) {
+            this.tracks.set(key, next);
+            this.dirty.tracks.add(key);
+            changed = true;
+          }
+        }
+        if (typeof fields.liked === 'boolean') {
+          if (!fields.liked && this.likes.has(id)) {
+            this.dropLike(id);
+            changed = true;
+          } else if (fields.liked && !this.likes.has(id)) {
+            const key = [...keys][0]!;
+            this.putLike({ id, key, likedAt: new Date().toISOString() });
+            changed = true;
+          }
+        }
+      }
+      for (const table of ['albums', 'artists'] as const) {
+        const row = this[table].get(id);
+        if (!row) continue;
+        const next = withFields(row, fields);
+        if (next !== row) {
+          (this[table] as Map<string, typeof row>).set(id, next);
+          this.dirty[table].add(id);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  // Pages out.
+
+  private compose<T>(key: string, from: readonly unknown[], make: () => T): T {
+    const cached = this.composed.get(key) as Composed<T> | undefined;
+    if (cached && sameInputs(cached.from, from)) return cached.value;
+    const value = make();
+    this.composed.set(key, { from, value });
+    return value;
+  }
+
+  /** The album page as the server answers it, less its other versions; undefined unless the album is in the library and every song is held. */
+  album(id: string): AlbumDetail | undefined {
+    if (!this.loaded) return undefined;
+    const row = this.albums.get(id);
+    if (!row) return undefined;
+    const tracks: TrackSummary[] = [];
+    for (const disc of row.discs) {
+      for (const entry of disc.tracks) {
+        const track = this.tracks.get(entry.key);
+        if (!track) return undefined;
+        tracks.push(track);
+      }
+    }
+    return this.compose(`album:${id}`, [row, ...tracks], () => {
+      let index = 0;
+      const { discs, ...head } = row;
+      return {
+        ...head,
+        versions: [],
+        discs: discs.map(disc => ({
+          disc: disc.disc,
+          title: disc.title,
+          tracks: disc.tracks.map(entry => ({ ...tracks[index++]!, disc: disc.disc, position: entry.position })),
+        })),
+      };
+    });
+  }
+
+  /** The playlist page as the server answers it; undefined unless the user can see it and every song is held. */
+  playlist(id: string): PlaylistDetail | undefined {
+    if (!this.loaded) return undefined;
+    const head = this.playlists.get(id);
+    const items = this.items.get(id);
+    if (!head || !items) return undefined;
+    const tracks: TrackSummary[] = [];
+    for (const item of items) {
+      const track = this.tracks.get(item.key);
+      if (!track) return undefined;
+      tracks.push(track);
+    }
+    return this.compose(`playlist:${id}`, [head, items, ...tracks], () => ({
+      ...head,
+      items: items.map(({ key: _key, ...item }, index) => ({ ...item, track: tracks[index]! })),
+    }));
+  }
+
+  /** Liked Songs, newest first, whole; undefined until synced or while a song is missing. */
+  likedTracks(): readonly TrackSummary[] | undefined {
+    if (!this.loaded || !this.synced) return undefined;
+    if (!this.likedOrder || this.likedOrder.from[0] !== this.likesVersion) {
+      this.likedOrder = { from: [this.likesVersion], value: [...this.likes.values()].sort(newestFirst) };
+    }
+    const tracks: TrackSummary[] = [];
+    for (const like of this.likedOrder.value) {
+      const track = this.tracks.get(like.key);
+      if (!track) return undefined;
+      tracks.push(track);
+    }
+    return this.compose('liked', tracks, () => tracks);
+  }
+
+  /** The Library's All in `sort`'s order, pins first, as `GET /library/items` pages it. */
+  libraryItems(sort: LibraryItemsSort): readonly LibraryItem[] | undefined {
+    const library = this.library;
+    if (!library || !this.synced) return undefined;
+    const ids = [...library.pins, ...library.order[sort] ?? []];
+    const pins = new Set(library.pins);
+    const rows = ids.map(id => this.albums.get(id) ?? this.artists.get(id) ?? this.playlists.get(id) ?? id);
+    return this.compose(`items:${sort}`, [library, ...rows], () => rows.flatMap((row, index): LibraryItem[] => {
+      const id = ids[index]!;
+      const playedAt = library.playedAt[id] ?? null;
+      const pinned = pins.has(id);
+      if (typeof row === 'string') return id === LIKED_SONGS_ID ? [{ kind: 'liked', playedAt, pinned }] : [];
+      if ('discs' in row) return [{ kind: 'album', album: albumSummaryOf(row), playedAt, pinned }];
+      if ('ownerId' in row) return [{ kind: 'playlist', playlist: playlistSummaryOf(row), playedAt, pinned }];
+      return [{ kind: 'artist', artist: artistSummaryOf(row), playedAt, pinned }];
+    }));
+  }
+
+  /** A library artist's summary, for the header of its page while the page loads. */
+  artistSummary(id: string): ArtistSummary | undefined {
+    const row = this.artists.get(id);
+    return row && this.compose(`artist:${id}`, [row], () => artistSummaryOf(row));
+  }
+
+  /** Drops what was composed, for a new index taking this one's place. */
+  forgetComposed(): void {
+    this.composed.clear();
+    this.likedOrder = null;
+  }
+}
+
+/** `row` with the fields of `fields` it carries set, or `row` itself when none differ. */
+function withFields<T extends object>(row: T, fields: Readonly<Record<string, unknown>>): T {
+  let next: Record<string, unknown> | null = null;
+  const record = row as Record<string, unknown>;
+  for (const [key, value] of Object.entries(fields)) {
+    if (key in record && record[key] !== value) (next ??= { ...record })[key] = value;
+  }
+  return (next ?? row) as T;
+}

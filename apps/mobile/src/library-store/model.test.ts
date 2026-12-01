@@ -1,0 +1,124 @@
+import { planChanges } from '@squirmy/client-core';
+import { syncTrackKey } from '@squirmy/contracts';
+import { describe, expect, it } from 'vitest';
+import { LibraryIndex } from './model';
+import { album, artist, changes, id, library, LIKED_SONGS_ID, page, playlist, track } from './testRows';
+
+function filled() {
+  const one = track('t1', 'al1');
+  const two = track('t2', 'al1', { position: 2 });
+  const loose = track('t3', 'al9');
+  const index = new LibraryIndex();
+  index.addSnapshotPage(page({
+    library: library([id('al1'), id('ar1'), id('pl1'), LIKED_SONGS_ID], [id('pl1')]),
+    albums: [album('al1', [one, two])],
+    artists: [artist('ar1')],
+    playlists: [playlist('pl1', [loose, one])],
+    likes: [{ id: one.id, key: syncTrackKey(one), likedAt: '2026-11-01T00:00:00.000Z' }, { id: loose.id, key: syncTrackKey(loose), likedAt: '2026-11-02T00:00:00.000Z' }],
+    tracks: [one, two, loose],
+  }));
+  index.loaded = true;
+  return { index, one, two, loose };
+}
+
+describe('LibraryIndex', () => {
+  it('composes an album page as the server answers it, less its other versions', () => {
+    const { index, one, two } = filled();
+    const page = index.album(id('al1'))!;
+    expect(page.discs).toEqual([{ disc: 1, title: null, tracks: [{ ...one, disc: 1, position: 1 }, { ...two, disc: 1, position: 2 }] }]);
+    expect(page.versions).toEqual([]);
+    expect(page.library).toBe('saved');
+    // The same object while nothing it is made of changed.
+    expect(index.album(id('al1'))).toBe(page);
+  });
+
+  it('composes nothing before the saved rows are read, or while a song is missing', () => {
+    const { index } = filled();
+    index.loaded = false;
+    expect(index.album(id('al1'))).toBeUndefined();
+    index.loaded = true;
+    index.tracks.delete(syncTrackKey(track('t2', 'al1')));
+    expect(index.album(id('al1'))).toBeUndefined();
+  });
+
+  it('composes playlists and Liked Songs, newest like first', () => {
+    const { index, one, loose } = filled();
+    expect(index.playlist(id('pl1'))!.items.map(item => item.track)).toEqual([loose, one]);
+    expect(index.likedTracks()).toEqual([loose, one]);
+    expect(index.likedTracks()).toBe(index.likedTracks());
+  });
+
+  it('lists the Library with pins first', () => {
+    const { index } = filled();
+    const items = index.libraryItems('recent')!;
+    expect(items.map(item => item.kind)).toEqual(['playlist', 'album', 'artist', 'liked']);
+    expect(items[0]).toMatchObject({ pinned: true, playlist: { id: id('pl1') } });
+    expect(items[1]).toEqual({ kind: 'album', pinned: false, playedAt: null, album: expect.not.objectContaining({ discs: expect.anything() }) });
+    expect(items[0]!.kind === 'playlist' && 'items' in items[0].playlist).toBe(false);
+  });
+
+  it('patches every row of a recording and moves it in and out of Liked Songs', () => {
+    const { index, one } = filled();
+    const before = index.album(id('al1'));
+    expect(index.patch(planChanges([{ kind: 'patch', entity: 'track', id: one.id, fields: { liked: false, rating: 4 } }]))).toBe(true);
+    expect(index.album(id('al1'))).not.toBe(before);
+    expect(index.album(id('al1'))!.discs[0]!.tracks[0]).toMatchObject({ rating: 4, liked: false });
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([id('t3')]);
+    index.patch(planChanges([{ kind: 'patch', entity: 'track', id: one.id, fields: { liked: true } }]));
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([one.id, id('t3')]);
+    expect(index.patch(planChanges([{ kind: 'patch', entity: 'track', id: id('unknown'), fields: { liked: true } }]))).toBe(false);
+  });
+
+  it('patches album rows with availability and hearts', () => {
+    const { index } = filled();
+    index.patch(planChanges([{ kind: 'availability', tracks: [], albums: [{ id: id('al1'), availability: 'partial', trackCount: 2, ownedTrackCount: 1 }] }]));
+    expect(index.album(id('al1'))).toMatchObject({ availability: 'partial', ownedTrackCount: 1 });
+  });
+
+  it('applies changes and drops rows the Library no longer lists', () => {
+    const { index, one } = filled();
+    const fresh = track('t4', 'al2');
+    index.takeDirty();
+    index.applyChanges(changes({
+      seq: '12',
+      albums: [album('al2', [fresh])],
+      tracks: [fresh],
+      likes: [{ id: one.id, key: syncTrackKey(one), likedAt: null }],
+      library: library([id('al2'), id('pl1'), LIKED_SONGS_ID]),
+    }));
+    expect(index.seq).toBe('12');
+    expect(index.album(id('al2'))!.discs[0]!.tracks[0]!.id).toBe(fresh.id);
+    expect(index.albums.has(id('al1'))).toBe(false);
+    expect(index.artists.has(id('ar1'))).toBe(false);
+    expect(index.likedTracks()!.map(song => song.id)).toEqual([id('t3')]);
+    const dirty = index.takeDirty();
+    expect([...dirty.albums].sort()).toEqual([id('al1'), id('al2')].sort());
+    expect(dirty.state).toBe(true);
+    // Songs only the dropped album listed go too.
+    index.dropUnlisted();
+    expect(index.tracks.has(syncTrackKey(track('t2', 'al1')))).toBe(false);
+    expect(index.tracks.has(syncTrackKey(one))).toBe(true);
+  });
+
+  it('names playlist items whose rows it lacks', () => {
+    const { index } = filled();
+    const added = track('t5', null);
+    index.applyChanges(changes({ playlists: [playlist('pl1', [added])] }));
+    expect(index.missingKeys()).toEqual([syncTrackKey(added)]);
+    expect(index.playlist(id('pl1'))).toBeUndefined();
+    index.putTrack(added);
+    expect(index.playlist(id('pl1'))!.items[0]!.track).toBe(added);
+  });
+
+  it('takes the server’s album and playlist pages for rows it keeps', () => {
+    const { index, one } = filled();
+    const renamed = { ...one, title: 'Renamed' };
+    const page = index.album(id('al1'))!;
+    expect(index.absorbAlbum({ ...page, discs: [{ disc: 1, title: null, tracks: [renamed] }], versions: [] })).toBe(true);
+    expect(index.album(id('al1'))!.discs[0]!.tracks).toEqual([{ ...renamed, disc: 1, position: 1 }]);
+    expect(index.absorbAlbum({ ...page, id: id('outside') })).toBe(false);
+    const list = index.playlist(id('pl1'))!;
+    expect(index.absorbPlaylist({ ...list, items: list.items.slice(1) })).toBe(true);
+    expect(index.playlist(id('pl1'))!.items).toHaveLength(1);
+  });
+});
