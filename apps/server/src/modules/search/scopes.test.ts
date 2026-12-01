@@ -65,7 +65,9 @@ describe('universal search scopes', () => {
       expect(track.availability).toBe('server')
     }
     expect((await search('lantern harbor', { type: 'lyrics', limit: '1', offset: '1' })).lyrics).toHaveLength(1)
-    expect((await search('lantern harbor')).lyrics).toHaveLength(2)
+    // Global search lists only songs whose lyrics match strongly, as songs: two words are too few.
+    expect((await search('lantern harbor')).lyrics).toBeUndefined()
+    expect((await search('lantern harbor')).tracks).toEqual([])
   })
 
   it('finds composer and producer names from catalog relationships and present file tags', async () => {

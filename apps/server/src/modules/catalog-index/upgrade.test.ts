@@ -12,7 +12,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { buildDump, testCatalog } from '../../test/catalog-index-dump.js'
 import { librarySearchIndexNames, searchIndexValidity } from '../search/indexes.js'
 import { searchLibrary } from '../search/library.js'
-import { searchLyrics } from '../search/scopes.js'
+import { searchLyrics } from '../search/lyrics.js'
 import { importCanonicalDump } from './import.js'
 import { catalogIndexModule } from './index.js'
 import { isCatalogIndexReady, searchCatalogIndex } from './search.js'
@@ -84,7 +84,7 @@ describe('search index upgrades', () => {
 
     const catalog = (query: string) => searchCatalogIndex(query, { kinds: ['recording'] })
     const library = (query: string) => searchLibrary(user, query, 10, { types: ['track'], scope: 'server' })
-    const lyric = () => searchLyrics(user, 'lantern harbor', 10, 0, 'server', {})
+    const lyric = () => searchLyrics(user, 'lantern harbor', { limit: 10, offset: 0, scope: 'server', facets: {} })
     expect(await catalog('yest')).toMatchObject([{ name: 'Yesterday' }])
     expect(await catalog('宇多田')).toMatchObject([{ name: '宇多田ヒカル' }])
     expect(await catalog('beatles yesterday')).toEqual([])
