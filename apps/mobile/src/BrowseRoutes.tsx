@@ -2,7 +2,7 @@ import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
@@ -97,14 +97,15 @@ export function BrowseIndex({ tab }: { tab: Tab }) {
   return <InFront><BrowseTab tab={tab} /></InFront>;
 }
 
-function BrowseTab({ tab }: { tab: Tab }) {
+/** Memoized: `BrowseIndex` re-renders when its tab is shown or hidden, the tab's screen need not. */
+const BrowseTab = memo(function BrowseTab({ tab }: { tab: Tab }) {
   const props = useBrowseProps(tab);
   switch (tab) {
     case 'home': return <HomeScreen {...props} />;
     case 'library': return <LibraryScreen {...props} />;
     case 'search': return <SearchScreen {...props} />;
   }
-}
+});
 
 const pages = {
   album: AlbumScreen, artist: ArtistScreen, playlist: PlaylistScreen, genre: GenreScreen, releases: ReleasesScreen, songs: SongsScreen,
