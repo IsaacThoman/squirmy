@@ -241,12 +241,14 @@ function playlistTargets(ids: readonly string[]) {
 async function invalidatePlaylist(playlist: { id: string; ownerId: string; isPublic: boolean }, extra: string[] = []) {
   const users = [...new Set([playlist.ownerId, ...extra, ...await collaboratorIds(db, playlist.id)])]
   const targets = playlistTargets(users)
-  const lists = [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.search()]
+  // A collaborator grant or visibility change can alter a viewer's copy even if the
+  // playlist's timestamp alone cannot identify what changed.
+  const detail = queryKeys.playlist(playlist.id)
   if (!playlist.isPublic) {
-    await invalidate(targets, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search()])
+    await invalidate(targets, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search(), detail])
     return
   }
-  await invalidate([{ user: playlist.ownerId }, 'all'], lists)
+  await invalidate([{ user: playlist.ownerId }, 'all'], [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.search(), detail])
   await invalidate(targets, [queryKeys.home()])
 }
 
@@ -488,10 +490,17 @@ export async function createPlaylistFolder(userId: string, name: string): Promis
 }
 
 export async function deletePlaylistFolder(userId: string, id: string): Promise<void> {
-  const [folder] = await db.delete(playlistFolders)
-    .where(and(eq(playlistFolders.ownerId, userId), eq(playlistFolders.id, id))).returning({ id: playlistFolders.id })
-  if (!folder) throw notFound('No such playlist folder', 'playlist_folder_not_found')
-  await invalidate({ user: userId }, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home()])
+  const ids = await db.transaction(async (tx) => {
+    const owned = and(eq(playlistFolders.ownerId, userId), eq(playlistFolders.id, id))
+    const [folder] = await tx.select({ id: playlistFolders.id }).from(playlistFolders).where(owned).for('update')
+    if (!folder) throw notFound('No such playlist folder', 'playlist_folder_not_found')
+    // Folder membership is only visible to the owner, so keep the shared update time.
+    const rows = await tx.update(playlists).set({ folderId: null })
+      .where(eq(playlists.folderId, id)).returning({ id: playlists.id })
+    await tx.delete(playlistFolders).where(owned)
+    return rows.map((row) => row.id)
+  })
+  await invalidate({ user: userId }, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), ...ids.map(queryKeys.playlist)])
 }
 
 /** The owner can invite existing accounts directly. Expose names and handles for the picker. */

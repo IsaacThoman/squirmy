@@ -20,7 +20,7 @@
  * reads as many rows more as the user has pins, so a page still fills once they are left out.
  */
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
-import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, type LibraryItemsQuery, type LibraryItemsSort } from '@squirmy/contracts'
+import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, LibraryItemsSort, type LibraryItemsQuery } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { sortKey } from '../../lib/text.js'
@@ -257,12 +257,14 @@ async function pins(userId: string, genre: string | undefined): Promise<Pin[]> {
  * many rows more, since that many of its rows may be left out. Exported for EXPLAIN in tests.
  */
 export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery, pinCount = 0): Promise<SQL> {
+  return itemsQuery(userId, query, pinCount, query.genre ? [] : await collections(userId))
+}
+
+async function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: number, list: Collection[]): Promise<SQL> {
   const { sort, genre } = query
   const limit = query.limit + 1 + pinCount
   const albumLimit = query.limit + pinCount
   const branches: SQL[] = []
-  // A genre keeps the list to its albums.
-  const list = genre ? [] : await collections(userId)
   if (sort === 'played') {
     const values = query.cursor ? decode(ordering('played', []), query.cursor) : undefined
     const neverPart = values?.[0] === '-infinity'
@@ -301,6 +303,28 @@ export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery
     from (${sql.join(branches.map((branch) => sql`(${branch})`), sql` union all `)}) u
     where ${unpinned}
     order by ${orderBy(merged)} limit ${query.limit + 1}`
+}
+
+/** The Library's All orders without hydrating their items. */
+export async function libraryItemOrders(userId: string) {
+  const [pinned, list, played] = await Promise.all([
+    pins(userId, undefined),
+    collections(userId),
+    db.execute<{ id: string; at: string }>(sql`
+      select p.entity_id as id, ${isoTime('p.played_at')} as at from collection_plays p
+      where p.user_id = ${userId} and ${listsEntry('p', userId)}
+      order by p.entity_id`),
+  ])
+  const order = {} as Record<LibraryItemsSort, string[]>
+  for (const sort of LibraryItemsSort.options) {
+    const rows = await db.execute<{ id: string }>(await itemsQuery(userId, { sort, limit: 2 ** 31 - 1 }, pinned.length, list))
+    order[sort] = rows.map((row) => row.id)
+  }
+  return {
+    pins: pinned.filter((pin) => pin.shows).map((pin) => pin.id),
+    order,
+    playedAt: Object.fromEntries(played.map(({ id, at }) => [id, at])),
+  }
 }
 
 /** One page of the Library's All; the first starts with the pinned items. */
