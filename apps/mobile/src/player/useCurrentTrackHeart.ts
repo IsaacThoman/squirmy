@@ -1,6 +1,6 @@
 import { useLibraryActions, useLiked, useLikeFailure } from '../data/library';
 import { heartButton, type HeartButton } from '../library/heart';
-import { usePlaybackState } from '../playback';
+import { useCurrentTrack } from '../playback';
 import { selectionFeedback } from './design';
 
 /**
@@ -8,7 +8,7 @@ import { selectionFeedback } from './design';
  * state. `toggle` does nothing until the song's details load.
  */
 export function useCurrentTrackHeart(): { heart: HeartButton; toggle: () => void } {
-  const { track } = usePlaybackState();
+  const track = useCurrentTrack();
   const { setLiked } = useLibraryActions();
   const liked = useLiked('track', track?.id, track?.liked);
   const heart = heartButton(liked, track?.title ?? '', useLikeFailure('track', track?.id));

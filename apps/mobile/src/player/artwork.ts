@@ -27,7 +27,9 @@ type Queue = { history: readonly QueueEntry[]; queue: readonly QueueEntry[]; aut
  * (Up next, then the Autoplay suggestions) and the one before, which Previous goes back to.
  */
 export function upcomingArtworkEntries(queue: Queue, ahead = 2): QueueEntry[] {
-  const next = [...queue.queue, ...queue.autoplayQueue].slice(0, ahead);
+  // Read each list only as far as it needs: they can hold thousands of entries.
+  const next = queue.queue.slice(0, ahead);
+  if (next.length < ahead) next.push(...queue.autoplayQueue.slice(0, ahead - next.length));
   const previous = queue.history.at(-1);
   return previous ? [...next, previous] : next;
 }

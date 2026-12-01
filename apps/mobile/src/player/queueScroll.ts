@@ -101,3 +101,24 @@ export function rowWindow(heights: readonly number[], top: number, viewTop: numb
   });
   return { start, end, above, below };
 }
+
+/** The rows of a list on screen, from `start` up to `end`: those whose menus are filled. */
+export type MenuRange = { start: number; end: number };
+
+/**
+ * The rows of a list starting at `top` that are on screen when the view, `view` tall, rests with
+ * its top at `menuTop` (a multiple of `step`, so it may be up to a step above the real top: the
+ * range takes a step more below). With `shown` false (another page up) no row is on screen.
+ */
+export function menuRange(heights: readonly number[], top: number, { menuTop, view, step, shown }: {
+  menuTop: number; view: number; step: number; shown: boolean;
+}): MenuRange {
+  if (!shown) return { start: 0, end: 0 };
+  const { start, end } = rowWindow(heights, top, menuTop, menuTop + view + step, 0, 1);
+  return { start, end };
+}
+
+/** Whether the row at `index` of a list is in its `range` on screen. */
+export function inMenuRange(range: MenuRange | undefined, index: number): boolean {
+  return range !== undefined && index >= range.start && index < range.end;
+}
