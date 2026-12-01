@@ -11,6 +11,7 @@ import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { lockUpserts, replaceCredits, upsertArtists, upsertRelease } from '../matching/apply.js'
 import { mergeAlbum, resolveMerged } from '../matching/merge.js'
+import { uuidArray } from '../catalog/sql.js'
 import { labelFreeKey, releaseKey } from '../search/keys.js'
 import { deezer, musicbrainz } from '../metadata/index.js'
 import type { DeezerAlbum } from '../metadata/deezer.js'
@@ -50,7 +51,16 @@ export const genreNames = (genres: { name: string }[]) => genres.slice(0, maxGen
  * propagate; whatever was written before them stays. Open pages are told only when a
  * source answered: a run that found nothing (sources off or failing) changed nothing.
  */
-export async function hydrateAlbum(id: string, { force = false, usable }: { force?: boolean; usable?: () => void } = {}): Promise<string | null> {
+export async function hydrateAlbum(id: string, { force = false, usable, quick = false }: {
+  force?: boolean
+  usable?: () => void
+  /**
+   * Stop once Deezer's track list is written (a warm-up, `warmAlbums`): the MusicBrainz edition
+   * waits for the album's first visit, which refreshes it in the background. An album Deezer
+   * has no track list for goes on to MusicBrainz.
+   */
+  quick?: boolean
+} = {}): Promise<string | null> {
   const albumId = await currentId('album', id)
   if (!albumId) return null
   const [album] = await db.select({
@@ -83,6 +93,7 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
         await buildFromDeezer(albumId, dz)
         usable?.()
       })
+      if (quick && await hasTrackList(albumId)) return albumId
     }
     // An edition row already knows its group; a store album is bridged to one.
     const parentMbid = album.editionOfId ? await groupMbidOf(album.editionOfId) : null
@@ -159,6 +170,29 @@ export async function deezerAlbumOf(albumId: string): Promise<string | null> {
 async function groupMbidOf(albumId: string): Promise<string | null> {
   const [row] = await db.select({ mbid: albums.mbid }).from(albums).where(eq(albums.id, albumId))
   return row?.mbid ?? null
+}
+
+/**
+ * Whether a page of the album has to wait for its run: it has no track list yet. An album
+ * with one (from files, a store or MusicBrainz) is shown at once and refreshed behind it.
+ */
+export async function albumIsStub(albumId: string): Promise<boolean> {
+  return !(await hasTrackList(albumId))
+}
+
+/**
+ * Of `ids`, in their order, the albums a warm-up could give a track list: none yet, and an
+ * MBID or a Deezer id to look one up by.
+ */
+export async function albumStubs(ids: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return []
+  const rows = await db.execute<{ id: string }>(sql`
+    select a.id from albums a
+    where a.id = any(${uuidArray([...ids])}) and a.merged_into_id is null
+      and (a.mbid is not null or exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id))
+      and not exists (select 1 from releases rl join release_tracks rt on rt.release_id = rl.id where rl.album_id = a.id)`)
+  const found = new Set(rows.map((row) => row.id))
+  return ids.filter((id) => found.has(id))
 }
 
 /** Whether the album has any edition with tracks yet. */
