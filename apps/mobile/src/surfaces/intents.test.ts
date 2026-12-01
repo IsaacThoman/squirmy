@@ -5,7 +5,7 @@ import { donationFor, intentText, runIntent, search, type IntentDeps } from './i
 
 const track = (id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary => ({
   id, mbid: null, title: `Song ${id}`, artistCredit: 'Mira Vale', artists: [], durationMs: 1000, album: null, disc: null, position: null,
-  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Mira Vale', artists: [], year: null, type: 'album', artwork: null, availability,

@@ -1,4 +1,4 @@
-import { ApiError, ARTIST_BLOCKED_LABEL, artistBlocked, EXPLICIT_OFF_LABEL, explicitBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { ApiError, blockedLabel, EXPLICIT_OFF_LABEL, explicitBlocked, isTrackBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   AcquisitionJob, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
@@ -392,15 +392,16 @@ export function unreferenced(rows: Iterable<DownloadRow>, collections: Iterable<
 }
 
 /**
- * Whether `track` can be played now: an explicit song never can for a viewer who has
- * explicit content off, not even a download made before; otherwise a download or a cached
- * copy always can; with no connection nothing else can; otherwise client-core's rule decides
- * (`isPlayable`: what the server has, and what it fetches for this viewer).
+ * Whether `track` can be played now: a blocked song (or one by a blocked artist), or an
+ * explicit song for a viewer who has explicit content off, never can, not even a download
+ * made before; otherwise a download or a cached copy always can; with no connection nothing
+ * else can; otherwise client-core's rule decides (`isPlayable`: what the server has, and what
+ * it fetches for this viewer).
  */
-export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, { offline, onDevice, viewer }: {
+export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }, { offline, onDevice, viewer }: {
   offline: boolean; onDevice: (trackId: string) => boolean; viewer: Viewer | null | undefined;
 }): boolean {
-  if (artistBlocked(track, viewer)) return false;
+  if (isTrackBlocked(track, viewer)) return false;
   if (explicitBlocked(track, viewer)) return false;
   if (onDevice(track.id)) return true;
   if (offline) return false;
@@ -429,12 +430,13 @@ export function downloadSymbol(download: TrackDownload | undefined): string | nu
 }
 
 /**
- * Why a gray track is gray, in the one or two words every surface uses: an explicit song for
- * a viewer who has explicit content off says so; offline it is "Not downloaded" (it would play
+ * Why a gray track is gray, in the one or two words every surface uses: a blocked song (or
+ * one by a blocked artist) and an explicit song for a viewer who has explicit content off say so; offline it is "Not downloaded" (it would play
  * with a connection), otherwise "Not available".
  */
-export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, offline: boolean, viewer: Viewer | null | undefined): string {
-  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL;
+export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }, offline: boolean, viewer: Viewer | null | undefined): string {
+  const blocked = blockedLabel(track, viewer);
+  if (blocked) return blocked;
   if (explicitBlocked(track, viewer)) return EXPLICIT_OFF_LABEL;
   return offline && isPlayable(track, viewer) ? NOT_DOWNLOADED_LABEL : UNAVAILABLE_LABEL;
 }

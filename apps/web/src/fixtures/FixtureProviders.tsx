@@ -140,6 +140,7 @@ function useFixtureLibrary(): LibraryActions {
     showRatings: false,
     setRating: async () => {},
     setArtistBlocked: async () => {},
+    setTrackBlocked: async () => {},
   }), [wanted])
 }
 

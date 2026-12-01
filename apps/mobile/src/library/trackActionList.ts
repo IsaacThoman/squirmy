@@ -1,4 +1,4 @@
-import { creditGroups, isArtistBlocked, isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
+import { creditGroups, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, trackBlockLabel, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
@@ -30,7 +30,7 @@ export type TrackAction = {
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockTrack' | 'unblockTrack' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
   | 'credits';
 
 export type TrackActionOptions = {
@@ -149,11 +149,12 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       page: { page: 'songs', id: similarSongsId('track', track.id) } },
     sharing && online && { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
     // Only what does not play for this user: for someone who may fetch music nothing is wanted.
-    // Added or removed alike, as on web.
-    wantlist && !playable && track.availability !== 'server' && online && (wanted
+    // Added or removed alike, as on web. A blocked song is gray by choice: there is nothing to fetch.
+    wantlist && !playable && track.availability !== 'server' && !isTrackBlocked(track, viewer) && online && (wanted
       ? { id: 'unwant', ...wantFailure === undefined ? { title: 'Remove from wantlist', icon: 'star.slash' } : failed('Couldn’t remove from wantlist') }
       : { id: 'want', ...wantFailure === undefined ? { title: 'Add to wantlist', icon: 'star' } : failed('Couldn’t add to wantlist') }),
     ...trackLinks(track, album, artist),
+    online && { id: track.blocked ? 'unblockTrack' : 'blockTrack', title: trackBlockLabel(track), icon: 'nosign' },
     ...(online ? blockArtistActions(track, viewer, artist) : []),
     // Who wrote, produced and played on it, each opening their page.
     Boolean(track.credits?.length) && { id: 'credits', title: 'Credits', icon: 'person.2', sheet: true,

@@ -12,7 +12,7 @@ const album = (title: string, by: string, extra: Partial<AlbumSummary> = {}): Al
 });
 const track = (title: string, by: string, extra: Partial<TrackSummary> = {}): TrackSummary => ({
   id: `track-${title}`, mbid: null, title, artistCredit: by, artists: [ref(by)], durationMs: 1000, album: null, disc: null, position: null,
-  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, ...extra,
+  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false, ...extra,
 });
 const playlist = (name: string): PlaylistSummary => ({
   id: `playlist-${name}`, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [],

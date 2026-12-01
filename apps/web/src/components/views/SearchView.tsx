@@ -297,6 +297,7 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
           act: action => actions.onAction(action, track, songIndex!),
           navigate: to => void navigate(to),
           rights,
+          blockedArtistIds: viewer?.blockedArtistIds,
         }) : undefined}
         resultMenu={resultMenu}
         onLike={item.type === 'track' ? () => actions.onAction('like', item.track, songIndex!) : undefined}

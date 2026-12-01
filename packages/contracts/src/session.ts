@@ -69,7 +69,7 @@ export const QueueEntry = z.object({
    */
   addedBy: Id.optional(),
   /**
-   * The user blocked an artist of this track. The entry stays visible in the queue and
+   * The user blocked this track or an artist of it. The entry stays visible in the queue and
    * autoplay grayed out, refuses to play, and is skipped automatically when playback reaches it.
    */
   blocked: z.boolean().optional(),
@@ -87,7 +87,7 @@ export const QueueSeed = z.object({
   state: z.enum(['ready', 'preparing']).optional(),
   /** Set by the server only (see `QueueEntry.addedBy`); the server drops it from what clients send. */
   addedBy: Id.optional(),
-  /** Set by the server when an artist of this track is blocked by the user. */
+  /** Set by the server when the user blocked this track or an artist of it. */
   blocked: z.boolean().optional(),
 })
 export type QueueSeed = z.infer<typeof QueueSeed>
@@ -510,7 +510,7 @@ export const ServerSessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setEntryState'), trackId: Id, state: QueueEntryState }),
   /**
    * Marks entries of the named tracks blocked or unblocked when the user blocks or unblocks
-   * an artist. Blocking the current entry skips straight to the next playable entry.
+   * a song or an artist. Blocking the current entry skips straight to the next playable entry.
    */
   z.object({ type: z.literal('setBlockedTracks'), trackIds: z.array(Id), blocked: z.boolean() }),
   /**

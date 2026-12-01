@@ -1602,7 +1602,7 @@ export async function markRecordingRestored(recordingId: string): Promise<void> 
     })))
 }
 
-/** Updates `blocked` on every entry of `record` to match `userId`'s current blocked artists. */
+/** Updates `blocked` on every entry of `record` to match `userId`'s current blocked songs and artists. */
 async function syncRecordBlocked(record: SessionRecord): Promise<void> {
   if (following(record)) return
   const entries = entriesOf(record.session)
@@ -1615,10 +1615,10 @@ async function syncRecordBlocked(record: SessionRecord): Promise<void> {
 }
 
 /**
- * Re-evaluates blocked artists on every loaded session of `userId`: newly blocked tracks are
- * marked blocked (and skipped if current); unblocked ones light back up in place.
+ * Re-evaluates blocked songs and artists on every loaded session of `userId`: newly blocked
+ * tracks are marked blocked (and skipped if current); unblocked ones light back up in place.
  */
-export async function syncBlockedArtists(userId: string): Promise<void> {
+export async function syncBlocks(userId: string): Promise<void> {
   const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
   if (!keys.length) return
   await serial(userId, async () => {

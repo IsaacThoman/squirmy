@@ -6,7 +6,7 @@ import { playMedia, resolveMedia } from './siri';
 
 const track: TrackSummary = {
   id: 'track-id', mbid: null, title: 'Night Drive', artistCredit: 'The Band', artists: [], durationMs: 180_000,
-  album: null, disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  album: null, disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 };
 
 function setup() {

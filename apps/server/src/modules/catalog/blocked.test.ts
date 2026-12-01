@@ -27,7 +27,7 @@ import { mergeArtist } from '../matching/merge.js'
 import { listMixes, saveMixes } from '../radio/index.js'
 import { suggest } from '../radio/ranking.js'
 import { trustSeeds } from '../sessions/entries.js'
-import { getSnapshot, greet, leave, runCommand, syncBlockedArtists } from '../sessions/service.js'
+import { getSnapshot, greet, leave, runCommand, syncBlocks } from '../sessions/service.js'
 import { signStreamUrl } from '../streaming/playback.js'
 import { albumId as subsonicAlbumId, trackId as subsonicTrackId } from '../subsonic/ids.js'
 
@@ -242,7 +242,7 @@ describe('artist blocking', () => {
 
         // Blocking the artist while their song is playing marks queued entries blocked and skips immediately to the next playable track.
         await put(user, `/me/blocked-artists/${blockedArtist.id}`)
-        await syncBlockedArtists(user.id)
+        await syncBlocks(user.id)
         snap = await getSnapshot(user.id)
         expect(snap.state.current?.trackId).toBe(allowedAlbum.tracks[0]!.recordingId)
         expect(snap.queue.queue[0]).toMatchObject({ trackId: blockedAlbum.tracks[1]!.recordingId, blocked: true })
@@ -276,7 +276,7 @@ describe('artist blocking', () => {
 
         // Unblocking restores queued blocked entries.
         await del(user, `/me/blocked-artists/${blockedArtist.id}`)
-        await syncBlockedArtists(user.id)
+        await syncBlocks(user.id)
         snap = await getSnapshot(user.id)
         expect(snap.queue.queue[0]).toMatchObject({ trackId: blockedAlbum.tracks[1]!.recordingId })
         expect(snap.queue.queue[0]?.blocked).toBeUndefined()
