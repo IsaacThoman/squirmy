@@ -7,6 +7,7 @@ const fake = vi.hoisted(() => {
   const listeners = new Map<string, Set<(value: unknown) => void>>();
   const defaultStatus: NativeStatus = { entryId: null, state: 'idle', playing: false, positionMs: 0 };
   const native = {
+    start: vi.fn(async () => {}),
     getStatus: vi.fn(() => defaultStatus),
     probeCodecs: vi.fn(() => ['flac', 'aac', 'mp3', 'opus']),
     addListener: (event: string, callback: (value: unknown) => void) => {
@@ -71,6 +72,7 @@ describe('Android playback', () => {
     const { runningEngine } = await import('./index');
     expect(runningEngine()).toBe('classic');
     expect(fake.native.getStatus).not.toHaveBeenCalled();
+    expect(fake.native.start).not.toHaveBeenCalled();
   });
 
   it('mirrors entry metadata and sends MediaSession controls through the shared callbacks', async () => {
