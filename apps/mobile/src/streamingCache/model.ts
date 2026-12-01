@@ -119,7 +119,8 @@ export function evictionsAcross(rows: readonly CacheRow[], foreign: readonly For
 export function reconcile(rows: readonly CacheRow[], files: ReadonlyMap<string, number>, referenced: ReadonlySet<string>) {
   const orphans = [...files.keys()].filter(name => !referenced.has(name));
   const lost = rows.filter(row => files.get(row.file) !== row.bytes);
-  const updates = rows.filter(row => !lost.includes(row) && row.art !== null && !files.has(row.art)).map(row => ({ ...row, art: null }));
+  const lostRows = new Set(lost);
+  const updates = rows.filter(row => !lostRows.has(row) && row.art !== null && !files.has(row.art)).map(row => ({ ...row, art: null }));
   return { orphans, lost, updates };
 }
 
