@@ -17,7 +17,7 @@ import { createAlbum, createUser } from '../../test/factories.js'
 import { saysBusy } from './client.js'
 import { onDemandRecordings } from './coverage.js'
 import { acquisitionModule } from './index.js'
-import { startJob } from './jobs.js'
+import { finishJob, startJob } from './jobs.js'
 import { checkProviders, createProvider, invalidateProviders, updateProvider } from './providers.js'
 import { recordMisses, resetResolveQueue, runResolveJob } from './resolve.js'
 
@@ -183,6 +183,30 @@ describe('provider misses', () => {
     await recordMisses(db, providerId, 'recording', [two], 'Not found')
     expect(await updateProvider(providerId, { baseUrl: `${url}/` })).toMatchObject({ unavailableTracks: 0, lastError: null })
     expect(await onDemandRecordings([two])).toEqual(new Set([two]))
+  })
+
+  // An import can take a while after the provider has delivered, and the provider can begin
+  // failing in the meantime: the delivery says nothing about whether it has come back since.
+  it('ends a failing streak with a delivery made after it began, not one that was still importing', async () => {
+    const providerId = await provider()
+    const user = await createUser({ canAcquire: true })
+    const [one, two, three, four, five] = await tracks(5) as [string, string, string, string, string]
+    const health = async () => (await db.select().from(acquisitionProviders).where(eq(acquisitionProviders.id, providerId)))[0]!
+    const delivered = async (recordingId: string, deliveredAt: Date) => {
+      const id = newId()
+      await db.insert(acquisitionJobs).values({ id, providerId, requestedBy: user.id, recordingId, recordingIds: [recordingId], idempotencyKey: `recording:${recordingId}`, status: 'importing', deliveredAt })
+      await finishJob(id, { status: 'completed', ready: [recordingId] })
+    }
+    const failingSince = new Date(Date.now() - 60_000)
+    await db.update(acquisitionProviders).set({ failingSince, failingRecordings: [one, two, three], lastError: 'Signed out' })
+      .where(eq(acquisitionProviders.id, providerId))
+
+    await delivered(four, new Date(failingSince.getTime() - 1000))
+    expect(await health()).toMatchObject({ failingSince, failingRecordings: [one, two, three], lastError: 'Signed out', lastOkAt: expect.any(Date) })
+    expect((await listed(providerId)).failingSince).toBe(failingSince.toISOString())
+
+    await delivered(five, new Date(failingSince.getTime() + 1000))
+    expect(await health()).toMatchObject({ failingSince: null, failingRecordings: [], lastError: null })
   })
 
   it('retries a provider’s unavailable tracks from the admin API, for admins only', async () => {

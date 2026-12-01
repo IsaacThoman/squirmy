@@ -10,7 +10,7 @@
  * skipped them as not available are told they are playable again), later failures record
  * none, the admin page says since when it has failed and why, and the sessions waiting on
  * its fetches pause with a reason (`OUTAGE_REASON`) instead of skipping down the queue.
- * Fetches still go to it: the first one it delivers ends the outage.
+ * Fetches still go to it: the first delivery it makes after the streak began ends the outage.
  */
 import { sql } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
@@ -63,9 +63,18 @@ export async function recordProviderFailure(tx: Transaction, providerId: string,
   return { outage: true, restored: ids }
 }
 
-/** The provider delivered: whatever streak of failures it had is over. */
-export async function noteProviderDelivered(tx: Transaction, providerId: string) {
+/**
+ * A job's delivery is usable: the provider answered. It ends a streak of failures that began
+ * before it delivered (`deliveredAt`, when it said it was done), not one that began while the
+ * delivery was being imported, which can take a while: those failures are newer than it.
+ */
+export async function noteProviderDelivered(tx: Transaction, providerId: string, deliveredAt: Date | null) {
+  const newer = sql`failing_since > ${deliveredAt?.toISOString() ?? null}::timestamptz`
   await tx.execute(sql`
-    update acquisition_providers set failing_since = null, failing_recordings = '{}'::uuid[], last_error = null, last_ok_at = now(), updated_at = now()
+    update acquisition_providers set
+      failing_since = case when ${newer} then failing_since end,
+      failing_recordings = case when ${newer} then failing_recordings else '{}'::uuid[] end,
+      last_error = case when ${newer} then last_error end,
+      last_ok_at = now(), updated_at = now()
     where id = ${providerId}`)
 }
