@@ -1,5 +1,5 @@
 import {
-  ArtistReleasesQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
+  ArtistReleasesQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
   VersionPickRequest, VersionPickType,
   type Lyrics, type Ok, type TrackSummariesResponse, type TrackSummary, type TrackVersions,
 } from '@squirmy/contracts'
@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
+import { genreRecommendations } from './genre-picks.js'
 import { home } from './home.js'
 import { listLibraryItems } from './library-items.js'
 import { listLibraryAlbums, listLibraryArtists, listLibraryGenres, listLibraryTracks } from './library.js'
@@ -23,6 +24,8 @@ const PickParams = z.object({ type: VersionPickType, id: Id })
 // key roots drops it. Track and album summaries carry availability, artwork and likes.
 const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants']
 const lists: CacheTag[] = ['library', 'album', 'artist', 'track', 'search', 'likes']
+// Recommended albums leave out the library's, and change with it; not with each play, as Home does.
+const recommended: CacheTag[] = ['library', 'likes']
 // All also lists the playlists.
 const items: CacheTag[] = [...lists, 'playlists']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']
@@ -58,6 +61,11 @@ export async function catalogRoutes(app: FastifyInstance) {
     const userId = requireUser(request).id
     const query = PageQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: lists }, () => listLibraryGenres(userId, query))
+  })
+  app.get('/genres/recommended', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { genre } = GenreRecommendationsQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: recommended }, () => genreRecommendations(userId, genre))
   })
 
   // The server's music: the same lists over the collection alone, nobody's saves, with the

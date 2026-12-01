@@ -52,7 +52,6 @@ export function matches(query: string, ...values: string[]) {
   return normalized(query).split(/\s+/).every(token => text.includes(token))
 }
 
-const FILTER_KEY = 'squirmy.library.filter'
 const LAYOUT_KEY = 'squirmy.library.layout'
 
 function read(key: string): string | null {
@@ -69,16 +68,6 @@ function write(key: string, value: string) {
   } catch {
     // The preference is optional.
   }
-}
-
-/** The filter this browser last chose, which `/library` opens on. */
-export function readLibraryFilter(): LibraryFilterName {
-  const saved = read(FILTER_KEY)
-  return isLibraryFilter(saved) ? saved : 'all'
-}
-
-export function writeLibraryFilter(filter: LibraryFilterName) {
-  write(FILTER_KEY, filter)
 }
 
 /** Grid or list, per browser. Songs are always a list. */
