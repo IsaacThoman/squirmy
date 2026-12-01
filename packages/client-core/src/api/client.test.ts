@@ -20,6 +20,7 @@ const track: TrackSummary = {
   hasLyrics: false,
   inLibrary: false,
   rating: null,
+  blocked: false,
 }
 
 function respond(status: number, body: unknown, statusText = '') {

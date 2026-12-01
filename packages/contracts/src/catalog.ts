@@ -151,6 +151,12 @@ export const TrackSummary = z.object({
    * Clients show it only for a viewer with `showRatings` on.
    */
   rating: z.number().int().min(1).max(5).nullable(),
+  /**
+   * The viewer blocked this song itself (`PUT /me/blocked-tracks/:id`): it shows grayed out,
+   * refuses to play and is skipped, like a song by a blocked artist (`User.blockedArtistIds`),
+   * which this flag does not include.
+   */
+  blocked: z.boolean(),
 })
 export type TrackSummary = z.infer<typeof TrackSummary>
 

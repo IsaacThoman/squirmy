@@ -47,6 +47,8 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       options.onMove?.(index, action === 'move-up' ? index - 1 : index + 1)
     } else if (action.startsWith('rate:')) {
       return library.setRating(track, Number(action.slice('rate:'.length)))
+    } else if (action === 'block-track' || action === 'unblock-track') {
+      return library.setTrackBlocked({ id: track.id, title: track.title }, action === 'block-track')
     } else if (action.startsWith('block-artist:') || action.startsWith('unblock-artist:')) {
       const blocked = action.startsWith('block-artist:')
       const artistId = action.slice(blocked ? 'block-artist:'.length : 'unblock-artist:'.length)

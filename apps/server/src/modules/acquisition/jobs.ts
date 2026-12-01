@@ -29,6 +29,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ProviderOffer, type AcquisitionJobStatus, type AcquisitionOrigin, type EntryFailure, type ProviderAlbumQuery } from '@squirmy/contracts'
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm'
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { acquisitionJobs, users } from '../../database/schema.js'
@@ -108,7 +109,7 @@ async function announce(job: JobRow) {
 }
 
 /** Updates a job that is in one of `from`, announcing a status change. Null when it was not. */
-async function transition(jobId: string, from: AcquisitionJobStatus[], set: Partial<JobRow>, also?: SQL): Promise<JobRow | null> {
+async function transition(jobId: string, from: AcquisitionJobStatus[], set: PgUpdateSetSource<typeof acquisitionJobs>, also?: SQL): Promise<JobRow | null> {
   const [row] = await db.update(acquisitionJobs).set({ ...set, updatedAt: new Date() })
     .where(and(eq(acquisitionJobs.id, jobId), inArray(acquisitionJobs.status, from), also)).returning()
   if (row && set.status) await announce(row)
@@ -167,7 +168,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
       ? await recordProviderFailure(tx, row.providerId, ending.providerFailure, row.recordingIds)
       : { outage: false, restored: [] }
     const ready = ending.ready ?? []
-    if (ending.status === 'completed' && ready.length > 0) await noteProviderDelivered(tx, row.providerId)
+    if (ending.status === 'completed' && ready.length > 0) await noteProviderDelivered(tx, row.providerId, row.deliveredAt)
     const missed = health.outage ? [] : ending.missed ?? []
     await recordMisses(tx, row.providerId, 'recording', missed, ending.error ?? 'Not delivered')
     const notReady = row.recordingIds.filter((id) => !ready.includes(id))
@@ -693,7 +694,8 @@ export async function completeDelivery(jobId: string) {
       if (!(error instanceof AppError && error.code === 'import_not_receiving')) throw error
     })
   }
-  await transition(jobId, DELIVERING, { status: 'importing' })
+  // On the database's clock, as the provider's failing streak is (health.ts).
+  await transition(jobId, DELIVERING, { status: 'importing', deliveredAt: sql`clock_timestamp()` })
   await enqueue<StartJob>('acquisition.finish', { jobId }, { singletonKey: jobId })
 }
 

@@ -4,7 +4,7 @@ import { AlbumDetail, TrackSummary, VersionId } from './catalog.js'
 const id = '00000000-0000-4000-8000-000000000001'
 const track = {
   id, mbid: null, title: 'Tone', artistCredit: 'Test', artists: [], durationMs: 1000, album: null,
-  disc: null, position: null, availability: 'on_demand', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  disc: null, position: null, availability: 'on_demand', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 }
 const album = {
   id, mbid: null, title: 'Album', artistCredit: 'Test', artists: [], year: null, type: 'album', artwork: null,

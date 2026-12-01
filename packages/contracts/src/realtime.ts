@@ -43,6 +43,8 @@ export const EntityFields = z.object({
   library: AlbumLibrary.nullable(),
   /** A track's star rating from the viewer (`TrackSummary.rating`), null once removed. */
   rating: z.number().int().min(1).max(5).nullable(),
+  /** The viewer blocked the track itself (`TrackSummary.blocked`). */
+  blocked: z.boolean(),
 }).partial()
 export type EntityFields = z.infer<typeof EntityFields>
 
