@@ -101,7 +101,10 @@ export function BenchRunner() {
     step().catch(error => console.warn('[bench] sign-in', error)).finally(() => { signingIn.current = false; });
   }, [account, accounts, env, state]);
 
-  const signedIn = state.status === 'signedIn' && (!env.user || state.user.username === env.user);
+  // The bench user on the bench server: a restored account of the same name on another server
+  // (the other side of an A/B, installed over this one) must not start the run.
+  const sameServer = (url: string) => !env.server || url.replace(/\/+$/, '') === env.server.replace(/\/+$/, '');
+  const signedIn = state.status === 'signedIn' && (!env.user || state.user.username === env.user) && sameServer(state.server.url);
   const api = account.api;
   useEffect(() => {
     if (!signedIn || !api || !session || started.current || !env.scenarios.length) return;
