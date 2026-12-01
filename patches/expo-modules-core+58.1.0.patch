@@ -1,0 +1,50 @@
+diff --git a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift
+index 271be21..3dcb1dd 100644
+--- a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift
++++ b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift
+@@ -85,6 +85,10 @@ extension ExpoSwiftUI {
+     // and there doesn't seem to be a better way to do this right now.
+     private lazy var dummyPropsMirror: Mirror = Mirror(reflecting: Props())
+ 
++    // The same for every view of this definition. Checked per view, the cast cost a protocol
++    // conformance lookup each time, which adds up over the hundreds of views a screen mounts.
++    private let usesHostingView: Bool = ViewType.self is ExpoSwiftUI.WithHostingView.Type
++
+     convenience init(_ viewType: ViewType.Type) {
+       // We assume SwiftUI views are exported as named views under the class name
+       let nameDefinitionElement = ViewNameDefinition(name: unqualifiedTypeName(viewType))
+@@ -108,7 +112,7 @@ extension ExpoSwiftUI {
+         let props = Props()
+         props.appContext = appContext
+         
+-        if ViewType.self is ExpoSwiftUI.WithHostingView.Type {
++        if usesHostingView {
+           let view = ExpoSwiftUI.HostingView(viewType: ViewType.self, props: props, appContext: appContext)
+           // Set up events to call view's `dispatchEvent` method.
+           props.setUpEvents { [weak view] eventName, payload in view?.dispatchEvent(eventName, payload: payload) }
+diff --git a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIVirtualView.swift b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIVirtualView.swift
+index 3e5f4e5..05a5e39 100644
+--- a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIVirtualView.swift
++++ b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIVirtualView.swift
+@@ -43,7 +43,9 @@ extension ExpoSwiftUI {
+       self.viewDefinition = viewDefinition
+       self.appContext = appContext
+       super.init()
+-      self.componentName = String(describing: viewType)
++      // Not `String(describing:)`: on a metatype it probes three protocol conformances and makes
++      // a `Mirror` before it gives this same name, for every view created.
++      self.componentName = unqualifiedTypeName(viewType)
+ 
+       props.shadowNodeProxy.setViewSize = { [weak self] size in
+         self?.setShadowNodeSize(Float(size.width), height: Float(size.height))
+@@ -211,7 +213,9 @@ extension ExpoSwiftUI {
+       self.viewDefinition = viewDefinition
+       self.appContext = appContext
+       super.init()
+-      self.componentName = String(describing: viewType)
++      // Not `String(describing:)`: on a metatype it probes three protocol conformances and makes
++      // a `Mirror` before it gives this same name, for every view created.
++      self.componentName = unqualifiedTypeName(viewType)
+ 
+       props.shadowNodeProxy.setViewSize = { [weak self] size in
+         self?.setShadowNodeSize(Float(size.width), height: Float(size.height))
