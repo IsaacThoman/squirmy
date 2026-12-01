@@ -683,6 +683,28 @@ describe('subsonic', () => {
       expect(playQueue.entry.map((entry: { id: string }) => entry.id)).toEqual([song(blueHour, 0), song(blueHour, 1)])
     })
 
+    it('flattens the songs queued by hand into one list ahead of the context, and saves it back as the context', async () => {
+      const listener = await person('queue-flat')
+      const device = { id: 'queue-flat-device', name: 'Phone', kind: 'ios' } as const
+      await greet(listener.id, 'queue-flat-socket', { device, canPlay: true, detached: false }, () => {})
+      const command = (command: SessionCommand) =>
+        runCommand(listener.id, device.id, { commandId: randomUUID(), command }, (ack) => expect(ack.ok).toBe(true))
+      const seed = (album: typeof blueHour, index: number) => ({ trackId: album.tracks[index]!.recordingId, durationMs: 1 })
+      try {
+        await command({ type: 'playTracks', seed: 0, tracks: [seed(blueHour, 0), seed(blueHour, 1)] })
+        await command({ type: 'enqueue', placement: 'last', tracks: [seed(kites, 0)] })
+        await command({ type: 'pause' })
+        const { playQueue } = await listener.client.json('getPlayQueue')
+        expect(playQueue.entry.map((entry: { id: string }) => entry.id)).toEqual([song(blueHour, 0), song(kites, 0), song(blueHour, 1)])
+        await listener.client.call('savePlayQueue', { id: [song(blueHour, 0), song(kites, 0), song(blueHour, 1)], current: song(blueHour, 0) }, { method: 'POST' })
+        const { queue } = await getSnapshot(listener.id)
+        expect(queue.manual).toEqual([])
+        expect(queue.queue.map((entry) => entry.trackId)).toEqual([kites.tracks[0]!.recordingId, blueHour.tracks[1]!.recordingId])
+      } finally {
+        leave(listener.id, 'queue-flat-socket', device.id)
+      }
+    })
+
     it('shows changes made in Squirmy and clears with no ids', async () => {
       await mira.client.call('savePlayQueue', { id: [song(blueHour, 0), song(blueHour, 1)], current: song(blueHour, 1) })
       // Clearing leaves the current song: a Squirmy session never drops what it is on.
