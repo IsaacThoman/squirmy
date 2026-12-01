@@ -5,7 +5,8 @@ import { matchKey } from '../../lib/text.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { catalogPage, distinct, empty, oncePerTitle, ranked, summaries, tooShort } from './catalog.js'
 import { searchLibrary } from './library.js'
-import { searchCredits, searchLyrics, searchPlaylists } from './scopes.js'
+import { lyricSongs, searchLyrics } from './lyrics.js'
+import { searchCredits, searchPlaylists } from './scopes.js'
 import { rankFound } from './top.js'
 import { topOf } from './rank.js'
 
@@ -20,20 +21,26 @@ export async function searchRoutes(app: FastifyInstance) {
     if (key === '' || (type !== 'playlist' && tooShort(q, key))) return empty
     const extraOnly = type === 'playlist' || type === 'lyrics' || type === 'credits'
     const universal = !type && scope === 'server' && !genre
-    const [ids, playlists, foundLyrics, foundCredits, allowsExplicit] = await Promise.all([
+    // Global search (everything, or songs) lists songs whose lyrics hold the query strongly
+    // enough among the others, on its first page; weaker lyric matches stay in the Lyrics filter.
+    const withLyricSongs = offset === 0 && scope === 'server' && !genre && (!type || type === 'track')
+    const lyricOptions = { limit, offset, scope: scope ?? 'library', facets } as const
+    const [ids, playlists, foundLyrics, foundCredits, lyricStrength, allowsExplicit] = await Promise.all([
       extraOnly ? { artists: [], albums: [], tracks: [] } : searchLibrary(user.id, key, limit, { offset, types: type && [type], genre, scope, facets }),
       (type === 'playlist' || universal) && !hasSearchFacets(facets) ? searchPlaylists(user.id, key, limit, offset) : undefined,
-      type === 'lyrics' || universal ? searchLyrics(user.id, q, limit, offset, scope ?? 'library', facets) : undefined,
+      type === 'lyrics' ? searchLyrics(user.id, q, lyricOptions) : undefined,
       type === 'credits' || universal ? searchCredits(user.id, key, limit, offset, scope ?? 'library', facets) : undefined,
+      withLyricSongs ? lyricSongs(user.id, q, lyricOptions) : new Map<string, number>(),
       explicitAllowed(user.id),
     ])
     // Songs found by their lyrics or credits are songs too.
     const lyrics = foundLyrics?.filter((hit) => allowsExplicit || hit.track.explicit !== true)
     const credits = foundCredits?.filter((hit) => allowsExplicit || hit.track.explicit !== true)
-    const unique = distinct(await summaries(user.id, ids, allowsExplicit))
+    const tracks = [...new Set<string>([...ids.tracks, ...lyricStrength.keys()])]
+    const unique = distinct(await summaries(user.id, { ...ids, tracks }, allowsExplicit))
     const found = { ...unique, albums: oncePerTitle(unique.albums) }
-    // Results matched from the local catalog get the library search's prominence boost.
-    const list = await rankFound(q, found, { userId: user.id, owned: [...ids.artists, ...ids.albums, ...ids.tracks] })
+    // Results matched from the local catalog (songs found by their lyrics too) get the library search's prominence boost.
+    const list = await rankFound(q, found, { userId: user.id, owned: [...ids.artists, ...ids.albums, ...tracks], lyrics: lyricStrength })
     return {
       ...found,
       ...(playlists || type === 'playlist' || universal ? { playlists: playlists ?? [] } : {}),
