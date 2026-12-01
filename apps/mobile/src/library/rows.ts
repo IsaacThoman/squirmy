@@ -70,7 +70,8 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+  playlist?: Pick<NonNullable<SongListProps['playlist']>, 'id' | 'itemIds'>;
   /** The list has `onUnavailable`. */
   opens?: boolean;
 }): SongRowItem[] {
