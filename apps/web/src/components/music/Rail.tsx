@@ -52,6 +52,8 @@ export function Rail({ title, href, quiet, children }: RailProps) {
         title={title}
         href={href}
         quiet={quiet}
+        // Over the row below, which is positioned too: a paging button's 44 px touch area reaches into it.
+        className="relative z-1"
         action={!(edges.start && edges.end) && (
           <div className="hidden md:flex">
             <IconButton label="Scroll back" tooltip={false} size="sm" aria-disabled={edges.start || undefined} className={atEnd} onClick={() => page(-1)}><ChevronLeft /></IconButton>
@@ -59,11 +61,15 @@ export function Rail({ title, href, quiet, children }: RailProps) {
           </div>
         )}
       />
-      {/* The row runs to the page's edges; its padding keeps the cards on the gutter and their focus rings unclipped. */}
+      {/*
+        * The row runs to the page's edges; its padding keeps the cards on the gutter and their focus rings unclipped.
+        * Positioned, so it also clips what is absolutely positioned inside it (a song list's screen-reader text):
+        * otherwise that is placed against the page, and a card off to the right widens the page instead.
+        */}
       <div
         ref={setScroller}
         onScroll={measure}
-        className="scrollbar-none -mx-(--gutter) -my-2 flex snap-x snap-mandatory scroll-px-(--gutter) gap-4 overflow-x-auto px-(--gutter) py-2"
+        className="scrollbar-none relative -mx-(--gutter) -my-2 flex snap-x snap-mandatory scroll-px-(--gutter) gap-4 overflow-x-auto px-(--gutter) py-2"
       >
         {children}
       </div>
