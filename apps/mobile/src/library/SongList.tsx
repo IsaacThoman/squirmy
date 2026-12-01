@@ -19,6 +19,7 @@ import {
 import { useTrackActionRunner, type TrackAction } from './trackActions';
 import { spokenDuration } from './duration';
 import { numberedRowLead, songRowLead } from './shared';
+import { PlayingBars } from '../native/PlayingBars';
 import { Cover, Icon } from '../ui';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 
@@ -170,7 +171,7 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
         {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}
         {typeof number === 'number' ? <View style={[styles.songPosition, !playable && styles.unavailable]}>
           {current && loading !== 'none' ? <ActivityIndicator size="small" color={colors.nowPlaying} />
-            : current ? <Icon name="waveform" size={17} color={colors.nowPlaying} /> : <Text style={styles.songNumber}>{number}</Text>}
+            : current ? <PlayingBars playing={playing === 'playing'} color={colors.nowPlaying} /> : <Text style={styles.songNumber}>{number}</Text>}
         </View> : <Cover artwork={track.album?.artwork} size={42} radius={radii.rowCover} style={!playable && styles.unavailable} />}
         <View style={styles.flex}>
           <View style={styles.titleRow}>
