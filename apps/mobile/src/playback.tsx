@@ -18,7 +18,7 @@ import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
-import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
+import { useAvailability, useDownloadManager, useDownloadsWhenReady } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
@@ -36,7 +36,7 @@ import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
-import { useStreamingCache } from './streamingCache/context';
+import { useStreamingCache, useStreamingCacheWhenReady } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 
@@ -99,6 +99,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const tracks = useTrackStore();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
+  const cacheWhenReady = useStreamingCacheWhenReady();
+  const downloadsWhenReady = useDownloadsWhenReady();
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
@@ -117,8 +119,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
   // rebuilding it stops the music.
-  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget });
-  live.current = { downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget };
+  const live = useRef({ downloads, cache, downloadsWhenReady, cacheWhenReady, offline, api, tracks, likes, setLiked, normalization, normalizationTarget });
+  live.current = { downloads, cache, downloadsWhenReady, cacheWhenReady, offline, api, tracks, likes, setLiked, normalization, normalizationTarget };
   const onOffline = useRef<((offline: boolean) => void) | null>(null);
   useEffect(() => onOffline.current?.(offline), [offline]);
   // A heart changed, here or on another device: the lock screen's star follows.
@@ -190,16 +192,16 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           resolvePlayback: async entry => {
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
             // launch; a song started meanwhile still plays from its file.
-            await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
+            const [downloads, cache] = await Promise.all([live.current.downloadsWhenReady(), live.current.cacheWhenReady()]);
             return resolvePlayback(entry, abr.quality, {
-              downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
-              cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
+              downloaded: trackId => downloads?.playback(trackId) ?? null,
+              cached: (trackId, quality, any) => cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
                 const { api } = live.current;
                 if (!api) return Promise.reject(new Error('Signed out'));
                 return api.streaming.playback(item.trackId, { albumId: item.albumId ?? undefined, quality, ...playbackRequest() })
                   // The native engine keeps what it streams, under the key the cache gives the stream.
-                  .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
+                  .then(descriptor => ({ ...descriptor, cacheKey: cache?.streamKey(item, quality, descriptor) ?? null }));
               },
             }, live.current.offline);
           },
