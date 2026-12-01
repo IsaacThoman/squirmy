@@ -285,7 +285,7 @@ describe('artist detail, first answer and pictures', () => {
 
   it('moves a namesake’s Deezer page and the albums made from it to an artist of its own', async () => {
     const id = await artistStub({ name: 'Relaxing Rain Sounds Hub', mbid: '11111111-2222-4333-8444-000000000009', deezerId: 156692872 })
-    const created = await deezerDiscography(id, '156692872')
+    const { created } = await deezerDiscography(id, '156692872')
     expect(created.length).toBeGreaterThan(0)
     await detachDeezerArtist(id, '156692872', created)
     const [moved] = await db.execute<{ artistId: string; albums: number }>(sql`
