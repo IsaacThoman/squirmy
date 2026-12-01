@@ -100,10 +100,13 @@ class AudioEngineModule : Module() {
         view.color = color?.let(ColorCompat::toArgb) ?: android.graphics.Color.BLACK
       }
       Prop("scale") { view: PlayingBarsView, scale: Double? -> view.scale = scale ?: 1.0 }
+      Prop("covered") { view: PlayingBarsView, covered: Boolean? -> view.covered = covered ?: false }
     }
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
+    // Makes the engine without holding up JavaScript; every other command makes it too.
+    AsyncFunction("start") { engine(); Unit }.runOnQueue(Queues.MAIN)
     Function("load") { item: AudioItem -> onMain { engine().load(item) } }
     Function("preload") { item: AudioItem? -> onMain { engine().preload(item) } }
     Function("play") { onMain { engine().play() } }

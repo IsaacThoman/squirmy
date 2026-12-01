@@ -50,6 +50,11 @@ export type NativeStatus = {
 };
 
 export type SquirmyAudio = {
+  /**
+   * Makes the engine, off the JavaScript thread, if it is not made yet; every other command
+   * makes it too, on the JavaScript thread. Rejects when it cannot be made.
+   */
+  start(): Promise<void>;
   load(item: NativeItem & { autoplay: boolean }): void;
   preload(item: NativeItem | null): void;
   play(): void;
@@ -110,6 +115,8 @@ export type PlayingBarsProps = {
   color: ColorValue;
   /** 1 at the phone's body size, 25 by 14 points; the TV's are larger. */
   scale?: number;
+  /** Now Playing covers the screen: the bars hold still where they are, drawing nothing, until it moves away. */
+  covered?: boolean;
   /** Android only: its native view is as large as its style says (25 by 14 times `scale`). */
   style?: ViewStyle;
 };
