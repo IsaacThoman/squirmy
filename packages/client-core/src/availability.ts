@@ -17,6 +17,12 @@ export const EXPLICIT_OFF_LABEL = 'Explicit content is off'
 /** What a song or album by a blocked artist says instead. */
 export const ARTIST_BLOCKED_LABEL = 'Artist blocked'
 
+/** What a song the viewer blocked says instead. */
+export const TRACK_BLOCKED_LABEL = 'Song blocked'
+
+/** What a song carries that can block it: its own `blocked` flag and its credited artists. */
+type Blockable = { blocked?: boolean; artists?: readonly { id: string }[] }
+
 /** Whether the viewer has blocked `artistId`. */
 export function isArtistBlocked(artistId: string | null | undefined, viewer: Viewer | null | undefined): boolean {
   return Boolean(artistId && viewer?.blockedArtistIds?.includes(artistId))
@@ -30,6 +36,25 @@ export function artistBlocked(item: { artists?: readonly { id: string }[] } | nu
 }
 
 /**
+ * Whether the viewer blocked the song itself (`TrackSummary.blocked`) or one of its credited
+ * artists: either way it is gray, never played, and skipped in queues.
+ */
+export function isTrackBlocked(track: Blockable | null | undefined, viewer: Viewer | null | undefined): boolean {
+  return track?.blocked === true || artistBlocked(track, viewer)
+}
+
+/** Why a blocked song is gray (its artist first, then the song itself), or null when it is not blocked. */
+export function blockedLabel(track: Blockable | null | undefined, viewer: Viewer | null | undefined): string | null {
+  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL
+  return track?.blocked === true ? TRACK_BLOCKED_LABEL : null
+}
+
+/** The menu entry that blocks or unblocks the song itself, worded like the artist's. */
+export function trackBlockLabel(track: { blocked?: boolean }): string {
+  return track.blocked === true ? 'Unblock song' : 'Block song'
+}
+
+/**
  * An explicit song for a viewer who has explicit content off (their setting, or an admin's
  * restriction): gray and never played, whatever its availability. Unknown is not explicit.
  */
@@ -38,8 +63,9 @@ export function explicitBlocked(track: { explicit?: boolean | null }, viewer: Vi
 }
 
 /** Why a gray song is gray, in the words every surface uses. */
-export function unavailableLabel(track: { explicit?: boolean | null; artists?: readonly { id: string }[] }, viewer: Viewer | null | undefined): string {
-  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL
+export function unavailableLabel(track: { explicit?: boolean | null } & Blockable, viewer: Viewer | null | undefined): string {
+  const blocked = blockedLabel(track, viewer)
+  if (blocked) return blocked
   return explicitBlocked(track, viewer) ? EXPLICIT_OFF_LABEL : UNAVAILABLE_LABEL
 }
 
@@ -53,15 +79,27 @@ export function canFetch(user: Viewer | null | undefined): boolean {
 
 /**
  * The single rule every surface uses: a file on the server plays for everyone, `on_demand`
- * plays for a requester, and nothing else plays; a song by a blocked artist (`artistBlocked`)
- * or an explicit song for someone who has explicit content off (`explicitBlocked`) never
- * plays. A playable track looks the same wherever its file is.
+ * plays for a requester, and nothing else plays; a song the viewer blocked, or one by an
+ * artist they blocked (`isTrackBlocked`), or an explicit song for someone who has explicit
+ * content off (`explicitBlocked`) never plays. A playable track looks the same wherever its
+ * file is.
  */
 export function isPlayable(
-  track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] },
+  track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null } & Blockable,
   viewer: Viewer | null | undefined,
 ): boolean {
-  if (artistBlocked(track, viewer) || explicitBlocked(track, viewer)) return false
+  return !isTrackBlocked(track, viewer) && playableIfUnblocked(track, viewer)
+}
+
+/**
+ * `isPlayable` apart from blocks: a blocked song this is true of still goes into a queue,
+ * marked blocked, so it shows there grayed out and is skipped.
+ */
+export function playableIfUnblocked(
+  track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null },
+  viewer: Viewer | null | undefined,
+): boolean {
+  if (explicitBlocked(track, viewer)) return false
   return track.availability === 'server' || (track.availability === 'on_demand' && canFetch(viewer))
 }
 

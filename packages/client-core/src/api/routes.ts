@@ -151,6 +151,8 @@ export const apiRoutes = {
   'userdata.blockedArtists': 'GET /me/blocked-artists',
   'userdata.blockArtist': 'PUT /me/blocked-artists/:id',
   'userdata.unblockArtist': 'DELETE /me/blocked-artists/:id',
+  'userdata.blockTrack': 'PUT /me/blocked-tracks/:id',
+  'userdata.unblockTrack': 'DELETE /me/blocked-tracks/:id',
 
   'sessions.session': 'GET /me/session',
   'sessions.devices': 'GET /me/devices',

@@ -1,4 +1,4 @@
-import { creditGroups } from '@squirmy/client-core'
+import { creditGroups, trackBlockLabel } from '@squirmy/client-core'
 import type { TrackSummary } from '@squirmy/contracts'
 import { ArrowDown, ArrowUp, AudioWaveform, Ban, Check, Disc3, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
@@ -36,7 +36,7 @@ export type TrackMenuOptions = {
    * Everything, when left out.
    */
   rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
-  /** Artists blocked by the viewer, to offer Block / Unblock artist. */
+  /** Artists blocked by the viewer, to offer Block / Unblock artist (and to tell a blocked song). */
   blockedArtistIds?: readonly string[]
 }
 
@@ -61,6 +61,14 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
   const noRadio = unavailable || rights?.transport === false
   const credits = trackCreditEntries(track, navigate)
   const blockedSet = new Set(blockedArtistIds ?? [])
+  // A blocked song is gray by choice, not for want of a file: the Wantlist has nothing to fetch.
+  const songBlocked = track.blocked || track.artists.some(artist => blockedSet.has(artist.id))
+  const blockSong: MenuEntry = {
+    label: trackBlockLabel(track),
+    icon: <Ban />,
+    onSelect: () => act(track.blocked ? 'unblock-track' : 'block-track'),
+    done: track.blocked ? 'Song unblocked' : 'Song blocked',
+  }
   const blockEntries: MenuEntry[] = track.artists.map(artist => {
     const blocked = blockedSet.has(artist.id)
     const many = track.artists.length > 1
@@ -94,10 +102,11 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
     librarySaveEntry(track, () => act('like')),
     ...(ratings ? [ratingEntry(track, act)] : []),
     // Undefined `wanted` means the server has the wantlist off. It is for music that does not play.
-    ...(!unavailable || wanted === undefined ? [] : [wantEntry(wanted, () => act('want'))]),
+    ...(!unavailable || songBlocked || wanted === undefined ? [] : [wantEntry(wanted, () => act('want'))]),
     { kind: 'separator' },
     ...(track.album && !onAlbumPage ? [{ label: 'Go to album', icon: <Disc3 />, onSelect: () => navigate(`/album/${track.album!.id}`) }] : []),
     ...track.artists.map(artist => ({ label: track.artists.length > 1 ? `Go to ${artist.name}` : 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) })),
+    blockSong,
     ...blockEntries,
     ...(credits.length ? [{ kind: 'submenu' as const, label: 'Credits', icon: <Users />, items: credits }] : []),
     ...(extraMenu ?? []),

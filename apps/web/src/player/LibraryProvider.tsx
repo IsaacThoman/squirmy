@@ -199,6 +199,19 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     ]),
   })
   const { mutateAsync: setArtistBlocked } = block
+  // A blocked song grays where it shows, as the server's `patch` change then does on every device.
+  const blockTrack = useMutation({
+    mutationFn: ({ track, blocked }: { track: { id: string; title: string }; blocked: boolean }) =>
+      (blocked ? api.userdata.blockTrack(track.id) : api.userdata.unblockTrack(track.id)),
+    onMutate: ({ track, blocked }) => {
+      dropReadsOf(queryClient, track.id, { blocked })
+      applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked } }])
+    },
+    onError: (_error, { track, blocked }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked: !blocked } }]),
+    // Station and mix pictures leave blocked songs out.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
+  })
+  const { mutateAsync: setTrackBlocked } = blockTrack
   const createSmart = useMutation({
     mutationFn: (request: CreatePlaylistRequest) => api.userdata.createPlaylist(request),
     onSuccess: async (playlist) => {
@@ -252,7 +265,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked])
+    setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
+  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked, setTrackBlocked])
 
   return (
     <LibraryContext value={actions}>

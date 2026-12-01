@@ -10,7 +10,7 @@ import {
 function track(id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary {
   return {
     id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1000, album: null, disc: 1, position: 1, availability,
-    liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+    liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
   };
 }
 
@@ -146,6 +146,16 @@ describe('download rules', () => {
     expect(canPlay({ id: 'there', availability: 'server', explicit: true }, { offline: false, onDevice, viewer: listener })).toBe(true);
     expect(unavailableReason({ availability: 'server', explicit: true }, false, off)).toBe('Explicit content is off');
     expect(unavailableReason({ availability: 'server', explicit: true }, true, off)).toBe('Explicit content is off');
+  });
+
+  it('never plays a blocked song, not even a download', () => {
+    const onDevice = () => true;
+    const blockedSong = { id: 'here', availability: 'server' as const, blocked: true, artists: [] };
+    expect(canPlay(blockedSong, { offline: true, onDevice, viewer: listener })).toBe(false);
+    expect(canPlay(blockedSong, { offline: false, onDevice, viewer: listener })).toBe(false);
+    expect(canPlay({ ...blockedSong, blocked: false }, { offline: false, onDevice, viewer: listener })).toBe(true);
+    expect(unavailableReason(blockedSong, false, listener)).toBe('Song blocked');
+    expect(unavailableReason(blockedSong, true, listener)).toBe('Song blocked');
   });
 
   it('never plays a song by a blocked artist, not even a download', () => {

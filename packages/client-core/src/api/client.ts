@@ -611,6 +611,8 @@ export function createApiClient(options: ApiClientOptions) {
       blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
       blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
       unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
+      blockTrack: (trackId: string) => send('PUT', `/me/blocked-tracks/${id(trackId)}`, Ok),
+      unblockTrack: (trackId: string) => send('DELETE', `/me/blocked-tracks/${id(trackId)}`, Ok),
     },
     sessions: {
       session: () => get('/me/session', SessionSnapshot),
