@@ -105,11 +105,12 @@ export class LibraryStore {
     this.index.changed();
     console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${this.now() - started} ms`);
     if (!loaded || !this.index.synced) {
+      clearTimeout(this.pullTimer);
       this.pullTimer = setTimeout(() => this.requestPull(), this.timings.snapshotDelayMs);
       return;
     }
-    // A playlist item whose row a crash kept from being written is asked for again.
-    if (this.index.missingKeys().length) this.requestPull();
+    // What changed while the app was closed, also when the socket opened before the rows were read.
+    this.requestPull();
   }
 
   stop(): void {
@@ -164,11 +165,12 @@ export class LibraryStore {
       this.again = true;
       return this.pulling;
     }
-    this.pulling = (async () => {
+    // Not loaded yet: `start` asks once it is.
+    if (!this.index.loaded) return Promise.resolve();
+    const run = (async () => {
       try {
         do {
           this.again = false;
-          if (!this.index.loaded) return;
           if (!this.index.synced) await this.snapshot();
           else await this.catchUp();
         } while (this.again && !this.stopped);
@@ -180,11 +182,15 @@ export class LibraryStore {
           clearTimeout(this.retryTimer);
           this.retryTimer = setTimeout(() => this.requestPull(), this.timings.retryMs);
         }
-      } finally {
-        this.pulling = null;
       }
     })();
-    return this.pulling;
+    // Cleared once the run is over, never before it is the one in `pulling`: a run that ends
+    // before its first await would otherwise clear it first and leave itself there for good.
+    const tracked: Promise<void> = run.finally(() => {
+      if (this.pulling === tracked) this.pulling = null;
+    });
+    this.pulling = tracked;
+    return tracked;
   }
 
   /**

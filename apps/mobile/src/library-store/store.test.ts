@@ -160,6 +160,19 @@ describe('LibraryStore', () => {
     store.stop();
   });
 
+  it('still syncs when the socket opened before the saved rows were read', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    store.setLive(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual([]);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toEqual(['snapshot ', 'snapshot 1', 'changes 10']);
+    expect(store.index.synced).toBe(true);
+    store.stop();
+  });
+
   it('reads a saved library and only catches up', async () => {
     const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '20' })]);
     const { storage } = memoryStorage(index => {
