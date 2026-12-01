@@ -625,9 +625,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     actions.playTracks(tracks, { start, shuffle, context: { type: 'playlist', id: data.id, title: data.name } });
   };
   const itemIds = useMemo(() => items?.map(item => item.itemId) ?? [], [items]);
+  const names = useMemo(() => (data ? addedByNames(data) : undefined), [data]);
   const songListProps: SongListProps = {
     tracks,
-    addedByNames: data ? addedByNames(data) : undefined,
+    addedByNames: names,
     onPlay: start => play(undefined, start),
     onTrackMenu: (track, index) => onTrackMenu(track, editsItems ? { id, itemId: itemIds[index]! } : undefined),
     playlist: editsItems ? {
