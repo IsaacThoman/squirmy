@@ -290,12 +290,19 @@ export const AlbumDetail = AlbumSummary.extend({
    */
   library: AlbumLibrary.nullable(),
   /**
-   * Other versions of this album: its other editions (a deluxe beside the standard
-   * edition, the standard edition from a deluxe) and its lead artist's other rows of the
-   * same release, at most 20, the standard edition first. The artist page lists each
-   * release once, so these are not in its discography.
+   * Other versions of this album, as its page shows them after the songs: its other editions
+   * (a deluxe beside the standard edition, the standard edition from a deluxe) and its lead
+   * artist's other rows of the same release, at most 20, the standard edition first, then the
+   * lead artist's releases of the same title (a live or remastered record), newest first.
    */
   versions: z.array(AlbumSummary),
+  /**
+   * More by the album's lead artist (`artist`), shown after the versions: each of the artist's
+   * other releases once, by its plainest title, albums and EPs before singles, newest first, at
+   * most 12. Taken from the artist's page as it stands. Null when there are none, and for
+   * Various Artists, whose discography is everyone's compilations.
+   */
+  moreBy: z.object({ artist: ArtistRef, albums: z.array(AlbumSummary) }).nullable(),
   /**
    * The editions of this album the server holds files of, one per quality tier (see
    * `AlbumVersion`), oldest edition first and best tier first within one. Clients show a

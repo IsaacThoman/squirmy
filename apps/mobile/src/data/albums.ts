@@ -1,4 +1,4 @@
-import type { AlbumDetail, AlbumSummary } from '@squirmy/contracts';
+import type { AlbumDetail, AlbumSummary, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts';
 
 /** How deep `findAlbumSummary` looks into a cached answer. */
 const maxDepth = 5;
@@ -65,6 +65,11 @@ export function findCached<T>(cached: readonly unknown[], matches: (value: objec
 export function albumPlaceholder(album: AlbumSummary): AlbumDetail {
   return {
     ...album, releaseDate: null, genres: [], description: null, label: null, durationMs: 0, discs: [], liked: false, wanted: false,
-    library: null, versions: [], ownedVersions: [], versionId: null,
+    library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
   };
+}
+
+/** A playlist page to show while the real one loads: the summary, with no songs yet. */
+export function playlistPlaceholder(playlist: PlaylistSummary): PlaylistDetail {
+  return { ...playlist, items: [], rules: null };
 }

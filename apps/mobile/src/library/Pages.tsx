@@ -1,8 +1,8 @@
 import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
@@ -14,8 +14,8 @@ import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
-import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
+import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -62,6 +62,9 @@ import { LongSongList, SongList, type SongListProps } from './SongList';
 import { chunk } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
+import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
+import { useTransitionSettled } from './useSettled';
+import { firstSongs } from './firstSongs';
 
 const albumNavSize = 44;
 /** Space between Similar songs columns. */
@@ -77,6 +80,19 @@ export type PageProps = BrowseProps & { id: string; onBack: () => void };
 const railLimit = 20;
 /** Songs in a page's song section before "See all". */
 const songLimit = 5;
+/** Rows standing in for a playlist's or album's songs when its tile did not say how many. */
+const placeholderRows = 8;
+
+/** The least a page's header takes above its first song: the status bar, the buttons and a cover beside the title. */
+const shortestHeader = 260;
+
+/**
+ * Song rows the first screen of a page can show under the shortest header, and one more, so the
+ * rows a push draws reach past the bottom edge.
+ */
+function useFirstScreenRows(): number {
+  return Math.ceil((useWindowDimensions().height - shortestHeader) / skeletonRowHeight) + 1;
+}
 
 type DetailProps = {
   item: Collection;
@@ -270,7 +286,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const colors = useColors();
   const { query: album, checkAgain } = useAlbum(id);
   const kept = useDownloadedAlbum(id);
-  const data = album.data ?? kept;
+  // A download kept on the phone has the songs, which the tile's summary does not.
+  const data = album.isPlaceholderData ? kept ?? album.data : album.data ?? kept;
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
   const { canPlay, offline, viewer } = useAvailability();
@@ -289,11 +306,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const awaiting = album.isPlaceholderData || lookingUp;
   // After a minute of looking the page says the songs are late, and offers to check again.
   const overdue = useOverdue(lookingUp, id);
-  // The lead artist's discography, for other versions and "More by" under the songs, as on web; asked once the album is here.
-  const leadId = album.data?.artists[0]?.id;
-  const lead = useArtist(leadId ?? '', { enabled: Boolean(leadId), poll: false });
-  const leadData = lead.isPlaceholderData ? undefined : lead.data;
-  const related = useMemo(() => data ? relatedAlbums(data, leadData) : { versions: [], more: [] }, [data, leadData]);
+  // The push draws the header and the first screen of songs; the rest follows once it has landed.
+  const settled = useTransitionSettled();
+  const firstScreen = useFirstScreenRows();
   const pickVersion = useVersionPick();
   const versionPicks = useStartGuard();
   // A pick the server refused says so on the Versions button and under the buttons for a few
@@ -301,7 +316,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const versionFailures = useBriefFailures<true>();
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most once a day.
   const similar = useSimilarMix({ type: 'album', id }, {
-    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+    enabled: settled && Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
   });
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
@@ -373,6 +388,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
 
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
+  // A long album's songs past the first screen, and everything under them, wait for the push to land.
+  const whole = settled || tracks.length <= firstScreen;
+  const versionsShown = data.versions.filter(other => other.id !== data.id);
   return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
@@ -395,7 +413,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     onBack={onBack} bottomInset={bottomInset}>
     {/* The songs first, as on web; then what the record's back says, and any description. The header counts them. */}
     <View style={styles.albumTracks}>
-      {tracks.length ? <AlbumDiscs discs={data.discs} album={data} onPlay={start => play(undefined, start)} onTrackMenu={track => onTrackMenu(track)} />
+      {tracks.length ? <AlbumDiscs discs={data.discs} album={data} limit={whole ? undefined : firstScreen}
+        onPlay={start => play(undefined, start)} onTrackMenu={track => onTrackMenu(track)} />
+        // Opened from a tile, the page knows how many songs are coming: rows stand in for them.
+        : album.isPlaceholderData ? <SkeletonRows numbered count={Math.min(data.trackCount || placeholderRows, firstScreen)} />
         : awaiting && !overdue ? <View style={styles.lookingUp} accessible accessibilityLabel="Looking up the songs">
           <ActivityIndicator color={colors.muted} />
           <Text style={styles.lookingUpText}>Looking up the songs…</Text>
@@ -406,19 +427,26 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
             : <EmptyState icon="music.note" title="No songs listed" description="The server doesn’t know this album’s songs yet."
               action={offline ? undefined : { title: 'Check again', onPress: () => void checkNow(), busy: checking }} />}
     </View>
-    <AlbumFooter album={data} />
-    {data.description ? <ExpandableText text={data.description} lines={6} /> : null}
-    {related.versions.length > 0 && <View style={styles.section}>
+    {whole && <AlbumFooter album={data} />}
+    {whole && data.description ? <ExpandableText text={data.description} lines={6} /> : null}
+    {settled && versionsShown.length > 0 && <View style={styles.section}>
       <SectionTitle title="Other versions" />
-      <CollectionRail items={related.versions.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
+      <CollectionRail items={versionsShown.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
     </View>}
-    {related.more.length > 0 && leadData && <View style={styles.section}>
-      <SectionTitle title={`More by ${leadData.name}`} onPress={() => onOpen(link('artist', leadData.id))} />
-      <CollectionRail items={related.more.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
-    </View>}
-    {similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
+    {settled && data.moreBy && <MoreBy moreBy={data.moreBy} link={link} onOpen={onOpen} />}
+    {settled && similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
       onTrackMenu={onTrackMenu} />}
   </DetailPage>;
+}
+
+/** More by the album's lead artist, from the album's own answer (`AlbumDetail.moreBy`). */
+function MoreBy({ moreBy, link, onOpen }: { moreBy: NonNullable<AlbumDetail['moreBy']> } & Pick<PageProps, 'link' | 'onOpen'>) {
+  const styles = useStyles();
+  const items = useMemo(() => moreBy.albums.map(other => albumCollection(other, link, releaseSubtitle(other))), [moreBy.albums, link]);
+  return <View style={styles.section}>
+    <SectionTitle title={`More by ${moreBy.artist.name}`} onPress={() => onOpen(link('artist', moreBy.artist.id))} />
+    <CollectionRail items={items} />
+  </View>;
 }
 
 /** Rows of a Similar songs column, and columns shown before See all. */
@@ -461,11 +489,14 @@ function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
  * An album's songs, under a heading per disc when there is more than one, as each disc's
  * numbering starts again at 1. `onPlay` takes the index in the whole album.
  */
-function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
+function AlbumDiscs({ discs: allDiscs, album, limit, onPlay, onTrackMenu }: {
   discs: readonly AlbumDetail['discs'][number][]; album: Pick<AlbumDetail, 'id' | 'artistCredit'>;
+  /** Only the album's first `limit` songs, while the page is being pushed. */
+  limit?: number;
   onPlay: (start: number) => void; onTrackMenu: (track: TrackSummary) => void;
 }) {
   const styles = useStyles();
+  const discs = useMemo(() => firstSongs(allDiscs, limit), [allDiscs, limit]);
   const filled = discs.filter(disc => disc.tracks.length);
   const page = useMemo(() => ({ id: album.id, artistCredit: album.artistCredit }), [album.id, album.artistCredit]);
   if (filled.length <= 1) {
@@ -593,13 +624,17 @@ function HistoryScreen(props: PageProps) {
 }
 
 function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
+  const styles = useStyles();
   const { state } = useAccount();
   const sharePlaylist = useShare();
   const playlist = usePlaylist(id);
   const kept = useDownloadedPlaylist(id);
+  // Opened from a tile, the page has the tile's summary until the playlist loads: no songs yet.
+  const placeholder = playlist.isPlaceholderData && !kept;
+  const loaded = playlist.isPlaceholderData ? undefined : playlist.data;
   // Deleted on another device: the server's 404 wins over the copy loaded before it and over
   // a downloaded one, so the page says it is gone and offers nothing to edit.
-  const data = isNotFound(playlist.error) ? undefined : playlist.data ?? kept;
+  const data = isNotFound(playlist.error) ? undefined : (playlist.isPlaceholderData ? kept ?? playlist.data : playlist.data ?? kept);
   const actions = usePlaybackActions();
   const { offline } = useRealtime();
   const { canPlay } = useAvailability();
@@ -610,15 +645,16 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const control = useDownloadControl(playlistCollectionId(id), data?.name ?? '',
-    playlist.data?.items.map(item => item.track), () => download.playlist(playlist.data!));
+    loaded?.items.map(item => item.track), () => download.playlist(loaded!));
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
-  const mine = Boolean(data) && data!.ownerId === viewer && Boolean(playlist.data) && !offline;
+  const mine = Boolean(data) && data!.ownerId === viewer && Boolean(loaded) && !offline;
   // A smart playlist's songs come from its rules (Edit Rules): none are moved or removed here.
   const smart = Boolean(data?.smart);
-  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: Boolean(playlist.data), offline });
+  const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: Boolean(loaded), offline });
+  const firstScreen = useFirstScreenRows();
   const play = (shuffle?: boolean, start?: number) => {
     if (!data) return;
     tapFeedback();
@@ -671,7 +707,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
 
   const playlistItem = playlistCollection(data, link);
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
-    details={tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
+    // The tile's summary counts the songs too, so the header is the same before and after they load.
+    details={tracks.length > 0 ? <SongCountLine text={songCount(tracks, data.durationMs)} />
+      : placeholder && data.trackCount > 0 && <SongCountLine text={songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true })} />}
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
     description={data.description}
     status={<>{failure && <FailureLine message={failure} />}{control.status}</>}
@@ -685,7 +723,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { props: songListProps } : undefined}>
-    {tracks.length ? null : <EmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
+    {tracks.length ? null
+      : placeholder ? <View style={styles.placeholderRows}><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></View>
+      : <EmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
   </DetailPage>;
 }
 
@@ -706,9 +746,9 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
 }
 
 export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
-  const styles = useStyles();
   const api = useSignedInApi();
   const artist = useArtist(id);
+  const settled = useTransitionSettled();
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailability();
   const likeFailure = useLikeFailure('artist', id);
@@ -798,8 +838,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
       <SongList tracks={kept.tracks.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onTrackMenu={track => onTrackMenu(track)}
         onPlay={start => actions.playTracks(kept.tracks, { start, context })} />
     </TrackSection>}
-    {placeholder ? <ActivityIndicator style={styles.more} accessibilityLabel="Loading" /> : <ArtistBody artist={data} blocked={blocked} downloadedId={saved ? id : undefined} link={link} onOpen={onOpen}
-      onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
+    {/* Opened from a tile, the header is the tile's; rows stand in for the top songs until the page loads. */}
+    {placeholder ? <TrackSection title="Top Songs"><SkeletonRows count={songLimit} /></TrackSection>
+      : <ArtistBody artist={data} blocked={blocked} downloadedId={saved ? id : undefined} settled={settled} link={link} onOpen={onOpen}
+        onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
   </DetailPage>;
 }
 
@@ -808,30 +850,36 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
  * artists, then About. Each rail stops at `railLimit` tiles, with "See all" for the rest: a
  * long discography (thousands of releases for a composer) mounted in full froze the app.
  */
-function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTrackMenu }: {
+function ArtistBody({ artist, blocked, downloadedId, settled, link, onOpen, onPlay, onTrackMenu }: {
   downloadedId?: string; artist: ArtistDetail; blocked: boolean; onPlay: (start: number) => void;
+  /**
+   * The push has landed: until then only the top songs and the first rail (the first screen) are
+   * drawn, and the other rails, similar artists and About follow.
+   */
+  settled: boolean;
 } & Pick<PageProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const styles = useStyles();
   const top = artist.topTracks;
   const groups = useMemo(() => releaseGroups(artist), [artist]);
+  const prefetchVisible = useVisiblePrefetch(settled);
   return <>
     {top.length > 0 && <TrackSection title={downloadedId ? 'Downloaded Songs' : 'Top Songs'}
       onSeeAll={top.length > songLimit ? () => onOpen(link('songs', downloadedId ? `downloaded-artist~${downloadedId}` : songsId('top', artist.id))) : undefined}>
       <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onPlay={onPlay} onTrackMenu={track => onTrackMenu(track)} />
     </TrackSection>}
-    {groups.map(group => <View key={group.key} style={styles.section}>
+    {(settled ? groups : groups.slice(0, 1)).map(group => <View key={group.key} style={styles.section}>
       <SectionTitle title={group.title}
         onPress={group.total > Math.min(group.albums.length, railLimit)
           ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined} />
       {/* Gray only what does not play for this viewer (`albumPresentation`, applied by the rail), or everything when blocked. */}
-      <CollectionRail items={group.albums.slice(0, railLimit).map(album => releaseTile(album, group.key, link, artist.id, blocked))} />
+      <ReleaseRail group={group} artistId={artist.id} blocked={blocked} link={link} onVisible={prefetchVisible} />
     </View>)}
-    {artist.similar.length > 0 && <View style={styles.section}>
+    {settled && artist.similar.length > 0 && <View style={styles.section}>
       <SectionTitle title="Similar Artists" />
       <CollectionRail items={artist.similar.map(similar => artistCollection(similar, link))} size={110} />
     </View>}
     {/* Three lines, with More for the rest, and Read more for where the biography comes from. */}
-    {artist.bio && <View style={styles.section}>
+    {settled && artist.bio && <View style={styles.section}>
       <SectionTitle title="About" />
       <ExpandableText text={artist.bio} lines={3} flush link={artist.bioUrl ? <Pressable accessibilityRole="link"
         accessibilityHint="Opens the whole biography in a browser" hitSlop={8} style={({ pressed }) => pressed && styles.pressed}
@@ -840,6 +888,45 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
       </Pressable> : undefined} />
     </View>}
   </>;
+}
+
+/** One heading of an artist's discography as a rail, the first `railLimit` of it. */
+function ReleaseRail({ group, artistId, blocked, link, onVisible }: {
+  group: ReleaseGroup; artistId: string; blocked: boolean; link: PageProps['link']; onVisible: (items: readonly Collection[]) => void;
+}) {
+  const items = useMemo(() => group.albums.slice(0, railLimit).map(album => releaseTile(album, group.key, link, artistId, blocked)),
+    [artistId, blocked, group, link]);
+  return <CollectionRail items={items} onVisible={onVisible} />;
+}
+
+/** Releases on screen at once, at most, whose pages are fetched ahead. */
+const prefetchedPerPage = 12;
+
+/**
+ * Fetches ahead the album pages of the release tiles on screen (`usePagePrefetch`'s `later`),
+ * once the page has `settled`, so a tap on one finds its songs there. At most
+ * `prefetchedPerPage` per page: scrolling far along a discography does not fetch all of it.
+ */
+function useVisiblePrefetch(settled: boolean) {
+  const prefetch = usePagePrefetch();
+  const seen = useRef(new Set<string>());
+  const waiting = useRef<readonly Collection[]>([]);
+  const fetchAhead = useCallback((items: readonly Collection[]) => {
+    for (const item of items) {
+      if (item.kind !== 'album' || item.dim || seen.current.has(item.key) || seen.current.size >= prefetchedPerPage) continue;
+      seen.current.add(item.key);
+      prefetch('album', item.key, { later: true });
+    }
+  }, [prefetch]);
+  useEffect(() => {
+    if (!settled) return;
+    fetchAhead(waiting.current);
+    waiting.current = [];
+  }, [fetchAhead, settled]);
+  return useCallback((items: readonly Collection[]) => {
+    if (settled) fetchAhead(items);
+    else waiting.current = [...waiting.current, ...items];
+  }, [fetchAhead, settled]);
 }
 
 /**
@@ -975,7 +1062,7 @@ function CollectionGridPage({ title, detail, items, header, onBack, onEndReached
   const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
   const rows = useMemo(() => chunk(items.map(collectionDim), columns), [items, columns, collectionDim]);
   const renderRow = useCallback(({ item: row }: { item: Collection[] }) => <CollectionGridRow items={row.map(item => ({
-    id: item.key, title: item.title, subtitle: item.subtitle, size, cover: <CollectionCover item={item} size={size} />, href: item.href, dim: item.dim,
+    id: item.key, title: item.title, subtitle: item.subtitle, size, cover: <CollectionCover item={item} size={size} />, href: item.href, preview: item.preview, dim: item.dim,
     actions: actionsFor(item),
   }))} />, [actionsFor, size]);
   // The tiles scroll on under the status bar and the floating back button, as on the other pages.
@@ -1036,6 +1123,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   lookingUp: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 28, marginHorizontal: gutter },
   lookingUpText: { color: colors.muted, fontSize: 15 },
   trackList: { marginHorizontal: songListInset },
+  // Where a playlist's first row starts: the long list's inset, under the header's gap.
+  placeholderRows: { marginTop: 18, marginHorizontal: songListInset },
   discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: gutter - songListInset },
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
