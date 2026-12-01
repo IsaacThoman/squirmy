@@ -70,7 +70,7 @@ export function runningEngine(): PlaybackEngineKind {
  * Starts this run's engine, once, and resolves to the engine that plays: `classic` when the
  * build has no native engine or it does not start. The native engine is made off the
  * JavaScript thread (`start`): making it sets up the audio output and asks iOS for the route,
- * which held up the first screens for 100 to 300 ms when it was made on the JavaScript thread.
+ * which held up JavaScript for 50 to 135 ms at sign-in (bench simulator) when it was made there.
  */
 export function startEngine(): Promise<PlaybackEngineKind> {
   started ??= start();
