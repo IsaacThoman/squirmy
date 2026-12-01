@@ -316,6 +316,7 @@ final class FakeOutput: AudioOutput {
   init(sampleRate: Double) { self.sampleRate = sampleRate }
 
   func currentFrame() -> Double { Double(time) }
+  var clock: () -> Double { { [unowned self] in Double(self.time) } }
 
   func setRate(_ rate: Float, at frame: Int64) {
     if frame != time { dropTaken() }

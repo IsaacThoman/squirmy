@@ -18,10 +18,13 @@ class FakeNative implements SquirmyAudio {
   private readonly listeners = new Map<string, Set<Listener>>();
   private readonly pending: (() => void)[] = [];
 
+  async start() {
+    this.calls.push(['start']);
+  }
   load(item: NativeItem & { autoplay: boolean }) {
     this.calls.push(['load', item]);
     this.loaded = item;
-    this.set({ entryId: item.entryId, state: 'loading', positionMs: item.startMs, playing: item.autoplay });
+    this.set({ ...this.status, entryId: item.entryId, state: 'loading', positionMs: item.startMs, playing: item.autoplay });
   }
   preload(item: NativeItem | null) {
     this.calls.push(['preload', item]);
@@ -99,7 +102,7 @@ class FakeNative implements SquirmyAudio {
       this.status = { ...this.status, state: 'ended', playing: false };
     }
     this.send('ended', { entryId: finished });
-    this.send('status', this.getStatus());
+    this.send('status', { ...this.status });
   }
   send(event: string, payload: unknown) {
     this.pending.push(() => this.listeners.get(event)?.forEach(listener => (listener as (payload: unknown) => void)(payload)));
@@ -114,7 +117,7 @@ class FakeNative implements SquirmyAudio {
 
   private set(status: NativeStatus) {
     this.status = status;
-    this.send('status', this.getStatus());
+    this.send('status', { ...status });
   }
 }
 
@@ -199,6 +202,22 @@ describe('NativeEngine', () => {
     native.deliver();
     expect(states()).toEqual(['loading', 'loading', 'playing']);
     expect(engine.getStatus().state).toBe('playing');
+  });
+
+  it('reports a load without a synchronous read, with the route the engine last said', () => {
+    const { native, engine, events } = setup();
+    native.status = { ...native.status, airPlay: true };
+    engine.getStatus();
+    const reads = vi.spyOn(native, 'getStatus');
+    engine.load({ ...load, startMs: -20 });
+    engine.load({ ...load, entryId: 'b', startMs: 4000 });
+    expect(reads).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      { type: 'status', status: { entryId: 'a', state: 'loading', positionMs: 0, airPlay: true } },
+      { type: 'status', status: { entryId: 'b', state: 'loading', positionMs: 4000, airPlay: true } },
+    ]);
+    // As the engine says it once it has the load.
+    expect(engine.getStatus()).toEqual(events[1]!.type === 'status' && events[1]!.status);
   });
 
   it('drops a status for an entry a newer load replaced', () => {
