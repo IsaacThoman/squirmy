@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { chunk, endThreshold, nearListEnd, pressVerb, sameRow, songRows } from './rows';
+import { chunk, endThreshold, nearListEnd, pressVerb, rowsOfTrack, sameRow, songRows } from './rows';
 
 const track = (id: string, position: number | null = null) => ({ id, position } as TrackSummary);
 
@@ -57,5 +57,15 @@ describe('nearListEnd', () => {
     expect(nearListEnd(content - visible - endThreshold + 1, visible, content)).toBe(true);
     // A list shorter than the threshold is near its end from the start.
     expect(nearListEnd(0, visible, 1_000)).toBe(true);
+  });
+});
+
+describe('rowsOfTrack', () => {
+  it('finds every row of the song, and keeps one empty array when there is none', () => {
+    const rows = songRows({ tracks: [track('a'), track('b'), track('a')] });
+    expect(rowsOfTrack(rows, 'a')).toEqual(['a:0', 'a:2']);
+    // The list's prop stays the same array while no row plays, so the native list isn't updated for it.
+    expect(rowsOfTrack(rows, 'c')).toBe(rowsOfTrack(rows, null));
+    expect(rowsOfTrack([], 'a')).toBe(rowsOfTrack(rows, null));
   });
 });
