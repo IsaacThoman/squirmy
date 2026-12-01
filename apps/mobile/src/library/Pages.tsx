@@ -15,7 +15,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -27,7 +27,6 @@ import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
-import { FormatPill } from '../FormatPill';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
@@ -379,10 +378,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
     details={<>
+      {/* The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name. */}
+      {format && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText} accessibilityLabel={format.accessibilityLabel}>{format.label}</Text>}
       {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
       {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
-      {/* On its own line under the count, at the start of the column beside the cover (in its middle under it). */}
-      {format && <View style={styles.formatRow}><FormatPill format={format} /></View>}
     </>}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
@@ -927,14 +926,27 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
 
 const noop = () => undefined;
 
-/** The albums of one genre, from the genre tiles on Search. */
+/**
+ * One genre, from the genre tiles on Search: albums of it recommended for the user (which may
+ * be on demand), then the user's own albums of it.
+ */
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
+  const styles = useStyles();
   const albums = useGenreAlbums(id);
+  const recommended = useGenreRecommendations(id);
   const items = useMemo(() => albums.items.map(album => albumCollection(album, link)), [albums.items, link]);
+  const picks = useMemo(() => (recommended.data ?? []).map(album => albumCollection(album, link)), [recommended.data, link]);
   return <CollectionGridPage title={id} items={items} onBack={onBack} bottomInset={bottomInset}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
-    header={!albums.data ? <QueryState query={albums} what={id} />
-      : !albums.items.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
+    header={<>
+      {picks.length > 0 && <View style={styles.genrePicks}>
+        <SectionTitle title="Recommended" />
+        <CollectionRail items={picks} />
+        {albums.items.length > 0 && <SectionTitle title="In your library" style={styles.genreLibraryTitle} />}
+      </View>}
+      {!albums.data ? <QueryState query={albums} what={id} />
+        : !albums.items.length && !picks.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />}
+    </>} />;
 }
 
 /** A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one discography heading. */
@@ -1005,7 +1017,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
   centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
-  formatRow: { flexDirection: 'row', marginTop: 6 },
   detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
   // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
   songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
@@ -1030,6 +1041,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   section: { marginTop: 28 },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
+  // The rail and its headings reach the screen's edges, past the grid's gutters, as on the other pages.
+  genrePicks: { marginHorizontal: -gutter, marginBottom: 6 },
+  genreLibraryTitle: { marginTop: 28 },
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },

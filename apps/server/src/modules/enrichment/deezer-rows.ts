@@ -325,13 +325,14 @@ export async function linkDeezerAlbum(albumId: string, album: DeezerAlbum): Prom
  * page built from search stubs was yearless and alphabetical. The quick first answer of
  * an artist page (`hydrateArtist`), and the whole discography of an artist MusicBrainz
  * cannot name. At most `max` albums, newest first as Deezer lists them. Returns the ids
- * of the rows it created.
+ * of the rows it created and how many albums Deezer listed (none when it is off).
  */
-export async function deezerDiscography(artistId: string, deezerArtistId: string, { max }: { max?: number } = {}): Promise<string[]> {
+export async function deezerDiscography(artistId: string, deezerArtistId: string, { max }: { max?: number } = {}): Promise<{ created: string[]; listed: number }> {
   const [artist] = await db.select({ name: artists.name }).from(artists).where(eq(artists.id, artistId))
-  if (!artist) return []
+  if (!artist) return { created: [], listed: 0 }
   const created: string[] = []
-  for (const album of await deezer.getArtistAlbums(Number(deezerArtistId), { max })) {
+  const listed = await deezer.getArtistAlbums(Number(deezerArtistId), { max })
+  for (const album of listed) {
     const artwork = album.coverUrl ? await remoteImage(album.coverUrl, { kind: 'cover' }) : null
     const year = album.releaseDate ? Number(album.releaseDate.slice(0, 4)) : null
     await db.transaction(async (tx) => {
@@ -369,7 +370,7 @@ export async function deezerDiscography(artistId: string, deezerArtistId: string
       created.push(id)
     })
   }
-  return created
+  return { created, listed: listed.length }
 }
 
 /**

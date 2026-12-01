@@ -20,7 +20,7 @@ import { useLiked, useLikeFailure, useTrack, useWanted, useWantFailure } from '.
 import { useRatingsEnabled } from '../data/queries';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from '../library/trackActions';
 import { Symbol, TrackActionsMenu, TrackCover, hitShape, plainButton } from '../native/Controls';
-import { useAddedBy, useCurrentTrackState, usePlaybackActions, usePlaybackState, type QueueEntry } from '../playback';
+import { useAddedBy, useCurrentTrackState, usePlaybackActions, usePlaybackModes, useSessionQueue, type QueueEntry } from '../playback';
 import type { QueueProps } from './QueuePage';
 import { selectionFeedback } from './design';
 import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type RowWindow } from './queueScroll';
@@ -128,7 +128,10 @@ type Scrolling = { bands: SharedValue<Bands>; scrollY: SharedValue<number>; onBa
  */
 export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift }: QueueProps) {
   const colors = useColors();
-  const { session, queue, actions } = usePlaybackState();
+  // The queue and its toggles, read narrowly: the clock, play and pause and other devices' news leave the page alone.
+  const session = usePlaybackModes();
+  const queue = useSessionQueue();
+  const actions = usePlaybackActions();
   const { history } = queue;
   const historyRows = useRowHeights();
   const upNextRows = useRowHeights();
