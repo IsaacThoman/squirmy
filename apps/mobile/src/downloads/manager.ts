@@ -129,6 +129,8 @@ export class DownloadManager {
   private readonly progress = new Map<string, number>();
   private readonly jobs = new Map<string, Job>();
   private readonly art = new Set<string>();
+  /** Bumped when a cover is kept or dropped, so readers of `artworkUri` can skip the other changes. */
+  private artVersion = 0;
   private readonly artistSyncs = new Map<string, symbol>();
   private readonly artFetches = new Map<string, Promise<string | null>>();
   private readonly listeners = new Set<() => void>();
@@ -182,7 +184,7 @@ export class DownloadManager {
     if (updates.length) this.put(updates);
     for (const name of orphans) files.remove(name);
     const orphanNames = new Set(orphans);
-    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.art.add(name);
+    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.addArt(name);
     this.stopNetwork = network.subscribe(() => {
       this.changed();
       this.pump();
@@ -332,6 +334,19 @@ export class DownloadManager {
     const row = this.rows.get(trackId);
     if (!row?.file || JSON.stringify(row.lyrics) === JSON.stringify(lyrics)) return;
     this.put([{ ...row, lyrics }]);
+  }
+
+  /** Changes when `artworkUri` may answer differently for some cover. */
+  getArtVersion = (): number => this.artVersion;
+
+  private addArt(name: string): void {
+    if (this.art.has(name)) return;
+    this.art.add(name);
+    this.artVersion += 1;
+  }
+
+  private dropArt(name: string): void {
+    if (this.art.delete(name)) this.artVersion += 1;
   }
 
   /** The kept cover, when one is on the device. */
@@ -567,7 +582,7 @@ export class DownloadManager {
     const referenced = this.ports.index.referencedFiles();
     for (const name of [...this.art]) {
       if (referenced.has(name)) continue;
-      this.art.delete(name);
+      this.dropArt(name);
       this.ports.files.remove(name);
     }
   }
@@ -832,7 +847,7 @@ export class DownloadManager {
     let fetch = this.artFetches.get(name);
     if (!fetch) {
       fetch = this.ports.files.fetch(url, name).then(() => {
-        this.art.add(name);
+        this.addArt(name);
         return name;
       }, () => null).finally(() => this.artFetches.delete(name));
       this.artFetches.set(name, fetch);

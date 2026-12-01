@@ -1,5 +1,6 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
+import { holdQuery } from '../screenVisibility';
 import { refreshAfterReconnect } from './reconnect';
 
 const pages = (count: number) => ({ pages: Array.from({ length: count }, (_, index) => ({ items: [index] })), pageParams: Array.from({ length: count }, (_, index) => index) });
@@ -34,5 +35,16 @@ describe('refreshAfterReconnect', () => {
     expect(queryClient.getQueryData(['likes', 'track'])).toEqual(pages(1));
     expect(queryClient.getQueryData(['library', 'tracks'])).toEqual(pages(2));
     stop();
+  });
+
+  it('keeps every page of a list a screen behind another still shows', async () => {
+    const { queryClient } = setup();
+    queryClient.setQueryData(['library', 'albums'], pages(3));
+    const release = holdQuery(queryClient.getQueryCache().find({ queryKey: ['library', 'albums'] })!.queryHash);
+    vi.spyOn(queryClient, 'refetchQueries').mockResolvedValue();
+    await refreshAfterReconnect(queryClient);
+    expect(queryClient.getQueryData(['library', 'albums'])).toEqual(pages(3));
+    expect(queryClient.getQueryState(['library', 'albums'])?.isInvalidated).toBe(true);
+    release();
   });
 });
