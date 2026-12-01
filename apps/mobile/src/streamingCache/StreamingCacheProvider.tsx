@@ -45,6 +45,8 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
   const downloads = useDownloadManager();
   const { offline, socket } = useRealtime();
   const [cache, setCache] = useState<StreamingCache | null>(null);
+  const opening = useRef<Promise<StreamingCache | null>>(Promise.resolve(null));
+  const [whenReady] = useState(() => () => opening.current);
   const [limitBytes, setLimitBytes] = useState(storedLimit);
   // Read when a fetch runs: a renewed API client or track store must not restart the cache and its fetches.
   const live = useRef({ api, tracks, downloads, serverUrl, settings });
@@ -81,11 +83,20 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
         },
         downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
       });
-      // The index is read off the JavaScript thread; until it is, the cache holds nothing and
-      // playback waits for it (`ready`).
-      next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
-      setCache(next);
+      // The index is read off the JavaScript thread, and the cache is handed out once it has
+      // been, so screens render once with what it holds rather than empty and then again.
+      // Playback waits for it meanwhile (`whenReady`).
+      let current = true;
+      opening.current = next.start()
+        .catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error))
+        .then(() => {
+          if (!current) return null;
+          setCache(next);
+          return next;
+        });
       return () => {
+        current = false;
+        opening.current = Promise.resolve(null);
         next.dispose();
         network.dispose();
       };
@@ -116,12 +127,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
 
   // Cached tracks show in the queue with no connection.
   useEffect(() => {
-    if (!cache) return;
-    let current = true;
-    void cache.ready.then(() => {
-      if (current) tracks.prime(cache.tracks());
-    });
-    return () => { current = false; };
+    if (cache) tracks.prime(cache.tracks());
   }, [cache, tracks]);
 
   useEffect(() => {
@@ -137,6 +143,6 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     cache?.setSettings({ limitBytes: bytes });
   }, [cache]);
 
-  const value = useMemo(() => ({ cache, limitBytes, setLimit }), [cache, limitBytes, setLimit]);
+  const value = useMemo(() => ({ cache, whenReady, limitBytes, setLimit }), [cache, whenReady, limitBytes, setLimit]);
   return <StreamingCacheContext.Provider value={value}>{children}</StreamingCacheContext.Provider>;
 }

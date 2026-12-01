@@ -34,10 +34,14 @@ const invalidateDelayMs = 3000;
  */
 const arrivalDelayMs = 1000;
 
-/** `viewer`: the signed-in user, whose role, `canAcquire` and `allowsExplicit` decide what plays (client-core's `isPlayable`). */
-type DownloadsValue = { manager: DownloadManager | null; offline: boolean; viewer: Viewer | null };
+/**
+ * `viewer`: the signed-in user, whose role, `canAcquire` and `allowsExplicit` decide what plays (client-core's `isPlayable`).
+ * `whenReady`: the manager once its index is read, while `manager` is still null; null when there is none.
+ */
+type DownloadsValue = { manager: DownloadManager | null; offline: boolean; viewer: Viewer | null; whenReady: () => Promise<DownloadManager | null> };
 
-const DownloadsContext = createContext<DownloadsValue>({ manager: null, offline: false, viewer: null });
+const none = () => Promise.resolve(null);
+const DownloadsContext = createContext<DownloadsValue>({ manager: null, offline: false, viewer: null, whenReady: none });
 
 const noSubscription = () => () => undefined;
 const noVersion = () => 0;
@@ -103,6 +107,8 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   const tracks = useTrackStore();
   const { offline, socket, onInvalidate } = useRealtime();
   const [manager, setManager] = useState<DownloadManager | null>(null);
+  const opening = useRef<Promise<DownloadManager | null>>(Promise.resolve(null));
+  const [whenReady] = useState(() => () => opening.current);
   const online = Boolean(socket) && !offline;
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -134,17 +140,24 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
         quality: settings?.downloadQuality ?? 'original', wifiOnly: settings?.downloadOnWifiOnly ?? true, capBytes: savedLimit(capItem.read()), canFetch: fetches, viewer,
       },
     });
-    // Read off the JavaScript thread; until the index is read there are no downloads, and
-    // playback waits for it (`ready`).
+    // The index is read off the JavaScript thread, and the manager is handed out once it has
+    // been, so screens render once with the downloads rather than empty and then again.
+    // Playback waits for it meanwhile (`whenReady`).
     let current = true;
     // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
-    void downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
-      .then(() => current ? next.start() : undefined)
-      .then(() => { if (current) tracks.prime(next.tracks()); })
-      .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
-    setManager(next);
+    const ready = downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
+      .then(() => next.start())
+      .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error))
+      .then(() => {
+        if (!current) return null;
+        tracks.prime(next.tracks());
+        setManager(next);
+        return next;
+      });
+    opening.current = ready;
     return () => {
       current = false;
+      opening.current = Promise.resolve(null);
       next.dispose();
       network.dispose();
       setManager(null);
@@ -214,12 +227,17 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     };
   }, [manager, onInvalidate]);
 
-  const value = useMemo(() => ({ manager, offline, viewer }), [manager, offline, viewer]);
+  const value = useMemo(() => ({ manager, offline, viewer, whenReady }), [manager, offline, viewer, whenReady]);
   return <DownloadsContext.Provider value={value}>{children}</DownloadsContext.Provider>;
 }
 
 export function useDownloadManager(): DownloadManager | null {
   return useContext(DownloadsContext).manager;
+}
+
+/** Resolves with the manager once its index is read (at once when it is), or null when there is none. */
+export function useDownloadsWhenReady(): () => Promise<DownloadManager | null> {
+  return useContext(DownloadsContext).whenReady;
 }
 
 /** Re-renders on every change to the downloads, progress included. */
