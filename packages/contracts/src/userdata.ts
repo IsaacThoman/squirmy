@@ -280,6 +280,9 @@ export const LIBRARY_PIN_LIMIT = 50
 /** Most artists one user blocks. Blocking past it fails with `too_many_blocked_artists` (409). */
 export const BLOCKED_ARTIST_LIMIT = 1000
 
+/** Most songs one user blocks. Blocking past it fails with `too_many_blocked_tracks` (409). */
+export const BLOCKED_TRACK_LIMIT = 5000
+
 export const LibraryItemPage = page(LibraryItem)
 export type LibraryItemPage = z.infer<typeof LibraryItemPage>
 

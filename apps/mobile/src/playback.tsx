@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artistBlocked, artworkUrl, createInitialSession, followsJam, isPlayable, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, isTrackBlocked, playableIfUnblocked, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   sleepTimerChoices, sleepTimerLabel, splitSession,
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice, type Viewer,
 } from '@squirmy/client-core';
@@ -531,7 +531,7 @@ function createActions(
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
   const keepBlocked = (track: TrackSummary) => {
     const viewer = viewerOf();
-    return artistBlocked(track, viewer) && isPlayable(track, viewer ? { ...viewer, blockedArtistIds: [] } : null);
+    return isTrackBlocked(track, viewer) && playableIfUnblocked(track, viewer);
   };
   const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last') => {
     const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined);
