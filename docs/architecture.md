@@ -89,6 +89,7 @@ export type ServerModule = {
 | `admin` | users, invites, server settings, job stats, filesystem browser | 2 |
 | `library` | roots, scanner, watcher, probe (tags, audio hash), album grouping, local-only catalog rows | 2 |
 | `artwork` | asset store, embedded and folder art, renditions, `GET /art/:id/:size` | 2 |
+| `sync` | library snapshots, change log, deltas and track row hydration | Library sync |
 | `catalog` | read side: library lists, artist/album/track pages, track summaries, home and its daily picks, availability | 2 |
 | `streaming` | playback descriptor, signed URLs, `GET /stream`, transcode cache | 2 |
 | `loudness` | EBU R128 measurement, album loudness, normalization values | 2 |
@@ -197,6 +198,7 @@ await schedule('library.scan-all', '0 4 * * *')
 - Two kinds of message tell open screens what changed, both from any process and both dropping the API process's cached reads (see "Catalog read side") at once in the calling process and in the API process when the NOTIFY arrives, before the clients are told:
   - `invalidate(target, keys)` names lists whose members or order changed (the library's lists, Home, Liked Songs, the playlists, admin screens), with keys from `queryKeys`; clients refetch them.
   - `publishChanges(target, changes)` names entities and what changed about them (`EntityChange`, `packages/contracts/src/realtime.ts`), sent as `changes`: `availability` (new availability of tracks and albums, to `all`), `patch` (a user's `liked`, `wanted`, `inLibrary` or `library` on one entity, to that user only), `updated` (only the entities' own pages show it) and `deleted`. Clients set what a change carries on every cached copy of the entity in place, refetch the entity's own page for `updated`, and drop a `deleted` one's; no list moves and no search runs again. Changes that do not fit in one notification are split. `changeKeys` names the cached reads each drops.
+- When an invalidation or entity change records library sync rows, each notification part carries the log’s `seq` in its socket payload.
 - Every mutation that changes what another open screen shows says so with one of them, as narrowly as it can:
   - **Availability.** Whatever changes whether a recording plays (a delivery, a miss, a job that failed for any `EntryFailure`, a request nothing covers, a provider answering, recovering or being reconfigured, an eviction) calls `announceAvailability` (`acquisition/resolve.ts`), which publishes the tracks' and their albums' new availability. It never invalidates search, lists or Home: cache is in no library.
   - **Deliveries.** Placing one (matching's `announce`) sends `updated` for the albums and artists whose pages changed. The library's lists and Home are invalidated for everyone only when those albums hold collection files (`holdsCollection`; files still in an import's incoming folder do not count, and a finished upload announces the lists itself); otherwise only for the users who saved the album or recording (`saversOf`), whose songs list a cached file joins. Enrichment of an album announces its cover the same way (`albumChanged`).
@@ -205,6 +207,14 @@ await schedule('library.scan-all', '0 4 * * *')
   - **Smart playlists** follow what they are evaluated from: `invalidate` with a `library`, `likes` or `history` key also sends, beside it, `queryKeys.playlist(id)` of each smart playlist it stales (`userdata/smart-refresh.ts`): every one for a change to everyone (a scan, an import), the owner's for one user's (a heart, a play, a rating), to everyone for a public one. Only those pages refetch, never playlists of songs.
   - **Collection plays** invalidate the user's Library All (`queryKeys.libraryItems()`), so it reorders on their other devices.
   - **Library pins** (`userdata/library-pins.ts`) invalidate the same key for the user who pinned or unpinned.
+
+### Library sync
+
+The first snapshot page captures the current log sequence before reading the Library’s All orders, pins, play times and artists. Later pages carry the same sequence and read library albums, visible playlists and Liked Songs with their track summaries. The album read uses the same edition and track list as the album page and skips enrichment and acquisition. After the last page the client catches up from the captured sequence.
+
+`invalidate` and `publishChanges` append entity IDs and affected scopes to `sync_changes` before notifying clients. Rows are scoped to a user or apply to everyone. The changes route looks up the current rows and reports removals for the requesting user. It sends library order when its hash differs from the client’s and includes track summaries for the affected album and recording contexts. Clients can hydrate missing playlist track keys with the tracks route.
+
+The daily `sync.prune` job keeps 14 days of rows and saves the highest pruned sequence. A sequence older than that boundary or ahead of the log, a whole-entity invalidation, or more than 2,000 distinct changed entities asks the client to fetch a new snapshot.
 
 ### HTTP API
 
@@ -224,6 +234,9 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET /admin/library/duplicates`, `DELETE /admin/library/duplicates/:id`, `GET /admin/library/quality` | library | paginated duplicate and bitrate review; deleting a managed file requires a still-present matching copy |
 | `GET /admin/library/file-health`, `POST /admin/library/file-health/:id` | library | checked, unchecked and failed files; POST queues a re-check |
 | `GET/PATCH /admin/albums/:id/tags`, `GET /admin/albums/:id/tag-covers` | organize | the verified tag editor; PATCH reports successes and errors per file |
+| `GET /sync/snapshot` | sync | snapshot pages with a common sequence, the Library’s All orders and rows for offline reads |
+| `GET /sync/changes` | sync | current rows and removals after `since`, with the library orders when the supplied hash differs |
+| `POST /sync/tracks` | sync | track summaries by recording and album context key |
 | `GET /library/items` | catalog | the Library's All, `LibraryItemPage`: library albums and artists, the playlists the user can see and Liked Songs in one list; `sort` (`played`, the default, or the album list's orders) and `genre` (only albums then); see "Catalog read side" |
 | `GET /library/albums`, `/library/artists`, `/library/tracks`, `/library/genres` | catalog | the user's library: their saves, and the collection when they include it (see [Availability](#availability)); `sort`, `genre` (artists have one order and no genre filter); tracks by `year` follow their album's year, then path order within it |
 | `GET /collection/albums`, `/collection/artists`, `/collection/tracks` | catalog | the server's music: the library lists over the collection alone, with the same sorts, cursors and genre filter, and per-viewer fields still the viewer's; `queryKeys.collection*`, under `library()` |

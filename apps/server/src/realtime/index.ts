@@ -7,6 +7,7 @@ import { getSql } from '../database/client.js'
 import { SESSION_COOKIE } from '../lib/auth.js'
 import { dropCachedReads } from '../lib/read-cache.js'
 import { authenticateToken } from '../modules/auth/service.js'
+import { entriesForChanges, entriesForKeys, recordSync, type SyncEntry } from '../modules/sync/log.js'
 import { smartPlaylistInvalidations } from '../modules/userdata/smart-refresh.js'
 import type { Realtime, RealtimeServer, RealtimeSocket, RealtimeTarget } from './types.js'
 
@@ -19,8 +20,8 @@ type Targets = RealtimeTarget | readonly RealtimeTarget[]
 
 type Message =
   | { kind: 'event'; target: Targets; event: ServerEvent }
-  | { kind: 'invalidate'; target: Targets; keys: QueryKey[] }
-  | { kind: 'changes'; target: Targets; changes: EntityChange[] }
+  | { kind: 'invalidate'; target: Targets; keys: QueryKey[]; seq?: string }
+  | { kind: 'changes'; target: Targets; changes: EntityChange[]; seq?: string }
   | { kind: 'disconnect'; userId: string; only?: string; except?: string }
 
 const channel = 'squirmy_events'
@@ -56,25 +57,35 @@ export async function invalidate(target: Targets, keys: readonly QueryKey[]) {
   for (const [smartTarget, smartKeys] of smart) await send(smartTarget, smartKeys)
 }
 
+async function syncSeq(target: Targets, entries: SyncEntry[]): Promise<string | undefined> {
+  try {
+    return await recordSync(target, entries) ?? undefined
+  } catch (error) {
+    if (getConfig().LOG_LEVEL !== 'silent') console.warn('[realtime] Could not record a library sync change', error)
+    return undefined
+  }
+}
+
 async function send(target: Targets, keys: readonly QueryKey[]) {
   // At once in this process, so a client that refetches right after its own change never
   // gets the cached answer; other processes drop theirs when the NOTIFY arrives.
   dropCachedReads(target, keys)
   // Keys that do not fit in one notification are split across several.
-  const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [] }))
+  const seq = await syncSeq(target, entriesForKeys(keys))
+  const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [], seq }))
   let batch: QueryKey[] = []
   let size = base
   for (const key of keys) {
     const keySize = Buffer.byteLength(JSON.stringify(key)) + 1
     if (batch.length > 0 && size + keySize > maxPayloadBytes) {
-      await notify({ kind: 'invalidate', target, keys: batch })
+      await notify({ kind: 'invalidate', target, keys: batch, seq })
       batch = []
       size = base
     }
     batch.push(key)
     size += keySize
   }
-  if (batch.length > 0) await notify({ kind: 'invalidate', target, keys: batch })
+  if (batch.length > 0) await notify({ kind: 'invalidate', target, keys: batch, seq })
 }
 
 /**
@@ -124,20 +135,21 @@ export async function publishChanges(target: Targets, changes: readonly EntityCh
     .filter((change) => (change.kind !== 'updated' && change.kind !== 'deleted') || change.ids.length > 0)
   if (parts.length === 0) return
   dropCachedReads(target, changeKeys(parts))
-  const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [] }))
+  const seq = await syncSeq(target, entriesForChanges(parts))
+  const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [], seq }))
   let batch: EntityChange[] = []
   let size = base
   for (const change of parts) {
     const changeSize = Buffer.byteLength(JSON.stringify(change)) + 1
     if (batch.length > 0 && size + changeSize > maxPayloadBytes) {
-      await notify({ kind: 'changes', target, changes: batch })
+      await notify({ kind: 'changes', target, changes: batch, seq })
       batch = []
       size = base
     }
     batch.push(change)
     size += changeSize
   }
-  if (batch.length > 0) await notify({ kind: 'changes', target, changes: batch })
+  if (batch.length > 0) await notify({ kind: 'changes', target, changes: batch, seq })
 }
 
 /**
@@ -197,8 +209,8 @@ function deliver(io: RealtimeServer, message: Message) {
   }
   const sockets = audience(io, message.target)
   if (message.kind === 'event') sockets.emit('event', message.event)
-  else if (message.kind === 'changes') sockets.emit('changes', { changes: message.changes })
-  else sockets.emit('invalidate', { keys: message.keys })
+  else if (message.kind === 'changes') sockets.emit('changes', { changes: message.changes, ...(message.seq === undefined ? {} : { seq: message.seq }) })
+  else sockets.emit('invalidate', { keys: message.keys, ...(message.seq === undefined ? {} : { seq: message.seq }) })
 }
 
 /** socket.io's heartbeat, which presence rides on; tests shorten it. */

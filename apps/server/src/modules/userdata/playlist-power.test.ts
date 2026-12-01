@@ -77,7 +77,7 @@ describe('playlist power features', () => {
     expect(added.collaborative).toBe(true)
     expect(added.items[0]?.addedByName).toBe('lune')
     expect(invalidate).toHaveBeenCalledWith([{ user: owner.id }, { user: guest.id }],
-      [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search()])
+      [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search(), queryKeys.playlist(id)])
     const item = added.items[0]!
     expect(errorCode(await call(guest, `/playlists/${id}/items/${item.itemId}`, { method: 'DELETE' }), 403)).toBe('forbidden')
     expect(errorCode(await call(guest, `/playlists/${id}/items/move`, { method: 'POST', payload: { itemId: item.itemId, toIndex: 0 } }), 403)).toBe('forbidden')
