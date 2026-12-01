@@ -8,6 +8,7 @@ import { SESSION_COOKIE } from '../lib/auth.js'
 import { dropCachedReads } from '../lib/read-cache.js'
 import { authenticateToken } from '../modules/auth/service.js'
 import { smartPlaylistInvalidations } from '../modules/userdata/smart-refresh.js'
+import { relatedReads, type RelatedReads } from './related.js'
 import type { Realtime, RealtimeServer, RealtimeSocket, RealtimeTarget } from './types.js'
 
 export type { Realtime, RealtimeServer } from './types.js'
@@ -19,7 +20,7 @@ type Targets = RealtimeTarget | readonly RealtimeTarget[]
 
 type Message =
   | { kind: 'event'; target: Targets; event: ServerEvent }
-  | { kind: 'invalidate'; target: Targets; keys: QueryKey[] }
+  | { kind: 'invalidate'; target: Targets; keys: QueryKey[]; related?: RelatedReads }
   | { kind: 'changes'; target: Targets; changes: EntityChange[] }
   | { kind: 'disconnect'; userId: string; only?: string; except?: string }
 
@@ -47,7 +48,7 @@ export async function publish(target: Targets, event: ServerEvent) {
  * (`smartPlaylistInvalidations`).
  */
 export async function invalidate(target: Targets, keys: readonly QueryKey[]) {
-  await send(target, keys)
+  await send(target, keys, await related(keys))
   const smart = await smartPlaylistInvalidations(Array.isArray(target) ? target : [target as RealtimeTarget], keys).catch((error: unknown) => {
     // The change itself went out; a smart playlist then refreshes on its next read.
     if (getConfig().LOG_LEVEL !== 'silent') console.warn('[realtime] Could not find the smart playlists an invalidation stales', error)
@@ -56,11 +57,54 @@ export async function invalidate(target: Targets, keys: readonly QueryKey[]) {
   for (const [smartTarget, smartKeys] of smart) await send(smartTarget, smartKeys)
 }
 
-async function send(target: Targets, keys: readonly QueryKey[]) {
+/** `relatedReads`, or null when it fails: the cache then drops only what the keys name, and expires the rest. */
+async function related(keys: readonly QueryKey[]): Promise<RelatedReads | null> {
+  return relatedReads(keys).catch((error: unknown) => {
+    if (getConfig().LOG_LEVEL !== 'silent') console.warn('[realtime] Could not find the reads an invalidation stales', error)
+    return { ids: [], roots: ['artist', 'album'] }
+  })
+}
+
+/** The cached reads a message drops: its keys, and for the server alone, `related`. */
+function dropFor(target: Targets, keys: readonly QueryKey[], related?: RelatedReads | null) {
+  dropCachedReads(target, related ? [...keys, ...related.roots.map((root) => [root])] : keys, related?.ids)
+  wakeWatchers(keys)
+}
+
+type Watcher = { key: QueryKey; wake: () => void }
+const watchers = new Set<Watcher>()
+
+/** Whether invalidating `key` refreshes `watched`: keys are prefix matched, as clients match them. */
+const covers = (key: QueryKey, watched: QueryKey) => key.length <= watched.length && key.every((part, index) => part === watched[index])
+
+function wakeWatchers(keys: readonly QueryKey[]) {
+  for (const watcher of watchers) {
+    if (!keys.some((key) => covers(key, watcher.key))) continue
+    watchers.delete(watcher)
+    watcher.wake()
+  }
+}
+
+/**
+ * Resolves at the next invalidation or change that refreshes `key`, sent from this process
+ * or received from another (a request holding on a detail run answers when the run writes
+ * more). `cancel` stops watching; the promise then never resolves.
+ */
+export function whenInvalidated(key: QueryKey): { promise: Promise<void>; cancel: () => void } {
+  let watcher: Watcher | undefined
+  const promise = new Promise<void>((resolve) => {
+    watcher = { key, wake: resolve }
+    watchers.add(watcher)
+  })
+  return { promise, cancel: () => void watchers.delete(watcher!) }
+}
+
+async function send(target: Targets, keys: readonly QueryKey[], related: RelatedReads | null = null) {
   // At once in this process, so a client that refetches right after its own change never
   // gets the cached answer; other processes drop theirs when the NOTIFY arrives.
-  dropCachedReads(target, keys)
-  // Keys that do not fit in one notification are split across several.
+  dropFor(target, keys, related)
+  // Keys that do not fit in one notification are split across several; the first carries `related`.
+  if (related) await notify({ kind: 'invalidate', target, keys: [], related })
   const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [] }))
   let batch: QueryKey[] = []
   let size = base
@@ -123,7 +167,10 @@ export async function publishChanges(target: Targets, changes: readonly EntityCh
   const parts = changes.flatMap(splitChange).filter((change) => change.kind !== 'availability' || change.tracks.length + change.albums.length > 0)
     .filter((change) => (change.kind !== 'updated' && change.kind !== 'deleted') || change.ids.length > 0)
   if (parts.length === 0) return
-  dropCachedReads(target, changeKeys(parts))
+  const keys = changeKeys(parts)
+  const extra = await related(keys)
+  dropFor(target, keys, extra)
+  if (extra) await notify({ kind: 'invalidate', target, keys: [], related: extra })
   const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [] }))
   let batch: EntityChange[] = []
   let size = base
@@ -183,8 +230,9 @@ function audience(io: RealtimeServer, target: Targets) {
 
 function deliver(io: RealtimeServer, message: Message) {
   // Before the clients hear of it, so their refetch cannot be answered from the cache.
-  if (message.kind === 'invalidate') dropCachedReads(message.target, message.keys)
-  if (message.kind === 'changes') dropCachedReads(message.target, changeKeys(message.changes))
+  if (message.kind === 'invalidate') dropFor(message.target, message.keys, message.related)
+  // `publishChanges` sent its related reads as an invalidation of its own.
+  if (message.kind === 'changes') dropFor(message.target, changeKeys(message.changes))
   if (message.kind === 'disconnect') {
     for (const socket of io.of('/').sockets.values()) {
       const { userId, authSessionId } = socket.data
@@ -198,7 +246,7 @@ function deliver(io: RealtimeServer, message: Message) {
   const sockets = audience(io, message.target)
   if (message.kind === 'event') sockets.emit('event', message.event)
   else if (message.kind === 'changes') sockets.emit('changes', { changes: message.changes })
-  else sockets.emit('invalidate', { keys: message.keys })
+  else if (message.keys.length > 0) sockets.emit('invalidate', { keys: message.keys })
 }
 
 /** socket.io's heartbeat, which presence rides on; tests shorten it. */
