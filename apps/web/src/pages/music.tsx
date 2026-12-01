@@ -458,11 +458,12 @@ export function SearchPage() {
     const allItems = all.results?.items ?? null
     if (filter === 'all') {
       return {
-        items: allItems, lyricItems: all.results?.lyricItems, creditItems: all.results?.creditItems, stale: all.stale, pending: Boolean(allItems) && !all.stale && all.catalogPending,
+        items: allItems, creditItems: all.results?.creditItems, stale: all.stale, pending: Boolean(allItems) && !all.stale && all.catalogPending,
         failed: all.failed, catalogFailed: all.catalogFailed, unavailable: all.unavailable, retry: all.retry, retrying: all.retrying,
       }
     }
-    // Until the filter's own first page arrives, the mixed list's rows of that kind stand in.
+    // Until the filter's own first page arrives, the mixed list's rows of that kind stand in. The
+    // mixed list has no lyric snippets (its lyric matches are songs), so Lyrics waits for its page.
     const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
     return {
       items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || (standIn !== null && pages.loading),
