@@ -9,6 +9,12 @@ public final class MenusModule: Module {
     ExpoUIView(ActionMenuView.self)
     ExpoUIView(SwipeRowView.self)
     ExpoUIView(QueueRowView.self)
+#if os(iOS)
+    ExpoUIView(RecycledRowsView.self)
+    View(RecycledPoolView.self)
+    View(RecycledSlotView.self)
+    ExpoUIView(SongRowView.self)
+#endif
   }
 }
 
@@ -79,7 +85,7 @@ struct ActionMenuView: ExpoSwiftUI.View {
  * A plain button that runs on a tap, not on a press that moved before it was let go.
  * VoiceOver's activation runs it too, as it would the button's own action.
  */
-private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
+struct TapOnlyButtonStyle: PrimitiveButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .onTapGesture { configuration.trigger() }
@@ -197,7 +203,8 @@ struct SwipeRowView: ExpoSwiftUI.View {
 }
 
 #if !os(tvOS)
-private struct SwipeButtons: View {
+/** A row's swipe actions, from their JSON: `SwipeRowView`'s and a recycled row's (`RecycledRows.swift`). */
+struct SwipeButtons: View {
   let json: String
   let select: (String) -> Void
 
