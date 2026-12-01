@@ -25,6 +25,12 @@ final class ActionMenuProps: UIBaseViewProps {
   @Field var entries: String = "[]"
   /** `tap`: a menu whose label is the first child. `longPress`: a context menu on the first child. */
   @Field var trigger: String = "tap"
+  /**
+   * The button that is the anchor runs its action on a tap only, which a finger that moves
+   * does not make: a row's button otherwise ran when a sideways drag ended over it, as a swipe
+   * that the list did not take as one does.
+   */
+  @Field var tapOnly: Bool = false
   /** Sends the `id` of the entry chosen. */
   var onSelect = EventDispatcher()
 }
@@ -47,7 +53,7 @@ struct ActionMenuView: ExpoSwiftUI.View {
     // The child itself, not a `ForEach` of one: a dynamic list in every row costs on each frame.
     if let first = children.first {
       let view: any View = first.childView
-      let anchor = AnyView(view)
+      let anchor = props.tapOnly ? AnyView(AnyView(view).buttonStyle(TapOnlyButtonStyle())) : AnyView(view)
       if props.trigger == "longPress" {
         anchor.contextMenu { content(children) }
       } else if #available(iOS 14.0, tvOS 17.0, *) {
@@ -65,6 +71,13 @@ struct ActionMenuView: ExpoSwiftUI.View {
       let view: any View = child.childView
       AnyView(view)
     }
+  }
+}
+
+/** A plain button that runs on a tap, not on a press that moved before it was let go. */
+private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.onTapGesture { configuration.trigger() }
   }
 }
 
