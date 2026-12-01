@@ -1352,6 +1352,11 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
    * order within a provider's `maxConcurrent`, so a prefetch never holds up what is playing.
    */
   origin: text('origin').$type<AcquisitionOrigin>().notNull().default('play'),
+  /**
+   * When the provider said it had delivered everything. Its import may take a while after
+   * that, and only a failing streak that began before then is ended by the delivery.
+   */
+  deliveredAt: at('delivered_at'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   completedAt: at('completed_at'),

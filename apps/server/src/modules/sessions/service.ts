@@ -306,6 +306,14 @@ function trackBackground(task: Promise<unknown>): void {
   background.add(pending)
 }
 
+/**
+ * Resolves once the work started in the background so far, and whatever it starts in turn,
+ * has ended: plays being written, and requests for fetches that were already going out.
+ */
+export async function backgroundSettled(): Promise<void> {
+  while (background.size) await Promise.all(background)
+}
+
 function keepSaving(userId: string, play: OpenPlay): void {
   trackBackground(savePlay(userId, play))
 }
@@ -1663,5 +1671,5 @@ async function finishSessions(): Promise<void> {
     countUntil(play, record.session, settings.now())
     await savePlay(record.userId, play, { closed: false }).catch(report)
   })
-  while (background.size) await Promise.all(background)
+  await backgroundSettled()
 }

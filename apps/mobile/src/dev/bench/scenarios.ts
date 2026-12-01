@@ -251,6 +251,17 @@ export const scenarios: Record<string, Scenario> = {
     await closePlayer(ctx);
   },
 
+  'player.scrub': async ctx => {
+    await openPlayer(ctx);
+    // The position slider's 44 pt touch target, across the screen under the titles.
+    const { rect } = await ctx.find.find('Playback position');
+    const y = rect.y + rect.height / 2;
+    const at = (fraction: number) => ({ x: rect.x + rect.width * fraction, y });
+    await ctx.measure('scrub', () => ctx.gesture({ kind: 'drag', from: at(0.3), to: at(0.8), seconds: 1 }), { quietMs: 400 });
+    await ctx.measure('scrub-fast', () => ctx.gesture({ kind: 'drag', from: at(0.8), to: at(0.05), seconds: 0.15 }), { quietMs: 400 });
+    await closePlayer(ctx);
+  },
+
   'player.idle': async ctx => {
     await openPlayer(ctx);
     await ctx.measure('idle', () => wait(10_000), { settle: false });
