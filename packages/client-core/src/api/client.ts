@@ -39,6 +39,7 @@ import {
   ArtistDetail,
   ArtistPage,
   type ArtistReleasesQuery,
+  type DetailQuery,
   ArtistSummary,
   type Artwork,
   AuthResponse,
@@ -538,10 +539,12 @@ export function createApiClient(options: ApiClientOptions) {
       collectionTracks: (query: Partial<LibraryQuery> = {}) => get('/collection/tracks', TrackPage, query),
       /** Home's rails, ordered for the time of day in the device's time zone. */
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
-      artist: (artistId: string) => get(`/artists/${id(artistId)}`, ArtistDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      artist: (artistId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/artists/${id(artistId)}`, ArtistDetail, query, options),
       /** One section of an artist page, paged ("See all"). */
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get(`/artists/${id(artistId)}/releases`, AlbumPage, query),
-      album: (albumId: string) => get(`/albums/${id(albumId)}`, AlbumDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      album: (albumId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/albums/${id(albumId)}`, AlbumDetail, query, options),
       track: (trackId: string, query: TrackQuery = {}) => get(`/tracks/${id(trackId)}`, TrackSummary, query),
       lyrics: (trackId: string) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics),
       /** Tempo, key, energy and per-file timing (for transitions); see `TrackSonic`. */

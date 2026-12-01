@@ -52,6 +52,10 @@ Add these in **Admin → Server settings → API keys** with **Add key**. They a
 
 The public MusicBrainz server allows about one request per second per client. Squirmy spaces its requests 1.1 seconds apart, across every process, and only for `musicbrainz.org` and its subdomains (such as `beta.musicbrainz.org`).
 
+A request someone is waiting on (an album or artist page being opened, a search) goes ahead of background work (identifying a scan, refreshing discographies, warming the albums a page shows): background work only takes a slot nobody waiting has reserved, so a page waits at most for one background request already on its way. The spacing is the same either way. Deezer's requests (one every 100 ms) are ordered the same way.
+
+Pages do not wait for these services when they have something to show. An album with a track list, or an artist with a discography or music in your library, opens at once with what the server knows, and is refreshed in the background when it is due (after 30 days); the page updates if something changed. Only an album or artist the server has never filled in waits, for at most a second and a half, and then fills in on screen as the answers arrive. Opening an artist page also starts fetching the track lists of the albums it shows, and of its similar artists' latest albums, from Deezer in the background, so they open with their songs.
+
 For a large library, that is the bottleneck. Identifying an album and fetching its details takes several requests (on the demo library, about seven per album), so a first scan of 1,000 albums takes a few hours and 10,000 albums more than a day. The music is playable from its tags the whole time, and the work survives restarts.
 
 If you run your own [MusicBrainz mirror](https://musicbrainz.org/doc/MusicBrainz_Server/Setup), enter its base URL (for example `http://musicbrainz-mirror:5000`) in **Admin → Server settings → MusicBrainz server**. It must be a full `http://` or `https://` address. Requests to anything other than `musicbrainz.org` and its subdomains are not rate limited.

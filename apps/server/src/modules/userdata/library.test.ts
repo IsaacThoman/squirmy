@@ -31,6 +31,7 @@ vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
   ensureArtistDetail: vi.fn(async () => {}),
   ensureLyrics: vi.fn(async () => {}),
+  warmAlbums: vi.fn(async () => {}),
   albumDetailRun: vi.fn(async () => {}),
 }))
 const invalidated = vi.mocked(invalidate)

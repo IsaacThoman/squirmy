@@ -1,5 +1,5 @@
 import {
-  ArtistReleasesQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
+  ArtistReleasesQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
   VersionPickRequest, VersionPickType,
   type Lyrics, type Ok, type TrackSummariesResponse, type TrackSummary, type TrackVersions,
 } from '@squirmy/contracts'
@@ -31,6 +31,18 @@ const items: CacheTag[] = [...lists, 'playlists']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']
 // Top tracks are ranked by plays.
 const artistPage: CacheTag[] = ['artist', 'album', 'track', 'library', 'search', 'likes', 'history']
+
+/** Whether a detail page may be cached: not while it is still being filled in. */
+const finished = (page: unknown) => !(page as { detailPending?: true }).detailPending
+
+/** The URL without its `wait` parameter, which changes when the answer comes, not what it is. */
+function withoutWait(url: string): string {
+  const [path, query = ''] = url.split('?', 2) as [string, string?]
+  const params = new URLSearchParams(query)
+  params.delete('wait')
+  const rest = params.toString()
+  return rest ? `${path}?${rest}` : path
+}
 
 export async function catalogRoutes(app: FastifyInstance) {
   app.addHook('onRequest', async (request) => {
@@ -92,10 +104,14 @@ export async function catalogRoutes(app: FastifyInstance) {
     return cachedRead(request, reply, { userId, tags: everything, rewarm: true }, () => home(userId, query))
   })
 
+  // A page still being filled in is not cached, so a hit is always a finished page and a
+  // `wait` (which does not change the answer, only when it comes) shares its entry.
   app.get('/artists/:id', async (request, reply) => {
     const userId = requireUser(request).id
     const { id } = IdParams.parse(request.params)
-    return cachedRead(request, reply, { userId, tags: artistPage }, () => artistDetail(userId, id))
+    const { wait } = DetailQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: artistPage, url: withoutWait(request.url), keep: finished },
+      () => artistDetail(userId, id, { waitMs: wait }))
   })
   app.get('/artists/:id/releases', async (request, reply) => {
     const userId = requireUser(request).id
@@ -106,7 +122,9 @@ export async function catalogRoutes(app: FastifyInstance) {
   app.get('/albums/:id', async (request, reply) => {
     const userId = requireUser(request).id
     const { id } = IdParams.parse(request.params)
-    return cachedRead(request, reply, { userId, tags: albumPage }, () => albumDetail(userId, id))
+    const { wait } = DetailQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: albumPage, url: withoutWait(request.url), keep: finished },
+      () => albumDetail(userId, id, { waitMs: wait }))
   })
   app.get('/tracks/:id', async (request): Promise<TrackSummary> =>
     trackDetail(requireUser(request).id, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId))

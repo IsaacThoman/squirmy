@@ -4,6 +4,7 @@ import { fromDrizzle, PgBoss, type QueueOptions } from 'pg-boss'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
 import { newId } from '../lib/ids.js'
+import { inLane } from '../lib/lane.js'
 import type { EnqueueOptions, JobDefinition, JobHandler, JobRegistry } from './types.js'
 
 export type { EnqueueOptions, JobContext, JobDefinition, JobHandler, JobRegistry } from './types.js'
@@ -188,7 +189,8 @@ export async function startJobs({ work }: { work: boolean }) {
       id = await instance.work<object>(name, { localConcurrency: 1 }, async ([job]) => {
         if (!job) return
         try {
-          await handler(job.data, { id: job.id, attempt: job.retryCount + 1 })
+          // Nobody waits on a job: its provider requests give way to pages' (lib/lane.ts).
+          await inLane('background', () => handler(job.data, { id: job.id, attempt: job.retryCount + 1 }))
         } finally {
           instance.notifyWorker(id)
         }

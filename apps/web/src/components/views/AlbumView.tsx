@@ -3,7 +3,7 @@ import { albumFormat, songCountLabel } from '@squirmy/client-core'
 import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { TRACK_LIST_POLL_FOR_MS } from '@/api/queries'
+import { TRACK_LIST_FOLLOW_MS } from '@/api/queries'
 import { useCurrentUser } from '@/auth/session'
 import { TagEditor } from '@/components/admin/TagEditor'
 import { FixMatch } from '@/components/admin/FixMatch'
@@ -32,10 +32,10 @@ import { useTrackActions } from '@/player/use-track-actions'
 
 /**
  * How long a track list may stay "loading" before the page stops waiting on screen: as long as
- * the page keeps asking the server (`useAlbum`). The server's invalidation still brings the
+ * the page follows the lookup on the server (`useAlbum`). The server's invalidation still brings the
  * songs when they come.
  */
-export const TRACK_LIST_WAIT_MS = TRACK_LIST_POLL_FOR_MS
+export const TRACK_LIST_WAIT_MS = TRACK_LIST_FOLLOW_MS
 
 type AlbumViewProps = {
   album: AlbumDetail
