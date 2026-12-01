@@ -1,4 +1,4 @@
-import { chunk, type SongRowItem } from './rows';
+import { chunk, sameRow, type SongRowItem } from './rows';
 import type { Collection } from './shared';
 
 /** A row of the Library's list: a song, a row of tiles, a list row, or the heading over the songs. */
@@ -10,17 +10,51 @@ export type LibraryRow =
 
 /**
  * Show collections in the selected layout, with matching songs under their own heading.
+ *
+ * A row of tiles is keyed by where it is in the grid, not by what it holds: filtering, sorting
+ * or changing what the Library shows moves tiles between rows, and a row keyed by its first
+ * tile would be thrown away and drawn again from nothing each time. Kept by place, the rows
+ * on screen stay and show their new tiles (`CollectionGridRow` keys its tiles by column too).
  */
 export function libraryRows({ mode, items, songs, columns, showSongHeading = true }: {
   mode: 'grid' | 'list'; items: readonly Collection[]; songs: readonly SongRowItem[]; columns: number; showSongHeading?: boolean;
 }): LibraryRow[] {
   const songRows = songs.map((song): LibraryRow => ({ kind: 'song', key: song.key, song }));
   const collections = (list: readonly Collection[]) => mode === 'grid'
-    ? chunk(list, columns).map((row): LibraryRow => ({ kind: 'tiles', key: row[0]!.key, items: row }))
+    ? chunk(list, columns).map((row, index): LibraryRow => ({ kind: 'tiles', key: `tiles:${index}`, items: row }))
     : list.map((item): LibraryRow => ({ kind: 'row', key: item.key, item }));
   return [
     ...collections(items),
     ...(showSongHeading && songRows.length ? [{ kind: 'heading' as const, key: 'heading:songs', title: 'Songs' }] : []),
     ...songRows,
   ];
+}
+
+/** Whether two rows show the same thing. */
+function sameLibraryRow(a: LibraryRow, b: LibraryRow): boolean {
+  if (a === b) return true;
+  if (a.key !== b.key || a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'song': return sameRow(a.song, (b as typeof a).song);
+    case 'row': return a.item === (b as typeof a).item;
+    case 'heading': return a.title === (b as typeof a).title;
+    case 'tiles': {
+      const other = (b as typeof a).items;
+      return a.items.length === other.length && a.items.every((item, index) => item === other[index]);
+    }
+  }
+}
+
+/**
+ * `rows`, with each row that shows what the row of the same key in `previous` showed replaced
+ * by that earlier object, so the list redraws only the rows that changed (a page loading more
+ * leaves the rows above it alone).
+ */
+export function reuseRows(previous: readonly LibraryRow[], rows: readonly LibraryRow[]): LibraryRow[] {
+  if (!previous.length) return [...rows];
+  const byKey = new Map(previous.map(row => [row.key, row]));
+  return rows.map(row => {
+    const earlier = byKey.get(row.key);
+    return earlier && sameLibraryRow(earlier, row) ? earlier : row;
+  });
 }

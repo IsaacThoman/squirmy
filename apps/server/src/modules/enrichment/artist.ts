@@ -29,6 +29,12 @@ import { warn } from './runner.js'
 const refreshAfterMs = 30 * day
 /** An artist only Deezer knows tries the MusicBrainz bridge again after this long. */
 const bridgeRetryMs = day
+/**
+ * An artist MusicBrainz names that a run left incomplete (a source is off or failed) is
+ * tried again after this long. Trying on every read made every read cost a run, and an
+ * open page read it again whenever another client's read announced the run.
+ */
+const incompleteRetryMs = 15 * 60_000
 const topTrackCount = 25
 /** A release-group cover the archive did not have is offered again after this long. */
 const coverRetryMs = 7 * day
@@ -50,7 +56,7 @@ type ArtistRow = Pick<typeof artists.$inferSelect, 'mbid' | 'detailLevel' | 'fet
 function fresh(artist: ArtistRow, now: number): boolean {
   const age = artist.fetchedAt ? now - artist.fetchedAt.getTime() : Infinity
   if (artist.detailLevel >= 2) return age < refreshAfterMs
-  return !artist.mbid && age < bridgeRetryMs
+  return age < (artist.mbid ? incompleteRetryMs : bridgeRetryMs)
 }
 
 /** Deezer artist ids among MusicBrainz url relations (`https://www.deezer.com/artist/399`). */
@@ -102,7 +108,9 @@ function once(usable: (() => void) | undefined): () => void {
  * Brings an artist to `detail_level` 2 when its sources allow, following merges. Returns
  * the id of the row holding the artist afterwards, or null when there is no such artist.
  * A failing optional source (images, bio, top tracks) is skipped and leaves the artist
- * below level 2, so the next visit tries again.
+ * below level 2, so a visit after `incompleteRetryMs` tries again. Open pages are told
+ * only when a source answered: a run that found nothing (sources off or failing) changed
+ * nothing they show.
  *
  * A page waits for this at most a few seconds (runner.ts), and MusicBrainz answers a
  * request a second, a big discography many pages. So the run writes in the order a page
@@ -126,6 +134,8 @@ export async function hydrateArtist(id: string, { force = false, usable }: { for
   // thousands of rows), stores show a stock photo, and their Wikipedia article is about
   // compilation albums.
   let placeholder = isPlaceholder(artist.mbid)
+  // Whether a source answered with something the page shows.
+  let answered = false
 
   // Reading only, so it can run beside the Deezer pass; rows change once both are done.
   const profileRun = (async () => {
@@ -147,14 +157,21 @@ export async function hydrateArtist(id: string, { force = false, usable }: { for
     const deezerId = await mainDeezerArtist(linked.length > 0 ? linked : early && deezerArtistIds(early.urls).length > 0 ? deezerArtistIds(early.urls) : rowDeezerIds)
     if (deezerId) {
       let created: string[] = []
+      let listed = false
       await attempt('Deezer discography', async () => {
-        created = await deezerDiscography(artistId, deezerId, { max: quickDeezerAlbums })
+        const result = await deezerDiscography(artistId, deezerId, { max: quickDeezerAlbums })
+        created = result.created
+        listed = result.listed > 0
       })
       quick = { deezerId, created }
       // An artist without an MBID is known by this page; one with an MBID waits for the
       // profile to confirm the page before taking its popular tracks (and their credits).
-      if (!artist.mbid) await attempt('top tracks', () => topTracks(artistId, { mbid: null, deezerId }))
-      await changed([queryKeys.artist(artistId)])
+      let ranked = false
+      if (!artist.mbid) await attempt('top tracks', async () => { ranked = await topTracks(artistId, { mbid: null, deezerId }) })
+      if (listed || ranked) {
+        answered = true
+        await changed([queryKeys.artist(artistId)])
+      }
       ready()
     }
   }
@@ -166,6 +183,7 @@ export async function hydrateArtist(id: string, { force = false, usable }: { for
   let target = artistId
   let complete = false
   if (profile) {
+    answered = true
     const mbLinked = deezerArtistIds(profile.urls)
     // MusicBrainz lists the artist's own Deezer pages; a page the row had by name alone
     // that is not one of them is a namesake's ("Drake", the metal band), with its albums.
@@ -222,20 +240,30 @@ export async function hydrateArtist(id: string, { force = false, usable }: { for
     const deezerId = quick?.deezerId ?? await mainDeezerArtist(rowDeezerIds)
     if (deezerId) {
       // The quick pass listed the newest albums; an artist only Deezer knows gets the rest too.
-      await attempt('Deezer discography', () => deezerDiscography(target, deezerId, { max: deezerOnlyAlbums }))
-      await attempt('artist image', () => artistImage(target, { mbid: null, wikidataId: null, deezerId, informed: false }))
-      if (artist.mbid || !quick) await attempt('top tracks', () => topTracks(target, { mbid: null, deezerId }))
+      // Each step runs whatever the one before found.
+      await attempt('Deezer discography', async () => {
+        if ((await deezerDiscography(target, deezerId, { max: deezerOnlyAlbums })).listed > 0) answered = true
+      })
+      await attempt('artist image', async () => {
+        if (await artistImage(target, { mbid: null, wikidataId: null, deezerId, informed: false })) answered = true
+      })
+      if (artist.mbid || !quick) {
+        await attempt('top tracks', async () => {
+          if (await topTracks(target, { mbid: null, deezerId })) answered = true
+        })
+      }
     }
   }
   // Stubs that search wrote while the discography was fetched, or under a second row of
   // this artist merged since, are folded into their releases now (reconcile.ts).
+  // (It tells pages itself when it merges something.)
   await reconcileArtistAlbums(target)
-  await db.update(artists).set({
+  const [after] = await db.update(artists).set({
     detailLevel: complete ? 2 : sql`greatest(${artists.detailLevel}, 1)`,
     fetchedAt: new Date(),
     updatedAt: new Date(),
-  }).where(eq(artists.id, target))
-  await changed(pageKeys(target, artistId))
+  }).where(eq(artists.id, target)).returning({ detailLevel: artists.detailLevel })
+  if (answered || target !== artistId || after?.detailLevel !== artist.detailLevel) await changed(pageKeys(target, artistId))
   return target
 }
 
@@ -390,27 +418,28 @@ async function adoptStubs(tx: Transaction, mbid: string, stubIds: readonly strin
  * as a lazy remote image. An image from the user's folders always stays. `informed` says
  * the sources come from the MusicBrainz profile (its own Deezer pages): then a picture
  * taken earlier from a page search linked by name, which may be a namesake's, is replaced.
- * Without it an image the artist has stays.
+ * Without it an image the artist has stays. Returns whether it set a picture.
  */
-async function artistImage(artistId: string, sources: { mbid: string | null; wikidataId: string | null; deezerId: string | null; informed: boolean }) {
+async function artistImage(artistId: string, sources: { mbid: string | null; wikidataId: string | null; deezerId: string | null; informed: boolean }): Promise<boolean> {
   const [row] = await db.execute<{ imageAssetId: string | null; source: string | null; placeholder: boolean }>(sql`
     select a.image_asset_id as "imageAssetId", s.source, ${placeholderArtist('a')} as placeholder
     from artists a left join assets s on s.id = a.image_asset_id where a.id = ${artistId}`)
   // A placeholder (Various Artists) gets no picture: the stores' is a stock photo.
-  if (!row || row.placeholder) return
+  if (!row || row.placeholder) return false
   const local = row.imageAssetId !== null && !/^https?:\/\//i.test(row.source ?? '')
-  if (local || (row.imageAssetId && !sources.informed)) return
+  if (local || (row.imageAssetId && !sources.informed)) return false
   const url = (sources.deezerId ? (await deezer.getArtist(Number(sources.deezerId)))?.imageUrl : null)
     ?? (sources.mbid ? (await fanart.getArtistImages(sources.mbid))?.thumbnails[0]?.replace(/^http:/, 'https:') : null)
     ?? (sources.wikidataId ? (await wikidata.getImage(sources.wikidataId))?.url : null)
   const picked = sources.informed ? new Date() : null
   if (!url || url === row.source) {
     if (row.imageAssetId) await db.update(artists).set({ imagePickedAt: picked }).where(eq(artists.id, artistId))
-    return
+    return false
   }
   const asset = await remoteImage(url, { kind: 'artist' })
   await db.update(artists).set({ imageAssetId: asset.id, imagePickedAt: picked, updatedAt: new Date() })
     .where(and(eq(artists.id, artistId), row.imageAssetId ? eq(artists.imageAssetId, row.imageAssetId) : isNull(artists.imageAssetId)))
+  return true
 }
 
 /**
@@ -465,9 +494,10 @@ async function storeTopTracks(artistId: string, source: 'deezer' | 'listenbrainz
  * The artist's popular tracks, stored in rank order (`artist_top_tracks`) with a 0..1
  * popularity on each: Deezer's top tracks, which are what a store lists as the artist's
  * hits and come with their albums, else ListenBrainz's most listened recordings (with a
- * server token and an MBID), creating stub rows for tracks the catalog lacks.
+ * server token and an MBID), creating stub rows for tracks the catalog lacks. Returns
+ * whether a source had a list.
  */
-async function topTracks(artistId: string, sources: { mbid: string | null; deezerId: string | null }) {
+async function topTracks(artistId: string, sources: { mbid: string | null; deezerId: string | null }): Promise<boolean> {
   if (sources.deezerId) {
     const top = await deezer.getArtistTopTracks(Number(sources.deezerId), { limit: topTrackCount })
     if (top.length > 0) {
@@ -481,11 +511,11 @@ async function topTracks(artistId: string, sources: { mbid: string | null; deeze
       }
       await storeTopTracks(artistId, 'deezer', ids)
       await clearStalePopularity(artistId, ids)
-      return
+      return true
     }
   }
   const listened = sources.mbid ? await listenbrainz.topRecordingsForArtist(sources.mbid, { limit: topTrackCount }) : []
-  if (listened.length === 0) return
+  if (listened.length === 0) return false
   const max = Math.max(...listened.map((one) => one.listenCount))
   const ids: string[] = []
   for (const one of listened) {
@@ -507,6 +537,7 @@ async function topTracks(artistId: string, sources: { mbid: string | null; deeze
   }
   await storeTopTracks(artistId, 'listenbrainz', ids)
   await clearStalePopularity(artistId, ids)
+  return true
 }
 
 /**

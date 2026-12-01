@@ -2,14 +2,14 @@ import { dehydrate, type Query, type QueryClient, type QueryCacheNotifyEvent } f
 import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
 import { withinBudget } from './cacheBudget';
-import { decodeSaved, encodeSaved, hydrateSaved, serialiseQueries } from './cacheFormat';
+import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries } from './cacheFormat';
 
 /** How long a saved library stays usable; list queries keep their data at least this long. */
 export const cacheMaxAgeMs = 7 * 24 * 3600_000;
 /** Album, artist, playlist and track pages are kept for a day, and only the most recent of them. */
 export const detailMaxAgeMs = 24 * 3600_000;
 const maxDetails = 40;
-/** Saving serialises the whole cache on the JS thread, so it waits for loading to settle. */
+/** Saving serialises on the JS thread what changed since the last save, so it waits for loading to settle. */
 const saveDelayMs = 10_000;
 /**
  * The lists every launch shows are kept apart from the detail pages, which can be far
@@ -21,7 +21,8 @@ const pagesKey = (buster: string) => `squirmy.query-cache.v3.pages:${buster}`;
 
 // The session and searches go stale at once; everything else opens the app instantly.
 const transient = new Set(['me', 'search', 'lyrics']);
-const shouldDehydrateQuery = (query: Query) => query.state.status === 'success' && !transient.has(String(query.queryKey[0]));
+const isSaved = (query: Query) => !transient.has(String(query.queryKey[0]));
+const shouldDehydrateQuery = (query: Query) => query.state.status === 'success' && isSaved(query);
 
 /** Settles once the saved detail pages are in, so a save made meanwhile keeps them. */
 let restoringPages: Promise<void> = Promise.resolve();
@@ -75,10 +76,12 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
 }
 
 /**
- * Data arrived or left. Fetch status changes alone leave nothing new to save, and a query
- * added with its data already is one read back from the saved cache.
+ * Data that is saved arrived or left. Fetch status changes alone leave nothing new to save,
+ * a query added with its data already is one read back from the saved cache, and a search
+ * (typed a key at a time) or the session is never saved.
  */
 function changesData(event: QueryCacheNotifyEvent): boolean {
+  if (!isSaved(event.query)) return false;
   if (event.type === 'removed') return true;
   return event.type === 'updated' && event.action.type === 'success';
 }
@@ -93,11 +96,13 @@ export type CacheSaver = { stop: () => void; flush: () => void };
 export function saveCache(queryClient: QueryClient, buster: string): CacheSaver {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  // Remembers each query's JSON while its data stays the same object: a save serialises what changed.
+  const serialise = dataSerialiser();
   /** `withPages` false keeps the saved pages: those in memory are only the ones read back so far. */
   const write = (withPages = true) => {
     const timestamp = Date.now();
     const state = withinBudget(dehydrate(queryClient, { shouldDehydrateQuery }), timestamp, { detailMaxAgeMs, maxDetails });
-    const { lists, pages } = serialiseQueries(state);
+    const { lists, pages } = serialiseQueries(state, saveLimits, serialise);
     return Promise.all([
       Storage.setItemAsync(listsKey(buster), encodeSaved({ buster, timestamp }, lists)),
       withPages ? Storage.setItemAsync(pagesKey(buster), encodeSaved({ buster, timestamp }, pages)) : undefined,
