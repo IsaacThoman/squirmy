@@ -14,6 +14,47 @@ struct EngineStatus: Equatable {
   var airPlay: Bool
 }
 
+/**
+ * What a status is made of, readable from any thread: the queue's side of it, fixed when it
+ * was made, and the output's clock, read when the status is asked for.
+ */
+struct StatusSource {
+  /// Where the loaded entry's own frames lie on the timeline, and the frame of it each starts at.
+  struct Span {
+    let start: Int64
+    let end: Int64
+    let itemStart: Int64
+  }
+
+  var entryId: String?
+  var state: EngineState
+  var playing: Bool
+  var airPlay: Bool
+  var sampleRate: Double
+  /// The entry's frame while it does not follow the clock (nothing loaded, loading, seeking,
+  /// ended); otherwise nil, and the frame follows the clock through `spans`.
+  var frame: Int64?
+  var spans: [Span]
+  /// The output's clock (`AudioOutput.clock`).
+  var clock: () -> Double
+
+  func status() -> EngineStatus {
+    EngineStatus(entryId: entryId, state: state, positionMs: Double(position()) / sampleRate * 1000, playing: playing, airPlay: airPlay)
+  }
+
+  private func position() -> Int64 {
+    if let frame { return frame }
+    let playhead = Int64(clock())
+    var last: Int64 = 0
+    for span in spans {
+      if playhead < span.start { return span.itemStart }
+      if playhead < span.end { return span.itemStart + (playhead - span.start) }
+      last = span.itemStart + (span.end - span.start)
+    }
+    return last
+  }
+}
+
 enum EngineEvent {
   /// The state or entry changed, or a seek landed.
   case status(EngineStatus)
@@ -271,6 +312,17 @@ final class Engine {
   private var lastTick: TimeInterval?
   private var ranDry = false
 
+  /// What `status()` reads without the feed queue, under `reading`: the status as the queue
+  /// last published it; the load not yet done, if any, with the number of loads queued; and
+  /// the number of commands queued that change the status, which `status()` waits for.
+  private let reading = NSLock()
+  private var published: StatusSource
+  private var loading: StatusSource?
+  private var loads = 0
+  private var ordered = 0
+  /// Loads given so far: an ordered command counts only until a load after it.
+  private var epoch = 0
+
   init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
        queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive),
        spectrum: SpectrumMeter? = nil,
@@ -283,31 +335,50 @@ final class Engine {
     self.now = now
     limiter = Limiter(sampleRate: output.sampleRate)
     equalizer = Equalizer(sampleRate: output.sampleRate)
+    published = StatusSource(entryId: nil, state: .idle, playing: false, airPlay: false, sampleRate: output.sampleRate, frame: 0, spans: [], clock: output.clock)
     output.onEvent = { [weak self] event in self?.outputEvent(event) }
   }
 
   // MARK: - Commands, from any thread
 
-  func load(_ item: EngineItem, autoplay: Bool) { queue.async { self.doLoad(item, autoplay: autoplay) } }
-  func preload(_ item: EngineItem?) { queue.async { self.doPreload(item) } }
+  func load(_ item: EngineItem, autoplay: Bool) {
+    // Reported at once, as the engine reports the load as it starts it: `status()` then never
+    // waits for the load itself, which sets up the output (tens of milliseconds on a phone).
+    // What it reports replaces whatever the commands before it would have changed, so the
+    // status no longer waits for those either.
+    reading.lock()
+    defer { reading.unlock() }
+    let shown = shownSource
+    loads += 1
+    epoch += 1
+    ordered = 0
+    loading = StatusSource(entryId: item.entryId, state: .loading, playing: autoplay, airPlay: shown.airPlay, sampleRate: shown.sampleRate,
+                           frame: Int64((max(0, item.startMs) / 1000 * shown.sampleRate).rounded()), spans: [], clock: shown.clock)
+    // Queued under the lock, so commands reach the queue in the order they were counted.
+    queue.async {
+      self.doLoad(item, autoplay: autoplay)
+      self.publish(finishingLoad: true)
+    }
+  }
+  func preload(_ item: EngineItem?) { perform { self.doPreload(item) } }
   func setRate(_ rate: Double) {
     guard rate.isFinite, (0.5...2).contains(rate) else { return }
-    queue.async {
+    perform {
       guard self.playbackRate != rate else { return }
       self.playbackRate = rate
       self.tick()
     }
   }
 
-  func play() { queue.async { self.doPlay() } }
-  func pause() { queue.async { self.doPause() } }
-  func seek(toMs positionMs: Double) { queue.async { self.doSeek(positionMs) } }
-  func setGain(_ gain: Float) { queue.async { self.current?.gain = gain } }
-  func stop() { queue.async { self.doStop() } }
-  func holdAudioSession(_ hold: Bool) { queue.async { self.doHold(hold) } }
+  func play() { perform(ordered: true) { self.doPlay() } }
+  func pause() { perform(ordered: true) { self.doPause() } }
+  func seek(toMs positionMs: Double) { perform(ordered: true) { self.doSeek(positionMs) } }
+  func setGain(_ gain: Float) { perform { self.current?.gain = gain } }
+  func stop() { perform(ordered: true) { self.doStop() } }
+  func holdAudioSession(_ hold: Bool) { perform { self.doHold(hold) } }
   /// The equalizer's curve, or `nil` for none, crossfaded over 10 ms.
   func setEqualizer(_ curve: EqualizerCurve?) {
-    queue.async {
+    perform {
       guard self.equalizer.target != curve else { return }
       self.equalizer.set(curve)
       self.flushAheadForEdit()
@@ -315,7 +386,7 @@ final class Engine {
   }
   /// How long the next entry overlaps the loaded one's end, in seconds; 0 for none.
   func setCrossfade(seconds: Double) {
-    queue.async {
+    perform {
       let length = max(0, seconds)
       guard self.crossfadeSeconds != length else { return }
       self.crossfadeSeconds = length
@@ -324,7 +395,7 @@ final class Engine {
   }
   /// Fits crossfades to the items' outro and intro.
   func setSmartTransitions(_ on: Bool) {
-    queue.async {
+    perform {
       guard self.smartTransitions != on else { return }
       self.smartTransitions = on
       self.flushAheadForEdit()
@@ -332,32 +403,56 @@ final class Engine {
   }
   /// A level from 0 to 1 over everything that plays, whichever entries those are: the sleep
   /// timer's fade. Heard after the lead.
-  func setFade(_ level: Float) { queue.async { self.fadeLevel = min(1, max(0, level)) } }
+  func setFade(_ level: Float) { perform { self.fadeLevel = min(1, max(0, level)) } }
 
-  /// The status now, with the position read from the clock.
+  /**
+   * The status now, with the position read from the clock. It never waits for the feed queue's
+   * work, which can take tens of milliseconds (a load sets up the output) while JavaScript
+   * waits for the answer: it reads what the queue published when it last finished a step, and
+   * the clock. A load shows at once (`load`); after a command that changes what it reports
+   * (play, pause, seek, stop, the system's) and no load since, it waits for the queue as
+   * before, so it never reports the status from before a command its caller gave.
+   */
   func status() -> EngineStatus {
-    queue.sync { makeStatus() }
+    reading.lock()
+    let source = ordered == 0 ? shownSource : nil
+    reading.unlock()
+    return source?.status() ?? queue.sync { makeStatus() }
   }
 
   // MARK: - The system, from any thread
 
-  func interruptionBegan() { queue.async { self.doInterruptionBegan() } }
-  func interruptionEnded(shouldResume: Bool) { queue.async { self.doInterruptionEnded(shouldResume) } }
+  func interruptionBegan() { perform(ordered: true) { self.doInterruptionBegan() } }
+  func interruptionEnded(shouldResume: Bool) { perform(ordered: true) { self.doInterruptionEnded(shouldResume) } }
   /// The output went away (headphones unplugged): paused for good, as in every iOS player.
-  func outputLost() { queue.async { self.doOutputLost() } }
+  func outputLost() { perform(ordered: true) { self.doOutputLost() } }
   /// The route changed. AirPlay receivers buffer, so the engine renders further ahead there,
   /// and every route's latency is added to how far ahead it keeps the output.
   func routeChanged(airPlay: Bool, sampleRate: Double, latency: Double = 0) {
-    queue.async {
+    perform(ordered: true) {
       self.updateRoute(OutputRoute(airPlay: airPlay, sampleRate: sampleRate, latency: latency))
       self.tick()
     }
   }
   /// The media services were reset: a new output, carrying on where it was.
   func mediaServicesReset() {
-    queue.async {
+    perform(ordered: true) {
       self.log("media services reset")
       self.rebuildOutput()
+    }
+  }
+
+  /// Runs `work` on the feed queue and publishes the status after it. While an `ordered` one
+  /// waits, `status()` waits for the queue too.
+  private func perform(ordered: Bool = false, _ work: @escaping () -> Void) {
+    reading.lock()
+    defer { reading.unlock() }
+    // A load after it makes it count no more (`load`).
+    let counted = ordered ? epoch : nil
+    if ordered { self.ordered += 1 }
+    queue.async {
+      work()
+      self.publish(finishingOrdered: counted)
     }
   }
 
@@ -558,6 +653,7 @@ final class Engine {
   // MARK: - The feed loop
 
   private func tick() {
+    defer { publish() }
     if let failure = output.failure {
       log("output failed: \(failure); rebuilding it")
       rebuilds += 1
@@ -1183,6 +1279,7 @@ final class Engine {
     editFlush = id
     output.flush(from: source) { [weak self] succeeded in
       guard let self else { return }
+      defer { self.publish() }
       guard self.editFlush == id else {
         // A seek or route change may have reset the timeline while the renderer was
         // flushing. A late successful flush may also have removed buffers on that timeline.
@@ -1355,6 +1452,7 @@ final class Engine {
   }
 
   private func outputEvent(_ event: OutputEvent) {
+    defer { publish() }
     switch event {
     case .flushedAutomatically(let frame):
       log("output flushed itself at frame \(frame)")
@@ -1372,24 +1470,47 @@ final class Engine {
   // MARK: - Status
 
   private func makeStatus() -> EngineStatus {
-    EngineStatus(entryId: current?.entryId, state: state, positionMs: Double(positionFrames()) / output.sampleRate * 1000, playing: wantsPlay, airPlay: airPlay)
+    statusSource().status()
   }
 
-  private func positionFrames() -> Int64 {
-    guard let current else { return 0 }
-    if state == .ended { return current.pipeline.decoded.end }
-    if seeking || state == .loading { return anchor }
-    let playhead = Int64(output.currentFrame())
-    var last: Int64?
-    // Its own frames, alone or in a crossfade, coming in or fading out.
-    for segment in segments where segment.slot === current || segment.mix === current {
-      let start = segment.slot === current ? segment.itemStart : segment.mixStart
-      if playhead < segment.start { return start }
-      if playhead < segment.end { return start + (playhead - segment.start) }
-      last = start + (segment.end - segment.start)
+  /// What the status is made of now. On the queue.
+  private func statusSource() -> StatusSource {
+    var frame: Int64?
+    var spans: [StatusSource.Span] = []
+    if let current {
+      if state == .ended {
+        frame = current.pipeline.decoded.end
+      } else if seeking || state == .loading {
+        frame = anchor
+      } else {
+        // Its own frames, alone or in a crossfade, coming in or fading out.
+        for segment in segments where segment.slot === current || segment.mix === current {
+          spans.append(StatusSource.Span(start: segment.start, end: segment.end, itemStart: segment.slot === current ? segment.itemStart : segment.mixStart))
+        }
+        if spans.isEmpty { frame = anchor }
+      }
+    } else {
+      frame = 0
     }
-    return last ?? anchor
+    return StatusSource(entryId: current?.entryId, state: state, playing: wantsPlay, airPlay: airPlay, sampleRate: output.sampleRate,
+                        frame: frame, spans: spans, clock: output.clock)
   }
+
+  /// Hands `status()` what the queue has made of its last step. On the queue, at the end of each.
+  private func publish(finishingLoad: Bool = false, finishingOrdered counted: Int? = nil) {
+    let source = statusSource()
+    reading.lock()
+    published = source
+    if finishingLoad {
+      loads -= 1
+      if loads == 0 { loading = nil }
+    }
+    if counted == epoch { ordered -= 1 }
+    reading.unlock()
+  }
+
+  /// Under `reading`: a load not yet done shows as it will start.
+  private var shownSource: StatusSource { loading ?? published }
 
   private func setState(_ state: EngineState, always: Bool = false) {
     guard state != self.state || always else { return }
