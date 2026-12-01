@@ -20,7 +20,7 @@ import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
 import {
-  useAvailability, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
+  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
 } from '../downloads/DownloadsProvider';
 import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { announce, useBriefFailures } from '../inlineFeedback';
@@ -273,7 +273,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const data = album.data ?? kept;
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
-  const { canPlay, offline, viewer } = useAvailability();
+  const { offline, viewer } = useAvailabilityFlags();
   const download = useDownloadActions();
   const liked = useLiked('album', id, data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -303,8 +303,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const similar = useSimilarMix({ type: 'album', id }, {
     enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
   });
+  const discs = data?.discs;
+  const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  const playable = useAnyPlayable(tracks);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
-  const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
@@ -319,7 +321,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       setChecking(false);
     }
   };
-  const playable = tracks.some(canPlay);
   // The wantlist is for music this viewer can't play; for someone who may fetch music nothing is.
   const unavailable = !awaiting && !playable;
   // Added and removed alike, worded as on web. A refused change was set back; for a few seconds
@@ -528,7 +529,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   props: PageProps;
 }) {
   const actions = usePlaybackActions();
-  const { canPlay } = useAvailability();
+  const playable = useAnyPlayable(tracks);
   /** The whole list, loading the rest of it first when it is shown in part. */
   const withAll = (shuffle: boolean, start: number | undefined, run: (all: readonly TrackSummary[]) => void) => {
     if (playAll) playAll.run(start, shuffle, run);
@@ -541,7 +542,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined,
     onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track) };
   // The ⋯ menu plays the whole list, as an album's does.
-  const menu = playActions(tracks.some(canPlay), {
+  const menu = playActions(playable, {
     play: shuffle => play(shuffle),
     enqueue: placement => withAll(false, undefined, all => {
       actions.enqueue(all, placement);
@@ -602,7 +603,6 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const data = isNotFound(playlist.error) ? undefined : playlist.data ?? kept;
   const actions = usePlaybackActions();
   const { offline } = useRealtime();
-  const { canPlay } = useAvailability();
   const edits = usePlaylistActions();
   // A removal, move or deletion the server refused: put back, and said under the header.
   const failure = usePlaylistFailure(id);
@@ -613,6 +613,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     playlist.data?.items.map(item => item.track), () => download.playlist(playlist.data!));
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
+  const playable = useAnyPlayable(tracks);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const mine = Boolean(data) && data!.ownerId === viewer && Boolean(playlist.data) && !offline;
@@ -654,7 +655,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   ]);
   // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
   const menu = [
-    ...playActions(tracks.some(canPlay), {
+    ...playActions(playable, {
       play: shuffle => play(shuffle),
       enqueue: placement => {
         actions.enqueue(tracks, placement);
@@ -710,7 +711,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const api = useSignedInApi();
   const artist = useArtist(id);
   const actions = usePlaybackActions();
-  const { offline, viewer } = useAvailability();
+  const { offline, viewer } = useAvailabilityFlags();
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
   const starts = useStartGuard();
@@ -849,7 +850,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
 export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const [artistId, key] = splitId(id);
   const artist = useArtist(artistId);
-  const { viewer } = useAvailability();
+  const { viewer } = useAvailabilityFlags();
   const { setArtistBlocked } = useLibraryActions();
   const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);

@@ -18,7 +18,7 @@ import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
-import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
+import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
@@ -71,7 +71,7 @@ const idleSnapshot = () => idle;
 const noSubscription = () => () => undefined;
 
 const RuntimeContext = createContext<Runtime | null>(null);
-type Availability = ReturnType<typeof useAvailability>;
+type Availability = ReturnType<typeof useAvailabilityNow>;
 /**
  * Which tracks can play, as of the last render, for commands to read as they run. A ref that
  * never changes: holding the session's commands does not re-render a screen each time a file
@@ -102,7 +102,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
-  const availability = useAvailability();
+  // Read when a command runs: following every file the caches keep would re-render the provider each time.
+  const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
   playable.current = availability;
   const { type } = Network.useNetworkState();
@@ -697,7 +698,7 @@ export function usePlaybackState() {
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
   const track = useTrack(current?.trackId, current?.albumId);
-  const { canPlay, viewer } = useAvailability();
+  const { canPlay, viewer } = useAvailabilityNow();
   const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
   const device = runtime?.device;
   const rows = useDeviceRows(device, devices, session.activeDeviceId, session.playing, away);

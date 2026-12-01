@@ -1,20 +1,75 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useNavigationState, useRoute } from 'expo-router/react-navigation';
+import { createContext, use, useCallback, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
+import { ScreenVisibleContext } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
 
+/** `visible`: this tab is the selected one. `mounted`: its first screen may draw (see `useTabMounted`). */
+const TabContext = createContext({ visible: true, mounted: true });
+
+/**
+ * When a tab not shown at launch draws its first screen, after launch: Library, then Search,
+ * once the app has been idle a while, so the first switch to either finds it drawn without
+ * Home's launch paying for them. Visiting one draws it at once.
+ */
+const tabPrewarmMs: Record<string, number> = { '(library)': 2500, '(search)': 4000 };
+
+function useTabMounted(name: string, visible: boolean): boolean {
+  const [mounted, setMounted] = useState(visible);
+  if (visible && !mounted) setMounted(true);
+  const delay = tabPrewarmMs[name];
+  useEffect(() => {
+    if (mounted || delay === undefined) return;
+    let idle: ReturnType<typeof requestIdleCallback> | undefined;
+    const timer = setTimeout(() => {
+      idle = requestIdleCallback(() => setMounted(true), { timeout: 2000 });
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+      if (idle !== undefined) cancelIdleCallback(idle);
+    };
+  }, [delay, mounted]);
+  return mounted;
+}
+
+type StackState = { index: number; routes: readonly { key: string }[] };
+const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
+
+/**
+ * A tab's stack. Only its front screen in the selected tab runs: the others are frozen
+ * (react-native-screens keeps showing their last frame, so the swipe back and the zoom back
+ * still show them) and do not render until they are in front again. Store changes, query
+ * answers and the clock reach only what is on screen; a screen catches up as it comes back.
+ */
 export function BrowseStack() {
   const colors = useColors();
-  return <Stack screenOptions={{
+  const route = useRoute();
+  const visible = useNavigationState(state => isFront(state, route.key));
+  const mounted = useTabMounted(route.name, visible);
+  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
-  }} />;
+    // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
+    unstable_nativeProps: { freezeOnBlur: true, shouldFreeze: mounted && !(visible && isFront(navigation.getState(), screen.key)) },
+  }), [colors.background, mounted, visible]);
+  const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
+  return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
+}
+
+/** Tells the screen's queries whether it is in front (`useScreenQueryOptions`). */
+function InFront({ children }: PropsWithChildren) {
+  const route = useRoute();
+  const front = useNavigationState(state => isFront(state, route.key));
+  const { visible } = use(TabContext);
+  return <ScreenVisibleContext value={front && visible}>{children}</ScreenVisibleContext>;
 }
 
 function useBrowseProps(tab: Tab) {
@@ -38,10 +93,16 @@ function useBrowseProps(tab: Tab) {
 export function ServerMusicRoute({ tab }: { tab: Tab }) {
   const props = useBrowseProps(tab);
   const router = useRouter();
-  return <LibraryScreen server onBack={() => router.back()} {...props} />;
+  return <InFront><LibraryScreen server onBack={() => router.back()} {...props} /></InFront>;
 }
 
 export function BrowseIndex({ tab }: { tab: Tab }) {
+  const { mounted } = use(TabContext);
+  if (!mounted) return null;
+  return <InFront><BrowseTab tab={tab} /></InFront>;
+}
+
+function BrowseTab({ tab }: { tab: Tab }) {
   const props = useBrowseProps(tab);
   switch (tab) {
     case 'home': return <HomeScreen {...props} />;
@@ -59,6 +120,6 @@ export function PageRoute({ tab, page }: { tab: Tab; page: Page }) {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const Screen = pages[page];
-  return <Screen key={id} id={id} onBack={() => router.back()} {...props} />;
+  return <InFront><Screen key={id} id={id} onBack={() => router.back()} {...props} /></InFront>;
 }
 
