@@ -12,6 +12,7 @@ import {
   cacheMaxAgeMs, detailMaxAgeMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
 import { HttpReach } from '../data/reachability';
+import { removeLibrary } from '../library-store/database';
 import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
@@ -302,6 +303,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         if (saved) void apiFor(account.server.url, saved, requestTimeoutMs).auth.logout().catch(() => undefined);
         store.remove(key);
         removeCache(key);
+        removeLibrary(key);
         removeAccountItems(key);
       },
     };

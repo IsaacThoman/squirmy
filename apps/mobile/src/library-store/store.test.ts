@@ -1,0 +1,196 @@
+import { planChanges } from '@squirmy/client-core';
+import { syncTrackKey, type SyncChanges, type SyncSnapshotPage } from '@squirmy/contracts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LibraryStorage } from './database';
+import type { Dirty, LibraryIndex } from './model';
+import { LibraryStore, seqAfter, type SyncApi } from './store';
+import { album, changes, id, library, LIKED_SONGS_ID, page, playlist, track } from './testRows';
+
+const timings = { snapshotDelayMs: 100, pullDelayMs: 10, saveDelayMs: 50, retryMs: 1000 };
+
+/** Storage that keeps what was written in memory, and can hand a saved index back. */
+function memoryStorage(saved?: (index: LibraryIndex) => void) {
+  const writes: { kind: 'save' | 'replace'; dirty?: Dirty; tracks: number }[] = [];
+  const storage: LibraryStorage = {
+    load: async index => {
+      saved?.(index);
+      index.takeDirty();
+      return true;
+    },
+    save: async (index, dirty) => { writes.push({ kind: 'save', dirty, tracks: index.tracks.size }); },
+    replace: async index => {
+      index.takeDirty();
+      writes.push({ kind: 'replace', tracks: index.tracks.size });
+    },
+    remove: async () => undefined,
+  };
+  return { storage, writes };
+}
+
+function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = []) {
+  const calls: string[] = [];
+  const api: SyncApi = {
+    snapshot: vi.fn(async ({ cursor }) => {
+      calls.push(`snapshot ${cursor ?? ''}`);
+      return pages[cursor ? Number(cursor) : 0]!;
+    }),
+    changes: vi.fn(async ({ since }) => {
+      calls.push(`changes ${since}`);
+      return answers.shift() ?? changes({ seq: since });
+    }),
+    tracks: vi.fn(async ({ keys }) => {
+      calls.push(`tracks ${keys.length}`);
+      return { tracks: keys.map(key => track(key.split('|')[0]!.slice(-12).replace(/^0+/, ''), null)) };
+    }),
+  };
+  return { api, calls };
+}
+
+const one = track('t1', 'al1');
+const two = track('t2', null);
+const firstPage = page({
+  seq: '10', nextCursor: '1',
+  library: library([id('al1'), id('pl1'), LIKED_SONGS_ID]),
+  albums: [album('al1', [one])], tracks: [one],
+});
+const secondPage = page({
+  seq: '10', playlists: [playlist('pl1', [two])], tracks: [two],
+  likes: [{ id: two.id, key: syncTrackKey(two), likedAt: '2026-11-01T00:00:00.000Z' }],
+});
+
+describe('LibraryStore', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('compares log positions as numbers', () => {
+    expect(seqAfter('10', '9')).toBe(true);
+    expect(seqAfter('9', '10')).toBe(false);
+    expect(seqAfter('10', '10')).toBe(false);
+    expect(seqAfter('1', null)).toBe(true);
+  });
+
+  it('takes a snapshot a while after a first launch, then asks for what changed meanwhile', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage]);
+    const { storage, writes } = memoryStorage();
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    expect(store.index.loaded).toBe(true);
+    expect(calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toEqual(['snapshot ', 'snapshot 1', 'changes 10']);
+    expect(store.index.album(id('al1'))!.discs[0]!.tracks[0]!.id).toBe(one.id);
+    expect(store.index.playlist(id('pl1'))!.items[0]!.track).toEqual(two);
+    expect(store.index.likedTracks()).toEqual([two]);
+    expect(store.lastSync).toMatchObject({ kind: 'snapshot', pages: 2, tracks: 2 });
+    expect(writes.map(write => write.kind)).toEqual(['replace']);
+    store.stop();
+  });
+
+  it('asks for changes when a message is past its position, once for a burst', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '10' }), changes({ seq: '14' })]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    calls.length = 0;
+    store.behind('9');
+    store.behind(undefined);
+    expect(calls).toEqual([]);
+    store.behind('12');
+    store.behind('13');
+    store.behind('14');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual(['changes 10']);
+    expect(store.index.seq).toBe('14');
+    store.stop();
+  });
+
+  it('asks for the rows of new playlist items and tells open pages what a pull brought', async () => {
+    const added = track('t7', null);
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '10' }), changes({ seq: '15', playlists: [playlist('pl1', [two, added])] })]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    const pulled: unknown[] = [];
+    store.onPulled(value => pulled.push(value));
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    calls.length = 0;
+    await store.pull();
+    expect(calls).toEqual(['changes 10', 'tracks 1']);
+    expect(store.index.playlist(id('pl1'))!.items.map(item => item.track.id)).toEqual([two.id, added.id]);
+    expect(pulled.at(-1)).toEqual({ albums: [], playlists: [id('pl1')] });
+    store.stop();
+  });
+
+  it('takes a new snapshot when the server says the store is too far behind', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '10' }), changes({ seq: '99', resync: true }), changes({ seq: '10' })]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    const before = store.index;
+    calls.length = 0;
+    const pulling = store.pull();
+    await vi.advanceTimersByTimeAsync(10);
+    await pulling;
+    expect(calls).toEqual(['changes 10', 'snapshot ', 'snapshot 1', 'changes 10']);
+    expect(store.index).not.toBe(before);
+    store.stop();
+  });
+
+  it('reads a saved library and only catches up', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '20' })]);
+    const { storage } = memoryStorage(index => {
+      index.addSnapshotPage(firstPage);
+      index.addSnapshotPage(secondPage);
+    });
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    store.setLive(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual(['changes 10']);
+    expect(store.freshAt()).toBe(Date.now());
+    store.setLive(false);
+    expect(store.freshAt()).toBeLessThanOrEqual(Date.now());
+    store.stop();
+  });
+
+  it('patches at once and writes what changed a moment later', async () => {
+    const { api } = fakeApi([firstPage, secondPage]);
+    const { storage, writes } = memoryStorage();
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.patch(planChanges([{ kind: 'patch', entity: 'track', id: one.id, fields: { rating: 5 } }]));
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.index.album(id('al1'))!.discs[0]!.tracks[0]!.rating).toBe(5);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(writes.at(-1)).toMatchObject({ kind: 'save' });
+    expect([...writes.at(-1)!.dirty!.tracks]).toEqual([syncTrackKey(one)]);
+    store.stop();
+  });
+
+  it('tries the first snapshot again after a failure', async () => {
+    const { api } = fakeApi([firstPage, secondPage]);
+    vi.mocked(api.snapshot).mockRejectedValueOnce(new Error('offline'));
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.index.synced).toBe(false);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(store.index.synced).toBe(true);
+    store.stop();
+  });
+
+  it('says which pages it keeps current', async () => {
+    const { api } = fakeApi([firstPage, secondPage]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    expect(store.covers(['album', id('al1')])).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.covers(['album', id('al1')])).toBe(true);
+    expect(store.covers(['playlists', id('pl1')])).toBe(true);
+    expect(store.covers(['playlists', 'list'])).toBe(false);
+    expect(store.covers(['album', id('al1'), 'versions'])).toBe(false);
+    store.stop();
+  });
+});

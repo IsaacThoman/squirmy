@@ -11,6 +11,7 @@ import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
 import type { AlbumMembership } from '../library/librarySearch';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/LibraryStoreProvider';
 import { useTrackStore } from './library';
 
 const pageSize = 60;
@@ -39,6 +40,23 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
   const pages = query.data?.pages;
   const items = useMemo(() => pages?.flatMap(page => page.items) ?? (noItems as T[]), [pages]);
   return { ...query, items, loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); } };
+}
+
+type PagedQuery<T> = ReturnType<typeof usePagedQuery<T>>;
+
+/**
+ * A list the library store holds whole, in the shape of `usePagedQuery`'s answer: one page,
+ * nothing more to load. Its query stays disabled meanwhile, so the server's invalidations
+ * reach the list through the store's changes rather than a refetch of every page.
+ */
+function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined): PagedQuery<T> {
+  const data = useMemo(() => stored && { pages: [{ items: stored as T[], nextCursor: null }], pageParams: [undefined] }, [stored]);
+  if (!stored || !data) return query;
+  return {
+    ...query, data, items: stored as T[], status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
+    isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
+    hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, loadMore: () => undefined,
+  } as PagedQuery<T>;
 }
 
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
@@ -91,9 +109,12 @@ export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabl
   });
 }
 
-/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order. */
+/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
 export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
-  return usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }), enabled);
+  const stored = useStoredLibraryItems(sort);
+  const query = usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }),
+    enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /**
@@ -146,10 +167,13 @@ export function useLibraryAlbumIds(enabled: boolean) {
   }, { enabled });
 }
 
+/** Liked Songs, newest first: whole from the library store once it has synced, else a page at a time. */
 export function useLikedTracks(enabled = true) {
   const prime = usePrime();
-  return usePagedQuery([...queryKeys.likes(), 'track'],
-    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled);
+  const stored = useStoredLiked();
+  const query = usePagedQuery([...queryKeys.likes(), 'track'],
+    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 export function useHistory() {
@@ -191,9 +215,13 @@ export function useAlbum(id: string, { enabled = true, background = false }: { e
   const prime = usePrime();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
+  const store = useLibraryStore();
+  // A library album opens from the device, whole: the server's answer then adds only its
+  // other versions, which the store does not keep (so it is asked for at once), and is kept.
+  const stored = useStoredAlbum(id);
   // Looked up once per page: the header can draw from the tile that opened it.
   const [initial] = useState(() => {
-    const summary = id && findAlbumSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
+    const summary = id && !stored && findAlbumSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
     return { id, placeholder: summary ? albumPlaceholder(summary) : undefined };
   });
   // When this page began waiting for the album's songs; `checkAgain` starts a new wait.
@@ -201,8 +229,14 @@ export function useAlbum(id: string, { enabled = true, background = false }: { e
   if (waiting.current.id !== id) waiting.current = { id, since: null };
   const query = useQuery({
     queryKey: queryKeys.album(id),
-    queryFn: async () => prime(await api!.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+    queryFn: async () => {
+      const album = await api!.catalog.album(id);
+      store?.absorbAlbum(album);
+      return prime(album, value => value.discs.flatMap(disc => disc.tracks));
+    },
     enabled: Boolean(api) && enabled,
+    initialData: stored,
+    initialDataUpdatedAt: 0,
     placeholderData: initial.id === id ? initial.placeholder : undefined,
     refetchIntervalInBackground: background,
     // An album the server has only heard of (from search or an artist's discography) comes
@@ -240,9 +274,11 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   const prime = usePrime();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
+  // A library artist's header is on the device; the rest of its page is the server's.
+  const stored = useStoredArtist(id);
   // As for albums: the header draws at once from the tile or row that opened the page.
   const [initial] = useState(() => {
-    const summary = id && findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
+    const summary = id && (findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id) ?? stored);
     return { id, placeholder: summary ? artistPlaceholder(summary) : undefined };
   });
   return useQuery({
@@ -261,9 +297,26 @@ export function usePlaylistFolders(enabled: boolean) {
   return useApiQuery(queryKeys.playlistFolders(), api => api.userdata.playlistFolders(), { enabled });
 }
 
+/**
+ * A playlist page. One the user can see opens from the library store, which the sync keeps
+ * current: the server is asked again only when the store has not heard from it lately.
+ */
 export function usePlaylist(id: string, enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.playlist(id), async api => prime(await api.userdata.playlist(id), playlist => playlist.items.map(item => item.track)), { enabled });
+  const api = useSignedInApi();
+  const store = useLibraryStore();
+  const stored = useStoredPlaylist(id);
+  return useQuery({
+    queryKey: queryKeys.playlist(id),
+    queryFn: async () => {
+      const playlist = await api!.userdata.playlist(id);
+      store?.absorbPlaylist(playlist);
+      return prime(playlist, value => value.items.map(item => item.track));
+    },
+    enabled: Boolean(api) && enabled,
+    initialData: stored,
+    initialDataUpdatedAt: store?.freshAt(),
+  });
 }
 
 /** Genres with the most albums first. */
