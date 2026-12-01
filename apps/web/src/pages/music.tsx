@@ -33,6 +33,7 @@ import { EmptyState } from '@/components/ui/feedback'
 import { LoadError, QueryState } from '@/components/ui/query-state'
 import { AlbumView } from '@/components/views/AlbumView'
 import { ArtistReleasesView, ArtistView } from '@/components/views/ArtistView'
+import { GenreView } from '@/components/views/GenreView'
 import { HomeView, type ScanProgress } from '@/components/views/HomeView'
 import { LibraryView, type LibraryItem } from '@/components/views/LibraryView'
 import {
@@ -501,7 +502,7 @@ export function SearchPage() {
       onRemoveRecent={recents.remove}
       onClearRecents={recents.clear}
       genres={genres}
-      onBrowseGenre={genre => void navigate(`/library?${new URLSearchParams({ filter: 'albums', genre })}`)}
+      onBrowseGenre={genre => void navigate(`/search/genre/${encodeURIComponent(genre)}`)}
       onChoose={choose}
     />
   )
@@ -516,6 +517,26 @@ const GENRE_FILTERS: readonly LibraryFilterName[] = ['all', 'albums', 'songs']
  * no genre, so they leave it behind rather than show a chip that changes nothing. The page's
  * own filter (All in the Library, Albums on the server's) is the bare address.
  */
+/** A genre from Search's tiles: albums of it recommended for the user, then their own. */
+export function GenrePage() {
+  const { playAlbum } = usePlayCollections()
+  const { genre = '' } = useParams()
+  const recommended = useGenreRecommendations(genre)
+  const albums = useLibraryList('albums', { sort: 'artist', genre })
+  return (
+    <GenreView
+      key={genre}
+      genre={genre}
+      // A failure leaves the row out rather than holding up the user's own albums.
+      recommended={recommended.isError ? [] : recommended.data}
+      albums={albums.data && itemsOf(albums.data)}
+      more={Boolean(albums.hasNextPage)}
+      albumsFailure={albums.error && !albums.data ? { error: albums.error, retrying: albums.isFetching, onRetry: () => void albums.refetch() } : undefined}
+      onPlayAlbum={album => void playAlbum(album)}
+    />
+  )
+}
+
 function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = '/library') {
   const next = new URLSearchParams()
   if (filter !== (base === '/collection' ? 'albums' : 'all')) next.set('filter', filter)
@@ -594,8 +615,6 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   // The server lists artists by name whatever the order asked for.
   const artists = useLibraryList('artists', { sort: 'recent' }, filter === 'artists')
   const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
-  // Recommended albums of the genre lead its albums (alone or under All), not its songs.
-  const recommended = useGenreRecommendations(showsAlbums ? genre : undefined)
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
@@ -699,7 +718,6 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onQueryChange={setQuery}
       genre={genre}
       onClearGenre={() => setParam('genre', undefined)}
-      recommended={recommended.data}
       items={items}
       playlistFolders={filter === 'playlists' && folders && <LibraryPlaylistFolders folders={folders} selected={selectedFolder}
         canMove={id => Boolean(playlists?.some(playlist => playlist.id === id && playlist.ownerId === user.id))}
