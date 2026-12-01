@@ -104,6 +104,8 @@ class AudioEngineModule : Module() {
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
+    // Makes the engine without holding up JavaScript; every other command makes it too.
+    AsyncFunction("start") { engine(); Unit }.runOnQueue(Queues.MAIN)
     Function("load") { item: AudioItem -> onMain { engine().load(item) } }
     Function("preload") { item: AudioItem? -> onMain { engine().preload(item) } }
     Function("play") { onMain { engine().play() } }
