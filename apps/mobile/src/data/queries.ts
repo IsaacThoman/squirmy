@@ -291,6 +291,11 @@ export function useGenreAlbums(genre: string) {
     (api, cursor) => api.catalog.albums({ genre, cursor, limit: pageSize, sort: 'artist' }));
 }
 
+/** Albums of the genre picked for the user, none of them in their library: the genre page's Recommended. */
+export function useGenreRecommendations(genre: string) {
+  return useApiQuery([...queryKeys.library(), 'genres', genre, 'recommended'], async api => (await api.catalog.genreRecommendations({ genre })).albums);
+}
+
 /**
  * Every release of one section of an artist page, paged, for its "See all". `enabled` is
  * false for a server without sections, whose page already lists them all.

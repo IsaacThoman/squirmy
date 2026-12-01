@@ -450,6 +450,18 @@ export type LibraryItemsQuery = z.infer<typeof LibraryItemsQuery>
 export const GenreSummary = z.object({ name: z.string(), albumCount: z.number().int() })
 export type GenreSummary = z.infer<typeof GenreSummary>
 
+/** Query of `GET /genres/recommended`: a genre as `GET /library/genres` names it, in any case. */
+export const GenreRecommendationsQuery = z.object({ genre: z.string().trim().min(1).max(200) })
+export type GenreRecommendationsQuery = z.infer<typeof GenreRecommendationsQuery>
+
+/**
+ * `GET /genres/recommended`: albums of a genre picked for the user from their listening, none
+ * of them in their library, best first. Only albums they can play: with a file on the server,
+ * or on demand for a user who may have tracks fetched.
+ */
+export const GenreRecommendations = z.object({ albums: z.array(AlbumSummary) })
+export type GenreRecommendations = z.infer<typeof GenreRecommendations>
+
 /** Query of `GET /tracks/:id`: the album the track is shown in (see `TrackSummary.album`). */
 export const TrackQuery = z.object({ albumId: Id.optional() })
 export type TrackQuery = z.infer<typeof TrackQuery>

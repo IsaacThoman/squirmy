@@ -47,7 +47,8 @@ export const genreNames = (genres: { name: string }[]) => genres.slice(0, maxGen
  * Brings an album to `detail_level` 2 when its sources allow, following merges. Returns
  * the id of the row that holds the album afterwards (a stub may have been merged into an
  * existing MusicBrainz row), or null when there is no such album. Provider failures
- * propagate; whatever was written before them stays.
+ * propagate; whatever was written before them stays. Open pages are told only when a
+ * source answered: a run that found nothing (sources off or failing) changed nothing.
  */
 export async function hydrateAlbum(id: string, { force = false, usable }: { force?: boolean; usable?: () => void } = {}): Promise<string | null> {
   const albumId = await currentId('album', id)
@@ -66,6 +67,9 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
   if (!deezerId && !(await hasTrackList(albumId))) deezerId = await deezerStandIn(albumId, album)
   let dz: DeezerAlbum | null | undefined
   let result = albumId
+  // Whether a source answered, so the run may have written something pages show. Announcing
+  // a run that wrote nothing had every open page refetch, and the read ran it again.
+  let answered = false
   // Announced even when a later step fails: what earlier steps committed (a merge into
   // the MusicBrainz album, stand-in recordings folded into it) is already visible.
   try {
@@ -75,6 +79,7 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
       await attempt('Deezer track list', async () => {
         dz = await deezer.getAlbum(Number(deezerId))
         if (!dz) return
+        answered = true
         await buildFromDeezer(albumId, dz)
         usable?.()
       })
@@ -86,6 +91,7 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
     const groupMbid = album.mbid ?? parentMbid ?? bridged?.group ?? null
     if (groupMbid) {
       const group = await musicbrainz.getReleaseGroup(groupMbid)
+      if (group) answered = true
       if (dz === undefined && !album.mbid && deezerId) dz = await deezer.getAlbum(Number(deezerId))
       // A store album is one edition of the group, as far as the store says which; a row
       // that is the group itself shows the group's own choice.
@@ -94,6 +100,7 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
     }
     const [after] = await db.select({ detailLevel: albums.detailLevel }).from(albums).where(eq(albums.id, result))
     if (dz === undefined) dz = deezerId ? await deezer.getAlbum(Number(deezerId)) : null
+    if (dz) answered = true
     if (dz && (after?.detailLevel ?? 0) < 2) {
       const built = dz
       await buildFromDeezer(result, built)
@@ -102,7 +109,7 @@ export async function hydrateAlbum(id: string, { force = false, usable }: { forc
     }
     if (dz) await linkDeezerAlbum(result, dz)
   } finally {
-    await changed([queryKeys.album(result), ...(result === albumId ? [] : [queryKeys.album(albumId)])])
+    if (answered || result !== albumId) await changed([queryKeys.album(result), ...(result === albumId ? [] : [queryKeys.album(albumId)])])
   }
   return result
 }
