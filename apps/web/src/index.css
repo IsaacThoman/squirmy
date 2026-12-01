@@ -179,11 +179,6 @@
 @keyframes slide-in {
   from { opacity: 0; transform: translateY(12px); }
 }
-@keyframes equalize {
-  0%, 100% { transform: scaleY(0.3); }
-  50% { transform: scaleY(1); }
-}
-
 @layer base {
   /* Borders are the theme's border color unless a class says otherwise. */
   *, ::before, ::after, ::backdrop { border-color: var(--border); }
@@ -286,11 +281,6 @@
   );
 }
 .dark .album-tint { --header-tint: var(--tint-dark, var(--tint, var(--background))); }
-
-@utility equalizer-bar {
-  transform-origin: bottom;
-  animation: equalize 900ms ease-in-out infinite;
-}
 
 @utility spinner {
   animation: spinner 1s linear infinite;
