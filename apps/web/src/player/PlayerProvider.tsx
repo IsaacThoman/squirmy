@@ -341,7 +341,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       status.show({ message: 'Only the host can choose what plays', detail: 'You can still add songs to the queue if they let everyone.', tone: 'error', key: ACTION_STATUS }, STATUS_ERROR_MS)
       return true
     }
-    return {
+    const self: PlayerControls = {
       togglePlay: () => {
         // The player shows Play while the browser holds the audio back, so pressing it plays.
         if (engine.isBlocked()) return engine.unlock()
@@ -467,6 +467,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           }
         })
       },
+      queueEntry: (entryId, track, placement) => {
+        const before = latest().queue.manual.length
+        self.enqueue([track], placement)
+        // The song leaves its own list once it is in Next in queue, rather than playing twice.
+        // In someone's jam that is the host's, so a member's pick stays a copy.
+        if (latest().queue.manual.length > before && !followsJam(latest().session)) dispatch({ type: 'removeFromQueue', entryId })
+      },
       startRadio: seed => {
         if (!hostChooses()) startRadio(seed)
       },
@@ -518,6 +525,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       forgetPlayback: trackId => client.forgetPlayback(trackId),
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
+    return self
   }, [client, engine, listening, clock, store, tab, startRadio, viewer, picked, status, invites, downloads])
 
   usePlaybackNotices(client, store, status)
