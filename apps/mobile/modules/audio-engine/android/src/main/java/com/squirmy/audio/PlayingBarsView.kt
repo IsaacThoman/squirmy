@@ -16,9 +16,9 @@ import expo.modules.kotlin.views.ExpoView
  * sinks are handed (`Spectrum`) at the frame being heard. When the music plays where this
  * device cannot hear it (another device, the classic engine) they move to a beat of their own;
  * paused, they settle at uneven heights, and with animations off they stand still there.
- * Drawn on each frame while they move, with nothing from JavaScript; never while detached or
- * hidden. Sized by its style (25 by 14 at `scale` 1); the bars fill it. Hidden from TalkBack;
- * the row says it plays.
+ * Drawn on each frame while they move, with nothing from JavaScript; never while detached,
+ * hidden or `covered` by Now Playing. Sized by its style (25 by 14 at `scale` 1); the bars
+ * fill it. Hidden from TalkBack; the row says it plays.
  */
 class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   companion object {
@@ -27,6 +27,14 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
   }
 
   var playing = false
+    set(value) {
+      if (field == value) return
+      field = value
+      schedule()
+    }
+
+  /** Now Playing covers the screen: the bars hold still where they are until it moves away. */
+  var covered = false
     set(value) {
       if (field == value) return
       field = value
@@ -65,7 +73,7 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
   private fun moving() = playing && !stillMotion()
 
   private fun schedule() {
-    if (scheduled || !isAttachedToWindow || !isShown) return
+    if (scheduled || covered || !isAttachedToWindow || !isShown) return
     scheduled = true
     lastNanos = 0L
     Choreographer.getInstance().postFrameCallback(frame)
@@ -73,7 +81,7 @@ class PlayingBarsView(context: Context, appContext: AppContext) : ExpoView(conte
 
   private fun onFrame(nanos: Long) {
     scheduled = false
-    if (!isAttachedToWindow || !isShown) return
+    if (covered || !isAttachedToWindow || !isShown) return
     val seconds = if (lastNanos == 0L) 0.0 else (nanos - lastNanos) / 1e9
     lastNanos = nanos
     val input = if (!moving()) PlayingBarsMotion.Input.Rest else {
