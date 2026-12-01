@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-blur/ios/BlurEffectView.swift b/node_modules/expo-blur/ios/BlurEffectView.swift
-index 185f69a..367fab0 100644
+index 185f69a..3a0095e 100644
 --- a/node_modules/expo-blur/ios/BlurEffectView.swift
 +++ b/node_modules/expo-blur/ios/BlurEffectView.swift
 @@ -10,7 +10,7 @@ final class BlurEffectView: UIVisualEffectView {
@@ -11,7 +11,7 @@ index 185f69a..367fab0 100644
      }
    }
  
-@@ -22,13 +22,14 @@ final class BlurEffectView: UIVisualEffectView {
+@@ -22,27 +22,47 @@ final class BlurEffectView: UIVisualEffectView {
  
    private var visualEffect: UIVisualEffect = UIBlurEffect(style: TintStyle.default.toBlurEffect()) {
      didSet {
@@ -24,15 +24,26 @@ index 185f69a..367fab0 100644
    init() {
      super.init(effect: nil)
 +    setUpEffect()
++    // In the background iOS drops the paused animation that holds the partial blur, and the view
++    // is left at the full effect, which a new intensity no longer moves. Build it again on return.
++    NotificationCenter.default.addObserver(
++      self, selector: #selector(enterForeground), name: UIApplication.willEnterForegroundNotification, object: nil
++    )
    }
  
    required init?(coder aDecoder: NSCoder) { nil }
-@@ -37,12 +38,21 @@ final class BlurEffectView: UIVisualEffectView {
+ 
+   deinit {
++    NotificationCenter.default.removeObserver(self)
      animator?.stopAnimation(true)
    }
  
 -  override func draw(_ rect: CGRect) {
 -    super.draw(rect)
++  @objc private func enterForeground() {
++    setUpEffect()
++  }
++
 +  override func didMoveToWindow() {
 +    super.didMoveToWindow()
 +    if window != nil {
@@ -54,7 +65,7 @@ index 185f69a..367fab0 100644
      if isDetoxPresent() {
        effect = intensity > 0 ? visualEffect : nil
        return
-@@ -55,6 +65,14 @@ final class BlurEffectView: UIVisualEffectView {
+@@ -55,6 +75,14 @@ final class BlurEffectView: UIVisualEffectView {
      }
      animator?.fractionComplete = CGFloat(intensity)
    }
@@ -89,11 +100,11 @@ index e0dd06b..b33dc7e 100644
 --- a/node_modules/expo-blur/ios/ExpoBlurView.swift
 +++ b/node_modules/expo-blur/ios/ExpoBlurView.swift
 @@ -4,6 +4,7 @@ import ExpoModulesCore
-
+ 
  public final class ExpoBlurView: ExpoView {
    private let blurEffectView = BlurEffectView()
 +  private var gradientMask: BlurGradientMaskView?
-
+ 
    public required init(appContext: AppContext? = nil) {
      super.init(appContext: appContext)
 @@ -21,4 +22,29 @@ public final class ExpoBlurView: ExpoView {

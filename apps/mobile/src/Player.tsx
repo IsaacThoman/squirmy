@@ -87,6 +87,17 @@ function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): 
 }
 
 /**
+ * How much of the panel's own glass and backdrop shows. Under the bubble the mini-player's
+ * Liquid Glass is already there, so the panel clears once its top edge is back on the bubble's,
+ * well before the trailing spring settles and the mini-player takes over. Left to `follow`, the
+ * fill was still showing on the last frame and the bubble turned from tinted to glass in one.
+ */
+function fill(lead: number) {
+  'worklet';
+  return interpolate(lead, [0.02, 0.1], [0, 1], clamp);
+}
+
+/**
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
@@ -306,13 +317,17 @@ function NowPlaying() {
     return { transform: [{ translateX: bubble ? -sideInsets(bubble, progress(motion).follow, width).left : 0 }] };
   });
 
-  const glassProps = useAnimatedProps(() => ({
-    intensity: motion.bubble.value ? interpolate(progress(motion).follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) : 0,
-  }));
+  const glassProps = useAnimatedProps(() => {
+    if (!motion.bubble.value) return { intensity: 0 };
+    const { lead, follow } = progress(motion);
+    return { intensity: interpolate(follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) * fill(lead) };
+  });
 
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: motion.bubble.value ? interpolate(progress(motion).follow, [0, 0.4], [0, 1], clamp) : 1,
-  }));
+  const backdropStyle = useAnimatedStyle(() => {
+    if (!motion.bubble.value) return { opacity: 1 };
+    const { lead, follow } = progress(motion);
+    return { opacity: interpolate(follow, [0, 0.4], [0, 1], clamp) * fill(lead) };
+  });
 
   const contentStyle = useAnimatedStyle(() => ({
     opacity: motion.bubble.value ? interpolate(progress(motion).lead, [0.3, 0.62], [0, 1], clamp) : 1,
