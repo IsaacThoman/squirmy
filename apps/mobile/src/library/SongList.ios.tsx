@@ -1,8 +1,7 @@
-import { Button, Host, HStack, Image, List, ProgressView, RNHostView, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Host, HStack, List, ProgressView, RNHostView, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
-  accessibilityHidden, accessibilityLabel, alignmentGuide, background, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame,
-  lineLimit, listRowBackground, listRowInsets, listRowSeparator, listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, padding,
-  scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
+  background, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame, listRowBackground, listRowInsets, listRowSeparator,
+  listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
 } from '@expo/ui/swift-ui/modifiers';
 import { librarySave } from '@squirmy/client-core';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
@@ -15,11 +14,11 @@ import { useRatingsEnabled } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { downloadSymbol, unavailableReason } from '../downloads/model';
-import { ActionMenu } from '../native/ActionMenu';
+import { NativeSongRow } from '../../modules/menus';
 import { RecycledRow, RecycledRows, type RecycledSlot } from '../native/RecycledRows';
 import { SwipeRow, type SwipeEntry } from '../native/SwipeRow';
-import { IconButton, TrackActionsMenu, TrackCover, hitShape } from '../native/Controls';
-import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
+import { TrackCover } from '../native/Controls';
+import { menuEntriesJson, runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackId, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { isAccessibilitySize } from '../fontScale';
@@ -245,7 +244,6 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   const spoken = number !== undefined ? spokenDuration(track.durationMs) : null;
   const credit = item.kind ? `${item.kind} · ${track.artistCredit}` : track.artistCredit;
   const secondLine = [showArtist && credit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ');
-  const rowFrame = measuresRows ? frame({ minHeight: rowHeight }) : frame({ height: rowHeight });
   const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, album, artist };
   // Described from what the row already reads; nothing runs until an item is chosen.
   const actions = trackActions(track, { liked, likeFailure, playable, offline, current: playing, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, options);
@@ -260,59 +258,44 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   };
 
   const row = (
-    <HStack spacing={0} modifiers={[
-      padding({ leading: number !== undefined ? numberedRowLead : songRowLead, trailing: 0 }), rowFrame,
-      ...(span ? [alignmentGuide('listRowSeparatorTrailing', span - separatorEnd)] : []),
-    ]}>
-      {/* The long press's menu and the ⋯ menu list the same actions, built only when one opens.
-          The row plays on a tap only: a sideways drag that the list doesn't take as a swipe
-          ended over the button and played the song. */}
-      <ActionMenu trigger="longPress" tapOnly entries={trackMenuEntries(actions)} onSelect={id => runTrackEntry(actions, id, perform)} anchor={
-          <Button onPress={playable ? () => handlers.play(item.index) : item.opens ? () => handlers.unavailable(item.index) : undefined}
-            modifiers={[accessibilityLabel(`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
-              track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
-              item.opens ? '. Opens its album' : ''}`}`)]}>
-            {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}
-            <HStack spacing={12} modifiers={[rowFrame, ...(large ? [padding({ vertical: 8 })] : []), hitShape]}>
-              {number !== undefined ? (
-                <HStack modifiers={[frame({ minWidth: 26 }), ...(playable ? [] : [opacity(unavailableOpacity)])]}>
-                  {current && loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint(colors.nowPlaying)]} />
-                    : current ? <PlayingBars playing={playing === 'playing'} color={colors.nowPlaying} /> : (
-                    <Text modifiers={[foregroundStyle(colors.muted), font({ textStyle: 'body' }), monospacedDigit()]}>{String(number)}</Text>
-                  )}
-                </HStack>
-              ) : (
-                <ZStack modifiers={playable ? [] : [opacity(unavailableOpacity)]}>
-                  <TrackCover track={track} radius={radii.rowCover} />
-                  {current && <ZStack modifiers={[frame({ width: 42, height: 42 }), background('#00000059'), clipShape('roundedRectangle', radii.rowCover)]}>
-                    {loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint('#FFFFFF')]} />
-                      : <PlayingBars playing={playing === 'playing'} color="#FFFFFF" />}
-                  </ZStack>}
-                </ZStack>
-              )}
-              {/* The separator starts under the title, as in Apple's lists, not under the number or the cover. */}
-              <VStack alignment="leading" spacing={2} modifiers={[alignmentGuide('listRowSeparatorLeading', 0)]}>
-                <HStack spacing={5} alignment="firstTextBaseline">
-                  <Text modifiers={[foregroundStyle(playable ? colors.text : colors.fadedTitle), font({ textStyle: 'body' }), lineLimit(large ? 4 : 1)]}>{track.title}</Text>
-                  {track.explicit && <Image systemName="e.square.fill" color={playable ? colors.muted : colors.fadedCredit} size={13} modifiers={[accessibilityHidden(true)]} />}
-                </HStack>
-                {/* On an album page a row by the album's artist has no second line, unless it has something else to say. */}
-                {(secondLine || mark || loading !== 'none') && <HStack spacing={3}>
-                  {/* Rows with a cover have no number to swap for the spinner, so it goes before the artist. */}
-                  {mark && <Image systemName={mark as 'arrow.down.circle.fill'} color={colors.muted} size={11} />}
-                  {(secondLine || loading === 'slow') && <Text modifiers={[foregroundStyle(playable ? colors.muted : colors.fadedCredit), font({ textStyle: 'subheadline' }), lineLimit(large ? 3 : 1)]}>
-                    {loading === 'slow' ? STILL_LOADING_LABEL : secondLine}
-                  </Text>}
-                </HStack>}
-              </VStack>
-              <Spacer minLength={5} />
-            </HStack>
-          </Button>
-      } />
-      <IconButton symbol={heart.icon} size={18} width={38} label={heart.label} selected={heart.selected}
-        color={heartColor(heart, colors, colors.muted)} onPress={() => perform(liked ? quick.unlike : quick.like)} />
-      <TrackActionsMenu actions={actions} onRun={perform} color={colors.text} label={`More options for ${track.title}`} />
-    </HStack>
+    <NativeSongRow
+      label={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
+        track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
+        item.opens ? '. Opens its album' : ''}`}`}
+      // A gray song fades its artwork, and its text takes colors that stay readable (3:1).
+      title={track.title} titleColor={playable ? colors.text : colors.fadedTitle}
+      explicit={Boolean(track.explicit)} explicitColor={playable ? colors.muted : colors.fadedCredit}
+      // On an album page a row by the album's artist has no second line, unless it has something else to say.
+      detailLine={Boolean(secondLine || mark || loading !== 'none')}
+      detail={secondLine || loading === 'slow' ? (loading === 'slow' ? STILL_LOADING_LABEL : secondLine) : undefined}
+      detailColor={playable ? colors.muted : colors.fadedCredit} mark={mark ?? undefined} markColor={colors.muted}
+      large={large} minHeight={rowHeight} fixedHeight={!measuresRows}
+      leadInset={number !== undefined ? numberedRowLead : songRowLead} separatorTrailing={span ? span - separatorEnd : undefined}
+      entries={menuEntriesJson(trackMenuEntries(actions))} menuLabel={`More options for ${track.title}`} menuColor={colors.text}
+      heartIcon={heart.icon} heartLabel={heart.label} heartSelected={heart.selected} heartColor={heartColor(heart, colors, colors.muted)}
+      onPlay={() => {
+        if (playable) handlers.play(item.index);
+        else if (item.opens) handlers.unavailable(item.index);
+      }}
+      onHeart={() => perform(liked ? quick.unlike : quick.like)}
+      onSelect={({ nativeEvent }) => runTrackEntry(actions, nativeEvent.id, perform)}>
+      {number !== undefined ? (
+        <HStack modifiers={[frame({ minWidth: 26 }), ...(playable ? [] : [opacity(unavailableOpacity)])]}>
+          {current && loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint(colors.nowPlaying)]} />
+            : current ? <PlayingBars playing={playing === 'playing'} color={colors.nowPlaying} /> : (
+            <Text modifiers={[foregroundStyle(colors.muted), font({ textStyle: 'body' }), monospacedDigit()]}>{String(number)}</Text>
+          )}
+        </HStack>
+      ) : (
+        <ZStack modifiers={playable ? [] : [opacity(unavailableOpacity)]}>
+          <TrackCover track={track} radius={radii.rowCover} />
+          {current && <ZStack modifiers={[frame({ width: 42, height: 42 }), background('#00000059'), clipShape('roundedRectangle', radii.rowCover)]}>
+            {loading !== 'none' ? <ProgressView modifiers={[controlSize('small'), tint('#FFFFFF')]} />
+              : <PlayingBars playing={playing === 'playing'} color="#FFFFFF" />}
+          </ZStack>}
+        </ZStack>
+      )}
+    </NativeSongRow>
   );
   // In a long list the row's insets and separator are the list's (`LongSongList`); elsewhere, modifiers on the row.
   return slot ? (

@@ -13,6 +13,7 @@ public final class MenusModule: Module {
     ExpoUIView(RecycledRowsView.self)
     View(RecycledPoolView.self)
     View(RecycledSlotView.self)
+    ExpoUIView(SongRowView.self)
 #endif
   }
 }
@@ -84,7 +85,7 @@ struct ActionMenuView: ExpoSwiftUI.View {
  * A plain button that runs on a tap, not on a press that moved before it was let go.
  * VoiceOver's activation runs it too, as it would the button's own action.
  */
-private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
+struct TapOnlyButtonStyle: PrimitiveButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .onTapGesture { configuration.trigger() }

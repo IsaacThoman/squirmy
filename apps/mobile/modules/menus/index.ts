@@ -99,3 +99,45 @@ export type NativeRecycledSlotProps = {
 
 /** One slot of `NativeRecycledRows`: an item's row and its swipe actions. Use `RecycledRow` from `src/native/RecycledRows`. */
 export const NativeRecycledSlot: ComponentType<NativeRecycledSlotProps> = requireNativeView('SquirmyMenus', 'RecycledSlotView');
+
+export type NativeSongRowProps = {
+  /** What VoiceOver reads for the row's button, which plays the song. */
+  label: string;
+  title: string;
+  titleColor?: string;
+  explicit: boolean;
+  explicitColor?: string;
+  /** Whether the row has a second line (the credit, the download mark or the loading text). */
+  detailLine: boolean;
+  detail?: string;
+  detailColor?: string;
+  /** The download state's SF Symbol. */
+  mark?: string;
+  markColor?: string;
+  /** Accessibility text sizes. */
+  large: boolean;
+  minHeight: number;
+  /** The row is exactly `minHeight` tall, where rows are not measured. */
+  fixedHeight: boolean;
+  leadInset: number;
+  /** Where the separator ends, from the row's leading edge. */
+  separatorTrailing?: number;
+  /** `MenuEntry[]` as JSON, for the long press's menu and the ⋯ menu; read only when one opens. */
+  entries: string;
+  menuLabel: string;
+  menuColor?: string;
+  heartIcon: string;
+  heartLabel: string;
+  heartSelected: boolean;
+  heartColor?: string;
+  /** The row was tapped. */
+  onPlay: () => void;
+  onHeart: () => void;
+  onSelect: (event: { nativeEvent: { id: string } }) => void;
+  modifiers?: ModifierConfig[];
+  /** The number or the cover: one Expo UI view. */
+  children: ReactNode;
+};
+
+/** A song row as one SwiftUI view (iOS). See `SongRow` in `src/library/SongList.ios.tsx`. */
+export const NativeSongRow: ComponentType<NativeSongRowProps> = requireNativeView('SquirmyMenus', 'SongRowView');
