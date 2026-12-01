@@ -15,7 +15,7 @@ export function useScreenVisible(): boolean {
 
 /** Typed by structure, so a query's data type is still inferred from its `queryFn`. */
 type Invalidatable = { state: { isInvalidated: boolean } };
-const onlyInvalidated = (query: Invalidatable) => query.state.isInvalidated;
+export const onlyInvalidated = (query: Invalidatable) => query.state.isInvalidated;
 
 /**
  * Options for a query a screen shows: subscribed while the screen is in front. The first time
