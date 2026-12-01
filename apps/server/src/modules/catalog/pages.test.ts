@@ -106,14 +106,38 @@ describe('catalog pages', () => {
     await db.update(albums).set({ detailLevel: 0, canonicalReleaseId: null }).where(eq(albums.id, storeDeluxe.albumId))
 
     const page = body(await get(`/albums/${standard.albumId}`), AlbumDetail)
-    expect(page.versions?.map((album) => album.title)).toEqual(['SO CLOSE TO WHAT???', 'So Close to What (Expanded Edition)'])
-    expect(page.versions?.[0]).toMatchObject({ id: deluxe.albumId, trackCount: 21, type: 'album' })
+    // Then the artist's other releases of the title, as the page shows them: the title track's single.
+    expect(page.versions.map((album) => album.title)).toEqual(['SO CLOSE TO WHAT???', 'So Close to What (Expanded Edition)', 'So Close to What'])
+    expect(page.versions[0]).toMatchObject({ id: deluxe.albumId, trackCount: 21, type: 'album' })
+    expect(page.versions[2]).toMatchObject({ type: 'single' })
     // From the deluxe, the standard edition comes first.
-    expect(body(await get(`/albums/${deluxe.albumId}`), AlbumDetail).versions?.map((album) => album.id))
+    expect(body(await get(`/albums/${deluxe.albumId}`), AlbumDetail).versions.map((album) => album.id).slice(0, 2))
       .toEqual([standard.albumId, expanded.albumId])
     // The artist page lists the release once, as the standard edition.
     const artistPage = body(await get(`/artists/${artist.id}`), ArtistDetail)
     expect(artistPage.sections!.find((section) => section.key === 'album')!.items.map((album) => album.title)).toEqual(['So Close to What', 'So Close'])
+  })
+
+  it('brings more by the lead artist and its releases of the same title with the album, as the page shows them', async () => {
+    const artist = await createArtist({ name: 'Lune Park' })
+    const album = await createAlbum({ artist, title: 'Blue Hours', year: 2020, mbid: newId() })
+    await createAlbum({ artist, title: 'Blue Hours (Live)', type: 'live', year: 2022, mbid: newId() })
+    await createAlbum({ artist, title: 'Green Rooms', year: 2018, mbid: newId() })
+    await createAlbum({ artist, title: 'Red Lines', type: 'single', year: 2023, mbid: newId() })
+    await createAlbum({ artist, title: 'Night Drive', type: 'ep', year: 2021, mbid: newId() })
+    // Another artist's album is neither.
+    await createAlbum({ artist: await createArtist({ name: 'Mira Vale' }), title: 'Blue Hours', year: 2020 })
+
+    const page = body(await get(`/albums/${album.albumId}`), AlbumDetail)
+    expect(page.versions.map((other) => other.title)).toEqual(['Blue Hours (Live)'])
+    expect(page.moreBy?.artist).toEqual({ id: artist.id, name: 'Lune Park' })
+    // Albums and EPs before singles, newest first within each.
+    expect(page.moreBy?.albums.map((other) => other.title)).toEqual(['Green Rooms', 'Night Drive', 'Red Lines'])
+  })
+
+  it('has no more by an artist with nothing else', async () => {
+    const album = await createAlbum({ artist: await createArtist({ name: 'Solo Act' }), title: 'Only One', mbid: newId() })
+    expect(body(await get(`/albums/${album.albumId}`), AlbumDetail).moreBy).toBeNull()
   })
 
   it('answers 404 with stable codes and 400 for malformed ids', async () => {

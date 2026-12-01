@@ -1,5 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSharedPagePrefetch } from './data/queries';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
@@ -9,6 +10,8 @@ import { useColors } from './theme';
 
 export function BrowseStack() {
   const colors = useColors();
+  // Tiles start loading their page as a finger lands on them (`ZoomLink`).
+  useSharedPagePrefetch();
   return <Stack screenOptions={{
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },

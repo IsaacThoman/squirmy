@@ -1,5 +1,6 @@
 import { useRouter } from 'expo-router';
 import { memo } from 'react';
+import { handOff } from '../data/handoff';
 import { mosaicCovers } from '../library/mosaic';
 import type { Collection } from '../library/shared';
 import { Lockup } from './Lockup';
@@ -40,7 +41,11 @@ export const CollectionLockup = memo(function CollectionLockup({ item, size = tv
       icon={special?.icon}
       color={special?.color}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      onPress={() => router.push(item.href)}
+      onPress={() => {
+        // The page draws its header from the lockup's summary at once (`handOff`).
+        if (item.preview) handOff(item.preview);
+        router.push(item.href);
+      }}
     />
   </Menu>;
 });

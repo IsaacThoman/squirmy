@@ -8,7 +8,8 @@ import {
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
-import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
+import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholder, trackListPoll } from './albums';
+import { handedOff } from './handoff';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
 import type { AlbumMembership } from '../library/librarySearch';
 import { useTrackStore } from './library';
@@ -44,10 +45,10 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
 function usePrime() {
   const tracks = useTrackStore();
-  return <T>(value: T, list: (value: T) => readonly TrackSummary[]) => {
+  return useCallback(<T>(value: T, list: (value: T) => readonly TrackSummary[]) => {
     tracks.prime(list(value));
     return value;
-  };
+  }, [tracks]);
 }
 
 /** The device's time zone, by which the server orders Home for the time of day. */
@@ -186,24 +187,53 @@ function unlessDropped<T>(value: T, signal: AbortSignal): T {
   return value;
 }
 
+/** The request behind each kind of page a tile opens, shared by the page and by `usePagePrefetch`. */
+function pageQueries(api: Api, prime: ReturnType<typeof usePrime>) {
+  return {
+    album: (id: string) => ({
+      queryKey: queryKeys.album(id),
+      queryFn: async () => prime(await api.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+    }),
+    artist: (id: string) => ({
+      queryKey: queryKeys.artist(id),
+      queryFn: async () => prime(await api.catalog.artist(id), artist => artist.topTracks),
+    }),
+    playlist: (id: string) => ({
+      queryKey: queryKeys.playlist(id),
+      queryFn: async () => prime(await api.userdata.playlist(id), playlist => playlist.items.map(item => item.track)),
+    }),
+  };
+}
+
+/**
+ * The summary a page draws its header from until it loads: the one the tile that opened it
+ * handed over (`handOff`), found at once. Without one (a link from a song, a deep link), and
+ * with nothing of the page cached, the lists already on the phone are looked through.
+ */
+function usePagePlaceholder<T>(queryKey: readonly unknown[], id: string, handed: () => T | undefined, find: (data: unknown[]) => T | undefined): { id: string; summary: T | undefined } {
+  const queryClient = useQueryClient();
+  const [initial] = useState(() => ({
+    id,
+    summary: !id || queryClient.getQueryData(queryKey) !== undefined ? undefined
+      : handed() ?? find(queryClient.getQueryCache().getAll().map(query => query.state.data)),
+  }));
+  return initial;
+}
+
 /** `enabled: false` for a screen that may not need the album, such as a song's add-to-playlist sheet. */
 export function useAlbum(id: string, { enabled = true, background = false }: { enabled?: boolean; background?: boolean } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
-  const queryClient = useQueryClient();
-  // Looked up once per page: the header can draw from the tile that opened it.
-  const [initial] = useState(() => {
-    const summary = id && findAlbumSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
-    return { id, placeholder: summary ? albumPlaceholder(summary) : undefined };
-  });
+  // Looked up once per page: the header draws from the tile that opened it.
+  const initial = usePagePlaceholder(queryKeys.album(id), id, () => handedOff('album', id), data => findAlbumSummary(data, id));
+  const [placeholder] = useState(() => initial.summary && albumPlaceholder(initial.summary));
   // When this page began waiting for the album's songs; `checkAgain` starts a new wait.
   const waiting = useRef<{ id: string; since: number | null }>({ id, since: null });
   if (waiting.current.id !== id) waiting.current = { id, since: null };
   const query = useQuery({
-    queryKey: queryKeys.album(id),
-    queryFn: async () => prime(await api!.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+    ...pageQueries(api!, prime).album(id),
     enabled: Boolean(api) && enabled,
-    placeholderData: initial.id === id ? initial.placeholder : undefined,
+    placeholderData: initial.id === id ? placeholder : undefined,
     refetchIntervalInBackground: background,
     // An album the server has only heard of (from search or an artist's discography) comes
     // back without tracks while the server looks them up; a later answer has them.
@@ -239,17 +269,13 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
 } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
-  const queryClient = useQueryClient();
   // As for albums: the header draws at once from the tile or row that opened the page.
-  const [initial] = useState(() => {
-    const summary = id && findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
-    return { id, placeholder: summary ? artistPlaceholder(summary) : undefined };
-  });
+  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id));
+  const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
   return useQuery({
-    queryKey: queryKeys.artist(id),
-    queryFn: async () => prime(await api!.catalog.artist(id), artist => artist.topTracks),
+    ...pageQueries(api!, prime).artist(id),
     enabled: Boolean(api) && enabled,
-    placeholderData: initial.id === id ? initial.placeholder : undefined,
+    placeholderData: initial.id === id ? placeholder : undefined,
     refetchIntervalInBackground: background,
     // A page answered while the server still fetches the profile and discography is not
     // final; the realtime invalidation that follows can be missed, so it is asked for again.
@@ -261,9 +287,90 @@ export function usePlaylistFolders(enabled: boolean) {
   return useApiQuery(queryKeys.playlistFolders(), api => api.userdata.playlistFolders(), { enabled });
 }
 
+/** A playlist's page. Opened from a tile, its header draws at once from the tile's summary, as an album's does. */
 export function usePlaylist(id: string, enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.playlist(id), async api => prime(await api.userdata.playlist(id), playlist => playlist.items.map(item => item.track)), { enabled });
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const [placeholder] = useState(() => {
+    if (queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
+    const summary = handedOff('playlist', id);
+    return summary && playlistPlaceholder(summary);
+  });
+  return useQuery({ ...pageQueries(api!, prime).playlist(id), enabled: Boolean(api) && enabled, placeholderData: placeholder });
+}
+
+export type PageKind = 'album' | 'artist' | 'playlist';
+
+/**
+ * Pages fetched ahead in the background (`usePagePrefetch`'s `later`): at most `laterAtOnce` on
+ * their way, and the `laterQueued` most lately asked for waiting; older ones are dropped.
+ */
+const laterAtOnce = 2;
+const laterQueued = 8;
+const later: { run: () => Promise<unknown>; key: string }[] = [];
+let laterRunning = 0;
+
+function runLater() {
+  while (laterRunning < laterAtOnce && later.length) {
+    const next = later.shift()!;
+    laterRunning += 1;
+    void next.run().finally(() => {
+      laterRunning -= 1;
+      runLater();
+    });
+  }
+}
+
+/**
+ * Starts loading a page before it is opened, so it is there when it draws: the page a tile is
+ * about to open, as a finger lands on it, at once; with `later`, one likely to be opened next
+ * (an artist's releases on screen), a few at a time behind whatever else is loading. A page
+ * already loaded and fresh, or on its way, is not asked for again. What arrives is kept like
+ * any page, whether or not it is opened.
+ */
+export function usePagePrefetch() {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  return useCallback((kind: PageKind, id: string, { later: background = false }: { later?: boolean } = {}) => {
+    if (!api || !id) return;
+    const queries = pageQueries(api, prime);
+    const options = (kind === 'album' ? queries.album(id) : kind === 'artist' ? queries.artist(id) : queries.playlist(id)) as Parameters<typeof queryClient.prefetchQuery>[0];
+    const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery(options);
+    if (!background) {
+      void fetch();
+      return;
+    }
+    const key = `${kind}:${id}`;
+    if (later.some(item => item.key === key)) return;
+    later.push({ key, run: fetch });
+    if (later.length > laterQueued) later.shift();
+    runLater();
+  }, [api, prime, queryClient]);
+}
+
+type PagePrefetch = ReturnType<typeof usePagePrefetch>;
+let shared: PagePrefetch | null = null;
+
+/**
+ * Makes this account's `usePagePrefetch` the one `prefetchPage` calls. Tiles call that as a finger
+ * lands rather than each using the hook, which would draw every tile again whenever the account
+ * changes.
+ */
+export function useSharedPagePrefetch(): void {
+  const prefetch = usePagePrefetch();
+  useEffect(() => {
+    shared = prefetch;
+    return () => {
+      if (shared === prefetch) shared = null;
+    };
+  }, [prefetch]);
+}
+
+/** Starts loading the page of `kind` and `id` now, as `usePagePrefetch` does (nothing while signed out). */
+export function prefetchPage(kind: PageKind, id: string): void {
+  shared?.(kind, id);
 }
 
 /** Genres with the most albums first. */
