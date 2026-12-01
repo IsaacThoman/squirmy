@@ -436,7 +436,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                 data-on-artwork={backdrop ? '' : undefined}
                 // Its own layer: a sticky page header stays under the floating queue's backdrop.
                 // The scroll padding keeps what takes focus clear of a sticky header or the bar above.
-                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto text-foreground outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
+                // It scrolls only up and down: rows that page sideways (rails) scroll inside themselves.
+                className="relative isolate min-w-0 flex-1 scroll-pt-14 overflow-y-auto overflow-x-hidden text-foreground outline-none [--gutter:1rem] has-[>[data-back-breadcrumb]]:[--breadcrumb-space:0.75rem] md:[--gutter:1.5rem]"
               >
                 <ScrollContainerContext value={scroller}>
                   <PageBackdropContext value={setBackdropClaim}>
