@@ -170,6 +170,16 @@ export function useGenres() {
   })
 }
 
+/** Albums of a genre picked for the user, none in their library: the Recommended rail of a genre. */
+export function useGenreRecommendations(genre: string | undefined) {
+  const api = useApi()
+  return useQuery({
+    queryKey: [...queryKeys.library(), 'genres', genre, 'recommended'],
+    queryFn: async () => (await api.catalog.genreRecommendations({ genre: genre! })).albums,
+    enabled: Boolean(genre),
+  })
+}
+
 /** `items` is the Library's All: albums, artists, playlists and Liked Songs in one list. */
 export type LibraryKind = 'items' | 'albums' | 'artists' | 'tracks'
 /** `played` is All's alone; the other lists are never asked for it. */

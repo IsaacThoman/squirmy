@@ -171,7 +171,8 @@ export function LibraryView(props: LibraryViewProps) {
               <IconButton label="Show every genre" size="xs" onClick={onClearGenre}><X /></IconButton>
             </span>
           )}
-          <div className="ml-auto flex items-center gap-2">
+          {/* Playlists' two buttons and the count are wider than a phone: they wrap rather than run past its edge. */}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {count && !searching && <span className="shrink-0 text-xs tabular text-muted-foreground">{count}</span>}
             {filter === 'playlists'
               ? (
