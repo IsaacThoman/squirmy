@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { I18nManager, StyleSheet, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
-import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { SliderBar } from '../../modules/now-playing';
 import { moveScrub, releaseScrub, scrubStep, startScrub, type Scrub } from './scrub';
@@ -38,7 +38,9 @@ const lightImpact = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.L
  *
  * The drag runs on the UI thread, and so does the bar it moves: a finger never waits for
  * JavaScript, busy as it may be. React hears of the drag as it starts and ends, and of the value
- * as it moves (as often as `previewStep` lets), for what it draws around the bar.
+ * as it moves (as often as `previewStep` lets), for what it draws around the bar. While no finger
+ * holds it, the native bar takes the value from React with the times beside it, in the same
+ * commit: a clock ticking costs the UI thread nothing more.
  */
 export default function TransportSlider({
   label, value, maximum, accessibilityStep, valueText, onChange, onPreview, previewStep, onScrubbing,
@@ -50,6 +52,11 @@ export default function TransportSlider({
   const width = useSharedValue(0);
   /** The value React has, which the bar shows while no finger holds it. */
   const settled = useSharedValue({ value, maximum });
+  /**
+   * `maximum` alone, for the native bar's animated props, which must not depend on the value:
+   * it changes with every tick of the clock, and each change would draw the bar again from the UI thread.
+   */
+  const limit = useSharedValue(maximum);
   const scrub = useSharedValue<Scrub | null>(null);
   /** As on Apple Music: the track thickens while a finger drags it. */
   const dragging = useSharedValue(false);
@@ -67,6 +74,7 @@ export default function TransportSlider({
 
   useLayoutEffect(() => {
     settled.set({ value, maximum });
+    if (limit.get() !== maximum) limit.set(maximum);
     if (!released.current) return;
     released.current = false;
     holding.set(null);
@@ -130,22 +138,7 @@ export default function TransportSlider({
     },
   });
 
-  /** Where the bar is drawn, from 0 to 1. */
-  const shown = () => {
-    'worklet';
-    const max = settled.value.maximum;
-    if (max <= 0) return 0;
-    const at = scrub.value?.current ?? holding.value ?? settled.value.value;
-    return Math.min(1, Math.max(0, at / max));
-  };
-  const barProps = useAnimatedProps(() => ({ value: shown(), active: dragging.value, stretch: stretch.value }));
-  const trackStyle = useAnimatedStyle(() => {
-    const pulled = stretch.value;
-    return dragging.value
-      ? { height: 10, borderRadius: 5, marginLeft: Math.min(pulled, 0), marginRight: -Math.max(pulled, 0) }
-      : { height: 6, borderRadius: 3, marginLeft: Math.min(pulled, 0), marginRight: -Math.max(pulled, 0) };
-  });
-  const fillStyle = useAnimatedStyle(() => ({ width: `${shown() * 100}%` }));
+  const bar = { settled, limit, scrub, holding, dragging, stretch };
 
   return (
     <GestureDetector gesture={drag} touchAction="pan-y">
@@ -163,14 +156,62 @@ export default function TransportSlider({
         style={styles.touch}
       >
         {AnimatedSliderBar
-          ? <AnimatedSliderBar pointerEvents="none" animatedProps={barProps}
-            tint={colors.accent} trackTint={colors.sliderTrack} style={styles.native} />
-          : <Animated.View pointerEvents="none" style={[styles.track, trackStyle]}>
-            <Animated.View style={[styles.fill, fillStyle]} />
-          </Animated.View>}
+          ? <NativeBar {...bar} fraction={fraction} tint={colors.accent} trackTint={colors.sliderTrack} />
+          : <ViewBar {...bar} />}
       </View>
     </GestureDetector>
   );
+}
+
+type BarState = {
+  settled: SharedValue<{ value: number; maximum: number }>;
+  limit: SharedValue<number>;
+  scrub: SharedValue<Scrub | null>;
+  holding: SharedValue<number | null>;
+  dragging: SharedValue<boolean>;
+  stretch: SharedValue<number>;
+};
+
+/**
+ * The native bar (iOS). It shows `fraction`, React's value, unless the UI thread holds it at
+ * another (`held`): where a finger has it, or where one let go until React has that value.
+ */
+function NativeBar({ limit, scrub, holding, dragging, stretch, fraction, tint, trackTint }: BarState & {
+  fraction: number;
+  tint: string;
+  trackTint: string;
+}) {
+  const styles = useStyles();
+  const barProps = useAnimatedProps(() => {
+    const max = limit.value;
+    const at = scrub.value?.current ?? holding.value;
+    return {
+      held: at === null || max <= 0 ? -1 : Math.min(1, Math.max(0, at / max)),
+      active: dragging.value,
+      stretch: stretch.value,
+    };
+  });
+  return AnimatedSliderBar && <AnimatedSliderBar pointerEvents="none" value={fraction} animatedProps={barProps}
+    tint={tint} trackTint={trackTint} style={styles.native} />;
+}
+
+/** The bar drawn with views, where there is no native one: both its fill and its track move on the UI thread. */
+function ViewBar({ settled, scrub, holding, dragging, stretch }: BarState) {
+  const styles = useStyles();
+  const trackStyle = useAnimatedStyle(() => {
+    const pulled = stretch.value;
+    return dragging.value
+      ? { height: 10, borderRadius: 5, marginLeft: Math.min(pulled, 0), marginRight: -Math.max(pulled, 0) }
+      : { height: 6, borderRadius: 3, marginLeft: Math.min(pulled, 0), marginRight: -Math.max(pulled, 0) };
+  });
+  const fillStyle = useAnimatedStyle(() => {
+    const max = settled.value.maximum;
+    const at = scrub.value?.current ?? holding.value ?? settled.value.value;
+    return { width: `${max > 0 ? Math.min(1, Math.max(0, at / max)) * 100 : 0}%` };
+  });
+  return <Animated.View pointerEvents="none" style={[styles.track, trackStyle]}>
+    <Animated.View style={[styles.fill, fillStyle]} />
+  </Animated.View>;
 }
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
