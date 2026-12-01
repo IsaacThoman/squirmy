@@ -31,7 +31,11 @@ export type Phase = Metrics & {
 };
 
 export type SessionAccess = {
-  snapshot: () => { session: { playing: boolean; current: { trackId: string } | null; stalled?: boolean }; queue: { queue: readonly unknown[] } };
+  snapshot: () => {
+    session: { playing: boolean; current: { trackId: string } | null; stalled?: boolean };
+    queue: { queue: readonly unknown[] };
+    connection: string;
+  };
   positionMs: () => number;
   /** Resolves true once the server has answered every command sent (`command`), or playback has started too (`playback`). */
   settled: (wait: 'command' | 'playback', timeoutMs: number) => Promise<boolean>;
