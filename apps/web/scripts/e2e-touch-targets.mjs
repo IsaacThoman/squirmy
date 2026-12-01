@@ -10,7 +10,9 @@
 // fails. The few controls that are not held to this are listed in `exceptions`, each with why.
 // It also checks that no control floating over the page (one that stays put while the page
 // scrolls, as the phone's drawer button does) sits on the page's words or controls, at the top
-// and scrolled, on a 320 px phone too: what passes under it must be covered by a bar.
+// and scrolled, on a 320 px phone too: what passes under it must be covered by a bar. And that no
+// page is wider than the screen: neither the page's scroll container nor the document scrolls
+// sideways, only rows made to (a rail), inside themselves.
 //
 // Usage: node scripts/e2e-touch-targets.mjs <baseUrl> [--username <name>] [--password <password>] [--shots <dir>]
 //   The server must be set up, with a library scanned (the demo library: `npm run demo:library -w
@@ -198,11 +200,27 @@ async function noOverlap(page, name, viewport) {
   check(`${viewport}: ${name}: nothing floats over the page`, results.length === 0, results.map(line => `      ${line}`).join('\n'))
 }
 
+/**
+ * The page is no wider than the screen. The scroll container's own width counts, not whether it
+ * lets itself be scrolled: it refuses to scroll sideways, but what reaches past its edge is still
+ * cut off there.
+ */
+async function fitsScreen(page, name, viewport) {
+  const widths = await page.evaluate(() => [document.querySelector('main'), document.documentElement]
+    .filter(Boolean).map(element => ({ element: element.tagName.toLowerCase(), scroll: element.scrollWidth, client: element.clientWidth })))
+  const wide = widths.filter(width => width.scroll > width.client + 1)
+  check(`${viewport}: ${name}: nothing reaches past the screen's edge`, wide.length === 0,
+    wide.map(width => `      <${width.element}> is ${width.scroll} px wide in ${width.client} px`).join('\n'))
+}
+
 let shotIndex = 0
 async function audited(page, name, viewport, scope = null) {
   // Let entering animations and lazy images settle.
   await sleep(500)
-  if (!scope) await noOverlap(page, name, viewport)
+  if (!scope) {
+    await noOverlap(page, name, viewport)
+    await fitsScreen(page, name, viewport)
+  }
   const failures = await page.evaluate(audit, { exceptions, size: 44, scope })
   check(`${viewport}: ${name}`, failures.length === 0, failures.map(line => `      ${line}`).join('\n'))
   if (shots) {

@@ -8,6 +8,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
+import expo.modules.kotlin.types.ColorCompat
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -91,6 +92,15 @@ class AudioEngineModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("SquirmyAudioEngine")
+
+    // Reads the decks' meters (`Spectrum`) without making the engine.
+    View(PlayingBarsView::class) {
+      Prop("playing") { view: PlayingBarsView, playing: Boolean -> view.playing = playing }
+      Prop("color") { view: PlayingBarsView, color: android.graphics.Color? ->
+        view.color = color?.let(ColorCompat::toArgb) ?: android.graphics.Color.BLACK
+      }
+      Prop("scale") { view: PlayingBarsView, scale: Double? -> view.scale = scale ?: 1.0 }
+    }
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
 
