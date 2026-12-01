@@ -72,6 +72,9 @@ export function BenchRunner() {
   latest.current = { account, actions, session, close };
   const started = useRef(false);
   const signingIn = useRef(false);
+  // Bumped after a sign-in step that changed something, so the next step runs even when the
+  // account's state changed while the previous step was still in flight.
+  const [stepped, setStepped] = useState(0);
 
   // Signs in as the bench user with its token: no screens, no password, no rate limit.
   const { state, accounts } = account;
@@ -79,27 +82,34 @@ export function BenchRunner() {
     const { server, user, token } = env;
     if (!server || !user || !token || signingIn.current) return;
     const same = (url: string) => url.replace(/\/+$/, '') === server.replace(/\/+$/, '');
-    const step = async () => {
-      if (state.status === 'restoring') return;
+    const step = async (): Promise<boolean> => {
+      if (state.status === 'restoring') return false;
       if (state.status === 'signedIn') {
-        if (state.user.username === user && same(state.server.url)) return;
+        if (state.user.username === user && same(state.server.url)) return false;
         const saved = accounts.find(choice => choice.user.username === user && same(choice.server.url) && choice.signedIn);
         if (saved) await account.switchTo(saved.key);
         else account.addAccount();
-        return;
+        return true;
       }
       if (state.status === 'connect' || (state.status === 'signIn' && !same(state.server.url))) {
         account.connect(await findServer(server));
-        return;
+        return true;
       }
       const response = await fetch(`${server.replace(/\/+$/, '')}/api/v1/auth/me`, { headers: { authorization: `Bearer ${token}` } });
       if (!response.ok) throw new Error(`The bench token was refused (${response.status})`);
       const me = await response.json() as AuthResponse['user'];
       await account.acceptTvSession({ token, user: me });
+      return true;
     };
     signingIn.current = true;
-    step().catch(error => console.warn('[bench] sign-in', error)).finally(() => { signingIn.current = false; });
-  }, [account, accounts, env, state]);
+    step().then(acted => {
+      signingIn.current = false;
+      if (acted) setStepped(count => count + 1);
+    }, error => {
+      signingIn.current = false;
+      console.warn('[bench] sign-in', error);
+    });
+  }, [account, accounts, env, state, stepped]);
 
   // The bench user on the bench server: a restored account of the same name on another server
   // (the other side of an A/B, installed over this one) must not start the run.
