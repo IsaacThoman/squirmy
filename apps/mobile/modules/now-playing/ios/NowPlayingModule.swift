@@ -72,6 +72,9 @@ public class NowPlayingModule: Module {
       Prop("value") { (view: SliderBarView, value: Double) in
         view.value = Float(min(1, max(0, value)))
       }
+      Prop("held") { (view: SliderBarView, held: Double) in
+        view.held = held < 0 ? nil : Float(min(1, max(0, held)))
+      }
       Prop("stretch") { (view: SliderBarView, stretch: Double) in
         view.stretch = CGFloat(stretch)
       }

@@ -100,6 +100,7 @@ class AudioEngineModule : Module() {
         view.color = color?.let(ColorCompat::toArgb) ?: android.graphics.Color.BLACK
       }
       Prop("scale") { view: PlayingBarsView, scale: Double? -> view.scale = scale ?: 1.0 }
+      Prop("covered") { view: PlayingBarsView, covered: Boolean? -> view.covered = covered ?: false }
     }
     Events("status", "ended", "interrupted", "resumed", "error", "log",
       "cacheComplete", "cacheDropped", "onRemoteCommand")
