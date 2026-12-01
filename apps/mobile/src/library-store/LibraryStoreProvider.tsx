@@ -1,15 +1,14 @@
-import { queryKeys, type AlbumDetail, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type PlaylistDetail, type TrackSummary } from '@squirmy/contracts';
+import { queryKeys, type AlbumDetail, type PlaylistDetail } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
+import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { useAccount, type Api } from '../account/AccountProvider';
 import { accountKey } from '../account/accounts';
 import { useRealtime } from '../data/realtime';
 import { libraryStorage } from './database';
-import type { LibraryIndex } from './model';
+import { LibraryStoreContext } from './hooks';
 import { attachLibraryStore } from './registry';
 import { LibraryStore } from './store';
 
-const LibraryStoreContext = createContext<LibraryStore | null>(null);
 
 /**
  * How long after an account opens its saved library is read: the first screen draws
@@ -97,45 +96,3 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
 
   return <LibraryStoreContext.Provider value={store}>{children}</LibraryStoreContext.Provider>;
 }
-
-export function useLibraryStore(): LibraryStore | null {
-  return useContext(LibraryStoreContext);
-}
-
-const noStore = () => () => undefined;
-
-/**
- * What `read` makes of the store's index, kept in step with it. `read` must answer the same
- * object while what it reads is unchanged (the index's compositions do), so a change
- * elsewhere in the library does not re-render this reader.
- */
-function useStoreRead<T>(read: (index: LibraryIndex) => T | undefined): T | undefined {
-  const store = useLibraryStore();
-  return useSyncExternalStore(store?.subscribe ?? noStore, () => (store ? read(store.index) : undefined));
-}
-
-/** A library album's page from the device, less its other versions; undefined for an album outside the library. */
-export function useStoredAlbum(id: string): AlbumDetail | undefined {
-  return useStoreRead(index => (id ? index.album(id) : undefined));
-}
-
-/** A library artist's summary, from the device. */
-export function useStoredArtist(id: string): ArtistSummary | undefined {
-  return useStoreRead(index => (id ? index.artistSummary(id) : undefined));
-}
-
-/** A playlist the user can see, from the device. */
-export function useStoredPlaylist(id: string): PlaylistDetail | undefined {
-  return useStoreRead(index => (id ? index.playlist(id) : undefined));
-}
-
-/** Liked Songs, whole, from the device; undefined until the library has been synced. */
-export function useStoredLiked(): readonly TrackSummary[] | undefined {
-  return useStoreRead(index => index.likedTracks());
-}
-
-/** The Library's All in `sort`'s order, from the device; undefined until synced. */
-export function useStoredLibraryItems(sort: LibraryItemsSort): readonly LibraryItem[] | undefined {
-  return useStoreRead(index => index.libraryItems(sort));
-}
-

@@ -40,7 +40,7 @@ function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = []) {
     }),
     tracks: vi.fn(async ({ keys }) => {
       calls.push(`tracks ${keys.length}`);
-      return { tracks: keys.map(key => track(key.split('|')[0]!.slice(-12).replace(/^0+/, ''), null)) };
+      return { tracks: keys.map((key: string) => track(key.split('|')[0]!.slice(-12).replace(/^0+/, ''), null)) };
     }),
   };
   return { api, calls };

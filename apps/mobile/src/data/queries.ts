@@ -11,7 +11,7 @@ import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
 import type { AlbumMembership } from '../library/librarySearch';
-import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/LibraryStoreProvider';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
 import { useTrackStore } from './library';
 
 const pageSize = 60;
@@ -43,6 +43,17 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
 }
 
 type PagedQuery<T> = ReturnType<typeof usePagedQuery<T>>;
+
+/**
+ * Songs a page shows from the library store, kept for queue rows and the lock screen as a
+ * server answer's are (`usePrime`), once the page has drawn.
+ */
+function usePrimeStored(tracks: readonly TrackSummary[] | undefined) {
+  const store = useTrackStore();
+  useEffect(() => {
+    if (tracks?.length) store.prime(tracks);
+  }, [store, tracks]);
+}
 
 /**
  * A list the library store holds whole, in the shape of `usePagedQuery`'s answer: one page,
@@ -171,6 +182,7 @@ export function useLibraryAlbumIds(enabled: boolean) {
 export function useLikedTracks(enabled = true) {
   const prime = usePrime();
   const stored = useStoredLiked();
+  usePrimeStored(enabled ? stored : undefined);
   const query = usePagedQuery([...queryKeys.likes(), 'track'],
     async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
   return useStoredPages(query, enabled ? stored : undefined);
@@ -306,7 +318,7 @@ export function usePlaylist(id: string, enabled = true) {
   const api = useSignedInApi();
   const store = useLibraryStore();
   const stored = useStoredPlaylist(id);
-  return useQuery({
+  const query = useQuery({
     queryKey: queryKeys.playlist(id),
     queryFn: async () => {
       const playlist = await api!.userdata.playlist(id);
@@ -317,6 +329,9 @@ export function usePlaylist(id: string, enabled = true) {
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
   });
+  const items = query.data?.items;
+  usePrimeStored(useMemo(() => (items && items === stored?.items ? items.map(item => item.track) : undefined), [items, stored]));
+  return query;
 }
 
 /** Genres with the most albums first. */
