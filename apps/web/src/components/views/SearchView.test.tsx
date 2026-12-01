@@ -50,39 +50,41 @@ describe('search page', () => {
       .toEqual(['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'Lyrics', 'Credits'])
   })
 
-  it('shows a visible playlist and a lyric snippet returned by the server', async () => {
+  it('shows a visible playlist, and lyric snippets on the Lyrics filter', async () => {
     const { services, api } = fakeServices()
     const shared = { ...playlistSummaries[0]!, name: 'Harbor Songs', ownerName: 'Another listener', isPublic: true }
     const lyrics = [{ track: track('amber'), snippet: 'A lantern in the harbor' }]
-    api.search.library.mockResolvedValue({ artists: [], albums: [], tracks: [], playlists: [shared], lyrics, provider: null, ...none })
+    // Lyric snippets come only with the Lyrics filter's own pages.
+    api.search.library.mockImplementation(async ({ type }) => ({ artists: [], albums: [], tracks: [], playlists: [shared], ...(type === 'lyrics' ? { lyrics } : {}), provider: null, ...none }))
     api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null, ...none })
-    renderWithApp(<AppRoutes />, '/search?q=harbor', services)
+    const { unmount } = renderWithApp(<AppRoutes />, '/search?q=harbor', services)
     expect(await screen.findByRole('link', { name: 'Harbor Songs, Playlist · Another listener' })).toBeInTheDocument()
-    expect(within(screen.getByRole('list', { name: 'Matching lyrics' })).getByText('A lantern in the harbor')).toBeInTheDocument()
-    await userEvent.click(within(screen.getByRole('group', { name: 'Show' })).getByRole('button', { name: 'Lyrics' }))
+    // Songs whose lyrics match strongly come ranked among the results; All has no section of lyric matches.
+    expect(screen.queryByRole('list', { name: 'Matching lyrics' })).toBeNull()
+    unmount()
+    renderWithApp(<AppRoutes />, '/search?q=harbor&type=lyrics', services)
     expect(await screen.findByText('A lantern in the harbor')).toBeInTheDocument()
     expect(api.search.library).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lyrics', offset: 0 }), expect.anything())
   })
 
-  it('picks songs across the list and its lyric and credit matches, a song found twice once', async () => {
+  it('picks songs across the list and its credit matches, a song found twice once', async () => {
     const { services, api, socket } = fakeServices()
     const [nightSwimming, amber, staticBloom, tailLights] = ['night-swimming', 'amber', 'static-bloom', 'tail-lights'].map(track)
+    const credit = { artist: { id: artists[0]!.id, name: 'Harbor Hale' }, role: 'composer' as const }
     api.search.library.mockResolvedValue({
-      artists: [], albums: [], tracks: [nightSwimming!, amber!], playlists: [],
-      lyrics: [{ track: amber!, snippet: 'a line of amber' }, { track: staticBloom!, snippet: 'a line of static' }],
-      credits: [{ track: tailLights!, matched: [{ artist: { id: artists[0]!.id, name: 'Harbor Hale' }, role: 'composer' as const }] }],
-      provider: null, top: null, ranked: rankedTracks([nightSwimming!, amber!]),
+      artists: [], albums: [], tracks: [nightSwimming!, amber!, staticBloom!], playlists: [],
+      credits: [{ track: tailLights!, matched: [credit] }, { track: amber!, matched: [credit] }],
+      provider: null, top: null, ranked: rankedTracks([nightSwimming!, amber!, staticBloom!]),
     })
     api.search.catalog.mockResolvedValue({ artists: [], albums: [], tracks: [], provider: null, ...none })
     renderWithApp(<AppRoutes />, '/search?q=line', services)
-    const lyrics = within(await screen.findByRole('list', { name: 'Matching lyrics' }))
-    const credits = within(screen.getByRole('list', { name: 'Matching credits' }))
+    const credits = within(await screen.findByRole('list', { name: 'Matching credits' }))
     const ctrlClick = (element: HTMLElement) => fireEvent.click(element, { ctrlKey: true })
     ctrlClick(within(await results()).getByRole('button', { name: 'Play Night Swimming' }))
-    ctrlClick(lyrics.getByRole('button', { name: 'Play Static Bloom' }))
+    ctrlClick(within(await results()).getByRole('button', { name: 'Play Static Bloom' }))
     ctrlClick(credits.getByRole('button', { name: 'Play Tail Lights' }))
-    // Amber, matched by name and by its lyrics, is one song: picked in one place, it is picked in both.
-    ctrlClick(lyrics.getByRole('button', { name: 'Play Amber' }))
+    // Amber, matched by name and by its credits, is one song: picked in one place, it is picked in both.
+    ctrlClick(credits.getByRole('button', { name: 'Play Amber' }))
     const bar = screen.getByRole('toolbar', { name: 'Selected songs' })
     expect(bar).toHaveTextContent('4 songs selected')
     const amberRows = screen.getAllByRole('button', { name: 'Play Amber' }).map(button => button.closest('li'))
@@ -90,7 +92,7 @@ describe('search page', () => {
     // Nothing played: a click with Ctrl picks.
     expect(socket.session.current).toBeNull()
     await userEvent.click(within(bar).getByRole('button', { name: 'Add to queue' }))
-    // In the page's order: the list, then the lyric matches, then the credit matches.
+    // In the page's order: the list, then the credit matches.
     await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual([nightSwimming, amber, staticBloom, tailLights].map(item => item!.id)))
   })
 

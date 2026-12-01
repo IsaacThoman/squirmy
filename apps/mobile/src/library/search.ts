@@ -18,16 +18,17 @@ export const catalogWaitMs = 700;
 
 /**
  * One ranked list for a search, from the library and catalog answers (either may still be
- * loading): client-core's `mergeSearch`, every kind mixed best first, with the viewer's
- * playlists whose name matches among them.
+ * loading): client-core's `mergeSearch`, every kind mixed best first (songs whose lyrics
+ * match strongly among them, ranked by the server), with the viewer's playlists whose name
+ * matches, then songs found by their credits.
  */
 export function searchItems(
   library: SearchResults | undefined, catalog: SearchResults | undefined, viewer: Viewer | null | undefined,
   query: string, playlists: readonly PlaylistSummary[] = [],
 ): SearchItem[] {
-  const { items, lyricItems, creditItems } = mergeSearch(library, catalog, viewer, { query, playlists: { query, items: playlists } });
+  const { items, creditItems } = mergeSearch(library, catalog, viewer, { query, playlists: { query, items: playlists } });
   const seen = new Set(items.map(searchItemKey));
-  return [...items, ...[...lyricItems, ...creditItems].filter(item => {
+  return [...items, ...creditItems.filter(item => {
     const key = searchItemKey(item);
     if (seen.has(key)) return false;
     seen.add(key);
