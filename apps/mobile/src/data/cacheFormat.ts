@@ -21,18 +21,60 @@ export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024, maxPagesLeng
 /** The two halves of the saved cache, each one line of JSON per query. */
 export type SavedQueries = { lists: string[]; pages: string[] };
 
+/** Turns a query's data into JSON. `dataSerialiser` makes one that remembers what it did. */
+export type DataSerialiser = (data: unknown) => string | undefined;
+
+const plainJson: DataSerialiser = data => JSON.stringify(data);
+
+/**
+ * A serialiser that remembers the JSON of each data object (and of each page of a paged
+ * list), so a save after one query changed stringifies that query's data alone. Query data
+ * is never changed in place: new data is a new object, which is serialised afresh. A query
+ * too large to save is measured once, not again at every save.
+ */
+export function dataSerialiser(): DataSerialiser {
+  const known = new WeakMap<object, string | undefined>();
+  const json = (value: unknown): string | undefined => {
+    if (typeof value !== 'object' || value === null) return JSON.stringify(value);
+    if (known.has(value)) return known.get(value);
+    const { pages, pageParams } = value as { pages?: unknown; pageParams?: unknown };
+    // A paged list: its pages stay the same objects while more are loaded, so each is remembered.
+    const result = Array.isArray(pages) && Array.isArray(pageParams) && Object.keys(value).length === 2
+      ? `{"pages":[${pages.map(page => json(page) ?? 'null').join(',')}],"pageParams":${JSON.stringify(pageParams)}}`
+      : JSON.stringify(value);
+    known.set(value, result);
+    return result;
+  };
+  return json;
+}
+
+/** Stands for the data in the query's own JSON, until the data's JSON takes its place. */
+const dataMark = '\u0000squirmy-data\u0000';
+const dataMarkJson = JSON.stringify(dataMark);
+
+/** One saved query: its key and state as JSON, with its data from `serialise`. */
+function queryJson(query: DehydratedQuery, serialise: DataSerialiser): string | undefined {
+  const { data, ...state } = query.state;
+  if (data === undefined) return JSON.stringify(query);
+  const dataJson = serialise(data);
+  if (dataJson === undefined) return JSON.stringify(query);
+  const json = JSON.stringify({ ...query, state: { data: dataMark, ...state } });
+  // A function, so `$` in the data is not read as a replacement pattern.
+  return json.replace(dataMarkJson, () => dataJson);
+}
+
 /**
  * Splits the queries to save into lists, which the first screen needs and are read before
  * it shows, and detail pages (album, artist, playlist, track), which are read after it. Each
  * query is serialised on its own, so it can be measured, and read back without one large
  * `JSON.parse` holding the JS thread.
  */
-export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits): SavedQueries {
+export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits, serialise: DataSerialiser = plainJson): SavedQueries {
   const lists: string[] = [];
   const details: { json: string; updatedAt: number }[] = [];
   for (const query of state.queries) {
-    const json = JSON.stringify(query);
-    if (json.length > limits.maxQueryLength) continue;
+    const json = queryJson(query, serialise);
+    if (json === undefined || json.length > limits.maxQueryLength) continue;
     if (isDetailKey(query.queryKey)) details.push({ json, updatedAt: query.state.dataUpdatedAt });
     else lists.push(json);
   }

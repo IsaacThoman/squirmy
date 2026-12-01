@@ -75,6 +75,8 @@ import {
   DirectoryListing,
   type DirectoryQuery,
   GenrePage,
+  GenreRecommendations,
+  type GenreRecommendationsQuery,
   HistoryPage,
   HistoryImport,
   HistoryImports,
@@ -520,6 +522,8 @@ export function createApiClient(options: ApiClientOptions) {
       artists: (query: Partial<LibraryQuery> = {}) => get('/library/artists', ArtistPage, query),
       tracks: (query: Partial<LibraryQuery> = {}) => get('/library/tracks', TrackPage, query),
       genres: (query: Partial<PageQuery> = {}) => get('/library/genres', GenrePage, query),
+      /** Albums of a genre picked for the user, none in their library: a genre page's Recommended. */
+      genreRecommendations: (query: GenreRecommendationsQuery) => get('/genres/recommended', GenreRecommendations, query),
       /** The server's albums (its collection), whatever is in the user's library: Home's See all. */
       collectionAlbums: (query: Partial<LibraryQuery> = {}) => get('/collection/albums', AlbumPage, query),
       /** The artists of the server's albums, by name. */

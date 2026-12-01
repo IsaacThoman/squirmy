@@ -1,7 +1,7 @@
 import { searchItemKey, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchResults, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { searchEnd, searchItems, searchNotice, searchNoticeText, searchStage } from './search';
+import { reuseUnchanged, searchEnd, searchItems, searchNotice, searchNoticeText, searchStage } from './search';
 
 const artist = (id: string, inLibrary = true): ArtistSummary => ({ id, mbid: null, name: id, image: null, inLibrary, blocked: false });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
@@ -20,12 +20,22 @@ const requester = { role: 'member', canAcquire: true } as const;
 const listener = { role: 'member', canAcquire: false } as const;
 const keys = (items: readonly SearchItem[]) => items.map(searchItemKey);
 
-it('renders server playlist names and lyric-only tracks, with their excerpts', () => {
+it('renders server playlist names and credit-only tracks, with their credits', () => {
   const shared = playlist('public', 'Harbor Songs');
-  const song = { ...track('lyric'), title: 'Low Tide' };
-  const shown = searchItems(results({ playlists: [shared], lyrics: [{ track: song, snippet: 'A lantern in the harbor' }] }), undefined, null, 'harbor');
-  expect(keys(shown)).toEqual(['playlist:public', 'track:lyric']);
-  expect(shown[1]).toMatchObject({ matchDetail: 'A lantern in the harbor' });
+  const song = { ...track('credit'), title: 'Low Tide' };
+  const shown = searchItems(results({ playlists: [shared], credits: [{ track: song, matched: [{ artist: { id: 'hale', name: 'Harbor Hale' }, role: 'composer' }] }] }), undefined, null, 'harbor');
+  expect(keys(shown)).toEqual(['playlist:public', 'track:credit']);
+  expect(shown[1]).toMatchObject({ matchDetail: 'Composer · Harbor Hale' });
+});
+
+it('lists songs found by their lyrics where the server ranked them, not after the rest', () => {
+  const [title, lyric] = [{ ...track('title'), title: 'Just Like Rain' }, { ...track('lyric'), title: 'Low Tide' }];
+  const shown = searchItems(results({
+    tracks: [title, lyric], ranked: [{ type: 'track', id: 'lyric', score: 0.6 }, { type: 'track', id: 'title', score: 0.25 }],
+    // Weaker lyric matches stay in the Lyrics filter.
+    lyrics: [{ track: { ...track('weak'), title: 'Weak' }, snippet: 'rain, just like' }],
+  }), undefined, null, 'like the rain that fell');
+  expect(keys(shown)).toEqual(['track:lyric', 'track:title']);
 });
 
 describe('searchItems', () => {
@@ -57,12 +67,17 @@ describe('searchItems', () => {
 });
 
 describe('searchStage', () => {
-  it('waits for the catalog, or for a moment after the library', () => {
+  it('waits for both answers, or for a moment after the library’s', () => {
     expect(searchStage({ library: false, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
     expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
     expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: true })).toBe('partial');
     expect(searchStage({ library: true, catalog: false, catalogFailed: true, waited: false })).toBe('full');
-    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: false })).toBe('full');
+    expect(searchStage({ library: true, catalog: true, catalogFailed: false, waited: false })).toBe('full');
+  });
+
+  it('keeps the last results while only the catalog has answered, however long the library takes', () => {
+    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: false })).toBe('wait');
+    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: true })).toBe('wait');
   });
 });
 
@@ -126,5 +141,18 @@ describe('searchNoticeText', () => {
     expect(searchNoticeText('catalogEmpty', { ...words, device: 'iPhone' })?.description).toBe('Nothing on your server matches “moon”.');
     expect(searchNoticeText('noResults', { ...words, filter: 'album', device: 'iPhone' })).toMatchObject({ description: 'Search everything, or try another spelling.', retry: false });
     expect(searchNoticeText('searching', { ...words, device: 'iPhone' })).toBeNull();
+  });
+});
+
+describe('reuseUnchanged', () => {
+  it('keeps the earlier object of a result that says the same, and takes the new one of a result that changed', () => {
+    const first = reuseUnchanged(new Map(), [{ type: 'track', track: track('a') }, { type: 'album', album: album('b') }]);
+    const again: SearchItem[] = [{ type: 'album', album: album('b') }, { type: 'track', track: { ...track('a'), liked: true } }, { type: 'artist', artist: artist('c') }];
+    const second = reuseUnchanged(first.shown, again);
+    expect(second.items[0]).toBe(first.items[1]);
+    expect(second.items[1]).toBe(again[1]);
+    expect(second.items[2]).toBe(again[2]);
+    expect(keys(second.items)).toEqual(keys(again));
+    expect([...second.shown.keys()]).toEqual(keys(again));
   });
 });
