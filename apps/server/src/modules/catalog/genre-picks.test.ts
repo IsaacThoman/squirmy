@@ -88,11 +88,13 @@ describe('genre recommendations', () => {
     const listened = await picks(listener, 'DREAM POP')
     const titles = listened.map(album => album.title)
     expect(titles).toHaveLength(4)
-    // Each artist's best first: the seed, its similar artist, anyone's; then the seed's second.
-    expect(titles[0]).toMatch(/^Seed (Second|Third|Fourth)$/)
-    expect(titles.slice(1, 3)).toEqual(['Like Untagged', 'Stranger Dreams'])
+    // Each artist's best first: finds by an artist new to the user lead, then the seed's
+    // other albums, then anyone's; then the seed's second.
+    expect(titles[0]).toBe('Like Untagged')
+    expect(titles[1]).toMatch(/^Seed (Second|Fourth)$/)
+    expect(titles[2]).toBe('Stranger Dreams')
     expect(titles[3]).toMatch(/^Seed (Second|Third|Fourth)$/)
-    expect(titles[3]).not.toBe(titles[0])
+    expect(titles[3]).not.toBe(titles[1])
     expect(listened.every(album => album.availability === 'full')).toBe(true)
 
     const fetched = (await picks(requester, 'dream pop')).map(album => album.title)
@@ -102,14 +104,16 @@ describe('genre recommendations', () => {
     expect(fetched.filter(title => title.startsWith('Stranger'))).toHaveLength(2)
   })
 
-  it('leaves out what the user played a lot lately, puts other takes last, and answers an unknown genre with nothing', async () => {
+  it('leaves out what the user has heard, puts other takes last, and answers an unknown genre with nothing', async () => {
     similar.artists = []
     const user = await signIn()
     const artist = await createArtist({ name: 'Heavy Rotation' })
     const played = await shelf({ artist, title: 'On Repeat', genres: ['trip hop'] })
     await shelf({ artist, title: 'Hall Recordings (Live)', genres: ['trip hop'] })
     await shelf({ artist, title: 'Not Yet', genres: ['trip hop'] })
-    for (let n = 0; n < 3; n++) await createPlay({ userId: user.id, recordingId: played.tracks[0]!.recordingId, albumId: played.albumId, minutesAgo: 30 + n })
+    // One song played through is enough, and another copy of that album is heard too.
+    await createPlay({ userId: user.id, recordingId: played.tracks[0]!.recordingId, albumId: played.albumId, minutesAgo: 30 })
+    await shelf({ artist, title: 'On Repeat', genres: ['trip hop'], owned: false })
     expect((await picks(user, 'trip hop')).map(album => album.title)).toEqual(['Not Yet', 'Hall Recordings (Live)'])
     expect(await picks(user, 'polka')).toEqual([])
     expect((await app.inject({ url: '/api/v1/genres/recommended?genre=', headers: user.headers })).statusCode).toBe(400)

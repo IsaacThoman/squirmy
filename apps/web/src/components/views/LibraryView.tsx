@@ -7,7 +7,6 @@ import { searchesServer } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, Monogram, PlaylistCard, PlaylistRow, type CardPin } from '@/components/music/Cards'
 import { LikedCover } from '@/components/music/CollectionArt'
-import { Rail, RailItem } from '@/components/music/Rail'
 import { Cover } from '@/components/music/Cover'
 import { GridSkeleton, TrackRowsSkeleton } from '@/components/music/Skeletons'
 import { SectionHeader } from '@/components/music/SectionHeader'
@@ -68,8 +67,6 @@ export type LibraryViewProps = {
   /** A genre the albums and songs are narrowed to, from Search's genres. */
   genre?: string
   onClearGenre: () => void
-  /** Under a genre, albums of it recommended for the user, none in their library: a rail above the list. */
-  recommended?: AlbumSummary[]
   /** What the filter shows, undefined while it loads. Songs fill `tracks` instead. */
   items?: LibraryItem[]
   tracks?: TrackSummary[]
@@ -203,13 +200,6 @@ export function LibraryView(props: LibraryViewProps) {
         </div>
 
         {props.playlistFolders}
-        {genre && !searching && props.recommended && props.recommended.length > 0 && (
-          <div className="mb-8">
-            <Rail title="Recommended">
-              {props.recommended.map(album => <RailItem key={album.id}><AlbumCard album={album} onPlay={() => props.onPlayAlbum(album)} /></RailItem>)}
-            </Rail>
-          </div>
-        )}
         {playlistsFailure && !searchFailure && <PlaylistsFailed {...playlistsFailure} />}
 
         {searchFailure

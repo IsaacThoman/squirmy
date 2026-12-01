@@ -8,16 +8,18 @@
  *    albums of it, weighted by plays.
  * 2. **Similar artists** of the three heaviest seeds, from radio's similar-artist data
  *    (Deezer and ListenBrainz, cached for a day).
- * 3. **Candidates**: albums and EPs with a cover that are not in the user's library and that
- *    the user has not played much lately: more by the seeds, by their similar artists, and
- *    whatever else carries the genre. An album tagged with other genres is left out; an
+ * 3. **Candidates**: albums and EPs with a cover that are new to the user: not in their
+ *    library and never played through by them (nor any copy of either, by artist and title).
+ *    More by the seeds, by their similar artists, and whatever else carries the genre. An album tagged with other genres is left out; an
  *    untagged one counts when it is a seed's or similar artist's, and otherwise goes by its
  *    lead artist's genres.
- * 4. **Order**: closeness to the user's artists first, then the genre being the album's own
- *    (and its first), plays by others on this server over 90 days, a recent release, an album
- *    over an EP, a remix, live or reissued version below the rest, and a small turn of the
- *    day, so the rail moves day to day and stays put within one. Each artist's best album
- *    comes first, then a second album for some; no artist has more.
+ * 4. **Order**: finds first. A similar artist counts for more than a seed, and an artist the
+ *    user has never played gets a lift, so more by artists they know comes after artists
+ *    they do not. Then the genre being the album's own (and its first), plays by others on
+ *    this server over 90 days, a recent release, an album over an EP, a remix, live or
+ *    reissued version below the rest, and a small turn of the day, so the rail moves day to
+ *    day and stays put within one. Each artist's best album comes first, then a second
+ *    album for some; no artist has more.
  *
  * Only what the user can play is kept: albums with a file on the server, and on-demand ones
  * (a provider can fetch them) for a user who may have tracks fetched. Copies of one album
@@ -40,9 +42,12 @@ const LIBRARY_ALBUM_PLAYS = 2
 /** Seeds whose similar artists are looked up, heaviest first. */
 const SIMILAR_SEEDS = 3
 const SIMILAR_PER_SEED = 20
-/** An album the user completed this many plays from lately is theirs already, not a find. */
-const PLAYED_ENOUGH = 3
+/** Days of other users' plays that lift an album. */
 const PLAYED_DAYS = 90
+/** How much a seed's and a similar artist's closeness count, and an artist new to the user. */
+const SEED_WEIGHT = 0.5
+const SIMILAR_WEIGHT = 1
+const NEW_ARTIST = 0.3
 /** Candidates summarized before the unplayable ones are dropped. */
 const CANDIDATES = 120
 /** An artist's best albums summarized, more than it may show, in case some do not play. */
@@ -90,6 +95,18 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
   return sql`
     with seeds as (select * from unnest(${ids(seeds)}, ${weights(seeds)}) as s(id, weight)),
     alike as (select * from unnest(${ids(similar)}, ${weights(similar)}) as s(id, weight)),
+    -- Albums the user knows, by artist and title so another copy of one is known too: their
+    -- library's, and those they played a song of through.
+    known as (
+      select k.match_key from albums k where k.id in (${libraryAlbumIds(userId)})
+      union
+      select k.match_key from plays mine join albums k on k.id = mine.album_id
+      where mine.user_id = ${userId} and ${completedPlay('mine')}
+    ),
+    heard as (
+      select distinct ${playArtist('r')} as id from plays mine join recordings r on r.id = mine.recording_id
+      where mine.user_id = ${userId} and ${completedPlay('mine')}
+    ),
     others as (
       select p.album_id, count(*)::float8 as plays from plays p
       where p.user_id <> ${userId} and ${completedPlay('p')} and p.album_id is not null
@@ -98,7 +115,8 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
     ),
     scored as (
       select distinct on (al.match_key) al.id, al.primary_artist_id as "artistId",
-        coalesce(sd.weight, 0) + 0.8 * coalesce(sm.weight, 0)
+        ${SEED_WEIGHT}::float8 * coalesce(sd.weight, 0) + ${SIMILAR_WEIGHT}::float8 * coalesce(sm.weight, 0)
+          + case when sd.id is null and not exists (select 1 from heard h where h.id = pa.id) then ${NEW_ARTIST}::float8 else 0 end
           + case when ${hasGenre('al', genre)} then 0.35 else 0 end
           + case when lower(al.genres[1]) = lower(${genre}) then 0.15 else 0 end
           + least(ln(1 + coalesce(o.plays, 0)) / 10, 0.3)
@@ -123,15 +141,11 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
           else ${hasGenre('pa', genre)}
         end
         and not ${albumIsMember('al.id', userId)}
+        and al.match_key not in (select k.match_key from known k where k.match_key is not null)
         and not exists (
           select 1 from album_artists aa join blocked_artists ba on ba.artist_id = aa.artist_id
           where aa.album_id = al.id and ba.user_id = ${userId}
         )
-        and (
-          select count(*) from plays mine
-          where mine.user_id = ${userId} and mine.album_id = al.id and ${completedPlay('mine')}
-            and mine.started_at > now() - make_interval(days => ${PLAYED_DAYS})
-        ) < ${PLAYED_ENOUGH}
       -- One row of copies of an album: the one with a file here, else the most complete.
       order by al.match_key,
         exists (select 1 from media_files f where f.album_id = al.id and f.missing_since is null) desc,
