@@ -15,6 +15,8 @@ type ReactStats = {
   mounts: Record<string, number>;
   trackComponents: boolean;
   roots: unknown[];
+  /** The window's commits: when each happened (`performance.now()`), what it mounted and rendered. */
+  commitLog: { at: number; mounts: number; renders: number }[];
   reset(): void;
 };
 
@@ -174,7 +176,11 @@ export type Metrics = {
   frames: FrameStats;
   js: GapStats;
   cpu: { mainMs: number; jsMs: number; processMs: number };
-  react: { commits: number; renderMs?: number; worstRenderMs?: number; renders: Record<string, number>; mounts: Record<string, number>; totalRenders: number; totalMounts: number };
+  react: {
+    commits: number; renderMs?: number; worstRenderMs?: number; renders: Record<string, number>; mounts: Record<string, number>; totalRenders: number; totalMounts: number;
+    /** The window's commits: when each happened from the window's start, what it mounted and rendered. */
+    commitLog?: { atMs: number; mounts: number; renders: number }[];
+  };
   network: ReturnType<Network['read']>;
   images: { started: number; finished: number };
   memoryMB: number;
@@ -217,6 +223,7 @@ export class Window {
         ...(react && react.renderMs > 0 ? { renderMs: round(react.renderMs), worstRenderMs: round(react.worstRenderMs) } : {}),
         totalRenders: sum(renders),
         totalMounts: sum(mounts),
+        ...(react?.commitLog ? { commitLog: react.commitLog.map(commit => ({ atMs: round(commit.at - this.started), mounts: commit.mounts, renders: commit.renders })) } : {}),
         renders: topCounts(renders, 25),
         mounts: topCounts(mounts, 15),
       },
