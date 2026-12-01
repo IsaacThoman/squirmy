@@ -66,7 +66,7 @@ export type SearchTopResult = z.infer<typeof SearchTopResult>
 /**
  * One result's place in the single list a client shows, all kinds mixed. `score` is 0..1:
  * how well the name matches the query (the whole name, its start, a word of it, its
- * artist), scaled by how prominent the item is (the provider's fans and play counts, the
+ * artist; for a song, also its lyrics holding the query as a phrase), scaled by how prominent the item is (the provider's fans and play counts, the
  * viewer's library, plays and likes), so a famous artist whose name starts with the query
  * leads an obscure one named exactly that. Scores of the library's and the catalog's
  * answers to the same query are on one scale and may be compared.

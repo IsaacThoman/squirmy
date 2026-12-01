@@ -55,8 +55,8 @@ const skippable = 2
 /** The least a word weighs, however common: "the", "you". */
 const minimumWeight = 0.1
 /**
- * Candidates ordered by their scores: the contract's last page (offset 450, limit 50). They
- * are picked by exact phrase, then cover density, which keeps near phrases among them.
+ * How many candidates are scored: enough for the contract's last page (offset 450, limit 50).
+ * Exact phrases are picked first, then by cover density, which keeps near phrases among them.
  */
 const candidateLimit = 500
 
