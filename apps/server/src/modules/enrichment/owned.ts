@@ -23,7 +23,9 @@ const isrcLookups = 30
 /**
  * Album detail first, then for an album with present files: the cover, a description,
  * Deezer ids, and a lyrics lookup for each owned recording without lyrics. Marks the
- * album `enriched_at` when every step succeeded.
+ * album `enriched_at` when every step succeeded. Tells pages, Home and the library only
+ * when a step found something: the sweep retries an album whose source failed every half
+ * hour, and each retry refetched every holder's Home and library.
  */
 export async function enrichAlbum(id: string): Promise<void> {
   await albumDetailRun(id)
@@ -35,7 +37,7 @@ export async function enrichAlbum(id: string): Promise<void> {
     where a.id = ${albumId}`)
   if (!album) return
 
-  const found: { deezer: DeezerAlbum | null } = { deezer: null }
+  const found: { deezer: DeezerAlbum | null; shown: boolean } = { deezer: null, shown: false }
   const steps = [
     await attempt('Deezer ids', async () => {
       found.deezer = await linkDeezer(albumId, album.barcode)
@@ -44,12 +46,17 @@ export async function enrichAlbum(id: string): Promise<void> {
         await linkExternalId('deezer', 'artist', String(dz.artist.id), album.primaryArtistId)
       }
     }),
-    await attempt('cover', () => ownedCover(albumId, { releaseMbid: album.releaseMbid, groupMbid: album.mbid, deezerCover: found.deezer?.coverUrl ?? null })),
-    await attempt('description', () => addDescription(albumId, album, found.deezer)),
+    await attempt('cover', async () => {
+      if (await ownedCover(albumId, { releaseMbid: album.releaseMbid, groupMbid: album.mbid, deezerCover: found.deezer?.coverUrl ?? null })) found.shown = true
+    }),
+    await attempt('description', async () => {
+      if (await addDescription(albumId, album, found.deezer)) found.shown = true
+    }),
   ]
   await queueLyrics(albumId)
   if (steps.every(Boolean)) await db.update(albums).set({ enrichedAt: new Date() }).where(eq(albums.id, albumId))
-  await albumChanged(albumId)
+  // Deezer's page links the songs and their explicit flags, which the page shows.
+  if (found.deezer || found.shown) await albumChanged(albumId)
 }
 
 /**
@@ -101,14 +108,14 @@ async function linkTracksByIsrc(albumId: string): Promise<Map<number, number>> {
  * Keeps a stored cover that is at least 500 px on its short side (folder or embedded art,
  * usually). Otherwise downloads, in order, the Cover Art Archive's release front, its
  * release-group front and Deezer's cover until one is 500 px, stores them, and uses the
- * largest when it beats what the album has.
+ * largest when it beats what the album has. Returns whether it gave the album a cover.
  */
-async function ownedCover(albumId: string, sources: { releaseMbid: string | null; groupMbid: string | null; deezerCover: string | null }) {
+async function ownedCover(albumId: string, sources: { releaseMbid: string | null; groupMbid: string | null; deezerCover: string | null }): Promise<boolean> {
   const [current] = await db.select({ status: assets.status, width: assets.width, height: assets.height }).from(albums)
     .innerJoin(assets, eq(assets.id, albums.artworkAssetId)).where(eq(albums.id, albumId))
   const side = (asset: { width: number | null; height: number | null } | undefined) => Math.min(asset?.width ?? 0, asset?.height ?? 0)
   let best = { id: null as string | null, side: current?.status === 'ready' ? side(current) : 0 }
-  if (best.side >= goodCoverPx) return
+  if (best.side >= goodCoverPx) return false
 
   const candidates = [
     () => (sources.releaseMbid ? coverart.getReleaseCover(sources.releaseMbid) : null),
@@ -122,11 +129,13 @@ async function ownedCover(albumId: string, sources: { releaseMbid: string | null
     const asset = url && image ? await storeImage(image.bytes, { kind: 'cover', source: url }).catch(() => null) : null
     if (asset && side(asset) > best.side) best = { id: asset.id, side: side(asset) }
   }
-  if (best.id) await assignAlbumArtwork(albumId, best.id, { onlyIfEmpty: false })
+  if (!best.id) return false
+  await assignAlbumArtwork(albumId, best.id, { onlyIfEmpty: false })
+  return true
 }
 
-/** The English Wikipedia summary linked from the release group, and Deezer's genres when MusicBrainz has none. */
-async function addDescription(albumId: string, album: { mbid: string | null; description: string | null; genres: string[] }, dz: DeezerAlbum | null) {
+/** The English Wikipedia summary linked from the release group, and Deezer's genres when MusicBrainz has none. Returns whether it wrote either. */
+async function addDescription(albumId: string, album: { mbid: string | null; description: string | null; genres: string[] }, dz: DeezerAlbum | null): Promise<boolean> {
   const update: Partial<typeof albums.$inferInsert> = {}
   if (album.genres.length === 0 && dz && dz.genres.length > 0) update.genres = dz.genres
   if (!album.description && album.mbid) {
@@ -135,7 +144,9 @@ async function addDescription(albumId: string, album: { mbid: string | null; des
     const summary = qid ? await wikidata.getWikipediaSummary(qid) : null
     if (summary) Object.assign(update, { description: summary.text, descriptionSource: 'wikipedia' })
   }
-  if (Object.keys(update).length > 0) await db.update(albums).set({ ...update, updatedAt: new Date() }).where(eq(albums.id, albumId))
+  if (Object.keys(update).length === 0) return false
+  await db.update(albums).set({ ...update, updatedAt: new Date() }).where(eq(albums.id, albumId))
+  return true
 }
 
 /** Queues a lyrics lookup for each owned recording of the album that has no lyrics row. */
