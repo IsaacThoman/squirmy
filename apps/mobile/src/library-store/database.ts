@@ -4,6 +4,9 @@ import type { Dirty, LibraryIndex, PlaylistHead } from './model';
 
 let opening: Promise<SQLiteDatabase> | undefined;
 
+/** The tables' layout. A change of layout raises it. */
+const schemaVersion = 1;
+
 /**
  * The synced library, one row per entity and account: albums (with their songs' keys),
  * artists, playlists (their items in a column of their own, read after the rest), track
@@ -15,8 +18,18 @@ let opening: Promise<SQLiteDatabase> | undefined;
 function open(): Promise<SQLiteDatabase> {
   opening ??= (async () => {
     const db = await openDatabaseAsync('library.db');
+    await db.execAsync('PRAGMA journal_mode = WAL');
+    // Everything here is a copy of the server's: tables of another layout are dropped, and the
+    // next launch takes a snapshot again.
+    const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    if (version?.user_version !== schemaVersion) {
+      await db.execAsync(`
+        DROP TABLE IF EXISTS sync_state; DROP TABLE IF EXISTS albums; DROP TABLE IF EXISTS artists;
+        DROP TABLE IF EXISTS playlists; DROP TABLE IF EXISTS tracks; DROP TABLE IF EXISTS likes;
+        PRAGMA user_version = ${schemaVersion};
+      `);
+    }
     await db.execAsync(`
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS sync_state (account TEXT PRIMARY KEY NOT NULL, seq TEXT, library TEXT, snapshot_cursor TEXT, synced_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS albums (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS artists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
