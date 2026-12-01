@@ -7,7 +7,8 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { downloadNetwork } from '../downloads/files';
-import { playbackRequest, startEngine } from '../player/engine';
+import { playbackRequest, runningEngine, startEngine } from '../player/engine';
+import type { PlaybackEngineKind } from '../player/engine/setting';
 import { StreamingCacheContext } from './context';
 import { cacheIndex } from './database';
 import { cacheFiles } from './files';
@@ -68,11 +69,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       },
       artworkUrl: artwork => artworkUrl(live.current.serverUrl, artwork, keptArtSize),
     };
-    // Once the engine has started (off the JavaScript thread), which says whether it keeps what it streams.
-    let stop: (() => void) | undefined;
-    let cancelled = false;
-    void startEngine().then(engine => {
-      if (cancelled) return;
+    const open = (engine: PlaybackEngineKind) => {
       const network = downloadNetwork();
       const next = new StreamingCache({
         index: cacheIndex(account), files: cacheFiles(), network, source,
@@ -86,15 +83,25 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       });
       next.start();
       setCache(next);
-      stop = () => {
+      return () => {
         next.dispose();
         network.dispose();
-        setCache(null);
       };
+    };
+    // The engine starts off the JavaScript thread meanwhile; should the native one fail to, the
+    // cache is made again for the classic one, which does not keep what it streams.
+    const engine = runningEngine();
+    let close = open(engine);
+    let cancelled = false;
+    void startEngine().then(started => {
+      if (cancelled || started === engine) return;
+      close();
+      close = open(started);
     });
     return () => {
       cancelled = true;
-      stop?.();
+      close();
+      setCache(null);
     };
   }, [account]);
 

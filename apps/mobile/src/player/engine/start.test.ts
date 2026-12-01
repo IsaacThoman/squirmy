@@ -49,6 +49,19 @@ describe('starting the engine', () => {
     warn.mockRestore();
   });
 
+  it('asks the server for the classic engine once a native start that was under way fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let fail: (error: Error) => void = () => undefined;
+    fake.native.start.mockImplementation(() => new Promise<void>((_, reject) => { fail = reject; }));
+    const { runningEngine, startEngine, playbackRequest } = await import('./index');
+    expect(runningEngine()).toBe('native');
+    expect(playbackRequest().engine).toBe('native');
+    fail(new Error('no engine'));
+    await expect(startEngine()).resolves.toBe('classic');
+    expect(playbackRequest().engine).toBeUndefined();
+    warn.mockRestore();
+  });
+
   it('falls back when the start throws at once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     fake.native.start.mockImplementation(() => { throw new Error('missing'); });
