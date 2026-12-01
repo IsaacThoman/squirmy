@@ -37,15 +37,16 @@ export function searchItems(
 
 /**
  * What to show for the query typed: `full` once both the library and the catalog have
- * answered (either may have failed), `partial` once one answer has waited `catalogWaitMs` for
- * the other, else `wait`, which keeps the last results on screen. Either may answer first: a
- * catalog answer alone, shown at once, would be replaced by the merged list a moment later.
+ * answered (either may have failed), `partial` once the library's answer has waited
+ * `catalogWaitMs` for the catalog's, else `wait`, which keeps the last results on screen.
+ * The catalog's answer alone is never shown, though it often comes first: the library's
+ * (the server's own music, ranked among it) would replace the whole list a moment later.
  */
 export function searchStage({ library, catalog, catalogFailed, waited }: {
   library: boolean; catalog: boolean; catalogFailed: boolean; waited: boolean;
 }): 'wait' | 'partial' | 'full' {
   if (library && (catalog || catalogFailed)) return 'full';
-  return (library || catalog) && waited ? 'partial' : 'wait';
+  return library && waited ? 'partial' : 'wait';
 }
 
 type NoticeInput = {

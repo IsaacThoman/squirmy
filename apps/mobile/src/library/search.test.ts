@@ -57,7 +57,7 @@ describe('searchItems', () => {
 });
 
 describe('searchStage', () => {
-  it('waits for both answers, or for a moment after the first', () => {
+  it('waits for both answers, or for a moment after the library’s', () => {
     expect(searchStage({ library: false, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
     expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
     expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: true })).toBe('partial');
@@ -65,9 +65,9 @@ describe('searchStage', () => {
     expect(searchStage({ library: true, catalog: true, catalogFailed: false, waited: false })).toBe('full');
   });
 
-  it('keeps the last results while the catalog has answered and the library has not', () => {
+  it('keeps the last results while only the catalog has answered, however long the library takes', () => {
     expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: false })).toBe('wait');
-    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: true })).toBe('partial');
+    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: true })).toBe('wait');
   });
 });
 
