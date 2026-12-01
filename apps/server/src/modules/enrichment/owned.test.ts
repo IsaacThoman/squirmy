@@ -18,7 +18,7 @@ import { home } from '../catalog/home.js'
 import { fetchLyrics } from './lyrics.js'
 import { enrichAlbum } from './owned.js'
 import { newReleaseAlbumIds, refreshNewReleases } from './releases.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 import { sweep } from './sweep.js'
 import { albumRow } from '../../test/enrichment-stubs.js'
 
@@ -65,7 +65,7 @@ describe('owned music enrichment', () => {
   })
   beforeEach(() => setDetailBudget(60_000))
   afterAll(async () => {
-    setDetailBudget(4000)
+    resetDetailBudget()
     await app.close()
   })
 
