@@ -8,7 +8,7 @@ describe('followPendingDetail', () => {
 
   it('asks with wait until an answer is final, handing each answer on', async () => {
     const answers: Page[] = [{ n: 1, detailPending: true }, { n: 2 }]
-    const ask = vi.fn(async () => answers.shift()!)
+    const ask = vi.fn(async (_wait: number) => answers.shift()!)
     const seen: number[] = []
     const final = await followPendingDetail({
       ask, pending: (page) => Boolean(page.detailPending), onAnswer: (page) => seen.push(page.n), signal: new AbortController().signal, forMs: 60_000,
