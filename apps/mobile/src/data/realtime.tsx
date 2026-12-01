@@ -11,6 +11,7 @@ import { socketAddress } from '../account/address';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/bridge';
 import { applyChanges } from './changes';
 import { Echoes } from './echoes';
+import { socketTransports } from './nativeSocket';
 import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
 import { refreshAfterReconnect } from './reconnect';
@@ -110,9 +111,10 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     if (!serverUrl || !token) return;
     const { origin, path } = socketAddress(serverUrl);
     // WebSocket first; long-polling when it cannot open, e.g. behind a proxy that does not
-    // pass on the upgrade. The web app gets the same fallback from socket.io's defaults.
+    // pass on the upgrade. The web app gets the same fallback from socket.io's defaults. On
+    // iOS the WebSocket is the app's own, off the main thread (`socketTransports`).
     const next: SquirmySocket = io(origin, {
-      path, auth: { token }, transports: ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
+      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
