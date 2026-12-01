@@ -1,4 +1,4 @@
-import { ARTIST_BLOCKED_LABEL, artistBlocked, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -156,7 +156,7 @@ export function seedOf(track: TrackSummary, blocked = false): QueueSeed {
  * The playable tracks of a list as seeds, and where `start` (an index into `tracks`)
  * lands among them. A gray start falls through to the next playable track. `playable`
  * decides what counts, e.g. only downloads while offline. When `keepBlocked` is given,
- * tracks by a blocked artist that are otherwise playable stay in the list marked
+ * blocked tracks (or ones by a blocked artist) that are otherwise playable stay in the list marked
  * `blocked: true` so they appear grayed out in the queue and are skipped, while `startIndex`
  * still lands on an unblocked track (or returns empty if none are unblocked).
  */
@@ -202,10 +202,11 @@ function allEntries(session: Entries): QueueEntry[] {
  * one that is not on the phone says "Not downloaded". An entry whose summary has not loaded
  * yet is not grayed, so rows do not flash.
  */
-export function queueRow(entry: Pick<QueueEntry, 'state' | 'blocked'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }) | undefined, {
+export function queueRow(entry: Pick<QueueEntry, 'state' | 'blocked'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }) | undefined, {
   playable, offline, viewer,
 }: { playable: boolean; offline: boolean; viewer: Viewer | null | undefined }): { detail: string; unavailable: boolean } {
-  if (entry.blocked || (track && artistBlocked(track, viewer))) return { detail: ARTIST_BLOCKED_LABEL, unavailable: true };
+  // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
+  if (entry.blocked || isTrackBlocked(track, viewer)) return { detail: blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL, unavailable: true };
   if (entry.state === 'failed') return { detail: UNAVAILABLE_LABEL, unavailable: true };
   if (track && !playable) return { detail: unavailableReason(track, offline, viewer), unavailable: true };
   return { detail: track?.artistCredit ?? '', unavailable: false };

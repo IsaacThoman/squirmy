@@ -23,7 +23,7 @@ const nothingPlayable = () => new AppError(409, 'nothing_playable', 'Nothing by 
 
 /**
  * The track (a resolved id) as a radio or a Similar songs mix starts from it, by the rule the
- * queue applies (`playable`); a blocked artist's song never starts one either. Else 409
+ * queue applies (`playable`); a blocked song, or one by a blocked artist, never starts one either. Else 409
  * `not_playable`.
  */
 export async function startableTrack(userId: string, trackId: string): Promise<TrackSummary> {
