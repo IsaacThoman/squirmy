@@ -6,7 +6,7 @@ import { getSql } from '../../database/client.js'
 export const librarySearchIndexes = {
   albums_match_key_unicode: 'on albums using gin (search_unicode_bigrams(match_key))',
   artists_name_key_unicode: 'on artists using gin (search_unicode_bigrams(name_key))',
-  lyrics_search: "on lyrics using gin (to_tsvector('simple', search_lyric_text(plain, synced))) where not instrumental",
+  lyrics_search: 'on lyrics using gin (search_vector) where not instrumental',
   recordings_match_key_unicode: 'on recordings using gin (search_unicode_bigrams(match_key))',
 }
 type LibrarySearchIndex = keyof typeof librarySearchIndexes
