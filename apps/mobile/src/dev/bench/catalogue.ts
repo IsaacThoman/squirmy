@@ -64,6 +64,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'player.lyrics', driver: true, description: 'Open Lyrics while a synced-lyrics song plays; 15 s of auto-scroll.', conditions: ['playing'] },
   { name: 'player.queue', driver: true, description: 'Open the queue (500 songs): settle, fling down five times, drag a row.', conditions: play },
   { name: 'player.idle', description: 'Now Playing open and still for 10 s: the cost of the progress ticking.', conditions: play },
+  { name: 'player.scrub', driver: true, description: 'Now Playing: drag the position slowly across half the bar (1 s), then quickly back past the start (0.15 s).', conditions: play },
 
   // Sheets
   { name: 'sheets.track-actions', description: 'Song menu sheet: open, settle, dismiss.', conditions: open },

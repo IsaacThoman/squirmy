@@ -7,9 +7,9 @@ import Animated, {
   cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import type { QueueEntry, SessionQueue, SessionState } from '@squirmy/contracts';
+import type { QueueEntry } from '@squirmy/contracts';
 import { useTrack } from '../data/library';
-import { usePlaybackActions } from '../playback';
+import { usePlaybackActions, useSessionSelection } from '../playback';
 import { selectionFeedback } from './design';
 import { landedPage, nextEntry, previousEntry, skipCommits, skipDirection, swipeOffset, type PendingSkip } from './skipSwipe';
 import type { Motion } from './transition';
@@ -177,10 +177,17 @@ function useLine(entry: QueueEntry | null): TitleLine | null {
  * The songs a swipe would go to, as the session would play them (shuffle, repeat and
  * Autoplay included), on whichever device plays: null where there is none.
  */
-export function useSkipNeighbours(session: SessionState, queue: SessionQueue): { previous: TitleLine | null; next: TitleLine | null } {
-  const entries = { ...session, ...queue };
-  return { previous: useLine(previousEntry(entries)), next: useLine(nextEntry(entries)) };
+export function useSkipNeighbours(): { previous: TitleLine | null; next: TitleLine | null } {
+  // Picked on each broadcast, but redrawn only when the entries either side change.
+  const { previous, next } = useSessionSelection(({ session, queue }) => {
+    const entries = { ...session, ...queue };
+    return { previous: previousEntry(entries), next: nextEntry(entries) };
+  }, sameNeighbours);
+  return { previous: useLine(previous), next: useLine(next) };
 }
+
+type Neighbours = { previous: QueueEntry | null; next: QueueEntry | null };
+const sameNeighbours = (a: Neighbours, b: Neighbours) => a.previous === b.previous && a.next === b.next;
 
 /**
  * The bubble's title and subtitle, between the cover and the buttons, with the songs before
