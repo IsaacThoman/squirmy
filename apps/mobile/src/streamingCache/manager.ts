@@ -209,9 +209,13 @@ export class StreamingCache {
       // The song playing when the outlook first arrived was played before the rows were there to mark.
       const playing = this.outlook.role === 'active' ? this.outlook.current?.trackId : undefined;
       if (playing) this.markPlayed(playing);
-      // What can play with no connection changed, from nothing to what the index holds.
-      this.filesVersion += 1;
-      this.changed();
+      // What can play with no connection changed, from nothing to what the index holds. Readers
+      // see the cache from the start, empty until now, so only an index with something in it is
+      // news: an empty one re-renders nothing.
+      if (this.rows.size) {
+        this.filesVersion += 1;
+        this.changed();
+      }
       this.pump();
     } finally {
       this.markReady();

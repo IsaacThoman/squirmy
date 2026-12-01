@@ -204,8 +204,11 @@ export class DownloadManager {
         this.changed();
         this.pump();
       });
-      this.changed();
-      this.filesChanged();
+      // Readers see the manager from the start, empty until now: only downloads are news.
+      if (this.rows.size || this.collections.size) {
+        this.changed();
+        this.filesChanged();
+      }
       this.pump();
     } finally {
       this.markReady();
