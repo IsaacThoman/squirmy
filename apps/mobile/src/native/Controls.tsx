@@ -2,7 +2,7 @@ import { Button, Image, Menu, ProgressView, RNHostView } from '@expo/ui/swift-ui
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityLabel, background, buttonStyle, contentShape, controlSize, frame, menuIndicator, progressViewStyle, shapes, tint,
 } from '@expo/ui/swift-ui/modifiers';
-import { View } from 'react-native';
+import { View, type ColorValue } from 'react-native';
 import type { ComponentProps } from 'react';
 import type { Artwork, TrackSummary } from '@squirmy/contracts';
 import { trackActionKey, useRunTrackAction, useTrackActions, type TrackAction, type TrackActionOptions } from '../library/trackActions';
@@ -26,7 +26,8 @@ export function IconButton({ symbol, label, size = 20, color, width = 44, height
   symbol: string;
   label: string;
   size?: number;
-  color?: string;
+  /** A palette color, or a system one (`PlatformColor`). */
+  color?: ColorValue;
   width?: number;
   height?: number;
   selected?: boolean;
