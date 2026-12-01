@@ -8,6 +8,7 @@ public final class MenusModule: Module {
 
     ExpoUIView(ActionMenuView.self)
     ExpoUIView(SwipeRowView.self)
+    ExpoUIView(QueueRowView.self)
   }
 }
 
@@ -87,7 +88,7 @@ private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
 }
 
 /** The entries of a menu, decoded from their JSON only when SwiftUI draws the menu. */
-private struct MenuEntries: View {
+struct MenuEntries: View {
   private var json: String?
   private var entries: [MenuEntry]?
   let select: (String) -> Void
