@@ -11,7 +11,7 @@ import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSample
 const tierRank: Record<AudioTier, number> = { lossy: 0, lossless: 1, hi_res_lossless: 2 }
 
 /**
- * The format pill of an album's header ("FLAC", "MP3 320kbps"): the format of the version that
+ * The format line of an album's header ("FLAC", "MP3 320kbps"): the format of the version that
  * plays. A picked version says its own. Automatic plays each song from its best copy, so it says
  * the best version that has every song, or the best held at all when none has. The bitrate is
  * the version's mean, in the familiar step it rounds to. Null when the server holds no files.

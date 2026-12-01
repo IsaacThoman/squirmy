@@ -212,6 +212,8 @@ final class Engine {
   var session: EngineSession?
 
   private let output: AudioOutput
+  /// What the playing bars hear (`SpectrumMeter`), fed everything queued.
+  private let spectrum: SpectrumMeter?
   private let factory: SourceFactory
   private let config: EngineConfig
   private let now: () -> TimeInterval
@@ -271,8 +273,10 @@ final class Engine {
 
   init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
        queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive),
+       spectrum: SpectrumMeter? = nil,
        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
     self.output = output
+    self.spectrum = spectrum
     self.factory = factory
     self.config = config
     self.queue = queue
@@ -572,6 +576,7 @@ final class Engine {
     noteDryOutput()
     fill()
     runClock()
+    spectrum?.setClock(frame: output.currentFrame(), rate: Double(output.rate), sampleRate: output.sampleRate, at: now())
     requestDecoding()
     forgetHistory()
     if current == nil && next == nil && !holding && outgoing == nil { stopTicking() }
@@ -910,6 +915,7 @@ final class Engine {
 
   private func enqueuePCM(_ samples: ArraySlice<Float>, at frame: Int64) {
     pcmHistory.append(samples, at: frame)
+    spectrum?.analyze(samples, at: frame, sampleRate: output.sampleRate)
     output.enqueue(samples, at: frame)
   }
 
@@ -1126,6 +1132,7 @@ final class Engine {
     enqueued = playhead
     segments.removeAll()
     pcmHistory.reset()
+    spectrum?.reset()
     limiter.reset()
     equalizer.reset()
     marks.removeAll()
@@ -1327,6 +1334,7 @@ final class Engine {
     timelineStart = 0
     segments.removeAll()
     pcmHistory.reset()
+    spectrum?.reset()
     if outgoing != nil && current == nil && !holding { session?.deactivate() }
     outgoing = nil
     limiter = Limiter(sampleRate: rate)
@@ -1416,5 +1424,6 @@ final class Engine {
   private func stopTicking() {
     timer?.cancel()
     timer = nil
+    spectrum?.setClock(frame: output.currentFrame(), rate: 0, sampleRate: output.sampleRate, at: now())
   }
 }
