@@ -10,7 +10,7 @@ const album = (id: string, availability: AlbumSummary['availability'] = 'full'):
 });
 const track = (id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1, album: null, disc: null, position: null,
-  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 });
 const playlist = (id: string, name: string): PlaylistSummary => ({
   id, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false,

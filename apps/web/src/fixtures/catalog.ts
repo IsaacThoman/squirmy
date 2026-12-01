@@ -273,6 +273,7 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
       hasLyrics: Boolean(song.lyrics),
       inLibrary: collected,
       rating: null,
+      blocked: false,
     }
     tracksBySlug.set(song.slug, track)
     return track

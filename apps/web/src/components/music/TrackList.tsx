@@ -31,7 +31,7 @@ import { useEndReached } from './use-end-reached'
  * `like` is the heart, which saves the track to the library or takes it out. `add-to:<playlist id>`
  * adds the track to a playlist; `add-to:new` starts one with it.
  */
-export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}`
+export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
 
 export type PlaylistChoice = { id: string; name: string }
 
