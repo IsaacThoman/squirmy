@@ -1,5 +1,6 @@
 import {
   ActivityResponse,
+  SyncChanges, SyncChangesQuery, SyncSnapshotPage, SyncSnapshotQuery, SyncTracks, SyncTracksRequest,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -477,6 +478,11 @@ export function createApiClient(options: ApiClientOptions) {
       directories: (query: DirectoryQuery = {}) => get('/admin/fs', DirectoryListing, query),
       /** How much the provider cache holds against its limit. */
       acquisitionUsage: () => get('/admin/acquisition/usage', AcquisitionUsage),
+    },
+    sync: {
+      snapshot: (query: SyncSnapshotQuery = {}, options?: CallOptions) => get('/sync/snapshot', SyncSnapshotPage, SyncSnapshotQuery.parse(query), options),
+      changes: (query: SyncChangesQuery, options?: CallOptions) => get('/sync/changes', SyncChanges, SyncChangesQuery.parse(query), options),
+      tracks: (body: SyncTracksRequest) => send('POST', '/sync/tracks', SyncTracks, SyncTracksRequest.parse(body)),
     },
     library: {
       roots: () => get('/admin/library/roots', LibraryRootList),

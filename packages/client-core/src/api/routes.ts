@@ -64,6 +64,9 @@ export const apiRoutes = {
   'admin.directories': 'GET /admin/fs',
   'admin.acquisitionUsage': 'GET /admin/acquisition/usage',
 
+  'sync.snapshot': 'GET /sync/snapshot',
+  'sync.changes': 'GET /sync/changes',
+  'sync.tracks': 'POST /sync/tracks',
   'library.roots': 'GET /admin/library/roots',
   'library.createRoot': 'POST /admin/library/roots',
   'library.updateRoot': 'PATCH /admin/library/roots/:id',

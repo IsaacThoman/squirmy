@@ -197,6 +197,15 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
  */
 export async function albumDetail(userId: string, id: string): Promise<AlbumDetail> {
   const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'))
+  return albumPage(userId, id, { online: true, settled })
+}
+
+/** Sync reads the same page without starting enrichment or acquisition. */
+export async function syncAlbumDetail(userId: string, id: string): Promise<AlbumDetail> {
+  return albumPage(userId, id, { online: false, settled: true })
+}
+
+async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {
   // Completing a stub may merge it into the album's existing row.
   const albumId = await resolveOrThrow('albums', id, 'album')
   // The edition whose songs the page lists: the viewer's pick, else the album's own.
@@ -220,13 +229,13 @@ export async function albumDetail(userId: string, id: string): Promise<AlbumDeta
       where a.id = ${albumId}`),
     albumTrackList(albumId, shown.editionId),
     getServerSettings(),
-    albumVersionIds(albumId).then(albumSummaries),
+    online ? albumVersionIds(albumId).then(albumSummaries) : [],
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
 
   // Clean versions stand in for explicit songs for a user who has explicit content off.
   const summaries = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
-  await queueAlbumResolve(summaries.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
+  if (online) await queueAlbumResolve(summaries.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {
     const summary = summaries[index]
