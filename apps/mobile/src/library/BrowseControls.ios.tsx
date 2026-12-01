@@ -26,6 +26,14 @@ const labelFont = font({ textStyle: 'subheadline', weight: 'semibold' });
 const iconGlass = [buttonStyle('glass'), buttonBorderShape('circle')] as const;
 /** Between the tiles of a grid row. */
 const gridGap = 12;
+/** Between a tile's cover and its titles, and between its title and subtitle. */
+const tileSpacing = 6;
+const titleSpacing = 2;
+/**
+ * A tile's titles at the default text size as most are: two lines of title (most wrap in a
+ * tile's width) and one of subtitle.
+ */
+const typicalText = 54;
 
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
   const colors = useColors();
@@ -150,7 +158,15 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
  * a hosting controller of its own, which made a tile's host most of what it cost to show.
  */
 export function CollectionGridRow({ items }: CollectionGridRowProps) {
-  return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.gridRow}>
+  const { fontScale } = useWindowDimensions();
+  // The height of most rows, until SwiftUI has measured this one and its height replaces this.
+  // Before that, React Native lays the row's views out in a column, a cover above each other
+  // cover, about twice the row's height: the list then took a few new rows for a screenful,
+  // dropped the others it had just mounted, and mounted them again once the rows shrank, which
+  // doubled the tiles a fling mounted. The closer the guess, the fewer rows the list mounts that
+  // it then finds it did not need.
+  const estimate = (items[0]?.size ?? 0) + tileSpacing + titleSpacing + typicalText * fontScale;
+  return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={[styles.gridRow, { height: estimate }]}>
     <HStack alignment="top" spacing={gridGap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
       {items.map(({ id, ...item }) => <CollectionTileButton key={id} {...item} />)}
     </HStack>
@@ -176,9 +192,9 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
   const colors = useColors();
   const large = isAccessibilitySize(useWindowDimensions().fontScale);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
-    <VStack alignment="leading" spacing={6} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
+    <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
-      <VStack alignment="leading" spacing={2}>
+      <VStack alignment="leading" spacing={titleSpacing}>
         {/* Up to four lines (five at accessibility sizes), cut in the middle: editions of one
             release differ at the end of the title ("… (Acoustic Version)"), which a cut at the
             end would hide, and in a narrow grid tile the qualifier alone can take two lines. */}
