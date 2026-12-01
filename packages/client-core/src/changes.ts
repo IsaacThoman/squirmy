@@ -6,15 +6,55 @@ type QueryKey = readonly unknown[]
 /** New field values by entity id. */
 export type EntityPatches = ReadonlyMap<string, Readonly<Record<string, unknown>>>
 
+const indexed = new WeakMap<object, ReadonlySet<string>>()
+const noIds: ReadonlySet<string> = new Set()
+
+/**
+ * Every `id` anywhere in `data`, an answer a cache holds. Remembered per answer: answers
+ * are replaced, never changed in place, so an answer read again (a patch, a heart, a page
+ * looking for a summary) is not walked again, and one that names none of the ids at hand
+ * is passed over with a few lookups however big it is.
+ */
+export function entityIds(data: unknown): ReadonlySet<string> {
+  if (!data || typeof data !== 'object') return noIds
+  let ids = indexed.get(data)
+  if (!ids) {
+    const found = new Set<string>()
+    collectIds(data, found)
+    indexed.set(data, found)
+    ids = found
+  }
+  return ids
+}
+
+function collectIds(data: object, into: Set<string>) {
+  if (Array.isArray(data)) {
+    for (const item of data) if (item && typeof item === 'object') collectIds(item as object, into)
+    return
+  }
+  const record = data as Record<string, unknown>
+  if (typeof record.id === 'string') into.add(record.id)
+  for (const value of Object.values(record)) if (value && typeof value === 'object') collectIds(value, into)
+}
+
+/** Whether `data` names any of `ids` (`entityIds`). */
+export function mentionsAny(data: unknown, ids: Iterable<string>): boolean {
+  const known = entityIds(data)
+  if (known.size === 0) return false
+  for (const id of ids) if (known.has(id)) return true
+  return false
+}
+
 /**
  * A copy of `data` in which every object whose `id` has an entry in `patches` gets those
  * of its fields it already carries set to the new values. Unchanged parts keep their
  * identity, and the same `data` comes back when nothing matched, so a cache can tell which
  * answers to write back. Ids are UUIDs, unique across entity types, so one walk updates an
- * entity everywhere it shows: album pages, lists, playlists, search results.
+ * entity everywhere it shows: album pages, lists, playlists, search results. An answer that
+ * names none of the entities is not walked (`entityIds`).
  */
 export function patchEntities<T>(data: T, patches: EntityPatches): T {
-  if (patches.size === 0) return data
+  if (patches.size === 0 || !mentionsAny(data, patches.keys())) return data
   return walk(data, patches)
 }
 

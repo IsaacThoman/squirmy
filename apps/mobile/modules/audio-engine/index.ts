@@ -1,5 +1,7 @@
-import { requireOptionalNativeModule, type EventSubscription } from 'expo';
+import { requireNativeView, requireOptionalNativeModule, type EventSubscription } from 'expo';
 import type { EngineState } from '@squirmy/client-core';
+import type { ComponentType } from 'react';
+import type { ColorValue, ViewStyle } from 'react-native';
 
 /** The exact numbers of a delivered stream, from the playback descriptor. */
 export type NativeGapless = { sampleRate: number; primingFrames: number; frames: number };
@@ -97,5 +99,34 @@ export type SquirmyAudio = {
 
 export type NativeCacheComplete = { cacheKey: string; uri: string; bytes: number };
 
+const NativeAudio = requireOptionalNativeModule<SquirmyAudio>('SquirmyAudioEngine');
+
 /** iOS, tvOS and Android; `null` elsewhere and where the app runs without its native modules (Expo Go). */
-export default requireOptionalNativeModule<SquirmyAudio>('SquirmyAudioEngine');
+export default NativeAudio;
+
+export type PlayingBarsProps = {
+  /** Moving, or settled at rest. */
+  playing: boolean;
+  color: ColorValue;
+  /** 1 at the phone's body size, 25 by 14 points; the TV's are larger. */
+  scale?: number;
+  /** Android only: its native view is as large as its style says (25 by 14 times `scale`). */
+  style?: ViewStyle;
+};
+
+let playingBars: ComponentType<PlayingBarsProps> | null | undefined;
+
+/**
+ * The bars beside the song playing, which dance to what the engine plays (`PlayingBarsView`):
+ * a SwiftUI view, for an `@expo/ui` tree. Null in a build without it.
+ */
+export function nativePlayingBars(): ComponentType<PlayingBarsProps> | null {
+  if (playingBars === undefined) {
+    try {
+      playingBars = NativeAudio ? requireNativeView<PlayingBarsProps>('SquirmyAudioEngine', 'PlayingBarsView') : null;
+    } catch {
+      playingBars = null;
+    }
+  }
+  return playingBars;
+}
