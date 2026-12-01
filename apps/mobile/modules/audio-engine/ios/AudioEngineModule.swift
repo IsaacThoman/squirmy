@@ -64,6 +64,8 @@ public class AudioEngineModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SquirmyAudioEngine")
 
+    View(PlayingBarsView.self)
+
     Events("status", "ended", "error", "interrupted", "resumed", "log", "cacheComplete", "cacheDropped")
 
     // TestFlight builds show the engine setting, as development builds do; App Store builds don't.
