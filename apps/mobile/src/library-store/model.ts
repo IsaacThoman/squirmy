@@ -58,6 +58,8 @@ const sameInputs = (a: readonly unknown[], b: readonly unknown[]) => a.length ==
 export class LibraryIndex {
   seq: string | null = null;
   library: SyncLibrary | null = null;
+  /** A first snapshot is being read: the cursor of its next page, so a launch that ends meanwhile resumes it. */
+  snapshotCursor: string | null = null;
   readonly albums = new Map<string, SyncAlbum>();
   readonly artists = new Map<string, SyncArtist>();
   readonly playlists = new Map<string, PlaylistHead>();
@@ -80,7 +82,7 @@ export class LibraryIndex {
 
   /** Whether a snapshot has been taken: `seq` says where the next changes start. */
   get synced(): boolean {
-    return this.seq !== null && this.library !== null;
+    return this.seq !== null && this.library !== null && this.snapshotCursor === null;
   }
 
   subscribe = (listener: () => void) => {

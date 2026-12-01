@@ -82,7 +82,26 @@ describe('LibraryStore', () => {
     expect(store.index.playlist(id('pl1'))!.items[0]!.track).toEqual(two);
     expect(store.index.likedTracks()).toEqual([two]);
     expect(store.lastSync).toMatchObject({ kind: 'snapshot', pages: 2, tracks: 2 });
-    expect(writes.map(write => write.kind)).toEqual(['replace']);
+    // Written page by page, so a launch that ends meanwhile carries on from there.
+    expect(writes.map(write => write.kind)).toEqual(['save', 'save', 'save']);
+    store.stop();
+  });
+
+  it('carries on with a first snapshot a launch left unfinished', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage]);
+    const { storage } = memoryStorage(index => {
+      index.addSnapshotPage(firstPage);
+      index.snapshotCursor = '1';
+    });
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    expect(store.index.synced).toBe(false);
+    // What the first page held opens already.
+    expect(store.index.album(id('al1'))).toBeDefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toEqual(['snapshot 1', 'changes 10']);
+    expect(store.index.synced).toBe(true);
+    expect(store.index.likedTracks()).toEqual([two]);
     store.stop();
   });
 

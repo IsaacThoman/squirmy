@@ -17,7 +17,7 @@ function open(): Promise<SQLiteDatabase> {
     const db = await openDatabaseAsync('library.db');
     await db.execAsync(`
       PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS sync_state (account TEXT PRIMARY KEY NOT NULL, seq TEXT, library TEXT, synced_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sync_state (account TEXT PRIMARY KEY NOT NULL, seq TEXT, library TEXT, snapshot_cursor TEXT, synced_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS albums (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS artists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS playlists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, items TEXT NOT NULL, PRIMARY KEY (account, id));
@@ -56,11 +56,13 @@ export type LibraryStorage = {
 export function libraryStorage(account: string): LibraryStorage {
   const load: LibraryStorage['load'] = async (index, stale) => {
     const db = await open();
-    const state = await db.getFirstAsync<{ seq: string | null; library: string | null }>('SELECT seq, library FROM sync_state WHERE account = ?', account);
+    const state = await db.getFirstAsync<{ seq: string | null; library: string | null; snapshot_cursor: string | null }>(
+      'SELECT seq, library, snapshot_cursor FROM sync_state WHERE account = ?', account);
     if (stale()) return false;
     if (!state) return true;
     index.seq = state.seq;
     index.library = state.library ? JSON.parse(state.library) as SyncLibrary : null;
+    index.snapshotCursor = state.snapshot_cursor;
     for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM albums WHERE account = ?', account)) {
       const album = JSON.parse(row.data) as SyncAlbum;
       index.albums.set(album.id, album);
@@ -144,8 +146,8 @@ export function libraryStorage(account: string): LibraryStorage {
     await insert(db, 'likes', ['account', 'id', 'key', 'liked_at'], likes.present.map(([id, like]) => [account, id, like.key, like.likedAt]));
     await remove(db, 'likes', 'id', likes.gone);
     if (dirty.state) {
-      await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, synced_at) VALUES (?, ?, ?, ?)',
-        [account, index.seq, index.library ? JSON.stringify(index.library) : null, Date.now()]);
+      await db.runAsync('INSERT OR REPLACE INTO sync_state (account, seq, library, snapshot_cursor, synced_at) VALUES (?, ?, ?, ?, ?)',
+        [account, index.seq, index.library ? JSON.stringify(index.library) : null, index.snapshotCursor, Date.now()]);
     }
   };
 

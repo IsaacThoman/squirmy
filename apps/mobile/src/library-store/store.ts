@@ -185,8 +185,15 @@ export class LibraryStore {
     return this.pulling;
   }
 
-  /** Every page of a snapshot into a new index, which then takes the live one's place. */
+  /**
+   * A snapshot. The first one (nothing held yet) goes straight into the live index and is
+   * written page by page, so a launch that ends before the last page carries on where it
+   * stopped. A later one (the server said the store is too far behind) fills an index of its
+   * own, which takes the live one's place once complete: pages keep showing the old rows
+   * meanwhile, never half of each.
+   */
   private async snapshot(): Promise<void> {
+    if (this.index.seq === null || this.index.snapshotCursor !== null) return this.fill();
     const started = this.now();
     const next = new LibraryIndex();
     let cursor: string | undefined;
@@ -208,6 +215,30 @@ export class LibraryStore {
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: next.tracks.size };
     this.tellPulled({ albums: [...next.albums.keys()], playlists: [...next.playlists.keys()] });
     await this.queueWrite(() => this.storage.replace(next));
+  }
+
+  /** The first snapshot, into the live index, saved after each page. */
+  private async fill(): Promise<void> {
+    const started = this.now();
+    const index = this.index;
+    let cursor = index.snapshotCursor ?? undefined;
+    let pages = 0;
+    do {
+      const page = await this.api.snapshot(cursor ? { cursor } : {});
+      if (this.stopped || index !== this.index) return;
+      index.addSnapshotPage(page);
+      cursor = page.nextCursor ?? undefined;
+      index.snapshotCursor = cursor ?? null;
+      pages += 1;
+      // Albums and playlists open from the device as their pages arrive.
+      index.changed();
+      await this.queueWrite(() => this.storage.save(index, index.takeDirty()));
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    } while (cursor);
+    await this.catchUp(false);
+    if (this.stopped || index !== this.index) return;
+    this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: index.tracks.size };
+    this.tellPulled({ albums: [...index.albums.keys()], playlists: [...index.playlists.keys()] });
   }
 
   private replaceIndex(next: LibraryIndex): void {
@@ -297,7 +328,7 @@ export class LibraryStore {
 
   private save(): void {
     const index = this.index;
-    if (!index.synced) return;
+    if (!index.synced && index.snapshotCursor === null) return;
     void this.queueWrite(async () => {
       const dirty = index.takeDirty();
       if (isEmpty(dirty)) return;
