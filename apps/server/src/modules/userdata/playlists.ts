@@ -243,12 +243,12 @@ async function invalidatePlaylist(playlist: { id: string; ownerId: string; isPub
   const targets = playlistTargets(users)
   // A collaborator grant or visibility change can alter a viewer's copy even if the
   // playlist's timestamp alone cannot identify what changed.
-  const lists = [queryKeys.playlists(), queryKeys.playlist(playlist.id), queryKeys.libraryItems(), queryKeys.search()]
+  const detail = queryKeys.playlist(playlist.id)
   if (!playlist.isPublic) {
-    await invalidate(targets, [...lists, queryKeys.home()])
+    await invalidate(targets, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search(), detail])
     return
   }
-  await invalidate([{ user: playlist.ownerId }, 'all'], lists)
+  await invalidate([{ user: playlist.ownerId }, 'all'], [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.search(), detail])
   await invalidate(targets, [queryKeys.home()])
 }
 
