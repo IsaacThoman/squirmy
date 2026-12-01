@@ -44,16 +44,16 @@ struct ActionMenuView: ExpoSwiftUI.View {
 
   var body: some View {
     let children = props.children ?? []
-    let anchor = ForEach(children.prefix(1), id: \.childIdentity) { child in
-      let view: any View = child.childView
-      AnyView(view)
-    }
-    if props.trigger == "longPress" {
-      anchor.contextMenu { content(children) }
-    } else if #available(iOS 14.0, tvOS 17.0, *) {
-      SwiftUI.Menu { content(children) } label: { anchor }
-    } else {
-      anchor
+    // The child itself, not a `ForEach` of one: a dynamic list in every row costs on each frame.
+    if let first = children.first {
+      let anchor = AnyView(first.childView)
+      if props.trigger == "longPress" {
+        anchor.contextMenu { content(children) }
+      } else if #available(iOS 14.0, tvOS 17.0, *) {
+        SwiftUI.Menu { content(children) } label: { anchor }
+      } else {
+        anchor
+      }
     }
   }
 
@@ -148,10 +148,14 @@ struct SwipeRowView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    let content = ForEach((props.children ?? []).prefix(1), id: \.childIdentity) { child in
-      let view: any View = child.childView
-      AnyView(view)
+    // The child itself, as Expo UI's `SwipeActions` draws it.
+    if let child = props.children?.first {
+      rowContent(AnyView(child.childView))
     }
+  }
+
+  @ViewBuilder
+  private func rowContent(_ content: AnyView) -> some View {
 #if os(tvOS)
     content
 #else
