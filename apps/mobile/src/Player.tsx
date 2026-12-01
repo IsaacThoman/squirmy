@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
-import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -18,7 +18,10 @@ import { MiniPlayerContent } from './MiniPlayer';
 import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
-import { useLoading, usePlaybackState, usePosition } from './playback';
+import {
+  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
+  usePlaybackSignal, usePosition, useSlowLoading,
+} from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
@@ -32,7 +35,8 @@ import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
 import { SystemVolumeSlider } from '../modules/now-playing';
-import LyricsPage, { type LyricsHandle } from './player/LyricsPage';
+import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
+import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
@@ -118,8 +122,12 @@ function NowPlaying() {
   const docked = paneWidth > 0;
   const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
   const rhythm = rhythmFor(tablet ? Math.min(height, 667) : height);
-  const { current, track, actions } = usePlaybackState();
-  const loading = useLoading();
+  // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
+  // devices) leave this whole tree alone, though it stays mounted while collapsed.
+  const currentId = useCurrentEntryId();
+  const track = useCurrentTrack();
+  const actions = usePlaybackActions();
+  const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
   const detail = useSharedValue(0);
@@ -140,8 +148,8 @@ function NowPlaying() {
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
-  const title = track?.title ?? (current ? '' : 'Not Playing');
-  const subtitle = loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
+  const title = track?.title ?? (currentId ? '' : 'Not Playing');
+  const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
   // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
   const status = usePlaybackStatus();
@@ -423,8 +431,7 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <LyricsPage key={current?.id ?? 'none'} ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked}
-      onControlsHidden={setLyricsHideControls} />
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} onControlsHidden={setLyricsHideControls} />
   </Animated.View>;
 
   return (
@@ -483,7 +490,7 @@ function NowPlaying() {
                       accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                       onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
-                      <Transport key={current?.id ?? 'none'} compact={smallScreen || tablet}
+                      <Transport entryId={currentId} compact={smallScreen || tablet}
                         tabletWidth={tabletTransport ? Math.max(408, artSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
                         onDevices={() => router.push('/devices')} />
@@ -516,6 +523,25 @@ function NowPlaying() {
       </Animated.View>
     </Overlay>
   );
+}
+
+/**
+ * The lyrics of the song playing, while they can be seen. Hidden (another page is up, or Now
+ * Playing is collapsed), the page keeps the song it showed rather than lay out every line of each
+ * new one nobody sees; the new song's lyrics are fetched meanwhile, and the page takes them up,
+ * from their first line, as it shows again.
+ */
+function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
+  const shown = usePlayerShown();
+  const visible = props.selected && shown;
+  const entryId = useCurrentEntryId();
+  const track = useCurrentTrack();
+  // Fetched now, so the page has the lines when it shows them.
+  useTrackLyrics(track);
+  const [held, setHeld] = useState({ entryId, track });
+  if (visible && (held.entryId !== entryId || held.track !== track)) setHeld({ entryId, track });
+  const showing = visible ? { entryId, track } : held;
+  return <LyricsPage key={showing.entryId ?? 'none'} {...props} track={showing.track} />;
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
@@ -620,8 +646,9 @@ function Scrubber() {
   const styles = useStyles();
   const colors = useColors();
   const reduceMotion = useReducedMotion();
-  const router = useRouter();
-  const { durationMs: duration, current, actions, signal } = usePlaybackState();
+  const duration = useCurrentDurationMs();
+  const current = useCurrentEntryId();
+  const actions = usePlaybackActions();
   // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
   const position = usePosition(usePlayerShown());
   const [draft, setDraft] = useState<number | null>(null);
@@ -662,13 +689,12 @@ function Scrubber() {
           actions.seek(value);
         }}
         onPreview={setDraft}
+        previewStep={1000}
         onScrubbing={active => { scrubbing.set(withTiming(active ? 1 : 0, { duration: active ? 160 : 260 })); }}
       />
       <View style={styles.timeRow}>
         <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-        <View style={styles.timeCenter} pointerEvents="box-none">
-          <FormatPill format={streamFormat(signal)} onPress={() => router.push('/track-info')} />
-        </View>
+        <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
         <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
           {formatRemaining(shown, duration)}
         </Animated.Text>
@@ -677,7 +703,17 @@ function Scrubber() {
   );
 }
 
-function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+/** What plays, in the pill between the times: drawn again when that changes, not with each tick of the clock. */
+const StreamFormat = memo(function StreamFormat() {
+  const router = useRouter();
+  const signal = usePlaybackSignal();
+  const format = useMemo(() => streamFormat(signal), [signal]);
+  return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
+});
+
+function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+  /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
+  entryId: string | null;
   compact: boolean;
   tabletWidth?: number;
   rhythm: Rhythm;
@@ -687,7 +723,10 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
 }) {
   const colors = useColors();
   const styles = useStyles();
-  const { session, output, volume, actions, remote, detached, hostControls } = usePlaybackState();
+  const playing = useIsPlaying();
+  const { output, volume, remote, detached } = usePlaybackOutput();
+  const hostControls = useHostControls();
+  const actions = usePlaybackActions();
   const loading = useLoading();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   // In someone else's listening session the host plays, pauses and skips; the buttons say so.
@@ -700,12 +739,12 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
-      <Scrubber />
+      <Scrubber key={entryId ?? 'none'} />
       <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
         <PlayerButton icon="backward.fill" label="Previous track" size={27} onPress={control(actions.previous)} style={locked} />
         <PlayerButton
-          icon={session.playing ? 'pause.fill' : 'play.fill'}
-          label={playPauseLabel(session.playing, loading)}
+          icon={playing ? 'pause.fill' : 'play.fill'}
+          label={playPauseLabel(playing, loading)}
           busy={loading !== 'none'}
           size={40}
           color={colors.text}
