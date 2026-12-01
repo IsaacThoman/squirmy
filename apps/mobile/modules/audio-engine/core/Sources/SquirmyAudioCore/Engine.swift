@@ -320,6 +320,8 @@ final class Engine {
   private var loading: StatusSource?
   private var loads = 0
   private var ordered = 0
+  /// Loads given so far: an ordered command counts only until a load after it.
+  private var epoch = 0
 
   init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
        queue: DispatchQueue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive),
@@ -342,12 +344,17 @@ final class Engine {
   func load(_ item: EngineItem, autoplay: Bool) {
     // Reported at once, as the engine reports the load as it starts it: `status()` then never
     // waits for the load itself, which sets up the output (tens of milliseconds on a phone).
+    // What it reports replaces whatever the commands before it would have changed, so the
+    // status no longer waits for those either.
     reading.lock()
+    defer { reading.unlock() }
     let shown = shownSource
     loads += 1
+    epoch += 1
+    ordered = 0
     loading = StatusSource(entryId: item.entryId, state: .loading, playing: autoplay, airPlay: shown.airPlay, sampleRate: shown.sampleRate,
                            frame: Int64((max(0, item.startMs) / 1000 * shown.sampleRate).rounded()), spans: [], clock: shown.clock)
-    reading.unlock()
+    // Queued under the lock, so commands reach the queue in the order they were counted.
     queue.async {
       self.doLoad(item, autoplay: autoplay)
       self.publish(finishingLoad: true)
@@ -368,7 +375,7 @@ final class Engine {
   func seek(toMs positionMs: Double) { perform(ordered: true) { self.doSeek(positionMs) } }
   func setGain(_ gain: Float) { perform { self.current?.gain = gain } }
   func stop() { perform(ordered: true) { self.doStop() } }
-  func holdAudioSession(_ hold: Bool) { perform(ordered: true) { self.doHold(hold) } }
+  func holdAudioSession(_ hold: Bool) { perform { self.doHold(hold) } }
   /// The equalizer's curve, or `nil` for none, crossfaded over 10 ms.
   func setEqualizer(_ curve: EqualizerCurve?) {
     perform {
@@ -403,8 +410,8 @@ final class Engine {
    * work, which can take tens of milliseconds (a load sets up the output) while JavaScript
    * waits for the answer: it reads what the queue published when it last finished a step, and
    * the clock. A load shows at once (`load`); after a command that changes what it reports
-   * (play, pause, seek, stop, the system's), it waits for the queue as before, so it never
-   * reports the status from before a command its caller gave.
+   * (play, pause, seek, stop, the system's) and no load since, it waits for the queue as
+   * before, so it never reports the status from before a command its caller gave.
    */
   func status() -> EngineStatus {
     reading.lock()
@@ -438,14 +445,14 @@ final class Engine {
   /// Runs `work` on the feed queue and publishes the status after it. While an `ordered` one
   /// waits, `status()` waits for the queue too.
   private func perform(ordered: Bool = false, _ work: @escaping () -> Void) {
-    if ordered {
-      reading.lock()
-      self.ordered += 1
-      reading.unlock()
-    }
+    reading.lock()
+    defer { reading.unlock() }
+    // A load after it makes it count no more (`load`).
+    let counted = ordered ? epoch : nil
+    if ordered { self.ordered += 1 }
     queue.async {
       work()
-      self.publish(finishingOrdered: ordered)
+      self.publish(finishingOrdered: counted)
     }
   }
 
@@ -1490,7 +1497,7 @@ final class Engine {
   }
 
   /// Hands `status()` what the queue has made of its last step. On the queue, at the end of each.
-  private func publish(finishingLoad: Bool = false, finishingOrdered: Bool = false) {
+  private func publish(finishingLoad: Bool = false, finishingOrdered counted: Int? = nil) {
     let source = statusSource()
     reading.lock()
     published = source
@@ -1498,7 +1505,7 @@ final class Engine {
       loads -= 1
       if loads == 0 { loading = nil }
     }
-    if finishingOrdered { ordered -= 1 }
+    if counted == epoch { ordered -= 1 }
     reading.unlock()
   }
 
