@@ -273,7 +273,7 @@ describe('sessions', () => {
     expect(fromAck()[1]!.payload).toMatchObject({ version: 1, queueVersion: 1 })
     const events = all().map(({ event }) => event)
     expect(events.indexOf('invalidate')).toBeGreaterThan(events.indexOf('session:state'))
-    expect(all().find(({ event }) => event === 'invalidate')!.payload).toEqual({ keys: [['library', 'items']] })
+    expect(all().find(({ event }) => event === 'invalidate')!.payload).toEqual({ keys: [['library', 'items']], seq: expect.stringMatching(/^\d+$/) })
     expect(state).toMatchObject({ playing: true, activeDeviceId: 'device-a-0002', current: { id: 'play-1.0', trackId: album.tracks[0]!.recordingId } })
     expect(a.lastDevices()?.find((item) => item.isActive)?.id).toBe('device-a-0002')
 
