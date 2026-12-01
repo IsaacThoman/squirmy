@@ -3,28 +3,19 @@ import type { StreamingCache } from './manager';
 import { defaultLimitBytes } from './model';
 
 type Value = {
-  /** Null while signed out, and until its index has been read. */
+  /** Null while signed out. */
   cache: StreamingCache | null;
-  /** The cache once its index is read, while `cache` is still null; null when there is none. */
-  whenReady: () => Promise<StreamingCache | null>;
   limitBytes: number;
   setLimit: (bytes: number) => void;
 };
 
-export const StreamingCacheContext = createContext<Value>({
-  cache: null, whenReady: () => Promise.resolve(null), limitBytes: defaultLimitBytes, setLimit: () => undefined,
-});
+export const StreamingCacheContext = createContext<Value>({ cache: null, limitBytes: defaultLimitBytes, setLimit: () => undefined });
 
 const noSubscription = () => () => undefined;
 const noVersion = () => 0;
 
 export function useStreamingCache(): StreamingCache | null {
   return useContext(StreamingCacheContext).cache;
-}
-
-/** Resolves with the cache once its index is read (at once when it is), or null when there is none. */
-export function useStreamingCacheWhenReady(): () => Promise<StreamingCache | null> {
-  return useContext(StreamingCacheContext).whenReady;
 }
 
 /** Re-renders when a cached file arrives or goes. */
