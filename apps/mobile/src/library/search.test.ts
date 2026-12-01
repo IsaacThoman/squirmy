@@ -20,12 +20,22 @@ const requester = { role: 'member', canAcquire: true } as const;
 const listener = { role: 'member', canAcquire: false } as const;
 const keys = (items: readonly SearchItem[]) => items.map(searchItemKey);
 
-it('renders server playlist names and lyric-only tracks, with their excerpts', () => {
+it('renders server playlist names and credit-only tracks, with their credits', () => {
   const shared = playlist('public', 'Harbor Songs');
-  const song = { ...track('lyric'), title: 'Low Tide' };
-  const shown = searchItems(results({ playlists: [shared], lyrics: [{ track: song, snippet: 'A lantern in the harbor' }] }), undefined, null, 'harbor');
-  expect(keys(shown)).toEqual(['playlist:public', 'track:lyric']);
-  expect(shown[1]).toMatchObject({ matchDetail: 'A lantern in the harbor' });
+  const song = { ...track('credit'), title: 'Low Tide' };
+  const shown = searchItems(results({ playlists: [shared], credits: [{ track: song, matched: [{ artist: { id: 'hale', name: 'Harbor Hale' }, role: 'composer' }] }] }), undefined, null, 'harbor');
+  expect(keys(shown)).toEqual(['playlist:public', 'track:credit']);
+  expect(shown[1]).toMatchObject({ matchDetail: 'Composer · Harbor Hale' });
+});
+
+it('lists songs found by their lyrics where the server ranked them, not after the rest', () => {
+  const [title, lyric] = [{ ...track('title'), title: 'Just Like Rain' }, { ...track('lyric'), title: 'Low Tide' }];
+  const shown = searchItems(results({
+    tracks: [title, lyric], ranked: [{ type: 'track', id: 'lyric', score: 0.6 }, { type: 'track', id: 'title', score: 0.25 }],
+    // Weaker lyric matches stay in the Lyrics filter.
+    lyrics: [{ track: { ...track('weak'), title: 'Weak' }, snippet: 'rain, just like' }],
+  }), undefined, null, 'like the rain that fell');
+  expect(keys(shown)).toEqual(['track:lyric', 'track:title']);
 });
 
 describe('searchItems', () => {
