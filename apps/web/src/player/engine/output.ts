@@ -1,6 +1,9 @@
 import { EQ_BANDS, EQ_Q, isFlat, preampDb, type EqGains } from './equalizer'
 import { LIMITER_PROCESSOR } from './limiter-worklet.js'
 
+/** The analyser's window, in frames, as the native engines' (`SpectrumMeter`): about 43 ms at 48 kHz. */
+export const ANALYSER_FFT_SIZE = 2048
+
 /** An equalizer change, or one between the filters and none, settles over this long instead of clicking. */
 const EQ_RAMP_SECONDS = 0.01
 
@@ -40,7 +43,7 @@ async function workletLimiter(context: BaseAudioContext): Promise<AudioNode> {
  *            └ preamp ─ 10 peaking filters ─ wet ┘
  *
  * With the equalizer flat the filters are faded out (`wet` 0, `dry` 1), so what plays is the
- * entry's samples as they are. The true-peak limiter is an AudioWorklet that loads after the
+ * entry's samples as they are. An analyser listens to `bus` for the playing bars (`analyser`). The true-peak limiter is an AudioWorklet that loads after the
  * context starts; until it is in the chain, and if it never is, `headroom` holds gains to 1,
  * so nothing is turned up without it. The output device is the context's (`setSinkId`).
  */
@@ -53,6 +56,8 @@ export class OutputChain {
   private readonly wet: GainNode
   private readonly preamp: GainNode | null
   private readonly filters: BiquadFilterNode[]
+  /** What the playing bars read (`player/visualizer.ts`): the music as heard, after the equalizer. Null where the context has none (a test's). */
+  readonly analyser: AnalyserNode | null
   private limiter: AudioNode | null = null
   private limiterState: 'loading' | 'ready' | 'none' = 'none'
   private equalized = false
@@ -81,6 +86,13 @@ export class OutputChain {
       let previous: AudioNode = this.input.connect(this.preamp)
       for (const filter of this.filters) previous = previous.connect(filter)
       previous.connect(this.wet).connect(this.bus)
+    }
+    this.analyser = typeof context.createAnalyser === 'function' ? context.createAnalyser() : null
+    if (this.analyser) {
+      this.analyser.fftSize = ANALYSER_FFT_SIZE
+      // The bars smooth over time themselves, the same way on every platform.
+      this.analyser.smoothingTimeConstant = 0
+      this.bus.connect(this.analyser)
     }
     // Until the limiter loads the output plays without it, held to unity gain.
     this.bus.connect(destination)
@@ -140,7 +152,7 @@ export class OutputChain {
 
   dispose(): void {
     this.disposed = true
-    for (const node of [this.input, this.bus, this.dry, this.wet, this.preamp, ...this.filters, this.limiter]) node?.disconnect()
+    for (const node of [this.input, this.bus, this.dry, this.wet, this.preamp, ...this.filters, this.analyser, this.limiter]) node?.disconnect()
   }
 }
 
@@ -203,6 +215,11 @@ export class EngineOutput {
   setEqualizer(gains: EqGains | null): void {
     this.equalizer = gains
     this.chain?.setEqualizer(gains)
+  }
+
+  /** The chain's analyser, once the chain exists; null for an engine that plays into another's graph. */
+  analyser(): AnalyserNode | null {
+    return this.chain?.analyser ?? null
   }
 
   async setSink(sinkId: string): Promise<void> {
