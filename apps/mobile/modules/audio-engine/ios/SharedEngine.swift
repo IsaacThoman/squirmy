@@ -15,6 +15,9 @@ final class SharedEngine {
   /// for JavaScript.
   static let clockNotification = Notification.Name("SquirmyAudioClockDidChange")
 
+  /// What the playing bars hear (`PlayingBarsView`). Made with the process, so reading it never starts the engine.
+  let spectrum = SpectrumMeter()
+
   private let lock = NSLock()
   private var listeners: [UUID: (EngineEvent) -> Void] = [:]
   private var made: Engine?
@@ -43,7 +46,7 @@ final class SharedEngine {
     let queue = DispatchQueue(label: "squirmy.audio.feed", qos: .userInteractive)
     let rate = AVAudioSession.sharedInstance().sampleRate
     let output = RendererOutput(sampleRate: rate > 0 ? rate : 48_000, queue: queue)
-    let engine = Engine(output: output, factory: makeStore(), queue: queue)
+    let engine = Engine(output: output, factory: makeStore(), queue: queue, spectrum: spectrum)
     engine.listener = { [weak self] event in self?.dispatch(event) }
     let session = AudioSessionController(engine: engine) { [weak self] message in self?.dispatch(.log(message)) }
     self.session = session
