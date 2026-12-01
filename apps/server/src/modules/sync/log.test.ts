@@ -20,7 +20,7 @@ describe('sync log mappings', () => {
 
   it('maps each kind of entity change', () => {
     expect(entriesForChanges([
-      { kind: 'availability', tracks: [{ id, availability: 'server' }], albums: [{ id, availability: 'server' }] },
+      { kind: 'availability', tracks: [{ id, availability: 'server' }], albums: [{ id, availability: 'full', trackCount: 1, ownedTrackCount: 1 }] },
       { kind: 'patch', entity: 'track', id, fields: { rating: 4 } },
       { kind: 'updated', entity: 'artist', ids: [id] },
       { kind: 'deleted', entity: 'playlist', ids: [id] },
