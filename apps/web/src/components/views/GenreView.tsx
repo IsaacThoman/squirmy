@@ -41,6 +41,8 @@ export function GenreView({ genre, recommended, albums, more, albumsFailure, onP
         >
           <ChevronLeft className="size-4" />Search
         </Link>
+        {/* The header's title is for screen readers alone; this one is seen, as a collection page's is. */}
+        <p aria-hidden dir="auto" className="-mt-4 text-balance text-3xl font-semibold tracking-tight lg:text-4xl">{genre}</p>
         {recommended === undefined
           ? <RailSkeleton />
           : recommended.length > 0 && (
