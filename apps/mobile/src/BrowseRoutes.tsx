@@ -11,31 +11,17 @@ import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
 
-/** `visible`: this tab is the selected one. `mounted`: its first screen may draw (see `useTabMounted`). */
+/** `visible`: this tab is the selected one. `mounted`: it has been shown, so its first screen draws. */
 const TabContext = createContext({ visible: true, mounted: true });
 
 /**
- * When a tab not shown at launch draws its first screen, after launch: Library, then Search,
- * once the app has been idle a while, so the first switch to either finds it drawn without
- * Home's launch paying for them. Visiting one draws it at once.
+ * Library and Search draw their first screen when first shown, not at launch, where they cost
+ * Home half its renders and mounts. Drawing them later, once the app had been idle a while,
+ * put that work in whatever the user was doing then (a scroll, a return to the app).
  */
-const tabPrewarmMs: Record<string, number> = { '(library)': 2500, '(search)': 4000 };
-
-function useTabMounted(name: string, visible: boolean): boolean {
+function useTabMounted(visible: boolean): boolean {
   const [mounted, setMounted] = useState(visible);
   if (visible && !mounted) setMounted(true);
-  const delay = tabPrewarmMs[name];
-  useEffect(() => {
-    if (mounted || delay === undefined) return;
-    let idle: ReturnType<typeof requestIdleCallback> | undefined;
-    const timer = setTimeout(() => {
-      idle = requestIdleCallback(() => setMounted(true), { timeout: 2000 });
-    }, delay);
-    return () => {
-      clearTimeout(timer);
-      if (idle !== undefined) cancelIdleCallback(idle);
-    };
-  }, [delay, mounted]);
   return mounted;
 }
 
@@ -52,7 +38,7 @@ export function BrowseStack() {
   const colors = useColors();
   const route = useRoute();
   const visible = useNavigationState(state => isFront(state, route.key));
-  const mounted = useTabMounted(route.name, visible);
+  const mounted = useTabMounted(visible);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
