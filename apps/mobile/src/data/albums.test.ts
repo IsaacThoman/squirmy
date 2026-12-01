@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll, trackListPollMs, trackListWaitMs } from './albums';
+import { albumPlaceholder, awaitsTrackList, findAlbumSummary } from './albums';
 
 describe('awaitsTrackList', () => {
   it('waits for an album the server is still filling in', () => {
@@ -11,15 +11,6 @@ describe('awaitsTrackList', () => {
     expect(awaitsTrackList({ discs: [{ disc: 1, title: null, tracks: [{} as never] }], detailPending: true })).toBe(false);
     expect(awaitsTrackList({ discs: [] })).toBe(false);
     expect(awaitsTrackList(undefined)).toBe(false);
-  });
-});
-
-describe('trackListPoll', () => {
-  it('asks again while the songs are awaited, for as long as the wait lasts', () => {
-    expect(trackListPoll(0, true)).toBe(trackListPollMs);
-    expect(trackListPoll(trackListWaitMs - 1, true)).toBe(trackListPollMs);
-    expect(trackListPoll(trackListWaitMs, true)).toBe(false);
-    expect(trackListPoll(0, false)).toBe(false);
   });
 });
 
