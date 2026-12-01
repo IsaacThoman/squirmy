@@ -13,7 +13,7 @@ import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
 import { getServerSettings } from '../../lib/settings.js'
-import { blockArtist, listBlockedArtists, unblockArtist } from './blocked.js'
+import { blockArtist, blockTrack, listBlockedArtists, unblockArtist, unblockTrack } from './blocked.js'
 import { exportHistory } from './history-export.js'
 import { listHistoryImports, uploadHistory } from './history-import.js'
 import { listHistory } from './history.js'
@@ -223,6 +223,14 @@ export async function userdataRoutes(app: FastifyInstance) {
   })
   app.delete('/me/blocked-artists/:id', async (request): Promise<Ok> => {
     await unblockArtist(requireUser(request).id, IdParams.parse(request.params).id)
+    return { ok: true }
+  })
+  app.put('/me/blocked-tracks/:id', async (request): Promise<Ok> => {
+    await blockTrack(requireUser(request).id, IdParams.parse(request.params).id)
+    return { ok: true }
+  })
+  app.delete('/me/blocked-tracks/:id', async (request): Promise<Ok> => {
+    await unblockTrack(requireUser(request).id, IdParams.parse(request.params).id)
     return { ok: true }
   })
 

@@ -366,6 +366,8 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       blockedArtists: vi.fn(async () => list([])),
       blockArtist: vi.fn(async () => ok),
       unblockArtist: vi.fn(async () => ok),
+      blockTrack: vi.fn(async () => ok),
+      unblockTrack: vi.fn(async () => ok),
       historyImports: vi.fn(async (): Promise<HistoryImports> => ({ items: [historyImport] })),
       importHistory: vi.fn(async (source: HistoryImportSource): Promise<HistoryImport> => ({ ...historyImport, id: '00000000-0000-4000-8900-000000000002', source, status: 'queued', processed: 0, matched: 0, unmatched: 0 })),
     },

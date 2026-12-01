@@ -4,7 +4,7 @@ import { findTrack, patchEntity, remembersToDrop, withLikedTrack } from './likeP
 
 const track = (id: string, liked = false) => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1000, album: null, disc: null, position: null,
-  availability: 'server', liked, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  availability: 'server', liked, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 }) as TrackSummary;
 const list = (...pages: TrackSummary[][]) => ({ pages: pages.map(items => ({ items, nextCursor: null })), pageParams: pages.map(() => undefined) });
 
