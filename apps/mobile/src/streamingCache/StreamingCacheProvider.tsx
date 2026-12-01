@@ -7,7 +7,7 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { downloadNetwork } from '../downloads/files';
-import { playbackRequest, runningEngine } from '../player/engine';
+import { playbackRequest, startEngine } from '../player/engine';
 import { StreamingCacheContext } from './context';
 import { cacheIndex } from './database';
 import { cacheFiles } from './files';
@@ -68,23 +68,33 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       },
       artworkUrl: artwork => artworkUrl(live.current.serverUrl, artwork, keptArtSize),
     };
-    const network = downloadNetwork();
-    const next = new StreamingCache({
-      index: cacheIndex(account), files: cacheFiles(), network, source,
-      streams: (runningEngine() === 'native' && engineStreams()) || undefined,
-      settings: {
-        limitBytes: storedLimit(),
-        wifiQuality: live.current.settings?.qualityWifi ?? 'original',
-        cellularQuality: live.current.settings?.qualityCellular ?? 'high',
-      },
-      downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
+    // Once the engine has started (off the JavaScript thread), which says whether it keeps what it streams.
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void startEngine().then(engine => {
+      if (cancelled) return;
+      const network = downloadNetwork();
+      const next = new StreamingCache({
+        index: cacheIndex(account), files: cacheFiles(), network, source,
+        streams: (engine === 'native' && engineStreams()) || undefined,
+        settings: {
+          limitBytes: storedLimit(),
+          wifiQuality: live.current.settings?.qualityWifi ?? 'original',
+          cellularQuality: live.current.settings?.qualityCellular ?? 'high',
+        },
+        downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
+      });
+      next.start();
+      setCache(next);
+      stop = () => {
+        next.dispose();
+        network.dispose();
+        setCache(null);
+      };
     });
-    next.start();
-    setCache(next);
     return () => {
-      next.dispose();
-      network.dispose();
-      setCache(null);
+      cancelled = true;
+      stop?.();
     };
   }, [account]);
 

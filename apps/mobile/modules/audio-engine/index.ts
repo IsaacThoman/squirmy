@@ -50,6 +50,11 @@ export type NativeStatus = {
 };
 
 export type SquirmyAudio = {
+  /**
+   * Makes the engine, off the JavaScript thread, if it is not made yet; every other command
+   * makes it too, on the JavaScript thread. Rejects when it cannot be made.
+   */
+  start(): Promise<void>;
   load(item: NativeItem & { autoplay: boolean }): void;
   preload(item: NativeItem | null): void;
   play(): void;

@@ -88,6 +88,14 @@ public class AudioEngineModule: Module {
       if let listener = self.listener { SharedEngine.shared.removeListener(listener) }
     }
 
+    // Makes the engine on the module's queue, not the JavaScript thread: the first use of the
+    // engine sets up the renderer and asks the audio session for its rate and route, which
+    // takes 100 ms and more while the app launches. The Opus probe runs beside it, so
+    // `probeCodecs` has its answer by the first playback request.
+    AsyncFunction("start") {
+      DispatchQueue.global(qos: .userInitiated).async { _ = OpusProbe.codecs }
+      _ = SharedEngine.shared.engine
+    }
     Function("load") { (item: ItemRecord) in
       SharedEngine.shared.engine.load(try item.item(), autoplay: item.autoplay)
     }

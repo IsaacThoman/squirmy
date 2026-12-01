@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../modules/audio-engine', () => ({ get default() { return state.module; } }));
-vi.mock('.', () => ({ runningEngine: () => state.engine }));
+vi.mock('.', () => ({ startEngine: async () => state.engine }));
 vi.mock('expo-file-system', () => ({
   Paths: { document: 'documents' },
   File: class {
@@ -17,6 +17,8 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
 afterEach(() => {
   state.module = { launchCheck: true, getStatus: () => ({ state: 'idle' }) };
   state.engine = 'native';
@@ -24,25 +26,29 @@ afterEach(() => {
 });
 
 describe('launch check', () => {
-  it('does nothing in a normal launch', () => {
+  it('does nothing in a normal launch', async () => {
     state.module = { launchCheck: false, getStatus: () => { throw new Error('the engine was started'); } };
     runLaunchCheck();
     state.module = null;
     runLaunchCheck();
+    await settle();
     expect(state.written).toEqual([]);
   });
 
-  it('starts the native engine and writes what runs', () => {
+  it('starts the native engine and writes what runs', async () => {
     const getStatus = vi.fn(() => ({ state: 'idle' }));
     state.module = { launchCheck: true, getStatus };
     runLaunchCheck();
+    expect(state.written).toEqual([]);
+    await settle();
     expect(getStatus).toHaveBeenCalled();
     expect(state.written).toEqual([{ name: launchCheckFile, content: JSON.stringify({ engine: 'native', state: 'idle' }) }]);
   });
 
-  it('writes the classic engine when the native one did not start', () => {
+  it('writes the classic engine when the native one did not start', async () => {
     state.engine = 'classic';
     runLaunchCheck();
+    await settle();
     expect(JSON.parse(state.written[0]!.content)).toEqual({ engine: 'classic', state: null });
   });
 });

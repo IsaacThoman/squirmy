@@ -53,20 +53,50 @@ function ensureAudioMode(): void {
 }
 
 let running: PlaybackEngineKind | undefined;
+let started: Promise<PlaybackEngineKind> | undefined;
 
 /**
  * The engine this run of the app plays with, decided once: the setting applies from the next
- * launch, and `native` only when this build has the native engine and it starts. The streaming
- * cache follows it too, since the native engine keeps what it streams.
+ * launch, and `native` only when this build has the native engine and it starts. Starts it
+ * (`startEngine`); until that is done it says `native` for a native engine still starting. The
+ * streaming cache follows it too, since the native engine keeps what it streams.
  */
 export function runningEngine(): PlaybackEngineKind {
-  running ??= storedEngine() === 'native' && startNative() ? 'native' : 'classic';
-  return running;
+  void startEngine();
+  return running ?? 'classic';
+}
+
+/**
+ * Starts this run's engine, once, and resolves to the engine that plays: `classic` when the
+ * build has no native engine or it does not start. The native engine is made off the
+ * JavaScript thread (`start`): making it sets up the audio output and asks iOS for the route,
+ * which held up the first screens for 100 to 300 ms when it was made on the JavaScript thread.
+ */
+export function startEngine(): Promise<PlaybackEngineKind> {
+  started ??= start();
+  return started;
+}
+
+function start(): Promise<PlaybackEngineKind> {
+  if (storedEngine() !== 'native') return Promise.resolve(running = 'classic');
+  const native = NativeAudio;
+  if (!native) {
+    console.info('[engine] this build has no native engine; playing with the classic one');
+    return Promise.resolve(running = 'classic');
+  }
+  running = 'native';
+  return new Promise<void>(resolve => resolve(native.start())).then(() => 'native' as const, (error: unknown) => {
+    console.warn('[engine] the native engine didn’t start; playing with the classic one', error);
+    return running = 'classic';
+  });
 }
 
 let request: PlaybackRequest | undefined;
 
-/** What `/tracks/:id/playback` asks for while this run's engine plays (`playbackRequestFor`), decided once. */
+/**
+ * What `/tracks/:id/playback` asks for while this run's engine plays (`playbackRequestFor`),
+ * decided once. Asked once `startEngine` has settled, which decides the engine.
+ */
 export function playbackRequest(): PlaybackRequest {
   const native = runningEngine() === 'native' ? NativeAudio : null;
   request ??= playbackRequestFor(Platform.OS, native ? () => native.probeCodecs() : undefined);
@@ -75,33 +105,19 @@ export function playbackRequest(): PlaybackRequest {
 
 /**
  * Android defaults to its Media3 player. The Apple builds select their engine on launch.
- * Without the native module (Expo Go) or when it fails to start, the classic player plays.
+ * Without the native module (Expo Go), or when it fails to start (`startEngine`, which callers
+ * wait for first), the classic player plays.
  */
 export function createPlayerEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupted' | 'onResumed'> = {}, kind: PlaybackEngineKind = runningEngine()): AppEngine {
   const log = (message: string) => console.info(`[engine] ${message}`);
   if (kind === 'native') {
-    const native = startNative();
-    if (native) {
+    if (NativeAudio) {
       log('playing with the native engine');
-      return new NativeEngine({ native, ...options, log });
+      return new NativeEngine({ native: NativeAudio, ...options, log });
     }
+    console.info('[engine] this build has no native engine; playing with the classic one');
   }
   return createClassicEngine(options, log);
-}
-
-/** The native module, or null with the reason logged. */
-function startNative() {
-  if (!NativeAudio) {
-    console.info('[engine] this build has no native engine; playing with the classic one');
-    return null;
-  }
-  try {
-    NativeAudio.getStatus();
-    return NativeAudio;
-  } catch (error) {
-    console.warn('[engine] the native engine didn’t start; playing with the classic one', error);
-    return null;
-  }
 }
 
 function createClassicEngine(options: Pick<ExpoAudioEngineOptions, 'onInterrupted' | 'onResumed'>, log: (message: string) => void) {

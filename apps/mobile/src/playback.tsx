@@ -19,7 +19,7 @@ import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './da
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
-import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, runningEngine } from './player/engine';
+import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
@@ -134,7 +134,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const report = (notice: PlaybackNotice, lasting = false) => playbackStatus.report(notice, { lasting });
     let cancelled = false;
     let teardown: (() => void) | undefined;
-    void clientDevice().then(device => {
+    // The engine starts off the JavaScript thread while the device id is read.
+    void Promise.all([clientDevice(), startEngine()]).then(([device, kind]) => {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
@@ -144,7 +145,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           const { session, isActiveDevice } = client.getSnapshot();
           if (isActiveDevice && !session.playing && session.current?.id === entryId) send({ type: 'play' });
         },
-      }, runningEngine());
+      }, kind);
       const stopAudioSession = connectAudioSession(engine);
       const stopOutput = followOutputSettings(engine);
       const saved = loadSession(account);
