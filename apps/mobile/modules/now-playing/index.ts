@@ -54,8 +54,8 @@ export default requireOptionalNativeModule<NowPlayingModule>('SquirmyNowPlaying'
 type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown } };
 
 export type SliderBarProps = ViewProps & {
-  /** From 0 to 1. */
-  value: number;
+  /** From 0 to 1. Optional for a bar whose value comes from animated props (`TransportSlider`). */
+  value?: number;
   /** While a finger drags: the track thickens. */
   active?: boolean;
   /** How far the track is pulled past an end, in points on screen, negative to the left. Back to 0, it springs back. */
