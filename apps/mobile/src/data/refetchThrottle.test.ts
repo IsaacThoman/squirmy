@@ -8,6 +8,7 @@ afterEach(() => {
 
 function setup() {
   vi.useFakeTimers();
+  const hidden = new Set<string>();
   const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const fetched: string[] = [];
   const watch = (key: string[], { delayMs = 0 } = {}) => {
@@ -21,8 +22,8 @@ function setup() {
       },
     }).subscribe(() => undefined);
   };
-  const changes = new ChangeRefetch(queryClient, 3000);
-  return { queryClient, fetched, watch, changes };
+  const changes = new ChangeRefetch(queryClient, hash => !hidden.has(hash), 3000);
+  return { queryClient, fetched, watch, changes, hidden };
 }
 
 describe('ChangeRefetch', () => {
@@ -90,6 +91,17 @@ describe('ChangeRefetch', () => {
     changes.clear();
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetched).toEqual(['home']);
+    stop();
+  });
+
+  it('only marks stale what a screen behind another shows', async () => {
+    const { queryClient, fetched, watch, changes, hidden } = setup();
+    const stop = watch(['library', 'items']);
+    hidden.add(queryClient.getQueryCache().find({ queryKey: ['library', 'items'] })!.queryHash);
+    changes.changed([['library']]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetched).toEqual([]);
+    expect(queryClient.getQueryState(['library', 'items'])?.isInvalidated).toBe(true);
     stop();
   });
 });

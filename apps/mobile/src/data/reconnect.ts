@@ -1,5 +1,5 @@
 import type { InfiniteData, Query, QueryClient } from '@tanstack/react-query';
-import { isHeld } from '../screenVisibility';
+import { isHeld, isShownQuery } from '../screenVisibility';
 
 /** Answers that do not change while the app is away, or that are asked again anyway. */
 const unchanging = new Set(['search', 'lyrics', 'track']);
@@ -10,8 +10,8 @@ const isPaged = (data: unknown): data is InfiniteData<unknown> =>
 /**
  * The socket was down, so `invalidate` messages may have been missed. Everything is marked
  * stale, so each screen refetches when it is next shown; only the screens in front refetch at
- * once, except searches and lyrics (a screen behind another keeps its queries unsubscribed, see
- * `useScreenQueryOptions`). A list no screen shows keeps just its first page, so showing it
+ * once, except searches and lyrics; a screen behind another refetches its own when it comes
+ * back (`showScreen`). A list no screen shows keeps just its first page, so showing it
  * again is one request rather than one per page loaded before; one a screen behind shows keeps
  * its pages, so that screen's list does not shrink under it.
  */
@@ -26,6 +26,6 @@ export function refreshAfterReconnect(queryClient: QueryClient): Promise<void> {
     refetchType: 'none',
   }).then(() => queryClient.refetchQueries({
     type: 'active',
-    predicate: (query: Query) => !unchanging.has(String(query.queryKey[0])),
+    predicate: (query: Query) => !unchanging.has(String(query.queryKey[0])) && isShownQuery(query.queryHash),
   }));
 }

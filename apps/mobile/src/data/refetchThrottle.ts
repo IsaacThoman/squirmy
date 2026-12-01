@@ -29,13 +29,21 @@ export class ChangeRefetch {
   private readonly last = new Map<string, number>();
   private readonly due = new Map<string, { query: Query; timer: unknown }>();
 
-  constructor(private readonly client: QueryClient, private readonly intervalMs = changeRefetchMs, private readonly clock: Clock = systemClock) {}
+  /** `shown`: whether a query is on screen (`isShownQuery`); the others are only marked stale. */
+  constructor(
+    private readonly client: QueryClient,
+    private readonly shown: (queryHash: string) => boolean = () => true,
+    private readonly intervalMs = changeRefetchMs,
+    private readonly clock: Clock = systemClock,
+  ) {}
 
   changed(keys: readonly QueryKey[]): void {
     const active = new Map<string, Query>();
     for (const queryKey of keys) {
       void this.client.invalidateQueries({ queryKey, refetchType: 'none' });
-      for (const query of this.client.getQueryCache().findAll({ queryKey, type: 'active' })) active.set(query.queryHash, query);
+      for (const query of this.client.getQueryCache().findAll({ queryKey, type: 'active' })) {
+        if (this.shown(query.queryHash)) active.set(query.queryHash, query);
+      }
     }
     for (const query of active.values()) this.schedule(query);
   }
@@ -55,7 +63,7 @@ export class ChangeRefetch {
     const timer = this.clock.setTimeout(() => {
       this.due.delete(query.queryHash);
       // Hidden meanwhile: it stays stale and is read when shown.
-      if (!query.isActive()) return;
+      if (!query.isActive() || !this.shown(query.queryHash)) return;
       this.schedule(query);
     }, Math.max(wait, this.intervalMs / 2));
     this.due.set(query.queryHash, { query, timer });

@@ -1,40 +1,42 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
-import { holdQuery, isHeld, onlyInvalidated } from './screenVisibility';
+import { forgetScreen, isHeld, isShownQuery, ownQuery, showScreen } from './screenVisibility';
 
-describe('a screen that comes back', () => {
-  function setup() {
-    // Stale at once, as a page left for longer than the app's 30 seconds would be.
-    const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 0, retry: false } } });
-    let fetches = 0;
-    queryClient.setQueryData(['album', 'a'], { id: 'a' });
-    const observe = () => new QueryObserver(queryClient, {
-      queryKey: ['album', 'a'], queryFn: () => { fetches += 1; return { id: 'a' }; }, refetchOnMount: onlyInvalidated,
-    }).subscribe(() => undefined);
-    return { queryClient, observe, fetches: () => fetches };
-  }
-
-  it('does not refetch what is only old', () => {
-    const { observe, fetches } = setup();
-    observe()();
-    expect(fetches()).toBe(0);
+describe('screen visibility', () => {
+  it('counts a query on screen when a screen in front or something outside the screens shows it', () => {
+    const behind = ownQuery('q1', 'behind');
+    showScreen(new QueryClient(), 'behind', false);
+    expect(isShownQuery('q1')).toBe(false);
+    expect(isHeld('q1')).toBe(true);
+    const sheet = ownQuery('q1', null);
+    expect(isShownQuery('q1')).toBe(true);
+    sheet();
+    showScreen(new QueryClient(), 'behind', true);
+    expect(isShownQuery('q1')).toBe(true);
+    behind();
+    forgetScreen('behind');
+    expect(isHeld('q1')).toBe(false);
+    // Asked by no screen at all: a provider's own query.
+    expect(isShownQuery('q2')).toBe(true);
   });
 
-  it('refetches what was invalidated while it was behind', async () => {
-    const { queryClient, observe, fetches } = setup();
-    await queryClient.invalidateQueries({ queryKey: ['album'], refetchType: 'none' });
-    observe()();
-    expect(fetches()).toBe(1);
-  });
-});
-
-describe('holdQuery', () => {
-  it('holds a list until every screen showing it lets go', () => {
-    const first = holdQuery('a');
-    const second = holdQuery('a');
-    first();
-    expect(isHeld('a')).toBe(true);
-    second();
-    expect(isHeld('a')).toBe(false);
+  it('refetches, as a screen comes back, only what was invalidated while it was behind', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    const fetched: string[] = [];
+    const observe = (id: string) => {
+      queryClient.setQueryData(['album', id], { id });
+      const observer = new QueryObserver(queryClient, { queryKey: ['album', id], queryFn: () => { fetched.push(id); return { id }; } });
+      const stop = observer.subscribe(() => undefined);
+      const release = ownQuery(queryClient.getQueryCache().find({ queryKey: ['album', id] })!.queryHash, 'page');
+      return () => { release(); stop(); };
+    };
+    const stops = [observe('a'), observe('b')];
+    showScreen(queryClient, 'page', false);
+    await queryClient.invalidateQueries({ queryKey: ['album', 'a'], refetchType: 'none' });
+    showScreen(queryClient, 'page', true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(fetched).toEqual(['a']);
+    stops.forEach(stop => stop());
+    forgetScreen('page');
   });
 });

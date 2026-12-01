@@ -1,11 +1,12 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
-import { createContext, use, useCallback, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
-import { ScreenVisibleContext } from './screenVisibility';
+import { forgetScreen, ScreenKeyContext, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
@@ -64,12 +65,20 @@ export function BrowseStack() {
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
 
-/** Tells the screen's queries whether it is in front (`useScreenQueryOptions`). */
+/**
+ * Names the screen to its queries (`useScreenQueries`) and says when it is in front, so
+ * realtime changes refetch only what is on screen and the screen catches up as it comes back.
+ * Only this re-renders when the screen moves: the screen's own components do not.
+ */
 function InFront({ children }: PropsWithChildren) {
+  const queryClient = useQueryClient();
   const route = useRoute();
   const front = useNavigationState(state => isFront(state, route.key));
   const { visible } = use(TabContext);
-  return <ScreenVisibleContext value={front && visible}>{children}</ScreenVisibleContext>;
+  const shown = front && visible;
+  useLayoutEffect(() => showScreen(queryClient, route.key, shown), [queryClient, route.key, shown]);
+  useEffect(() => () => forgetScreen(route.key), [route.key]);
+  return <ScreenKeyContext value={route.key}>{children}</ScreenKeyContext>;
 }
 
 function useBrowseProps(tab: Tab) {

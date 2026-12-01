@@ -5,45 +5,42 @@ import {
   queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
-import { hashKey, keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
 import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
 import type { AlbumMembership } from '../library/librarySearch';
 import { useTrackStore } from './library';
-import { holdQuery, useScreenQueryOptions } from '../screenVisibility';
+import { useScreenQueries } from '../screenVisibility';
 
 const pageSize = 60;
 const searchDelayMs = 250;
 const emptyResults: SearchResults = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] };
 
-/** A query against the signed-in server, subscribed while its screen is in front. Disabled while signed out. */
+/** A query against the signed-in server, refreshed by realtime changes while its screen is in front. Disabled while signed out. */
 function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean } = {}) {
   const api = useSignedInApi();
-  const screen = useScreenQueryOptions();
-  return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: Boolean(api) && options.enabled !== false, ...screen });
+  useScreenQueries(queryKey);
+  return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: Boolean(api) && options.enabled !== false });
 }
 
 const noItems: never[] = [];
 
 /**
  * A cursor-paginated list. `items` flattens the pages loaded so far. While its screen is
- * behind another it is held, so a reconnect keeps the pages the list shows.
+ * mounted, behind another or not, a reconnect keeps the pages the list shows.
  */
 function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor: string | undefined) => Promise<Page<T>>, enabled = true) {
   const api = useSignedInApi();
-  const screen = useScreenQueryOptions();
+  useScreenQueries(queryKey);
   const query = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam }) => fetch(api!, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: last => last.nextCursor ?? undefined,
     enabled: Boolean(api) && enabled,
-    ...screen,
   });
-  const hash = hashKey(queryKey);
-  useEffect(() => holdQuery(hash), [hash]);
   // Flattened once per answer, so a list built from `items` is not built again on every render.
   const pages = query.data?.pages;
   const items = useMemo(() => pages?.flatMap(page => page.items) ?? (noItems as T[]), [pages]);
@@ -85,9 +82,8 @@ export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabl
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
-  const screen = useScreenQueryOptions();
+  useScreenQueries(queryKeys.similarMix(type, id));
   return useQuery({
-    ...screen,
     queryKey: queryKeys.similarMix(type, id),
     enabled: enabled && Boolean(api),
     queryFn: async ({ signal }) => {
@@ -210,9 +206,8 @@ export function useAlbum(id: string, { enabled = true, background = false }: { e
   // When this page began waiting for the album's songs; `checkAgain` starts a new wait.
   const waiting = useRef<{ id: string; since: number | null }>({ id, since: null });
   if (waiting.current.id !== id) waiting.current = { id, since: null };
-  const screen = useScreenQueryOptions();
+  useScreenQueries(queryKeys.album(id));
   const query = useQuery({
-    ...screen,
     queryKey: queryKeys.album(id),
     queryFn: async () => prime(await api!.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
     enabled: Boolean(api) && enabled,
@@ -258,9 +253,8 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
     const summary = id && findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
     return { id, placeholder: summary ? artistPlaceholder(summary) : undefined };
   });
-  const screen = useScreenQueryOptions();
+  useScreenQueries(queryKeys.artist(id));
   return useQuery({
-    ...screen,
     queryKey: queryKeys.artist(id),
     queryFn: async () => prime(await api!.catalog.artist(id), artist => artist.topTracks),
     enabled: Boolean(api) && enabled,
@@ -292,11 +286,9 @@ export function useGenres() {
 /** One album of each genre, for its tile's cover and color. */
 export function useGenreCovers(genres: readonly string[]) {
   const api = useSignedInApi();
-  const { subscribed, refetchOnMount } = useScreenQueryOptions();
+  useScreenQueries(...genres.map(genre => [...queryKeys.libraryAlbums(), 'genre', genre, 'cover']));
   return useQueries({
-    subscribed,
     queries: genres.map(genre => ({
-      refetchOnMount,
       queryKey: [...queryKeys.libraryAlbums(), 'genre', genre, 'cover'],
       queryFn: async () => (await api!.catalog.albums({ genre, limit: 1 })).items[0] ?? null,
       enabled: Boolean(api),
@@ -382,9 +374,8 @@ export function useSearch(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const screen = useScreenQueryOptions();
+  useScreenQueries([...queryKeys.search(), 'library', q], [...queryKeys.search(), 'catalog', q]);
   const search = (scope: 'library' | 'catalog') => ({
-    ...screen,
     queryKey: [...queryKeys.search(), scope, q],
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       try {
@@ -419,9 +410,8 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const api = useSignedInApi();
   const prime = usePrime();
   const withCatalog = kind !== null && isCatalogSearchKind(kind);
-  const screen = useScreenQueryOptions();
+  useScreenQueries([...queryKeys.search(), 'pages', kind, q]);
   return useInfiniteQuery({
-    ...screen,
     queryKey: [...queryKeys.search(), 'pages', kind, q],
     enabled: Boolean(api && q && kind),
     initialPageParam: 0,
@@ -461,9 +451,8 @@ export function useLibraryMatches(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const screen = useScreenQueryOptions();
+  useScreenQueries([...queryKeys.search(), 'library', q, libraryMatchLimit]);
   const query = useQuery({
-    ...screen,
     queryKey: [...queryKeys.search(), 'library', q, libraryMatchLimit],
     queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
     enabled: Boolean(api) && [...q].length >= libraryMatchMinLength,
