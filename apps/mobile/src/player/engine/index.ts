@@ -54,6 +54,8 @@ function ensureAudioMode(): void {
 
 let running: PlaybackEngineKind | undefined;
 let started: Promise<PlaybackEngineKind> | undefined;
+/** `startEngine` has decided: `running` is final. */
+let settled = false;
 
 /**
  * The engine this run of the app plays with, decided once: the setting applies from the next
@@ -78,16 +80,20 @@ export function startEngine(): Promise<PlaybackEngineKind> {
 }
 
 function start(): Promise<PlaybackEngineKind> {
-  if (storedEngine() !== 'native') return Promise.resolve(running = 'classic');
-  const native = NativeAudio;
+  const native = storedEngine() === 'native' ? NativeAudio : null;
   if (!native) {
-    console.info('[engine] this build has no native engine; playing with the classic one');
-    return Promise.resolve(running = 'classic');
+    if (storedEngine() === 'native') console.info('[engine] this build has no native engine; playing with the classic one');
+    running = 'classic';
+    settled = true;
+    return Promise.resolve('classic');
   }
   running = 'native';
-  return new Promise<void>(resolve => resolve(native.start())).then(() => 'native' as const, (error: unknown) => {
+  return new Promise<void>(resolve => resolve(native.start())).then((): PlaybackEngineKind => 'native', (error: unknown) => {
     console.warn('[engine] the native engine didn’t start; playing with the classic one', error);
-    return running = 'classic';
+    running = 'classic';
+    return running;
+  }).finally(() => {
+    settled = true;
   });
 }
 
@@ -95,12 +101,14 @@ let request: PlaybackRequest | undefined;
 
 /**
  * What `/tracks/:id/playback` asks for while this run's engine plays (`playbackRequestFor`),
- * decided once. Asked once `startEngine` has settled, which decides the engine.
+ * decided once `startEngine` has decided the engine.
  */
 export function playbackRequest(): PlaybackRequest {
+  if (request) return request;
   const native = runningEngine() === 'native' ? NativeAudio : null;
-  request ??= playbackRequestFor(Platform.OS, native ? () => native.probeCodecs() : undefined);
-  return request;
+  const next = playbackRequestFor(Platform.OS, native ? () => native.probeCodecs() : undefined);
+  if (settled) request = next;
+  return next;
 }
 
 /**
