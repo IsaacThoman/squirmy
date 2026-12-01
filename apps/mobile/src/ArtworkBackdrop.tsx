@@ -12,7 +12,7 @@ const fadeMs = 600;
 
 /**
  * A cover's backdrop (`backdrop.ts`): its flat colour, the image when the cover has a
- * ThumbHash, and the colours along its top and bottom, for the edges that fade into it.
+ * ThumbHash, and the colour along its top, for the status bar's edge that fades into it.
  */
 export function useBackdrop(artwork: Artwork | null | undefined) {
   const appearance = useAppearance();
@@ -21,7 +21,7 @@ export function useBackdrop(artwork: Artwork | null | undefined) {
   return useMemo(() => {
     const color = backdropColor(tint, appearance);
     const image = thumbhash ? backdropImage(thumbhash, appearance) : null;
-    return { color, uri: image?.uri ?? null, top: image?.top ?? color, bottom: image?.bottom ?? color };
+    return { color, uri: image?.uri ?? null, top: image?.top ?? color };
   }, [appearance, thumbhash, tint]);
 }
 
