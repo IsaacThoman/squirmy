@@ -5,7 +5,7 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -936,8 +936,13 @@ export function usePosition(enabled = true): number {
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
 /** Who added the entry, by name, while the session is in a jam; null otherwise. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
-  const jam = useSessionValue(({ session }) => session.jam);
+  const jam = useJam();
   return jam ? addedByName({ jam }, entry) : null;
+}
+
+/** The listening session the session is in ("Listen together"), which names who added each entry. */
+export function useJam(): JamInfo | undefined {
+  return useSessionValue(({ session }) => session.jam);
 }
 
 function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {
