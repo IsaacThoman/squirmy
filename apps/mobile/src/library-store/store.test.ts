@@ -59,8 +59,14 @@ const secondPage = page({
 });
 
 describe('LibraryStore', () => {
-  beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it('compares log positions as numbers', () => {
     expect(seqAfter('10', '9')).toBe(true);

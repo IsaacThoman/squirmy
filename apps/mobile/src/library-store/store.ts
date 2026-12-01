@@ -98,10 +98,12 @@ export class LibraryStore {
 
   /** Reads the saved library, then brings it up to date. */
   async start(): Promise<void> {
+    const started = this.now();
     const loaded = await this.storage.load(this.index, () => this.stopped).catch(() => false);
     if (this.stopped) return;
     this.index.loaded = true;
     this.index.changed();
+    console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${this.now() - started} ms`);
     if (!loaded || !this.index.synced) {
       this.pullTimer = setTimeout(() => this.requestPull(), this.timings.snapshotDelayMs);
       return;
@@ -213,6 +215,7 @@ export class LibraryStore {
     await this.catchUp(false);
     if (this.stopped || next !== this.index) return;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: next.tracks.size };
+    console.info(`[library] synced again: ${pages} pages, ${next.tracks.size} songs in ${this.lastSync.ms} ms`);
     this.tellPulled({ albums: [...next.albums.keys()], playlists: [...next.playlists.keys()] });
     await this.queueWrite(() => this.storage.replace(next));
   }
@@ -238,6 +241,7 @@ export class LibraryStore {
     await this.catchUp(false);
     if (this.stopped || index !== this.index) return;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: index.tracks.size };
+    console.info(`[library] synced ${pages} pages, ${index.tracks.size} songs in ${this.lastSync.ms} ms`);
     this.tellPulled({ albums: [...index.albums.keys()], playlists: [...index.playlists.keys()] });
   }
 
