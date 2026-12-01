@@ -29,8 +29,11 @@ const gridGap = 12;
 /** Between a tile's cover and its titles, and between its title and subtitle. */
 const tileSpacing = 6;
 const titleSpacing = 2;
-/** A line of a tile's title and one of its subtitle, at the default text size. */
-const oneLineText = 34;
+/**
+ * A tile's titles at the default text size as most are: two lines of title (most wrap in a
+ * tile's width) and one of subtitle.
+ */
+const typicalText = 54;
 
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
   const colors = useColors();
@@ -156,12 +159,13 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
  */
 export function CollectionGridRow({ items }: CollectionGridRowProps) {
   const { fontScale } = useWindowDimensions();
-  // The height of a tile with one line of title and one of subtitle, until SwiftUI has measured
-  // the row and its height replaces this one. Before that, React Native lays the row's views out
-  // in a column, a cover above each other cover, about twice the row's height: the list then
-  // took a few new rows for a screenful, dropped the others it had just mounted, and mounted
-  // them again once the rows shrank, which doubled the tiles a fling mounted.
-  const estimate = (items[0]?.size ?? 0) + tileSpacing + titleSpacing + oneLineText * fontScale;
+  // The height of most rows, until SwiftUI has measured this one and its height replaces this.
+  // Before that, React Native lays the row's views out in a column, a cover above each other
+  // cover, about twice the row's height: the list then took a few new rows for a screenful,
+  // dropped the others it had just mounted, and mounted them again once the rows shrank, which
+  // doubled the tiles a fling mounted. The closer the guess, the fewer rows the list mounts that
+  // it then finds it did not need.
+  const estimate = (items[0]?.size ?? 0) + tileSpacing + titleSpacing + typicalText * fontScale;
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={[styles.gridRow, { height: estimate }]}>
     <HStack alignment="top" spacing={gridGap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
       {items.map(({ id, ...item }) => <CollectionTileButton key={id} {...item} />)}
