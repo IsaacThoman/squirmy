@@ -1,6 +1,4 @@
-import {
-  createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode,
-} from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Host, HStack, List, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityLabel, background, dynamicTypeSize, environment, font, foregroundStyle, frame,
@@ -25,9 +23,7 @@ import { Symbol, TrackActionsMenu, TrackCover, hitShape, plainButton } from '../
 import { useAddedBy, useCurrentTrackState, usePlaybackActions, usePlaybackModes, useSessionQueue, type QueueEntry } from '../playback';
 import type { QueueProps } from './QueuePage';
 import { selectionFeedback } from './design';
-import {
-  clipInset, inMenuRange, menuRange, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type MenuRange, type RowWindow,
-} from './queueScroll';
+import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type RowWindow } from './queueScroll';
 import { pendingQueueRow, queuedEntryActions, queuedEntryCommand, queueRow, upNextDetail, upNextTitle, type QueuePosition } from './session';
 import { isAccessibilitySize } from '../fontScale';
 import { radii, unavailableOpacity, useColors } from '../theme';
@@ -53,48 +49,6 @@ const upNextPage = 100;
  */
 const windowStep = 240;
 const windowChunk = 8;
-/**
- * A row's menu holds a native view for each action, a dozen and more a row, and most rows laid
- * out are off screen, held ready for scrolling. So a row fills its menu once it has been on
- * screen with the view resting there this long, and keeps it while it stays laid out: rows a
- * fling only passes by never build theirs. A finger cannot open a menu while the page flies, and
- * the menus fill as it slows to a stop, before one can reach them.
- */
-const menuDelayMs = 150;
-
-type MenuRanges = Partial<Record<ListKey, MenuRange>>;
-type MenuStore = { get: () => MenuRanges; set: (next: MenuRanges) => void; subscribe: (listener: () => void) => () => void };
-
-/** Which rows are on screen, for each row to read itself: only the rows whose answer changes redraw. */
-function createMenuStore(): MenuStore {
-  let ranges: MenuRanges = {};
-  const listeners = new Set<() => void>();
-  const same = (a?: MenuRange, b?: MenuRange) => a?.start === b?.start && a?.end === b?.end;
-  return {
-    get: () => ranges,
-    set: next => {
-      if (same(ranges.historyRows, next.historyRows) && same(ranges.upNextRows, next.upNextRows) && same(ranges.autoplayRows, next.autoplayRows)) return;
-      ranges = next;
-      for (const listener of [...listeners]) listener();
-    },
-    subscribe: listener => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
-
-const MenuContext = createContext<MenuStore | null>(null);
-const noMenus = () => () => undefined;
-
-/** Whether the row at `index` of `list` fills its menu: once on screen, for as long as it stays laid out. */
-function useMenuFilled(list: ListKey, index: number): boolean {
-  const store = useContext(MenuContext);
-  const filled = useRef(false);
-  // Once filled, the answer stays true, so a row leaving the screen does not redraw.
-  filled.current = useSyncExternalStore(store?.subscribe ?? noMenus, () => filled.current || inMenuRange(store?.get()[list], index));
-  return filled.current;
-}
 const rowModifiers = [
   listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }),
   listRowBackground('clear'),
@@ -209,39 +163,11 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
   // Until a list has been laid out, it is taken to start about where it will.
   const view = viewport || screenHeight;
   const viewTop = viewChunk * windowStep;
-  const lists: Record<ListKey, { heights: number[]; top: number }> = {
-    historyRows: { heights: historyRows.heightsOf(history), top: listTops.historyRows ?? headingHeight },
-    upNextRows: { heights: upNextRows.heightsOf(upNext), top: listTops.upNextRows ?? home + 160 },
-    autoplayRows: { heights: autoplayRows.heightsOf(queue.autoplayQueue), top: listTops.autoplayRows ?? home + 220 + upNextRows.total(upNext) },
-  };
-  const windowOf = ({ heights, top }: { heights: number[]; top: number }) => rowWindow(heights, top, viewTop, viewTop + view + windowStep, view / 2, windowChunk);
-  const historyWindow = windowOf(lists.historyRows);
-  const upNextWindow = windowOf(lists.upNextRows);
-  const autoplayWindow = windowOf(lists.autoplayRows);
-
-  // The rows on screen where the view last rested (`menuDelayMs`), published after each commit
-  // and once the view has rested: the page does not redraw for it, only the rows it changes.
-  // With another page up, no row is on screen; collapsed, they keep their menus for the next opening.
-  const [menus] = useState(createMenuStore);
-  const rested = useRef(viewChunk);
-  const publishMenus = useRef(() => undefined as void);
-  publishMenus.current = () => {
-    const at = { menuTop: rested.current * windowStep, view, step: windowStep, shown: selected };
-    menus.set({
-      historyRows: menuRange(lists.historyRows.heights, lists.historyRows.top, at),
-      upNextRows: menuRange(lists.upNextRows.heights, lists.upNextRows.top, at),
-      autoplayRows: menuRange(lists.autoplayRows.heights, lists.autoplayRows.top, at),
-    });
-  };
-  useEffect(() => publishMenus.current());
-  useEffect(() => {
-    if (rested.current === viewChunk) return;
-    const timer = setTimeout(() => {
-      rested.current = viewChunk;
-      publishMenus.current();
-    }, menuDelayMs);
-    return () => clearTimeout(timer);
-  }, [viewChunk]);
+  const windowOf = (key: ListKey, heights: number[], expectedTop: number) =>
+    rowWindow(heights, listTops[key] ?? expectedTop, viewTop, viewTop + view + windowStep, view / 2, windowChunk);
+  const historyWindow = windowOf('historyRows', historyRows.heightsOf(history), headingHeight);
+  const upNextWindow = windowOf('upNextRows', upNextRows.heightsOf(upNext), home + 160);
+  const autoplayWindow = windowOf('autoplayRows', autoplayRows.heightsOf(queue.autoplayQueue), home + 220 + upNextRows.total(upNext));
 
   const jump = useCallback((y: number) => {
     scrollY.set(y);
@@ -301,7 +227,7 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
   ]);
   const toggle = (run: () => void) => () => { selectionFeedback(); run(); };
 
-  return <View style={styles.page} onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout.height)}><MenuContext.Provider value={menus}>
+  return <View style={styles.page} onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout.height)}>
     <Animated.ScrollView ref={scroll} contentOffset={{ x: 0, y: estimatedHome.current }} contentInsetAdjustmentBehavior="never"
       showsVerticalScrollIndicator={false} scrollEventThrottle={16} onScroll={onScroll}
       snapToOffsets={!reduceMotion && stops.length ? stops : undefined} snapToStart={false} snapToEnd={false}
@@ -319,9 +245,8 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
         <Clipped band="historyRows" under={pins.history} scrolling={scrolling}>
           <Windowed height={historyRows.total(history)} window={historyWindow}>
             <List modifiers={listModifiers}>
-              {history.slice(historyWindow.start, historyWindow.end).map((entry, offset) => <VStack key={entry.id} modifiers={rowModifiers}>
-                <QueueTrack entry={entry} handlers={historyHandlers} minHeight={historyRows.floor} onHeight={historyRows.measure}
-                  list="historyRows" index={historyWindow.start + offset} />
+              {history.slice(historyWindow.start, historyWindow.end).map(entry => <VStack key={entry.id} modifiers={rowModifiers}>
+                <QueueTrack entry={entry} handlers={historyHandlers} minHeight={historyRows.floor} onHeight={historyRows.measure} />
               </VStack>)}
             </List>
           </Windowed>
@@ -344,7 +269,7 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           action={queue.queue.length > 0 && <TextButton label="Clear" spoken="Clear queue" color={colors.muted} onPress={actions.clearQueue} />} />
       </Sticky>
       <Clipped band="upNextRows" under={pins.upNext} scrolling={scrolling}>
-        {queue.queue.length > 0 && <QueueRows list="upNextRows" entries={upNext} total={queue.queue.length} rows={upNextRows} window={upNextWindow} />}
+        {queue.queue.length > 0 && <QueueRows entries={upNext} total={queue.queue.length} rows={upNextRows} window={upNextWindow} />}
         {hidden > 0 && <QueueBand height={44}>
           <TextButton label={`Show ${Math.min(upNextPage, hidden)} more`} color={colors.accent} onPress={() => setUpNextShown(shown => shown + upNextPage)} />
         </QueueBand>}
@@ -354,10 +279,10 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           detail={session.autoplay ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening'} />
       </Sticky>
       <Clipped band="autoplayRows" under={pins.autoplay} scrolling={scrolling}>
-        {session.autoplay && <QueueRows list="autoplayRows" entries={queue.autoplayQueue} autoplay rows={autoplayRows} window={autoplayWindow} />}
+        {session.autoplay && <QueueRows entries={queue.autoplayQueue} autoplay rows={autoplayRows} window={autoplayWindow} />}
       </Clipped>
     </Animated.ScrollView>
-  </MenuContext.Provider></View>;
+  </View>;
 }
 
 /**
@@ -493,8 +418,8 @@ function useQueueHandlers(history: boolean): QueueHandlers {
   }), [actions, history, run]);
 }
 
-function QueueRows({ list, entries, total = entries.length, autoplay = false, rows, window }: {
-  list: ListKey; entries: readonly QueueEntry[]; total?: number; autoplay?: boolean; rows: RowHeights; window: RowWindow;
+function QueueRows({ entries, total = entries.length, autoplay = false, rows, window }: {
+  entries: readonly QueueEntry[]; total?: number; autoplay?: boolean; rows: RowHeights; window: RowWindow;
 }) {
   const actions = usePlaybackActions();
   const handlers = useQueueHandlers(false);
@@ -519,7 +444,7 @@ function QueueRows({ list, entries, total = entries.length, autoplay = false, ro
         onMove={entries.length > 1 ? onMove : undefined}>
         {({ item, index }) => <VStack modifiers={rowModifiers}>
           <QueueTrack entry={item} handlers={handlers} position={{ index: index + window.start, total, autoplay }}
-            minHeight={rows.floor} onHeight={rows.measure} list={list} index={index + window.start} />
+            minHeight={rows.floor} onHeight={rows.measure} />
         </VStack>}
       </List.ForEach>
     </List>
@@ -534,9 +459,6 @@ type QueueTrackProps = {
   /** The least height of a row, which it grows from with its text. */
   minHeight: number;
   onHeight: (entryId: string, height: number) => void;
-  /** The row's list and place in it, for whether it has been on screen and fills its menu (`useMenuFilled`). */
-  list: ListKey;
-  index: number;
 };
 
 /**
@@ -545,13 +467,11 @@ type QueueTrackProps = {
  * page works alike. A failed entry is gray and will be skipped, as is one that is not on the phone
  * while offline.
  */
-const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeight, onHeight, list, index }: QueueTrackProps) {
+const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeight, onHeight }: QueueTrackProps) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
   // At accessibility sizes a title and its artists wrap, and the row grows to hold them.
   const lines = isAccessibilitySize(fontScale) ? [] : [lineLimit(1)];
-  // Off screen until now, the menu is the same button with nothing in it yet (`menuDelayMs`).
-  const menu = useMenuFilled(list, index);
   const track = useTrack(entry.trackId, entry.albumId);
   const favorite = useLiked('track', track?.id, track?.liked);
   const likeFailure = useLikeFailure('track', track?.id);
@@ -573,7 +493,7 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
   const title = track?.title ?? '';
   const addedBy = useAddedBy(entry);
   const detail = [pending?.detail || row.detail, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
-  const listed = track && menu ? trackActions(track, { liked: favorite, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
+  const listed = track ? trackActions(track, { liked: favorite, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
   const actions = position ? queuedEntryActions(listed, position) : listed;
   // A failed or gray song fades its cover, and its text takes colors that stay readable (3:1).
   const label = accessibilityLabel([pending?.title ?? title, detail].filter(Boolean).join(', '));
@@ -592,7 +512,7 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
     else handlers.run(track, action);
   };
   // A queued song whose summary has not loaded can still be moved or taken out of the queue.
-  const placement = position && menu && <>
+  const placement = position && <>
     {position.index > 0 && <Button label="Move up" systemImage="chevron.up" onPress={() => handlers.move(entry, position.index - 1)} />}
     {position.index + 1 < position.total && <Button label="Move down" systemImage="chevron.down" onPress={() => handlers.move(entry, position.index + 1)} />}
     <Button label="Remove from queue" systemImage="trash" role="destructive" onPress={() => handlers.remove(entry, track?.title)} />
@@ -605,7 +525,7 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
   </HStack>;
 }, (a, b) => a.entry === b.entry && a.handlers === b.handlers && a.position?.index === b.position?.index
   && a.position?.total === b.position?.total && a.position?.autoplay === b.position?.autoplay
-  && a.minHeight === b.minHeight && a.onHeight === b.onHeight && a.list === b.list && a.index === b.index);
+  && a.minHeight === b.minHeight && a.onHeight === b.onHeight);
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
