@@ -518,8 +518,15 @@ describe('album page', () => {
     expect(within(header).queryByText('Album')).toBeNull()
     expect(within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))).toBeInTheDocument()
     const tracks = blueHour.discs.flatMap(disc => disc.tracks)
-    expect(within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))).toHaveClass('uppercase')
-    expect(within(header).getByRole('img', { name: 'FLAC, lossless' })).toHaveTextContent(/^FLAC$/)
+    const facts = within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))
+    const count = within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))
+    expect(count).toHaveClass('uppercase')
+    // The format is a plain line between the facts and the count, styled like the facts: the pill is Now Playing's.
+    const format = within(header).getByRole('img', { name: 'FLAC, lossless' })
+    expect(format).toHaveTextContent(/^FLAC$/)
+    expect(format.className).toBe(facts.className)
+    expect(facts.compareDocumentPosition(format) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(format.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('ends with its Similar songs, which play the mix from a song and open it in full', async () => {
