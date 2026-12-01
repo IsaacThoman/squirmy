@@ -1,6 +1,6 @@
 import { Host, HStack, ProgressView, RNHostView, ZStack } from '@expo/ui/swift-ui';
 import { accessibilityHidden, frame, padding, tint } from '@expo/ui/swift-ui/modifiers';
-import { PlatformColor, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { IconButton } from '../native/Controls';
 import { useCurrentDurationMs, useLoading, usePlaybackState, usePositionEvery } from '../playback';
@@ -11,7 +11,7 @@ import { miniCoverSize, usePlayerTransition } from './transition';
 import type { MiniPlayerContentProps } from './MiniPlayerContent';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
-import type { HeartButton } from '../library/heart';
+import { heartColor } from '../library/heart';
 import { useAudioRoute } from './useAudioRoute';
 import { usePlayerShown } from './visibility';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
@@ -19,18 +19,6 @@ import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 import { radii, useColors } from '../theme';
 
 const progressIntervalMs = 1000;
-/**
- * The bubble sits in the system's tab bar accessory, so its controls take the system's colors
- * rather than the app's palette: the label colors for plain icons, blue for progress and for
- * sound that leaves the phone's speaker (as Control Center marks a route), pink for a saved song.
- */
-const system = {
-  icon: PlatformColor('label'),
-  idle: PlatformColor('secondaryLabel'),
-  active: PlatformColor('systemBlue'),
-  saved: PlatformColor('systemPink'),
-  failed: PlatformColor('systemRed'),
-};
 /**
  * The bubble has a fixed height (the system's tab bar accessory). Two lines fit it up to xLarge
  * (font scale 1.118); from xxLarge on (1.235) the subtitle would run into the progress bar, so
@@ -92,15 +80,15 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
                   twoLines={twoLines} statusShown={status !== null || loading === 'slow'}
                   maxFontSizeMultiplier={twoLines || compact ? twoLineLimit : oneLineLimit}
                   titleStyle={[styles.title, { color: colors.text }]}
-                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.muted }]} />
+                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.text }]} />
               </Pressable>
             </RNHostView>
             {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : output.icon} label={deviceLabel}
-              size={20} color={elsewhere ? system.active : system.idle} onPress={onDevices} />}
+              size={20} color={elsewhere ? colors.accent : colors.muted} onPress={onDevices} />}
             {!compact && track && <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected}
-              size={20} color={heartTint(heart)} onPress={preview ? undefined : toggleLiked} />}
+              size={20} color={heartColor(heart, colors, colors.muted)} onPress={preview ? undefined : toggleLiked} />}
             <IconButton symbol={session.playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(session.playing, loading)}
-              busy={loading !== 'none'} size={22} color={system.icon} onPress={preview ? undefined : actions.playPause} />
+              busy={loading !== 'none'} size={22} onPress={preview ? undefined : actions.playPause} />
           </HStack>
           {!compact && <Progress preview={preview} />}
         </ZStack>
@@ -115,15 +103,12 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
  * while it can be seen: the bubble's own while Now Playing is away, the preview's while it is up.
  */
 function Progress({ preview }: { preview: boolean }) {
+  const colors = useColors();
   const durationMs = useCurrentDurationMs();
   const position = usePositionEvery(progressIntervalMs, usePlayerShown() === preview);
   const fraction = durationMs > 0 ? Math.min(1, position / durationMs) : 0;
   return <ProgressView value={fraction}
-    modifiers={[tint(system.active), padding({ horizontal: 26, bottom: 1 }), accessibilityHidden(true)]} />;
-}
-
-function heartTint(heart: HeartButton) {
-  return heart.failed ? system.failed : heart.selected ? system.saved : system.idle;
+    modifiers={[tint(colors.text), padding({ horizontal: 26, bottom: 1 }), accessibilityHidden(true)]} />;
 }
 
 const styles = StyleSheet.create({
