@@ -90,9 +90,9 @@ const noMenus = () => () => undefined;
 /** Whether the row at `index` of `list` fills its menu: once on screen, for as long as it stays laid out. */
 function useMenuFilled(list: ListKey, index: number): boolean {
   const store = useContext(MenuContext);
-  const onScreen = useSyncExternalStore(store?.subscribe ?? noMenus, () => inMenuRange(store?.get()[list], index));
   const filled = useRef(false);
-  if (onScreen) filled.current = true;
+  // Once filled, the answer stays true, so a row leaving the screen does not redraw.
+  filled.current = useSyncExternalStore(store?.subscribe ?? noMenus, () => filled.current || inMenuRange(store?.get()[list], index));
   return filled.current;
 }
 const rowModifiers = [
