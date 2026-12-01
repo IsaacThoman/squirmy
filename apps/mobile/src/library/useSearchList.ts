@@ -37,7 +37,7 @@ export type SearchList = {
 
 /**
  * The Search tab's list. All mixes every kind as the server ranks them: it waits for both
- * answers, or `catalogWaitMs` after the first, keeping the last results on
+ * answers, or `catalogWaitMs` after the library's, keeping the last results on
  * screen meanwhile, so rows do not reshuffle with every key. A kind pages further as the
  * list ends. Older servers fall back to matching the device’s loaded playlists. Offline,
  * the list comes from matching music held on the phone.
@@ -66,8 +66,7 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
 
   const [waited, setWaited] = useState<string | null>(null);
   useEffect(() => {
-    // One answer is in and the other is not: it waits for it only so long.
-    if (!library === !catalog) return;
+    if (!library || catalog) return;
     const timer = setTimeout(() => setWaited(term), catalogWaitMs);
     return () => clearTimeout(timer);
   }, [library, catalog, term]);
