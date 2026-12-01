@@ -20,6 +20,12 @@ export type FrameStats = {
   p99Ms?: number;
   /** Frames on time, one frame late, 2–3, 4–7, 8–15 and 16 or more frames late. */
   histogram?: number[];
+  /**
+   * The window's first view controller transition (a push's zoom, a sheet), in `mediaTime()`
+   * milliseconds: its first frame, the first frame after it (0 while under way), and its worst
+   * frame interval. Empty when none ran.
+   */
+  transition?: { startAt?: number; endAt?: number; worstMs?: number };
 };
 
 export type CpuTimes = { mainMs: number; jsMs: number; processMs: number };
