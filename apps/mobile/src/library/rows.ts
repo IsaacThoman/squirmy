@@ -70,7 +70,8 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'playlist' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+  playlist?: Pick<NonNullable<SongListProps['playlist']>, 'id' | 'itemIds'>;
   /** The list has `onUnavailable`. */
   opens?: boolean;
 }): SongRowItem[] {
@@ -95,6 +96,14 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
 }
 
 export const songRowKey = (row: SongRowItem) => row.key;
+
+const noRows: readonly string[] = [];
+
+/** The keys of the rows of `trackId` (a playlist may list a song twice); the same empty array when none. */
+export function rowsOfTrack(rows: readonly SongRowItem[], trackId: string | null): readonly string[] {
+  const keys = trackId ? rows.filter(row => row.track.id === trackId).map(row => row.key) : noRows;
+  return keys.length ? keys : noRows;
+}
 
 /**
  * Stable handlers that always reach the latest props. Pressing the song that is playing (or

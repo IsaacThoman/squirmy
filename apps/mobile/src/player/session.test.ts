@@ -1,7 +1,7 @@
 import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  codecsFor, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
+  codecsFor, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
   seedOf, upNextDetail, upNextTitle, whereItPlays,
 } from './session';
 
@@ -255,6 +255,23 @@ describe('queued rows', () => {
 
   it('keeps the usual menu for an autoplay suggestion, which joins the queue', () => {
     expect(queuedEntryActions(menu, { index: 0, total: 3, autoplay: true })).toEqual(menu);
+  });
+});
+
+describe('queuePlacementEntries', () => {
+  it('offers the moves there is room for, then Remove from queue', () => {
+    const titles = (index: number, total: number) => queuePlacementEntries({ index, total }).map(entry => entry.title);
+    expect(titles(2, 5)).toEqual(['Move up', 'Move down', 'Remove from queue']);
+    expect(titles(0, 5)).toEqual(['Move down', 'Remove from queue']);
+    expect(titles(4, 5)).toEqual(['Move up', 'Remove from queue']);
+    expect(titles(0, 1)).toEqual(['Remove from queue']);
+    expect(queuePlacementEntries({ index: 0, total: 1 })[0]).toEqual({ id: 'queue:remove', title: 'Remove from queue', icon: 'trash', destructive: true });
+  });
+
+  it('names its entries apart from a song action', () => {
+    expect(queuePlacementEntries({ index: 1, total: 3 }).map(entry => queuePlacement(entry.id))).toEqual(['up', 'down', 'remove']);
+    expect(queuePlacement('next')).toBeNull();
+    expect(queuePlacement('queue')).toBeNull();
   });
 });
 

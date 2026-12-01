@@ -246,10 +246,11 @@ type NativeItem = {
   timing: { audibleStartMs, audibleEndMs, introEndMs, outroStartMs } | null   // crossfadePlan's input
 }
 interface SquirmyAudio {
+  start(): Promise<void>  // makes the engine off the JavaScript thread (every command makes it too); startEngine() calls it at sign-in
   load(item: NativeItem & { autoplay: boolean }): void
   preload(item: NativeItem | null): void
   play(): void; pause(): void; seek(positionMs: number): void; setGain(gain: number): void; stop(): void
-  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock
+  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock; never waits for the feed queue's work (see below)
   setEqualizer(curve: { bandsDb: number[]; preampDb: number } | null): void   // the device's setting, from followOutputSettings
   setCrossfade(seconds: number): void            // 0 for none; the device's setting
   setSmartTransitions(on: boolean): void         // crossfades follow the outro and intro; the device's setting
@@ -261,6 +262,7 @@ interface SquirmyAudio {
 ```
 
 - `NativeEngine` (`apps/mobile/src/player/engine/NativeEngine.ts`) implements `PlayerEngine` over it, with `canBoost = true`. Events map one to one onto `EngineEvent`; `status` is emitted on the same occasions as today (state or entry changes, a seek landing), and `ended` from a boundary time observer on the synchronizer, so its timing does not depend on JavaScript.
+- `getStatus()` reads what the feed queue published at the end of its last step (`StatusSource`: the state, entry and where the loaded entry's frames lie on the timeline) and the output's clock, so JavaScript never waits behind the queue's work (a load sets up the output, up to 60 ms on a busy phone). A load shows at once as it will start (`loading`, at its start), whatever was queued before it; after `play`, `pause`, `seek`, `stop` or a system event with no load since, it waits for the queue, so a read never reports the status from before a command its caller gave. `NativeEngine.load` reports its `loading` status from the load itself rather than reading it.
 - `EngineLoad` and `EnginePreload` gain an optional `media` object (the descriptor's `gapless` and `transcoded`, and the `cacheKey` the app's `resolvePlayback` adds), which `SessionClient` passes through. `NativeEngine` derives `decoder` from `transcoded`; engines that do not know `media` ignore it.
 - `gainFor` gains two options: `limiter` (skip the `1/peak` clamp) and `targetLufs` (default -18).
 - The `codecs` sent to `/tracks/:id/playback` come from `probeCodecs()` instead of `codecsFor('ios')`, plus `containers=fmp4`.
@@ -296,6 +298,7 @@ The bars beside the song playing dance to what the device plays: six capsules, l
 - **Fitted to a reference.** The bands, offsets, range and time constants were fitted to a screen recording of the look we wanted, against its own audio: bar for bar the heights correlate 0.65 to 0.86 with the recording's, within 3.3 px of 27 on average.
 - **Where they listen.** The web reads an `AnalyserNode` on the `OutputChain`'s bus, after the equalizer. The iOS and tvOS engine measures what it queues (`SpectrumMeter`, a step every 1024 frames) and keys each step to the output timeline, so the bars read the frame being heard from the clock it publishes each tick; AirPlay's seconds of lead are lined up too. Android measures in its PCM sink.
 - **Music played elsewhere.** When the music plays where the device cannot hear it (on another device, or on the classic engine), the bars move to a steady beat of their own instead of lying flat.
+- **Drawing.** On iOS and tvOS a SwiftUI view sizes the bars for an `@expo/ui` row and a Core Animation shape layer draws them: a display link moves its path each frame while the music moves them or they settle (about 0.8 s), and stops while the view is out of the window or Now Playing covers the screen. Out of sight in the window (a row scrolled away) it only checks a few times a second for them to come back. A `TimelineView` and `Canvas` cost about half a millisecond of the main thread a frame, 30 ms a second, for as long as a playing row stayed mounted. Android draws them on Choreographer frames while they move and are shown.
 
 ## Server streaming
 
