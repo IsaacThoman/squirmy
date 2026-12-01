@@ -13,7 +13,7 @@ function track(id: string, availability: TrackSummary['availability'] = 'server'
   return {
     id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 200_000,
     album: { id: `album-${id}`, title: 'Album', artwork: null }, disc: 1, position: 1,
-    availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+    availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
   };
 }
 
@@ -216,9 +216,15 @@ describe('queueRow', () => {
     expect(queueRow(entry('a', 'ready'), undefined, { playable: false, offline: true, viewer: requester })).toEqual({ detail: '', unavailable: false });
   });
 
-  it('says "Artist blocked" for a blocked queue entry', () => {
-    expect(queueRow({ ...entry('a', 'ready'), blocked: true }, song, { playable: false, offline: false, viewer: requester })).toEqual({
+  it('says why a blocked queue entry is gray: its artist, else the song itself', () => {
+    const blocked = { ...entry('a', 'ready'), blocked: true };
+    expect(queueRow(blocked, { ...song, artists: [{ id: 'ar' }] }, { playable: false, offline: false, viewer: { ...requester, blockedArtistIds: ['ar'] } })).toEqual({
       detail: 'Artist blocked', unavailable: true,
+    });
+    expect(queueRow(blocked, song, { playable: false, offline: false, viewer: requester })).toEqual({ detail: 'Song blocked', unavailable: true });
+    // The song's own flag grays it before the session marks the entry.
+    expect(queueRow(entry('a', 'ready'), { ...song, blocked: true }, { playable: false, offline: false, viewer: requester })).toEqual({
+      detail: 'Song blocked', unavailable: true,
     });
   });
 });

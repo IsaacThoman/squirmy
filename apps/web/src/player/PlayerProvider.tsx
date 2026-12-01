@@ -9,7 +9,7 @@ import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useCurrentUser } from '@/auth/session'
 import { apiArtUrl } from '@/lib/artwork'
-import { artistBlocked, explicitBlocked, isPlayable } from '@/lib/catalog'
+import { explicitBlocked, isPlayable, isTrackBlocked, playableIfUnblocked } from '@/lib/catalog'
 import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
 import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
@@ -314,11 +314,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const shown = (entries: readonly QueueEntry[]) => entries.filter(entry => store.get(entry.trackId, entry.albumId))
     const playable = (track: TrackSummary) => navigator.onLine
       ? isPlayable(track, viewer)
-      : !explicitBlocked(track, viewer) && !artistBlocked(track, viewer) && !!downloadedTrack(downloads?.getIndex() ?? emptyDownloads, track.id, track.album?.id)
-    /** Available apart from artist blocking: kept in collection queues marked `blocked: true` so it shows grayed out and is skipped. */
+      : !explicitBlocked(track, viewer) && !isTrackBlocked(track, viewer) && !!downloadedTrack(downloads?.getIndex() ?? emptyDownloads, track.id, track.album?.id)
+    /** Available apart from blocking (the song's or its artist's): kept in collection queues marked `blocked: true` so it shows grayed out and is skipped. */
     const keepInQueue = (track: TrackSummary) => playable(track) || (
-      artistBlocked(track, viewer) && (navigator.onLine
-        ? isPlayable(track, { ...viewer, blockedArtistIds: [] })
+      isTrackBlocked(track, viewer) && (navigator.onLine
+        ? playableIfUnblocked(track, viewer)
         : !explicitBlocked(track, viewer) && !!downloadedTrack(downloads?.getIndex() ?? emptyDownloads, track.id, track.album?.id))
     )
     const titleOf = (entry: QueueEntry | undefined) => entry && store.get(entry.trackId, entry.albumId)?.title
@@ -369,7 +369,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // A song by name stays put if it cannot be had; a list played whole moves on past it.
         const byName = !options.shuffle && !options.collection
         if (byName && (!tracks[startIndex] || !playable(tracks[startIndex]!))) return
-        const candidates = tracks.flatMap((track, index) => (keepInQueue(track) ? [{ track, index, blocked: artistBlocked(track, viewer) }] : []))
+        const candidates = tracks.flatMap((track, index) => (keepInQueue(track) ? [{ track, index, blocked: isTrackBlocked(track, viewer) }] : []))
         const unblocked = candidates.filter(candidate => !candidate.blocked)
         if (!unblocked.length) return
         store.prime(tracks)
@@ -419,7 +419,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           return status.show({ message: seeds.length > 1 ? `Added ${seeds.length} songs for everyone` : `Added “${first.title}” for everyone`, tone: 'info', key: ACTION_STATUS }, STATUS_EVENT_MS)
         }
         const kept = tracks.length > 1 ? tracks.filter(keepInQueue) : unblocked
-        const seeds = kept.slice(0, MAX_SEEDS).map(track => seedOf(track, artistBlocked(track, viewer)))
+        const seeds = kept.slice(0, MAX_SEEDS).map(track => seedOf(track, isTrackBlocked(track, viewer)))
         store.prime(tracks)
         const before = shown(latest().queue.queue)
         const at = toIndex === undefined ? undefined : Math.max(0, Math.min(toIndex, before.length))

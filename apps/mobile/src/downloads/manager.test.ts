@@ -18,7 +18,7 @@ function track(n: number, availability: TrackSummary['availability'] = 'server')
   return {
     id: id(n), mbid: null, title: `Track ${n}`, artistCredit: 'Artist', artists: [], durationMs: 1000,
     album: { id: albumId, title: 'Album', artwork: { id: id(800), color: null, thumbhash: null } },
-    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
   };
 }
 

@@ -44,6 +44,11 @@ type LibraryValue = {
   failPlaylist: (id: string, message: string | null) => void;
   /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
   setArtistBlocked: (id: string, blocked: boolean, name?: string) => Promise<void>;
+  /**
+   * Blocks or unblocks a song for this user: it stays listed, grayed out and skipped. Shows at
+   * once wherever the song is (lists, pages, the queue), and goes back if the server refuses.
+   */
+  setTrackBlocked: (id: string, blocked: boolean, title?: string) => Promise<void>;
 };
 
 type Wants = {
@@ -288,9 +293,30 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     }
   }, [api, queryClient]);
 
+  // The same `patch` change the server then sends every device, so the song grays where it is.
+  const setTrackBlocked = useCallback(async (id: string, blocked: boolean, title?: string) => {
+    if (!api) return;
+    const show = (value: boolean) => {
+      const plan = planChanges([{ kind: 'patch', entity: 'track', id, fields: { blocked: value } }]);
+      applyChanges(queryClient, plan, { own: true });
+      tracks.patch(plan.patches);
+    };
+    show(blocked);
+    try {
+      if (blocked) await api.userdata.blockTrack(id);
+      else await api.userdata.unblockTrack(id);
+    } catch {
+      show(!blocked);
+      announce(blocked ? `Couldn’t block ${title ? `“${title}”` : 'this song'}. Try again.` : `Couldn’t unblock ${title ? `“${title}”` : 'this song'}. Try again.`);
+    } finally {
+      // Station and mix pictures leave blocked songs out.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
+    }
+  }, [api, queryClient, tracks]);
+
   const value = useMemo<LibraryValue>(() => ({
-    tracks, likes, setLiked, setWanted, failPlaylist, setArtistBlocked,
-  }), [failPlaylist, likes, setArtistBlocked, setLiked, setWanted, tracks]);
+    tracks, likes, setLiked, setWanted, failPlaylist, setArtistBlocked, setTrackBlocked,
+  }), [failPlaylist, likes, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
   const wantState = useMemo<Wants>(() => ({
     isWanted: (id, fromServer = false) => wantChanges.get(id) ?? (fromServer || wantedIds.has(id)),
     failures: wantFailures,
@@ -368,8 +394,8 @@ export function usePlaylistFailure(id: string | undefined): string | undefined {
 }
 
 export function useLibraryActions() {
-  const { setLiked, setWanted, setArtistBlocked } = useLibrary();
-  return { setLiked, setWanted, setArtistBlocked };
+  const { setLiked, setWanted, setArtistBlocked, setTrackBlocked } = useLibrary();
+  return { setLiked, setWanted, setArtistBlocked, setTrackBlocked };
 }
 
 /** Whether the item is on the wantlist; `fromServer` is what its own page says, if anything. */
