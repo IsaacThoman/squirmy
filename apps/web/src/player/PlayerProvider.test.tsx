@@ -1,7 +1,7 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError } from '@squirmy/client-core'
-import { queryKeys, UNDO_LIMIT } from '@squirmy/contracts'
+import { queryKeys, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, allTracks, track } from '@/fixtures/catalog'
@@ -63,7 +63,7 @@ describe('PlayerProvider', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
 
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
-    const next = within(panel).getByRole('region', { name: 'Continue Playing' })
+    const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
     expect(await within(next).findByRole('button', { name: 'Play Soft Signal' })).toBeInTheDocument()
     await userEvent.click(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' }))
     await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(blueHour.discs[0].tracks[1].id))
@@ -145,34 +145,79 @@ describe('PlayerProvider', () => {
   })
 })
 
+describe('the song playing, seen in another list', () => {
+  const first = blueHour.discs[0].tracks[0]!
+
+  /** Plays the album's first song from Liked Songs, then opens the album from its row. */
+  async function fromLiked() {
+    const fake = fakeServices()
+    renderWithApp(<AppRoutes />, '/liked', fake.services)
+    const liked = await screen.findByRole('list', { name: 'Liked Songs tracks' })
+    await userEvent.click(await within(liked).findByRole('button', { name: `Play ${first.title}` }))
+    await waitFor(() => expect(fake.socket.session.context).toMatchObject({ type: 'liked' }))
+    const playing = fake.socket.session.current!
+    expect(playing.trackId).toBe(first.id)
+    await userEvent.click(within(liked).getAllByRole('link', { name: blueHour.title })[0]!)
+    const list = await screen.findByRole('list', { name: 'Blue Hour tracks' })
+    const row = (await within(list).findByRole('button', { name: `Play ${first.title}` })).closest('li')!
+    return { ...fake, playing, row }
+  }
+
+  it('goes on from that list without stopping', async () => {
+    const { socket, playing, row } = await fromLiked()
+    await userEvent.click(within(row).getByRole('button', { name: 'Continue from here' }))
+    await waitFor(() => expect(socket.session.context).toEqual({ type: 'album', id: blueHour.id, title: blueHour.title }))
+    expect(socket.session).toMatchObject({ current: playing, playing: true })
+    expect(socket.session.queue[0]?.trackId).toBe(blueHour.discs[0].tracks[1]!.id)
+    // It is the list playing now: nothing more to continue from, and its button pauses.
+    await waitFor(() => expect(within(row).queryByRole('button', { name: 'Continue from here' })).toBeNull())
+    expect(within(row).getByRole('button', { name: `Pause ${first.title}` })).toBeInTheDocument()
+  }, 15_000)
+
+  it('starts that list over from the song on a click', async () => {
+    const { socket, playing, row } = await fromLiked()
+    await userEvent.click(within(row).getByRole('button', { name: `Play ${first.title}` }))
+    await waitFor(() => expect(socket.session.context).toMatchObject({ type: 'album', id: blueHour.id }))
+    expect(socket.session.current?.id).not.toBe(playing.id)
+    expect(socket.session.current?.trackId).toBe(first.id)
+  }, 15_000)
+})
+
 describe('song menus in the queue and Now Playing', () => {
   const [first, second, third] = blueHour.discs[0].tracks
 
-  it('moves a song coming up from its menu instead of queueing it again', async () => {
+  it('queues a song of what plays from its menu, and moves a song queued by hand instead of queueing it again', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
-    const next = within(panel).getByRole('region', { name: 'Continue Playing' })
+    const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
 
-    // The first song coming up is next already: its menu moves it to the end.
-    await userEvent.click(await within(next).findByRole('button', { name: `More options for ${second!.title}` }))
+    // A song of the album adds itself to Next in queue, as from anywhere else.
+    for (const song of [second!, third!]) {
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      await userEvent.click(await within(next).findByRole('button', { name: `More options for ${song.title}` }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to queue' }))
+    }
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([second!.id, third!.id]))
+    const queued = await within(panel).findByRole('region', { name: 'Next in queue' })
+
+    // The first song queued by hand is next already: its menu moves it to the end.
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await userEvent.click(within(queued).getByRole('button', { name: `More options for ${second!.title}` }))
     expect(screen.queryByRole('menuitem', { name: 'Play next' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Add to queue' })).toBeNull()
     await userEvent.click(screen.getByRole('menuitem', { name: 'Move to end' }))
-    await waitFor(() => expect(socket.session.queue.at(-1)?.trackId).toBe(second!.id))
-    expect(socket.session.queue[0]?.trackId).toBe(third!.id)
-    const length = socket.session.queue.length
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([third!.id, second!.id]))
 
     // Now last, it comes back to the front with Play next, and is not queued a second time.
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-    await userEvent.click(within(next).getByRole('button', { name: `More options for ${second!.title}` }))
+    await userEvent.click(within(queued).getByRole('button', { name: `More options for ${second!.title}` }))
     expect(screen.queryByRole('menuitem', { name: 'Move to end' })).toBeNull()
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Play next' }))
-    await waitFor(() => expect(socket.session.queue[0]?.trackId).toBe(second!.id))
-    expect(socket.session.queue).toHaveLength(length)
-  }, 15_000)
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([second!.id, third!.id]))
+  }, 20_000)
 
   it('has the playing song’s menu in Now Playing, which closes as it goes to the artist', async () => {
     const { services } = fakeServices()
@@ -192,6 +237,15 @@ describe('song menus in the queue and Now Playing', () => {
 /** jsdom's drag events carry no pointer position; this gives one. */
 const at = (event: Event, clientY: number) => Object.defineProperty(event, 'clientY', { value: clientY })
 
+/** Drags `songs` over `target` and drops them `clientY` px down. */
+async function drop(target: HTMLElement, songs: TrackSummary[], clientY: number) {
+  const transfer = dataTransfer()
+  startTrackDrag({ dataTransfer: transfer }, { tracks: songs, list: null, index: 0 })
+  expect(fireEvent(target, at(createEvent.dragOver(target, { dataTransfer: transfer }), clientY))).toBe(false)
+  fireEvent(target, at(createEvent.drop(target, { dataTransfer: transfer }), clientY))
+  endTrackDrag()
+}
+
 describe('dragging music to the queue and the player', () => {
   afterEach(endTrackDrag)
 
@@ -202,21 +256,24 @@ describe('dragging music to the queue and the player', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
-    const before = socket.session.queue.map(entry => entry.trackId)
+    const context = socket.session.queue.map(entry => entry.trackId)
+    // Into an empty Next in queue, songs go at its top, ahead of the album.
+    const first = [track('riverside'), track('static-bloom')]
+    await drop(within(panel).getByRole('region', { name: 'Next from: Blue Hour' }), first, 60)
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(first.map(song => song.id)))
+    const before = first.map(song => song.id)
+
     const amber = track('amber')
-    const transfer = dataTransfer()
-    startTrackDrag({ dataTransfer: transfer }, { tracks: [amber], list: null, index: 0 })
     // jsdom lays nothing out: the songs start at 0, so 60 px down is after the first one.
-    const target = within(panel).getByRole('region', { name: 'Continue Playing' })
-    expect(fireEvent(target, at(createEvent.dragOver(target, { dataTransfer: transfer }), 60))).toBe(false)
-    fireEvent(target, at(createEvent.drop(target, { dataTransfer: transfer }), 60))
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual([before[0], amber.id, ...before.slice(1)]))
+    await drop(within(panel).getByRole('region', { name: 'Next in queue' }), [amber], 60)
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([before[0], amber.id, ...before.slice(1)]))
+    expect(socket.session.queue.map(entry => entry.trackId)).toEqual(context)
 
     // One Undo takes the drop back, moves and all.
     const player = screen.getByRole('region', { name: 'Player' })
     expect(within(player).getByText(`Added “${amber.title}” to the queue`)).toBeInTheDocument()
     await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual(before))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(before))
     expect(socket.commands.filter(command => command.type === 'undo')).toHaveLength(1)
   })
 
@@ -227,19 +284,17 @@ describe('dragging music to the queue and the player', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
-    const before = socket.session.queue.map(entry => entry.trackId)
+    await drop(within(panel).getByRole('region', { name: 'Next from: Blue Hour' }), [track('riverside'), track('static-bloom')], 60)
+    await waitFor(() => expect(socket.session.manual).toHaveLength(2))
+    const before = socket.session.manual.map(entry => entry.trackId)
     const playable = allTracks.filter(song => song.availability === 'server')
     const songs = Array.from({ length: UNDO_LIMIT }, (_, index) => playable[index % playable.length]!)
-    const transfer = dataTransfer()
-    startTrackDrag({ dataTransfer: transfer }, { tracks: songs, list: null, index: 0 })
-    const target = within(panel).getByRole('region', { name: 'Continue Playing' })
-    fireEvent(target, at(createEvent.dragOver(target, { dataTransfer: transfer }), 60))
-    fireEvent(target, at(createEvent.drop(target, { dataTransfer: transfer }), 60))
-    await waitFor(() => expect(socket.session.queue).toHaveLength(before.length + UNDO_LIMIT))
+    await drop(within(panel).getByRole('region', { name: 'Next in queue' }), songs, 60)
+    await waitFor(() => expect(socket.session.manual).toHaveLength(before.length + UNDO_LIMIT))
 
     const player = screen.getByRole('region', { name: 'Player' })
     await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual(before))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(before))
     expect(socket.commands.some(command => command.type === 'undo')).toBe(false)
   })
 
@@ -249,7 +304,7 @@ describe('dragging music to the queue and the player', () => {
     await playAlbum()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
-    const next = within(panel).getByRole('region', { name: 'Continue Playing' })
+    const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
     const [first, second] = blueHour.discs[0].tracks.slice(1)
     fireEvent.click(await within(next).findByRole('button', { name: `Play ${first.title}` }), { ctrlKey: true })
     fireEvent.click(within(next).getByRole('button', { name: `Play ${second.title}` }), { ctrlKey: true })
@@ -274,7 +329,7 @@ describe('dragging music to the queue and the player', () => {
     fireEvent.dragOver(player, { dataTransfer: transfer })
     expect(within(player).getByText('Drop to play next')).toBeInTheDocument()
     fireEvent.drop(player, { dataTransfer: transfer })
-    await waitFor(() => expect(socket.session.queue.slice(0, 2).map(entry => entry.trackId)).toEqual(songs.map(song => song.id)))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(songs.map(song => song.id)))
     expect(await within(player).findByText(/Playing next/)).toBeInTheDocument()
   })
 })
