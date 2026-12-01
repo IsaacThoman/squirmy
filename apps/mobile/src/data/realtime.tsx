@@ -15,6 +15,7 @@ import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
 import { refreshAfterReconnect } from './reconnect';
 import { ChangeRefetch } from './refetchThrottle';
+import { isShownQuery } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
@@ -118,7 +119,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
-    const changes = new ChangeRefetch(queryClient);
+    const changes = new ChangeRefetch(queryClient, isShownQuery);
     const batch = new RealtimeBatch<'own' | 'others'>(({ keys }) => {
       for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       changes.changed(keys.get('others') ?? []);
