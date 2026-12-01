@@ -2,7 +2,7 @@ import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { MemberAvatar } from '@/components/player/ListenTogether'
 import type { AlbumDisc, PlaybackContext, TrackSummary } from '@squirmy/contracts'
-import { Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
+import { ArrowDownFromLine, Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
 import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { useScrollContainer } from '@/components/layout/scroll-context'
@@ -22,7 +22,7 @@ import { Equalizer } from './Equalizer'
 import { SaveHeart } from './LibrarySave'
 import { PrefetchLink } from './PrefetchLink'
 import { onControl, SelectionContext, useSelected } from './selection'
-import { ContinueHereIcon, songsLabel, trackMenuEntries } from './track-menu'
+import { songsLabel, trackMenuEntries } from './track-menu'
 import { usePickedTracks, useTrackSelection, type TrackBatch } from './track-selection'
 import { useTrackRowMenu } from './TrackRowMenu'
 import { useVirtualRows } from './use-virtual-rows'
@@ -396,7 +396,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         <div className={actionsColumn}>
           {continueHere && rights.transport && (
             <IconButton label="Continue from here" size="sm" className={rowAction} onClick={continueHere}>
-              <ContinueHereIcon />
+              <ArrowDownFromLine />
             </IconButton>
           )}
           {onAction && <SaveHeart id={track.id} liked={liked} onToggle={() => act('like')} title={track.title} tooltip={false} size="sm" className={cn(rowAction, !liked && revealed)} />}

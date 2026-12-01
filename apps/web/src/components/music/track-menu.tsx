@@ -45,9 +45,6 @@ export type TrackMenuOptions = {
   continueHere?: () => void
 }
 
-/** The icon of "Continue from here", on a row and in its menu. */
-export const ContinueHereIcon = ArrowDownFromLine
-
 export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptions['navigate']): MenuEntry[] {
   return creditGroups(track.credits).flatMap(({ label, credits }): MenuEntry[] => [
     { kind: 'label', label },
@@ -90,7 +87,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
   return [
     // On a touch screen the menu opens with the song's whole title and credit, which its row cuts short.
     { kind: 'header', label: track.title, detail: track.artistCredit },
-    ...(continueHere ? [{ label: 'Continue from here', icon: <ContinueHereIcon />, onSelect: continueHere, disabled: rights?.transport === false }] : []),
+    ...(continueHere ? [{ label: 'Continue from here', icon: <ArrowDownFromLine />, onSelect: continueHere, disabled: rights?.transport === false }] : []),
     // The queue may be out of sight: the entry says it worked.
     ...playNext,
     ...toEnd,
