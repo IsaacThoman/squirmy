@@ -1,0 +1,111 @@
+import XCTest
+@testable import SquirmyAudioCore
+
+/// What the playing bars hear, and how they move.
+final class SpectrumTests: XCTestCase {
+  private let rate = 48_000.0
+
+  /// The meter after `samples` were queued from frame 0, its clock at `frame` and running.
+  private func meter(_ samples: [Float], heardAt frame: Double) -> SpectrumMeter {
+    let meter = SpectrumMeter()
+    meter.analyze(samples[...], at: 0, sampleRate: rate)
+    meter.setClock(frame: frame, rate: 1, sampleRate: rate, at: 100)
+    return meter
+  }
+
+  func testEachBandHearsItsOwnNotes() {
+    for (frequency, band) in [(70.0, 0), (180.0, 1), (400.0, 2), (1_000.0, 3), (3_000.0, 4), (8_000.0, 5)] {
+      let levels = meter(tone(frequency, rate: rate, seconds: 1).map { $0 * db(-20) }, heardAt: 24_000).levels(at: 100)
+      XCTAssertNotNil(levels, "\(frequency) Hz")
+      guard let levels else { continue }
+      let level = levels[band]
+      // Through the Hann window a sine sums to 3/32 of its amplitude squared: -30.3 dB at -20 dBFS.
+      XCTAssertEqual(level, -30.3, accuracy: 0.5, "\(frequency) Hz")
+      for other in levels.indices where other != band && abs(other - band) > 1 {
+        XCTAssertLessThan(levels[other], level - 40, "\(frequency) Hz in band \(other)")
+      }
+    }
+  }
+
+  func testFollowsTheClock() {
+    // A second of bass, then a second of treble.
+    let samples = tone(70, rate: rate, seconds: 1) + tone(8_000, rate: rate, seconds: 1)
+    let meter = meter(samples, heardAt: 12_000)
+    XCTAssertEqual(meter.levels(at: 100).map { $0[0] > $0[5] }, true)
+    // Running on, it hears the treble 1.5 s on.
+    XCTAssertEqual(meter.levels(at: 101.5).map { $0[5] > $0[0] }, true)
+    // Stopped, it hears nothing.
+    meter.setClock(frame: 12_000, rate: 0, sampleRate: rate, at: 100)
+    XCTAssertNil(meter.levels(at: 100))
+  }
+
+  func testHearsNothingBeforeItsFirstStepOrPastWhatWasQueued() {
+    let samples = tone(70, rate: rate, seconds: 1)
+    XCTAssertNil(meter(samples, heardAt: 1_000).levels(at: 100))
+    XCTAssertNil(meter(samples, heardAt: 60_000).levels(at: 100))
+  }
+
+  func testAFlushDropsWhatWasMeasuredAfterIt() {
+    let meter = SpectrumMeter()
+    meter.analyze(tone(70, rate: rate, seconds: 2)[...], at: 0, sampleRate: rate)
+    // The output was flushed at 1 s and the treble queued there instead.
+    meter.analyze(tone(8_000, rate: rate, seconds: 1)[...], at: 48_000, sampleRate: rate)
+    meter.setClock(frame: 72_000, rate: 1, sampleRate: rate, at: 0)
+    XCTAssertEqual(meter.levels(at: 0).map { $0[5] > $0[0] }, true)
+    meter.setClock(frame: 24_000, rate: 1, sampleRate: rate, at: 0)
+    XCTAssertEqual(meter.levels(at: 0).map { $0[0] > $0[5] }, true)
+    meter.reset()
+    XCTAssertNil(meter.levels(at: 0))
+  }
+
+  func testTheEngineFeedsItWhatPlaysOnItsClock() {
+    let spectrum = SpectrumMeter()
+    let harness = Harness(spectrum: spectrum, now: { 0 })
+    harness.engine.load(harness.item("a", Fixtures.pair("flac", "flac").a), autoplay: true)
+    harness.settle()
+    harness.run(seconds: 0.5)
+    XCTAssertEqual(harness.status.state, .playing)
+    let levels = spectrum.levels(at: 0)
+    XCTAssertNotNil(levels)
+    // The fixture is a sweep at -40 dBFS, which the band it is in hears at about -50 dB.
+    XCTAssertGreaterThan(levels?.max() ?? -.infinity, -60)
+    harness.engine.pause()
+    harness.settle()
+    XCTAssertNil(spectrum.levels(at: 0))
+  }
+
+  // MARK: - Motion, as the web app's tests
+
+  private func run(_ motion: inout PlayingBarsMotion, _ levelsDb: [Float], seconds: Double) -> [Float] {
+    for _ in 0..<Int(seconds * 60) { motion.step(.audio(levelsDb), seconds: 1.0 / 60) }
+    return motion.levels.map { ($0 * 100).rounded() / 100 }
+  }
+
+  func testSilenceIsDots() {
+    var motion = PlayingBarsMotion()
+    XCTAssertEqual(run(&motion, Array(repeating: -140, count: 6), seconds: 1), Array(repeating: 0, count: 6))
+  }
+
+  func testSpansTheTwentyFourDecibelsBelowTheLoudestBandWhateverTheVolume() {
+    let loud: [Float] = [-10, -18, -140, -140, -140, -140]
+    var motion = PlayingBarsMotion()
+    XCTAssertEqual(Array(run(&motion, loud, seconds: 1).prefix(3)), [1, 0.63, 0])
+    var quiet = PlayingBarsMotion()
+    XCTAssertEqual(Array(run(&quiet, loud.map { $0 - 30 }, seconds: 1).prefix(3)), [1, 0.63, 0])
+  }
+
+  func testSettlesToItsRestingHeightsAndStops() {
+    var motion = PlayingBarsMotion()
+    _ = run(&motion, Array(repeating: -10, count: 6), seconds: 0.5)
+    var moving = true
+    for _ in 0..<120 where moving { moving = motion.step(.rest, seconds: 1.0 / 60) }
+    XCTAssertFalse(moving)
+    XCTAssertEqual(motion.levels, PlayingBarsMotion.resting)
+  }
+
+  func testMakesUpABeatBetweenDotAndFullHeight() {
+    let levels = PlayingBarsMotion.synthetic(12.3)
+    XCTAssertEqual(levels.count, 6)
+    XCTAssertTrue(levels.allSatisfy { (0...1).contains($0) })
+  }
+}

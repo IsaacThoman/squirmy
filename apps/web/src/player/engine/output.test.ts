@@ -37,8 +37,14 @@ class FakeFilter extends FakeNode {
   readonly gain = new FakeParam(0)
 }
 
+class FakeAnalyser extends FakeNode {
+  fftSize = 2048
+  smoothingTimeConstant = 0.8
+}
+
 class FakeContext {
   currentTime = 5
+  analyser: FakeAnalyser | null = null
   readonly destination = new FakeNode('destination')
   readonly gains: FakeGain[] = []
   readonly filters: FakeFilter[] = []
@@ -52,6 +58,10 @@ class FakeContext {
     const node = new FakeFilter(`filter ${this.filters.length}`)
     this.filters.push(node)
     return node
+  }
+  createAnalyser() {
+    this.analyser = new FakeAnalyser('analyser')
+    return this.analyser
   }
 }
 
@@ -77,6 +87,22 @@ function reach(from: FakeNode, seen = new Set<FakeNode>()): Set<FakeNode> {
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 describe('OutputChain', () => {
+  it('lets the playing bars listen after the equalizer, unsmoothed, without being heard', async () => {
+    const context = new FakeContext()
+    const chain = chainOn(context)
+    await flush()
+    const analyser = context.analyser!
+    expect(chain.analyser).toBe(analyser)
+    expect(analyser.smoothingTimeConstant).toBe(0)
+    expect(analyser.outputs.size).toBe(0)
+    const filters = context.filters.at(-1)!
+    expect(reach(filters).has(analyser)).toBe(true)
+    const output = new EngineOutput()
+    expect(output.analyser()).toBeNull()
+    output.attach(context as unknown as BaseAudioContext, context.destination as unknown as AudioNode, { createLimiter: null })
+    expect(output.analyser()).toBe(context.analyser)
+  })
+
   it('runs ten peaking filters an octave apart, out of what plays while the equalizer is flat', () => {
     const context = new FakeContext()
     const chain = chainOn(context)
@@ -119,12 +145,12 @@ describe('OutputChain', () => {
     expect(chain.headroom(2)).toBe(1)
     expect(chain.headroom(0.5)).toBe(0.5)
     // Meanwhile the output plays without it.
-    expect([...bus!.outputs]).toEqual([context.destination])
+    expect([...bus!.outputs]).toEqual([context.analyser, context.destination])
     await flush()
     expect(changed).toHaveBeenCalledTimes(1)
     expect(chain.limiting).toBe(true)
     expect(chain.headroom(2)).toBe(2)
-    expect([...bus!.outputs]).toEqual([limiter])
+    expect([...bus!.outputs]).toEqual([context.analyser, limiter])
     expect([...limiter.outputs]).toEqual([context.destination])
     expect(reach(input!).has(context.destination as FakeNode)).toBe(true)
   })
