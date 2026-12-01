@@ -213,6 +213,10 @@ export class CrossfadeEngine implements BrowserEngine {
     this.active.engine.warm()
   }
 
+  analyser(): AnalyserNode | null {
+    return this.output.analyser()
+  }
+
   setEqualizer(gains: EqGains | null): void {
     this.output.setEqualizer(gains)
   }
