@@ -372,7 +372,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   };
 
   return <View style={styles.page}>
-    <Animated.FlatList ref={list} data={rows} renderItem={renderRow} keyExtractor={libraryRowKey}
+    {/* `strictMode`: rows are drawn again only when `renderRow` or a row changes, not on every
+        render of the screen (a FlatList otherwise hands each row a new renderer every time). */}
+    <Animated.FlatList ref={list} data={rows} renderItem={renderRow} keyExtractor={libraryRowKey} strictMode
       initialNumToRender={libraryBatch} maxToRenderPerBatch={libraryBatch} windowSize={libraryWindow}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onEndReached={loadMore ? library.loadMore : undefined} onEndReachedThreshold={1.5}
@@ -649,12 +651,17 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, styles }),
     [collectionDim, link, menuFor, onSelect, renderSong, styles]);
   const stale = list.stale;
-  const renderRow = ({ item: row }: { item: SearchRow }) => row.kind === 'heading'
+  // The artists shown whose radio just failed, as a string, so the rows change only when it does.
+  const failedRadios = shown.flatMap(item => item.type === 'artist' && radio.failed(item.artist.id) ? [item.artist.id] : []).join('\n');
+  const clearRecents = recents.clear;
+  const renderRow = useCallback(({ item: row }: { item: SearchRow }) => row.kind === 'heading'
     ? <View style={[styles.recentHeading, stackHeading && styles.recentHeadingStacked]}>
       <Text accessibilityRole="header" style={[styles.recentTitle, !stackHeading && styles.flex]}>Recently viewed</Text>
-      <BrowseButton label="Clear all recently viewed" title="Clear all" onPress={() => { tapFeedback(); recents.clear(); }} />
+      <BrowseButton label="Clear all recently viewed" title="Clear all" onPress={() => { tapFeedback(); clearRecents(); }} />
     </View>
-    : <SearchResult row={row} stale={stale} context={context} radioFailed={row.kind === 'row' && row.item.type === 'artist' && radio.failed(row.item.artist.id)} />;
+    : <SearchResult row={row} stale={stale} context={context}
+      radioFailed={row.kind === 'row' && row.item.type === 'artist' && failedRadios.split('\n').includes(row.item.artist.id)} />,
+  [clearRecents, context, failedRadios, stackHeading, stale, styles]);
 
   const genreNames = useMemo(() => (genres.data ?? []).slice(0, 6).map(genre => genre.name), [genres.data]);
   const genreCovers = useGenreCovers(genreNames);
@@ -697,7 +704,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     </View>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
     <View style={styles.flex}><ScrollEdge solid={0} fade={underSearchField} />
-    <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey}
+    <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey} strictMode
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onEndReached={active ? list.loadMore : undefined} onEndReachedThreshold={1.5}
       extraData={stale} style={stale && styles.stale}
