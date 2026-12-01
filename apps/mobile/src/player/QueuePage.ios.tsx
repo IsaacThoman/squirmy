@@ -1,8 +1,8 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Button, Host, HStack, List, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Button, Host, HStack, List, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityLabel, background, dynamicTypeSize, environment, font, foregroundStyle, frame,
-  lineLimit, listRowBackground, listRowInsets, listRowSeparator, listStyle, onGeometryChange, opacity, padding, scrollContentBackground,
+  lineLimit, listRowBackground, listRowInsets, listRowSeparator, listStyle, padding, scrollContentBackground,
   scrollDisabled, shapes,
 } from '@expo/ui/swift-ui/modifiers';
 import { Alert, StyleSheet, useWindowDimensions, View, type LayoutRectangle } from 'react-native';
@@ -13,18 +13,24 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { contextLabel } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
+import { NativeQueueRow } from '../../modules/menus';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { useLiked, useLikeFailure, useTrack, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from '../library/trackActions';
-import { Symbol, TrackActionsMenu, TrackCover, hitShape, plainButton } from '../native/Controls';
+import { Symbol, hitShape, plainButton } from '../native/Controls';
+import { menuEntriesJson, runTrackEntry, trackMenuEntries } from '../native/menuEntries';
+import { Cover } from '../ui';
 import { useAddedBy, useCurrentTrackState, usePlaybackActions, usePlaybackModes, useSessionQueue, type QueueEntry } from '../playback';
 import type { QueueProps } from './QueuePage';
 import { selectionFeedback } from './design';
 import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type RowWindow } from './queueScroll';
-import { pendingQueueRow, queuedEntryActions, queuedEntryCommand, queueRow, upNextDetail, upNextTitle, type QueuePosition } from './session';
+import {
+  pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, upNextDetail, upNextTitle,
+  type QueuePosition,
+} from './session';
 import { isAccessibilitySize } from '../fontScale';
 import { radii, unavailableOpacity, useColors } from '../theme';
 
@@ -76,13 +82,20 @@ function useRowHeights() {
   const floor = Math.max(rowHeight, Math.ceil(44 * fontScale));
   // Two lines each of title and artist at accessibility sizes, one each below them.
   const estimate = Math.max(floor, Math.ceil((isAccessibilitySize(fontScale) ? 90 : 46) * fontScale));
-  const [heights, setHeights] = useState<Readonly<Record<string, number>>>({});
+  // Kept aside and counted, not copied: a row that reports the height it was already counted at
+  // (every row at the default text size) changes nothing and lays nothing out again.
+  const heights = useRef(new Map<string, number>());
+  const [version, setVersion] = useState(0);
   const measure = useCallback((id: string, height: number) => {
-    setHeights(current => Math.abs((current[id] ?? -1) - height) < 0.5 ? current : { ...current, [id]: height });
-  }, []);
-  const heightsOf = (entries: readonly QueueEntry[]) => entries.map(entry => heights[entry.id] ?? estimate);
-  const total = (entries: readonly QueueEntry[]) => Math.ceil(heightsOf(entries).reduce((sum, height) => sum + height, 0));
-  return { floor, measure, total, heightsOf };
+    if (Math.abs((heights.current.get(id) ?? estimate) - height) < 0.5) return;
+    heights.current.set(id, height);
+    setVersion(count => count + 1);
+  }, [estimate]);
+  return useMemo(() => {
+    const heightsOf = (entries: readonly QueueEntry[]) => entries.map(entry => heights.current.get(entry.id) ?? estimate);
+    const total = (entries: readonly QueueEntry[]) => Math.ceil(heightsOf(entries).reduce((sum, height) => sum + height, 0));
+    return { floor, measure, total, heightsOf, version };
+  }, [estimate, floor, measure, version]);
 }
 
 type RowHeights = ReturnType<typeof useRowHeights>;
@@ -146,28 +159,16 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
   const scrollY = useSharedValue(estimatedHome.current);
   const bands = useSharedValue<Bands>({});
   const measured = useRef<Bands>({});
-  // Where each list starts in the page, and which stretch of it is in view, for the rows laid out.
-  const [listTops, setListTops] = useState<Partial<Record<ListKey, number>>>({});
-  const [viewChunk, setViewChunk] = useState(() => Math.floor(estimatedHome.current / windowStep));
-  useAnimatedReaction(() => Math.floor(scrollY.value / windowStep), (now, before) => {
-    if (before !== null && now !== before) scheduleOnRN(setViewChunk, now);
-  });
   const placed = useRef(false);
   const [viewport, setViewport] = useState(0);
   const [upNextShown, setUpNextShown] = useState(upNextPage);
-  const historyHandlers = useQueueHandlers(true);
   const upNext = useMemo(() => queue.queue.slice(0, upNextShown), [queue.queue, upNextShown]);
   const hidden = queue.queue.length - upNext.length;
   const context = contextLabel(session.context);
   const stops = snapStops(history.length ? home : 0, viewport);
-  // Until a list has been laid out, it is taken to start about where it will.
   const view = viewport || screenHeight;
-  const viewTop = viewChunk * windowStep;
-  const windowOf = (key: ListKey, heights: number[], expectedTop: number) =>
-    rowWindow(heights, listTops[key] ?? expectedTop, viewTop, viewTop + view + windowStep, view / 2, windowChunk);
-  const historyWindow = windowOf('historyRows', historyRows.heightsOf(history), headingHeight);
-  const upNextWindow = windowOf('upNextRows', upNextRows.heightsOf(upNext), home + 160);
-  const autoplayWindow = windowOf('autoplayRows', autoplayRows.heightsOf(queue.autoplayQueue), home + 220 + upNextRows.total(upNext));
+  // Until a list has been laid out, it is taken to start about where it will.
+  const autoplayTop = home + 220 + upNextRows.total(upNext);
 
   const jump = useCallback((y: number) => {
     scrollY.set(y);
@@ -180,9 +181,6 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
     if (before && Math.abs(before.y - y) < 0.5 && Math.abs(before.height - height) < 0.5) return;
     measured.current = { ...measured.current, [key]: { y, height } };
     bands.set(measured.current);
-    if (key === 'historyRows' || key === 'upNextRows' || key === 'autoplayRows') {
-      setListTops(tops => Math.abs((tops[key] ?? -1) - y) < 0.5 ? tops : { ...tops, [key]: y });
-    }
     if (key !== 'now') return;
     // The history grows above what is on screen as songs finish; the view keeps its place. The
     // first time, the page is put on the song playing.
@@ -243,13 +241,7 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           </QueueBand>
         </Sticky>
         <Clipped band="historyRows" under={pins.history} scrolling={scrolling}>
-          <Windowed height={historyRows.total(history)} window={historyWindow}>
-            <List modifiers={listModifiers}>
-              {history.slice(historyWindow.start, historyWindow.end).map(entry => <VStack key={entry.id} modifiers={rowModifiers}>
-                <QueueTrack entry={entry} handlers={historyHandlers} minHeight={historyRows.floor} onHeight={historyRows.measure} />
-              </VStack>)}
-            </List>
-          </Windowed>
+          <QueueRows band="historyRows" entries={history} history rows={historyRows} scrolling={scrolling} expectedTop={headingHeight} view={view} />
         </Clipped>
       </>}
       <View onLayout={({ nativeEvent }) => onBand('now', nativeEvent.layout)}>{nowPlaying}</View>
@@ -269,7 +261,8 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           action={queue.queue.length > 0 && <TextButton label="Clear" spoken="Clear queue" color={colors.muted} onPress={actions.clearQueue} />} />
       </Sticky>
       <Clipped band="upNextRows" under={pins.upNext} scrolling={scrolling}>
-        {queue.queue.length > 0 && <QueueRows entries={upNext} total={queue.queue.length} rows={upNextRows} window={upNextWindow} />}
+        {queue.queue.length > 0 && <QueueRows band="upNextRows" entries={upNext} total={queue.queue.length} rows={upNextRows}
+          scrolling={scrolling} expectedTop={home + 160} view={view} />}
         {hidden > 0 && <QueueBand height={44}>
           <TextButton label={`Show ${Math.min(upNextPage, hidden)} more`} color={colors.accent} onPress={() => setUpNextShown(shown => shown + upNextPage)} />
         </QueueBand>}
@@ -279,7 +272,8 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           detail={session.autoplay ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening'} />
       </Sticky>
       <Clipped band="autoplayRows" under={pins.autoplay} scrolling={scrolling}>
-        {session.autoplay && <QueueRows entries={queue.autoplayQueue} autoplay rows={autoplayRows} window={autoplayWindow} />}
+        {session.autoplay && <QueueRows band="autoplayRows" entries={queue.autoplayQueue} autoplay rows={autoplayRows}
+          scrolling={scrolling} expectedTop={autoplayTop} view={view} />}
       </Clipped>
     </Animated.ScrollView>
   </View>;
@@ -418,17 +412,61 @@ function useQueueHandlers(history: boolean): QueueHandlers {
   }), [actions, history, run]);
 }
 
-function QueueRows({ entries, total = entries.length, autoplay = false, rows, window }: {
-  entries: readonly QueueEntry[]; total?: number; autoplay?: boolean; rows: RowHeights; window: RowWindow;
-}) {
+type QueueRowsProps = {
+  band: ListKey;
+  entries: readonly QueueEntry[];
+  total?: number;
+  /** The history's rows: played again rather than moved, and not reordered. */
+  history?: boolean;
+  autoplay?: boolean;
+  rows: RowHeights;
+  scrolling: Scrolling;
+  /** Where the list is taken to start until it has been laid out. */
+  expectedTop: number;
+  /** The height of the page's view. */
+  view: number;
+};
+
+type Place = { step: number; top: number | null };
+
+/**
+ * A list's rows near the view. Each list follows the scrolling on its own and lays its rows
+ * out again only when its own window moves, so a step of the page's scrolling leaves the rest
+ * of the page, and the lists out of reach, alone.
+ */
+const QueueRows = memo(function QueueRows({ band, entries, rows, scrolling: { scrollY, bands }, expectedTop, view, ...rest }: QueueRowsProps) {
+  // Where the list starts in the page, and which stretch of the page is in view, on whole steps.
+  const [place, setPlace] = useState<Place>(() => ({ step: Math.floor(scrollY.get() / windowStep), top: bands.get()[band]?.y ?? null }));
+  const follow = useCallback((now: Place) => setPlace(current => current.step === now.step && current.top === now.top ? current : now), []);
+  useAnimatedReaction(() => ({ step: Math.floor(scrollY.value / windowStep), top: bands.value[band]?.y ?? null }), (now, before) => {
+    if (!before || now.step !== before.step || now.top !== before.top) scheduleOnRN(follow, now);
+  });
+  const viewTop = place.step * windowStep;
+  const { start, end, above, below } = rowWindow(rows.heightsOf(entries), place.top ?? expectedTop, viewTop, viewTop + view + windowStep, view / 2, windowChunk);
+  return <QueueWindow {...rest} entries={entries} rows={rows} start={start} end={end} above={above} below={below} />;
+});
+
+/** The rows of a list from `start` to `end`, the room the rows above and below them take kept. */
+const QueueWindow = memo(function QueueWindow({ entries, total = entries.length, history = false, autoplay = false, rows, start, end, above, below }:
+  Pick<QueueRowsProps, 'entries' | 'total' | 'history' | 'autoplay' | 'rows'> & RowWindow) {
   const actions = usePlaybackActions();
-  const handlers = useQueueHandlers(false);
+  const handlers = useQueueHandlers(history);
   if (!entries.length) return null;
+  const window = { start, end, above, below };
+  const slice = entries.slice(start, end);
+
+  if (history) {
+    return <Windowed height={rows.total(entries)} window={window}>
+      <List modifiers={listModifiers}>
+        {slice.map(entry => <QueueTrack key={entry.id} entry={entry} handlers={handlers} minHeight={rows.floor} onHeight={rows.measure} />)}
+      </List>
+    </Windowed>;
+  }
 
   // The list holds the window's rows, so its indexes count from the window's first row.
   const onMove = ([moved]: number[], to: number) => {
-    const source = moved + window.start;
-    const destination = to + window.start;
+    const source = moved + start;
+    const destination = to + start;
     const entry = entries[source];
     if (!entry) return;
     const index = destination > source ? destination - 1 : destination;
@@ -440,16 +478,14 @@ function QueueRows({ entries, total = entries.length, autoplay = false, rows, wi
 
   return <Windowed height={rows.total(entries)} window={window}>
     <List modifiers={[...listModifiers, reordering]}>
-      <List.ForEach data={entries.slice(window.start, window.end)} keyExtractor={entry => entry.id} recycling={false}
+      <List.ForEach data={slice} keyExtractor={entry => entry.id} recycling={false}
         onMove={entries.length > 1 ? onMove : undefined}>
-        {({ item, index }) => <VStack modifiers={rowModifiers}>
-          <QueueTrack entry={item} handlers={handlers} position={{ index: index + window.start, total, autoplay }}
-            minHeight={rows.floor} onHeight={rows.measure} />
-        </VStack>}
+        {({ item, index }) => <QueueTrack entry={item} handlers={handlers} position={{ index: index + start, total, autoplay }}
+          minHeight={rows.floor} onHeight={rows.measure} />}
       </List.ForEach>
     </List>
   </Windowed>;
-}
+});
 
 type QueueTrackProps = {
   entry: QueueEntry;
@@ -470,8 +506,6 @@ type QueueTrackProps = {
 const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeight, onHeight }: QueueTrackProps) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
-  // At accessibility sizes a title and its artists wrap, and the row grows to hold them.
-  const lines = isAccessibilitySize(fontScale) ? [] : [lineLimit(1)];
   const track = useTrack(entry.trackId, entry.albumId);
   const favorite = useLiked('track', track?.id, track?.liked);
   const likeFailure = useLikeFailure('track', track?.id);
@@ -495,39 +529,50 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
   const detail = [pending?.detail || row.detail, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
   const listed = track ? trackActions(track, { liked: favorite, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
   const actions = position ? queuedEntryActions(listed, position) : listed;
-  // A failed or gray song fades its cover, and its text takes colors that stay readable (3:1).
-  const label = accessibilityLabel([pending?.title ?? title, detail].filter(Boolean).join(', '));
-  const body = <HStack spacing={12} modifiers={[frame({ minHeight: 44 }), padding({ vertical: 4 }), hitShape]}>
-    <ZStack modifiers={failed ? [opacity(unavailableOpacity)] : []}><TrackCover track={track} size={coverSize} radius={radii.rowCover} /></ZStack>
-    <VStack alignment="leading" spacing={2}>
-      <Text modifiers={[font({ textStyle: 'body' }), ...lines,
-        ...(pending ? [foregroundStyle(colors.muted)] : failed ? [foregroundStyle(colors.fadedTitle)] : [])]}>{pending?.title ?? title}</Text>
-      {detail ? <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(failed ? colors.fadedCredit : colors.muted), ...lines]}>{detail}</Text> : null}
-    </VStack>
-    <Spacer minLength={4} />
-  </HStack>;
-  const run = (action: TrackAction) => {
-    if (!track) return;
-    if (position) handlers.runQueued(entry, track, action, position);
-    else handlers.run(track, action);
+  // A queued song whose summary has not loaded can still be moved or taken out of the queue: its
+  // own entries (Move up, Move down, Remove from queue) come after the song's.
+  const placement = position ? queuePlacementEntries(position) : [];
+  const select = (id: string) => {
+    switch (queuePlacement(id)) {
+      case 'up': return position && handlers.move(entry, position.index - 1);
+      case 'down': return position && handlers.move(entry, position.index + 1);
+      case 'remove': return position && handlers.remove(entry, track?.title);
+    }
+    runTrackEntry(actions, id, action => {
+      if (!track) return;
+      if (position) handlers.runQueued(entry, track, action, position);
+      else handlers.run(track, action);
+    });
   };
-  // A queued song whose summary has not loaded can still be moved or taken out of the queue.
-  const placement = position && <>
-    {position.index > 0 && <Button label="Move up" systemImage="chevron.up" onPress={() => handlers.move(entry, position.index - 1)} />}
-    {position.index + 1 < position.total && <Button label="Move down" systemImage="chevron.down" onPress={() => handlers.move(entry, position.index + 1)} />}
-    <Button label="Remove from queue" systemImage="trash" role="destructive" onPress={() => handlers.remove(entry, track?.title)} />
-  </>;
-  return <HStack spacing={0} modifiers={[frame({ minHeight }), onGeometryChange(({ height }) => onHeight(entry.id, height))]}>
-    <Button onPress={() => { if (track && !failed) handlers.play(entry, track); }} modifiers={[plainButton, label]}>{body}</Button>
-    {(track || position) && <TrackActionsMenu actions={actions} label={`More options for ${title || 'this song'}`} color={colors.muted} onRun={run}>
-      {placement}
-    </TrackActionsMenu>}
-  </HStack>;
+  // A failed or gray song fades its cover, and its text takes colors that stay readable (3:1).
+  return <NativeQueueRow
+    title={pending?.title ?? title}
+    detail={detail}
+    titleColor={pending ? colors.muted : failed ? colors.fadedTitle : undefined}
+    detailColor={failed ? colors.fadedCredit : colors.muted}
+    // At accessibility sizes a title and its artists wrap, and the row grows to hold them.
+    wraps={isAccessibilitySize(fontScale)}
+    coverOpacity={failed ? unavailableOpacity : 1}
+    coverSize={coverSize}
+    minHeight={minHeight}
+    label={[pending?.title ?? title, detail].filter(Boolean).join(', ')}
+    menu={track || position ? menuEntriesJson([...trackMenuEntries(actions), ...placement]) : undefined}
+    menuLabel={`More options for ${title || 'this song'}`}
+    menuColor={colors.muted}
+    modifiers={rowModifiers}
+    onPlay={() => { if (track && !failed) handlers.play(entry, track); }}
+    onSelect={({ nativeEvent }) => select(nativeEvent.id)}
+    onHeight={({ nativeEvent }) => onHeight(entry.id, nativeEvent.height)}>
+    <RNHostView>
+      <View style={styles.cover}><Cover artwork={track?.album?.artwork} size={coverSize} radius={radii.rowCover} /></View>
+    </RNHostView>
+  </NativeQueueRow>;
 }, (a, b) => a.entry === b.entry && a.handlers === b.handlers && a.position?.index === b.position?.index
   && a.position?.total === b.position?.total && a.position?.autoplay === b.position?.autoplay
   && a.minHeight === b.minHeight && a.onHeight === b.onHeight);
 
 const styles = StyleSheet.create({
+  cover: { width: coverSize, height: coverSize },
   page: { flex: 1 },
   band: { marginHorizontal: 24 },
   list: { marginHorizontal: 24 },
