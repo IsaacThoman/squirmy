@@ -1,4 +1,4 @@
-import { addedByName, contextLabel, readsUnavailable, upNextDetail, upNextTitle, type SessionOutage } from '@squirmy/client-core'
+import { addedByName, MANUAL_QUEUE_TITLE, nextFromTitle, readsUnavailable, type SessionOutage } from '@squirmy/client-core'
 import { ArrowDownToLine, ArrowUpToLine, Heart, Infinity as InfinityIcon, ListMusic, ListPlus, Plus, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Equalizer } from '@/components/music/Equalizer'
@@ -50,13 +50,13 @@ type QueueContentProps = {
 }
 
 /** The lists whose headings the bar above the queue takes over once they scroll away. */
-type QueueSection = 'history' | 'next' | 'autoplay'
+type QueueSection = 'history' | 'manual' | 'next' | 'autoplay'
 
 
 /**
- * The whole queue, laid out as the iOS app's (and Apple Music's): the history at the top, oldest
- * first, then the song playing with the toggles under it, then Up next ("Continue Playing" while
- * every song in it comes from what is playing) and the Autoplay suggestions. It opens on the song
+ * The whole queue, laid out as the iOS app's: the history at the top, oldest first, then the song
+ * playing with the toggles under it, then Next in queue (the songs added by hand, while there
+ * are any), Next from (the rest of what is playing, under its name) and the Autoplay suggestions. It opens on the song
  * playing, with the history above, out of view until scrolled to; as songs finish and join the
  * history the view keeps its place. The bar above the queue says where it is: "Queue", or, once a
  * list's heading has scrolled away, that list's heading, so the list scrolls under nothing.
@@ -71,15 +71,19 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const home = useRef<HTMLDivElement>(null)
   const historyList = useRef<HTMLElement>(null)
   const viewHeight = useQueuePlacement(home, historyList, shown, state.history)
-  const context = contextLabel(state.context)
+  const manualList = useRef<HTMLElement>(null)
+  const dropArea = useRef<HTMLDivElement>(null)
   const nextList = useRef<HTMLElement>(null)
   const autoplayList = useRef<HTMLElement>(null)
-  const section = useScrolledSection(home, { history: historyList, next: nextList, autoplay: autoplayList })
+  const section = useScrolledSection(home, { history: historyList, manual: manualList, next: nextList, autoplay: autoplayList })
   const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} disabled={!rights.transport} aria-label="Autoplay" />
-  const upNext = useMemo(() => state.queue.map(item => item.entry), [state.queue])
   const headings: Record<QueueSection, { title: string; detail?: string | null; icon?: ReactNode }> = {
     history: { title: 'History' },
-    next: { title: upNextTitle(context, upNext), detail: upNextDetail(context, upNext) ?? 'Songs you add to the queue appear here.' },
+    manual: { title: MANUAL_QUEUE_TITLE, detail: songsLabel(state.manual.length) },
+    next: {
+      title: nextFromTitle(state.context),
+      detail: state.queue.length ? songsLabel(state.queue.length) : state.manual.length ? null : 'Songs you add to the queue appear here.',
+    },
     autoplay: {
       title: 'Autoplay',
       detail: state.autoplay ? 'Similar music will keep playing.' : 'Turn on Autoplay to keep listening.',
@@ -87,7 +91,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
     },
   }
   const shownHeading = section ? headings[section] : null
-  const drop = useQueueDrop(nextList, state.queue.length, rights)
+  const drop = useQueueDrop(dropArea, state.manual.length, rights)
   return (
     <div className={cn('flex min-h-0 flex-col', className)}>
       <div className={cn('flex h-12 shrink-0 items-center gap-2 border-b', onClose ? 'pl-4 pr-2' : 'border-foreground/10 px-2')}>
@@ -119,7 +123,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
             </section>
           )}
 
-          {/* At least a screen from the song playing down, so the queue can rest on it with the history above, however short Up next is. */}
+          {/* At least a screen from the song playing down, so the queue can rest on it with the history above, however short the queue is. */}
           <div style={{ minHeight: state.history.length ? viewHeight : undefined }}>
             <div ref={home}>
               {state.current && (
@@ -142,14 +146,25 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               </div>
             )}
 
-            <section ref={nextList} aria-labelledby={`${id}-next`} className="relative pt-2">
-              {/* Where songs dragged here will go. */}
+            {/* Songs dragged onto the queue join Next in queue: the line shows where, above Next from while it is empty. */}
+            <div ref={dropArea} className="relative">
               {drop.at && <div aria-hidden className="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary" style={{ top: drop.at.top - 1 }} />}
-              <QueueHeading
-                id={`${id}-next`}
-                detail={headings.next.detail}
-                action={state.queue.length > 0 && rights.transport && <ClearButton label="Clear queue" onClick={controls.clearQueue} />}
-              >
+              {state.manual.length > 0 && (
+                <section ref={manualList} aria-labelledby={`${id}-manual`} className="pt-2">
+                  <QueueHeading
+                    id={`${id}-manual`}
+                    detail={headings.manual.detail}
+                    action={rights.transport && <ClearButton label="Clear queue" onClick={controls.clearQueue} />}
+                  >
+                    {headings.manual.title}
+                  </QueueHeading>
+                  <SortableQueue items={state.manual} moves onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />
+                </section>
+              )}
+            </div>
+
+            <section ref={nextList} aria-labelledby={`${id}-next`} className="pt-2">
+              <QueueHeading id={`${id}-next`} detail={headings.next.detail}>
                 {headings.next.title}
               </QueueHeading>
               {state.queue.length > 0 && <SortableQueue items={state.queue} onMove={controls.moveEntry} onRemove={controls.removeEntry} onPlay={controls.playEntry} onNavigate={onNavigate} />}
@@ -296,16 +311,16 @@ type QueueRowProps = {
   waiting?: boolean
   faded?: boolean
   onPlay?: () => void
-  /** The entry's place in Up next, for its menu's moves. */
+  /** The entry's place in Next in queue, for its menu's moves. */
   queued?: { index: number; count: number }
   onNavigate?: () => void
   children?: ReactNode
   rowButton?: ComponentPropsWithRef<'button'>
-  /** Picked in Up next: its menu is the picked songs' (`menu`), and it has the full fill. */
+  /** Picked in the queue: its menu is the picked songs' (`menu`), and it has the full fill. */
   selected?: boolean
   /** Replaces the song's own menu, for one of several picked songs. */
   menu?: () => MenuEntry[] | null
-  /** A long press picks the song up to move it (Up next), so it does not open the menu. */
+  /** A long press picks the song up to move it (the queue), so it does not open the menu. */
   longPress?: boolean
   /** ⌘/Ctrl-click or Shift-click: picks the song instead of playing it. */
   onPick?: (event: MouseEvent) => void
@@ -384,18 +399,18 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
 }
 
 /**
- * Songs, or an album or playlist card, dragged from the page onto the queue: they go into Up next
- * where the line shows, between the songs under the pointer (at the top of it from above it, at
- * its end from below). They show up there; a collection that does not load says so on the
+ * Songs, or an album or playlist card, dragged from the page onto the queue: they go into Next in
+ * queue where the line shows, between its songs under the pointer (at the top of it from above
+ * it, at its end from below). They show up there; a collection that does not load says so on the
  * player's status line. In someone's jam they are taken only where everyone may add songs, and
  * go at the end, since moving songs is the host's.
  */
-function useQueueDrop(nextList: RefObject<HTMLElement | null>, count: number, rights: JamRights) {
+function useQueueDrop(area: RefObject<HTMLElement | null>, count: number, rights: JamRights) {
   const controls = usePlayerControls()
   const songsOf = useDroppedMusic()
   const [at, setAt] = useState<{ index: number; top: number } | null>(null)
   const place = (clientY: number) => {
-    const section = nextList.current
+    const section = area.current
     // Where songs cannot be moved (someone's jam), they go at the end.
     if (!section || !Number.isFinite(clientY) || !rights.reorder) return { index: count, top: section?.scrollHeight ?? 0 }
     const rows = section.querySelector('ul')
@@ -454,6 +469,11 @@ function scrollParent(element: HTMLElement | null, { overflowing = true } = {}):
 
 type SortableQueueProps = {
   items: QueueItem[]
+  /**
+   * The songs added by hand: a row's menu moves it within them (Play next, Move to end). A song
+   * of the context offers to add it to the queue instead, as anywhere else.
+   */
+  moves?: boolean
   onMove: (entryId: string, toIndex: number) => void
   onRemove: (entryId: string) => void
   onPlay: (entryId: string) => void
@@ -514,7 +534,7 @@ type QueuePointer = {
 }
 
 /** Drag the song row itself, or focus it and move it with the arrow keys. */
-export const SortableQueue = memo(function SortableQueue({ items, onMove, onRemove, onPlay, onNavigate }: SortableQueueProps) {
+export const SortableQueue = memo(function SortableQueue({ items, moves = false, onMove, onRemove, onPlay, onNavigate }: SortableQueueProps) {
   const [drag, setDrag] = useState<{ entryId: string; offset: number } | null>(null)
   const pointer = useRef<QueuePointer | null>(null)
   const suppressClick = useRef(false)
@@ -716,7 +736,7 @@ export const SortableQueue = memo(function SortableQueue({ items, onMove, onRemo
             if (index > origin && index <= target) shift = -rowHeight
             if (index < origin && index >= target) shift = rowHeight
           }
-          return <SortableQueueRow key={key} item={item} index={index} count={items.length} y={held ? drag.offset : shift} held={held} dragging={dragging} helpId={helpId} actions={actions} onFocusRow={setFocusedId} />
+          return <SortableQueueRow key={key} item={item} index={index} count={items.length} moves={moves} y={held ? drag.offset : shift} held={held} dragging={dragging} helpId={helpId} actions={actions} onFocusRow={setFocusedId} />
         })}
       </ul>
       <p id={helpId} className="sr-only">{reorder ? 'Use the up and down arrow keys to move this song, and Shift with them to select songs.' : 'Use Shift with the up and down arrow keys to select songs.'}</p>
@@ -726,7 +746,7 @@ export const SortableQueue = memo(function SortableQueue({ items, onMove, onRemo
   )
 })
 
-/** What the picked songs of Up next offer: moved to the top or the end, saved, added to a playlist, or taken out. */
+/** What the picked songs of the queue offer: moved to the top or the end, saved, added to a playlist, or taken out. */
 function useQueueSelectionEntries(count: number) {
   const controls = usePlayerControls()
   const library = useLibrary()
@@ -809,6 +829,7 @@ type SortableQueueRowProps = {
   item: QueueItem
   index: number
   count: number
+  moves: boolean
   /** How far the row is drawn from its place: the held row follows the pointer, the others make room. */
   y: number
   held: boolean
@@ -819,7 +840,7 @@ type SortableQueueRowProps = {
 }
 
 /** A song of `SortableQueue`. A drag renders only the rows it moves, not the whole queue on every pointer move. */
-const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, y, held, dragging, helpId, actions, onFocusRow }: SortableQueueRowProps) {
+const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, moves, y, held, dragging, helpId, actions, onFocusRow }: SortableQueueRowProps) {
   const entryId = item.entry.id
   const selected = useSelected(entryId)
   const entriesFor = useQueueSelectionEntries(count)
@@ -839,7 +860,7 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, y,
       <QueueRow
         item={item}
         onPlay={() => actions.onPlay(entryId)}
-        queued={{ index, count }}
+        queued={moves ? { index, count } : undefined}
         onNavigate={actions.onNavigate}
         selected={selected}
         longPress={false}
