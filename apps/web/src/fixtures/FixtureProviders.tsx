@@ -71,6 +71,13 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
       },
       continueFrom: (tracks, index, context) => dispatch({ type: 'continueFrom', tracks, index, context }),
       enqueue: (tracks, placement, toIndex) => dispatch({ type: 'enqueue', tracks, placement, toIndex }),
+      queueEntry: (entryId, track, placement) => {
+        dispatch({ type: 'patch', patch: state => ({
+          queue: state.queue.filter(item => item.entry.id !== entryId),
+          autoplayQueue: state.autoplayQueue.filter(item => item.entry.id !== entryId),
+        }) })
+        dispatch({ type: 'enqueue', tracks: [track], placement })
+      },
       playEntry: entryId => restart({ type: 'playEntry', entryId }),
       removeEntry: entryId => dispatch({ type: 'patch', patch: state => ({
         manual: state.manual.filter(item => item.entry.id !== entryId),

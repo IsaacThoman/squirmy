@@ -108,6 +108,8 @@ export type PlayerControls = {
   continueFrom: (tracks: TrackSummary[], index: number, context: PlaybackContext) => void
   /** Adds to Next in queue: at its front, at its end, or at `toIndex` of the entries it shows (a drop into the queue). */
   enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => void
+  /** Moves an entry of Next from or Autoplay (`track` is its song) into Next in queue: at its front, or at its end. */
+  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
   startRadio: (seed: RadioSeed) => void
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void

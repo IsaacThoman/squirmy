@@ -194,13 +194,15 @@ describe('song menus in the queue and Now Playing', () => {
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
 
-    // A song of the album adds itself to Next in queue, as from anywhere else.
+    // A song of the album moves into Next in queue, as on iOS: it does not play twice.
     for (const song of [second!, third!]) {
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       await userEvent.click(await within(next).findByRole('button', { name: `More options for ${song.title}` }))
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to queue' }))
     }
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([second!.id, third!.id]))
+    expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(second!.id)
+    expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(third!.id)
     const queued = await within(panel).findByRole('region', { name: 'Next in queue' })
 
     // The first song queued by hand is next already: its menu moves it to the end.

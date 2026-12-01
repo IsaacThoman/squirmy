@@ -179,7 +179,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               >
                 Autoplay
               </QueueHeading>
-              {state.autoplay && <QueueRows items={state.autoplayQueue} onPlay={controls.playEntry} onNavigate={onNavigate} />}
+              {state.autoplay && <QueueRows items={state.autoplayQueue} joins onPlay={controls.playEntry} onNavigate={onNavigate} />}
             </section>
             {/* Nothing brings a cleared history back, so it is asked first. */}
             <ConfirmDialog
@@ -313,6 +313,8 @@ type QueueRowProps = {
   onPlay?: () => void
   /** The entry's place in Next in queue, for its menu's moves. */
   queued?: { index: number; count: number }
+  /** In Next from or Autoplay: its menu's Play next and Add to queue move it into Next in queue. */
+  joins?: boolean
   onNavigate?: () => void
   children?: ReactNode
   rowButton?: ComponentPropsWithRef<'button'>
@@ -334,7 +336,7 @@ const revealed = 'opacity-0 focus-visible:opacity-100 data-[state=open]:opacity-
  * while its music is on its way, shows the spinner. One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, waiting = false, outage = null, faded, onPlay: play, queued, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, waiting = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const library = useLibrary()
   const jam = useContext(JamContext)
@@ -351,7 +353,7 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   const loading = current && (waiting || entry.state === 'preparing')
   // Picking a song to play is the host's, in someone's jam.
   const onPlay = failed || !rights.transport ? undefined : play
-  const songMenu = useSongMenuEntries({ track, unavailable: failed, queued: queued && { entryId: entry.id, ...queued }, onNavigate })
+  const songMenu = useSongMenuEntries({ track, unavailable: failed, queued: queued && { entryId: entry.id, ...queued }, joins: joins ? entry.id : undefined, onNavigate })
   const body = (
     <>
       {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
@@ -480,7 +482,10 @@ type SortableQueueProps = {
   onNavigate?: () => void
 }
 
-type QueueRowsProps = Pick<SortableQueueProps, 'items' | 'onPlay' | 'onNavigate'>
+type QueueRowsProps = Pick<SortableQueueProps, 'items' | 'onPlay' | 'onNavigate'> & {
+  /** Autoplay's suggestions: a row's Play next and Add to queue move it into Next in queue. */
+  joins?: boolean
+}
 
 function useQueueRows(items: QueueItem[], pinned?: number) {
   const list = useRef<HTMLUListElement>(null)
@@ -495,7 +500,7 @@ function useQueueRows(items: QueueItem[], pinned?: number) {
   return { list, rows, setFocusedId, scroller }
 }
 
-const QueueRows = memo(function QueueRows({ items, onPlay, onNavigate }: QueueRowsProps) {
+const QueueRows = memo(function QueueRows({ items, joins = false, onPlay, onNavigate }: QueueRowsProps) {
   const { list, rows, setFocusedId } = useQueueRows(items)
   return (
     <ul ref={list} className="relative" style={{ height: rows.getTotalSize() }}
@@ -508,7 +513,7 @@ const QueueRows = memo(function QueueRows({ items, onPlay, onNavigate }: QueueRo
           <li key={key} className="absolute inset-x-0" style={{ top: index * rowHeight }}
             aria-posinset={index + 1} aria-setsize={items.length}
             onFocus={() => setFocusedId(item.entry.id)}>
-            <QueueRow item={item} onPlay={() => onPlay(item.entry.id)} onNavigate={onNavigate} faded />
+            <QueueRow item={item} onPlay={() => onPlay(item.entry.id)} joins={joins} onNavigate={onNavigate} faded />
           </li>
         )
       })}
@@ -861,6 +866,7 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
         item={item}
         onPlay={() => actions.onPlay(entryId)}
         queued={moves ? { index, count } : undefined}
+        joins={!moves}
         onNavigate={actions.onNavigate}
         selected={selected}
         longPress={false}
