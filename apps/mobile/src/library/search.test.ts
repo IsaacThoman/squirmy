@@ -1,7 +1,7 @@
 import { searchItemKey, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, PlaylistSummary, SearchResults, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { reuseUnchanged, searchEnd, searchItems, searchNotice, searchNoticeText, searchStage } from './search';
+import { reuseUnchanged, searchEnd, searchItems, searchNotice, searchNoticeText } from './search';
 
 const artist = (id: string, inLibrary = true): ArtistSummary => ({ id, mbid: null, name: id, image: null, inLibrary, blocked: false });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
@@ -66,20 +66,6 @@ describe('searchItems', () => {
   });
 });
 
-describe('searchStage', () => {
-  it('waits for both answers, or for a moment after the library’s', () => {
-    expect(searchStage({ library: false, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
-    expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: false })).toBe('wait');
-    expect(searchStage({ library: true, catalog: false, catalogFailed: false, waited: true })).toBe('partial');
-    expect(searchStage({ library: true, catalog: false, catalogFailed: true, waited: false })).toBe('full');
-    expect(searchStage({ library: true, catalog: true, catalogFailed: false, waited: false })).toBe('full');
-  });
-
-  it('keeps the last results while only the catalog has answered, however long the library takes', () => {
-    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: false })).toBe('wait');
-    expect(searchStage({ library: false, catalog: true, catalogFailed: false, waited: true })).toBe('wait');
-  });
-});
 
 describe('searchNotice', () => {
   const list = { items: [] as unknown[], stale: false, pending: false, failed: false, catalogFailed: false };

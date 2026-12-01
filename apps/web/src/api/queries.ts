@@ -1,6 +1,6 @@
 import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
 import { ApiError, type ApiClient } from '@squirmy/client-core'
-import { Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixSeed, type Page, type SearchResults, type TrackSummary, type UploaderFilter } from '@squirmy/contracts'
+import { Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixSeed, type Page, type TrackSummary, type UploaderFilter } from '@squirmy/contracts'
 import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
 import { useCallback, useRef } from 'react'
@@ -330,16 +330,10 @@ export async function loadItems<T>(query: PagedResult<T>, limit: number): Promis
 }
 
 /** A search route that is not there yet answers 404: no results, and a note that search is missing. */
-const orMissing = (request: Promise<SearchResults>) => request.catch((error: unknown) => {
-  if (isNotFound(error)) return null
-  throw error
-})
-
-/** One search of the library or the catalog. The search page and the search dialog share its answers. */
-export const searchQuery = (api: ApiClient, kind: 'library' | 'catalog', term: string, facets: SearchFacets = {}) => ({
-  queryKey: [...queryKeys.search(), kind, term, ...(hasSearchFacets(facets) ? [facets] : [])],
-  queryFn: ({ signal }: { signal: AbortSignal }) => orMissing(api.search[kind]({ q: term, limit: 20, scope: 'server', ...facets }, { signal })),
-  enabled: term.length > 0,
+/** The search page and the search dialog share the same results. */
+export const searchQuery = (api: ApiClient, term: string, facets: SearchFacets = {}) => ({
+  queryKey: [...queryKeys.search(), 'combined', term, ...(hasSearchFacets(facets) ? [facets] : [])],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.search.find({ q: term, limit: 20, scope: 'server', ...facets }, { signal }),
   staleTime: 60_000,
 })
 
