@@ -9,7 +9,7 @@ import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { queueAlbumResolve } from '../acquisition/coverage.js'
-import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics } from '../enrichment/detail.js'
+import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
 import { canStartArtistRadio, similarArtists } from '../radio/index.js'
@@ -18,6 +18,7 @@ import { canonicalRelease, collectionCounts, collectionFile } from './availabili
 import { cleanTrackList } from './explicit.js'
 import { editionOf, shownVersion } from './versions.js'
 import { resolveOne } from './redirects.js'
+import { uuidArray } from './sql.js'
 import { alignedTrackSummaries, albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const TOP_TRACKS = 10
@@ -195,8 +196,8 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
  * server holds (`shownVersion`) and its other versions (`albumVersionIds`). Fetches missing
  * detail first.
  */
-export async function albumDetail(userId: string, id: string): Promise<AlbumDetail> {
-  const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'))
+export async function albumDetail(userId: string, id: string, options: DetailOptions = {}): Promise<AlbumDetail> {
+  const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'), options)
   return albumPage(userId, id, { online: true, settled })
 }
 
@@ -232,6 +233,8 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
     online ? albumVersionIds(albumId).then(albumSummaries) : [],
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
+  // Its other versions are a tap away.
+  if (online) void warmAlbums(versions.map((version) => version.id))
 
   // Clean versions stand in for explicit songs for a user who has explicit content off.
   const summaries = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
@@ -344,8 +347,8 @@ export async function discography(artistId: string): Promise<{ rows: Discography
  * server, then popularity. MusicBrainz's placeholders (Various Artists) have none, no
  * radio, no similar artists and no profile beyond the name: they stand for no one in particular.
  */
-export async function artistDetail(userId: string, id: string): Promise<ArtistDetail> {
-  const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'))
+export async function artistDetail(userId: string, id: string, options: DetailOptions = {}): Promise<ArtistDetail> {
+  const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'), options)
   const artistId = await resolveOrThrow('artists', id, 'artist')
   const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`)
   const placeholder = Boolean(artist?.mbid && specialPurposeArtists.has(artist.mbid))
@@ -388,6 +391,12 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
     total: bySection.get(key)!.length,
     items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).flatMap((row) => byId.get(row.id) ?? []),
   }))
+  // What the page shows is a tap away: its releases (an album page's "More by" is this page
+  // too) and its similar artists' lead albums; the first section and the leads go first.
+  const ids = (list: readonly ArtistSection[]) => list.flatMap((one) => one.items.map((album) => album.id))
+  void similarLeadAlbums(similar.map((artist) => artist.id))
+    .then((leads) => warmAlbums([...ids(sections.slice(0, 1)), ...leads, ...ids(sections.slice(1))]))
+    .catch(() => {})
   const led = rows.filter((row) => row.led)
   return {
     ...summary,
@@ -401,6 +410,20 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
     radio: summary.blocked ? false : radio,
     ...(settled ? {} : { detailPending: true as const }),
   }
+}
+
+/**
+ * Each artist's lead album: the newest album (by type) it leads, which its page lists first
+ * under Albums. In the artists' order; an artist with none is left out.
+ */
+async function similarLeadAlbums(artistIds: readonly string[]): Promise<string[]> {
+  if (artistIds.length === 0) return []
+  const rows = await db.execute<{ id: string; artistId: string }>(sql`
+    select distinct on (a.primary_artist_id) a.id, a.primary_artist_id as "artistId" from albums a
+    where a.primary_artist_id = any(${uuidArray([...artistIds])}) and a.merged_into_id is null and a.edition_of_id is null and a.type = 'album'
+    order by a.primary_artist_id, coalesce(a.release_date, a.year::text) desc nulls last, a.id`)
+  const byArtist = new Map(rows.map((row) => [row.artistId, row.id]))
+  return artistIds.flatMap((artistId) => byArtist.get(artistId) ?? [])
 }
 
 async function composedOrProducedIds(artistId: string): Promise<string[]> {

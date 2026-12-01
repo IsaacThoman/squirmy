@@ -20,7 +20,7 @@ import type { MbRelease } from '../metadata/musicbrainz.js'
 import { hydrateAlbum } from './album.js'
 import { albumsWithHeldCopies, albumsWithTwins, repairAlbumTracks } from './album-tracks.js'
 import { fitStrayRecordings } from './fit.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 
 type Delivery = { durationMs: number; tags: FileTags }
 const prima = JSON.parse(readFileSync(new URL('../../test/releases/prima.json', import.meta.url), 'utf8')) as {
@@ -75,7 +75,7 @@ describe('one row per song on an album', () => {
   })
   afterAll(stopJobs)
   beforeEach(() => setDetailBudget(60_000))
-  afterAll(() => setDetailBudget(4000))
+  afterAll(() => resetDetailBudget())
 
   it('writes the stereo release and keeps the delivered songs’ rows when MusicBrainz arrives after a delivery', async () => {
     const artistId = await artistStub({ name: 'ADÉLA', deezerId: prima.deezerArtistId })
