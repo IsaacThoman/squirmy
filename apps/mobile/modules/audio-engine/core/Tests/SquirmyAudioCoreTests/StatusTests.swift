@@ -68,4 +68,24 @@ final class StatusTests: XCTestCase {
     XCTAssertEqual(harness.status.state, .paused)
     XCTAssertFalse(harness.status.playing)
   }
+
+  func testALoadNeedNotWaitForTheCommandsBeforeIt() {
+    let harness = playing()
+    let hold = Hold(harness.engine)
+    defer { hold.release() }
+    harness.engine.stop()
+    harness.engine.holdAudioSession(true)
+    harness.engine.load(harness.item("c", Fixtures.pair("flac", "flac").a, startMs: 250), autoplay: false)
+    harness.engine.holdAudioSession(false)
+    XCTAssertEqual(harness.status, EngineStatus(entryId: "c", state: .loading, positionMs: 250, playing: false, airPlay: false))
+  }
+
+  func testWaitsForACommandAfterALoad() {
+    let harness = playing()
+    let hold = Hold(harness.engine)
+    harness.engine.load(harness.item("c", Fixtures.pair("flac", "flac").a), autoplay: true)
+    harness.engine.stop()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { hold.release() }
+    XCTAssertEqual(harness.status.state, .idle)
+  }
 }
