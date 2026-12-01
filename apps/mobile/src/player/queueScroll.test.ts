@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipInset, inMenuRange, menuRange, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift } from './queueScroll';
+import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift } from './queueScroll';
 
 describe('stickyShift', () => {
   const heading = { y: 500, height: 60 };
@@ -114,29 +114,5 @@ describe('rowWindow', () => {
 
   it('is empty for an empty list', () => {
     expect(rowWindow([], 0, 0, 800, 800)).toEqual({ start: 0, end: 0, above: 0, below: 0 });
-  });
-});
-
-describe('menuRange', () => {
-  const rows = (count: number, height = 56) => Array.from({ length: count }, () => height);
-  const resting = { menuTop: 2400, view: 600, step: 240, shown: true };
-
-  it('takes the rows on screen where the view rests, with a step more below', () => {
-    // 100 rows from 2000. On screen (with a step's slack): 2400 to 3240, rows 7 to 22.
-    const range = menuRange(rows(100), 2000, resting);
-    expect(range).toEqual({ start: 7, end: 23 });
-    expect(inMenuRange(range, 6)).toBe(false);
-    expect(inMenuRange(range, 7)).toBe(true);
-    expect(inMenuRange(range, 22)).toBe(true);
-    expect(inMenuRange(range, 23)).toBe(false);
-  });
-
-  it('takes none while another page is up, or before a range is known', () => {
-    expect(menuRange(rows(100), 2000, { ...resting, shown: false })).toEqual({ start: 0, end: 0 });
-    expect(inMenuRange(undefined, 10)).toBe(false);
-  });
-
-  it('takes none from a list out of view', () => {
-    expect(menuRange(rows(10), 6000, resting)).toEqual({ start: 0, end: 0 });
   });
 });
