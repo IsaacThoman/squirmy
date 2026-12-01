@@ -8,8 +8,10 @@ import UIKit
  *
  * It only draws. JavaScript owns the gesture, the value and what VoiceOver hears, so the view
  * takes no touches and is no accessibility element of its own. `value` runs from 0 to 1;
- * `active` is true while a finger drags; `stretch` is how far the track is pulled past an end,
- * in points on screen, negative to the left. When `stretch` returns to 0 the track springs back.
+ * `held`, when set, is shown in its place: where a finger holds the bar, or let go of it until
+ * `value` gets there. `active` is true while a finger drags; `stretch` is how far the track is
+ * pulled past an end, in points on screen, negative to the left. When `stretch` returns to 0
+ * the track springs back.
  */
 class SliderBarView: ExpoView {
   let slider = BarSlider()
@@ -21,7 +23,10 @@ class SliderBarView: ExpoView {
     didSet { style() }
   }
   var value: Float = 0 {
-    didSet { slider.value = value }
+    didSet { slider.value = held ?? value }
+  }
+  var held: Float? {
+    didSet { slider.value = held ?? value }
   }
   var active = false {
     didSet {
