@@ -1,6 +1,6 @@
 import { EntityChanges, queryKeys, type EntityChange } from '@squirmy/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { coverKeys, patchEntities, planChanges, RealtimeBatch } from './changes.js'
+import { coverKeys, entityIds, mentionsAny, patchEntities, planChanges, RealtimeBatch } from './changes.js'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -29,6 +29,31 @@ describe('patchEntities', () => {
     expect(patchEntities(results, new Map([[uuid(5), { availability: 'none' }]]))).toBe(results)
     expect(patchEntities(results, new Map([[uuid(1), { availability: 'on_demand' }]]))).toBe(results)
     expect(patchEntities(results, new Map())).toBe(results)
+  })
+
+  it('patches the copy a patch made, which it indexes afresh', () => {
+    const once = patchEntities(results, new Map([[uuid(2), { availability: 'none' }]]))
+    const twice = patchEntities(once, new Map([[uuid(9), { ownedTrackCount: 3 }]]))
+    expect(twice.tracks[1]!.availability).toBe('none')
+    expect(twice.albums[0]!.ownedTrackCount).toBe(3)
+  })
+})
+
+describe('entityIds', () => {
+  it('lists every id at any depth, once per answer', () => {
+    const answer = { pages: [{ items: [{ id: uuid(1), album: { id: uuid(2), artists: [{ id: uuid(3) }] } }] }], pageParams: [null] }
+    const ids = entityIds(answer)
+    expect([...ids].sort()).toEqual([uuid(1), uuid(2), uuid(3)])
+    expect(entityIds(answer)).toBe(ids)
+    expect(entityIds(null).size).toBe(0)
+    expect(entityIds('text').size).toBe(0)
+  })
+
+  it('tells whether an answer names any of the ids', () => {
+    const answer = [{ id: uuid(1) }, { id: uuid(2) }]
+    expect(mentionsAny(answer, [uuid(5), uuid(2)])).toBe(true)
+    expect(mentionsAny(answer, [uuid(5)])).toBe(false)
+    expect(mentionsAny(undefined, [uuid(1)])).toBe(false)
   })
 })
 
