@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { album } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { createQueryClient } from './query-client'
-import { TRACK_LIST_POLL_FOR_MS, useAlbum } from './queries'
+import { TRACK_LIST_FOLLOW_MS, useAlbum } from './queries'
 import { ServicesContext } from './services'
 
 describe('useAlbum', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('asks again for a minute while the songs are looked up, and for another minute after Check again', async () => {
+  it('asks again with wait for a minute while the songs are looked up, and for another minute after Check again', async () => {
     const { services, api } = fakeServices()
     const pending: AlbumDetail = { ...album('low-tide'), discs: [], trackCount: 0, ownedTrackCount: 0, durationMs: 0, detailPending: true }
     api.catalog.album.mockResolvedValue(pending)
@@ -23,9 +23,12 @@ describe('useAlbum', () => {
     )
     const { result } = renderHook(() => useAlbum(pending.id), { wrapper })
 
-    await act(() => vi.advanceTimersByTimeAsync(TRACK_LIST_POLL_FOR_MS + 10_000))
+    await act(() => vi.advanceTimersByTimeAsync(TRACK_LIST_FOLLOW_MS + 10_000))
     const spent = api.catalog.album.mock.calls.length
+    // A server that answers at once is asked about once a second, always with wait.
     expect(spent).toBeGreaterThan(10)
+    expect(spent).toBeLessThan(70)
+    expect(api.catalog.album).toHaveBeenLastCalledWith(pending.id, { wait: expect.any(Number) }, { signal: expect.anything() })
     // The minute is over: nothing more is asked by itself.
     await act(() => vi.advanceTimersByTimeAsync(30_000))
     expect(api.catalog.album).toHaveBeenCalledTimes(spent)
