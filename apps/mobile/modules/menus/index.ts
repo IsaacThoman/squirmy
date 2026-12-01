@@ -6,6 +6,7 @@ export type NativeActionMenuProps = {
   /** `MenuEntry[]` as JSON: one prop, read by the native side only when the menu opens. */
   entries: string;
   trigger: 'tap' | 'longPress';
+  tapOnly?: boolean;
   onSelect: (event: { nativeEvent: { id: string } }) => void;
   modifiers?: ModifierConfig[];
   onGlobalEvent?: (event: { nativeEvent: Record<string, Record<string, unknown>> }) => void;

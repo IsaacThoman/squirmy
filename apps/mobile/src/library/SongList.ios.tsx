@@ -1,6 +1,6 @@
 import { Button, Host, HStack, Image, List, ProgressView, RNHostView, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
-  accessibilityHidden, accessibilityLabel, alignmentGuide, background, buttonStyle, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame,
+  accessibilityHidden, accessibilityLabel, alignmentGuide, background, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame,
   lineLimit, listRowBackground, listRowInsets, listRowSeparator, listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, padding,
   scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
 } from '@expo/ui/swift-ui/modifiers';
@@ -262,10 +262,12 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
         padding({ leading: number !== undefined ? numberedRowLead : songRowLead, trailing: 0 }), rowFrame,
         ...(span ? [alignmentGuide('listRowSeparatorTrailing', span - separatorEnd)] : []),
       ]}>
-        {/* The long press's menu and the ⋯ menu list the same actions, built only when one opens. */}
-        <ActionMenu trigger="longPress" entries={trackMenuEntries(actions)} onSelect={id => runTrackEntry(actions, id, perform)} anchor={
+        {/* The long press's menu and the ⋯ menu list the same actions, built only when one opens.
+            The row plays on a tap only: a sideways drag that the list doesn't take as a swipe
+            ended over the button and played the song. */}
+        <ActionMenu trigger="longPress" tapOnly entries={trackMenuEntries(actions)} onSelect={id => runTrackEntry(actions, id, perform)} anchor={
             <Button onPress={playable ? () => handlers.play(item.index) : item.opens ? () => handlers.unavailable(item.index) : undefined}
-              modifiers={[buttonStyle('plain'), accessibilityLabel(`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
+              modifiers={[accessibilityLabel(`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
                 track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
                 item.opens ? '. Opens its album' : ''}`}`)]}>
               {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}

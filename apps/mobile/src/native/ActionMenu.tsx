@@ -14,8 +14,13 @@ export type { MenuEntry } from './menuEntries';
  * after the entries, for the few menus with entries of their own kind (a submenu that shows
  * the playback speed). Inside a `Host`, as any Expo UI view.
  */
-export function ActionMenu({ trigger, entries, onSelect, anchor, modifiers, children }: {
+export function ActionMenu({ trigger, entries, onSelect, anchor, tapOnly, modifiers, children }: {
   trigger: 'tap' | 'longPress';
+  /**
+   * The `anchor` is a `Button` that should run only on a tap (no `buttonStyle` of its own): a
+   * finger that moves, such as a swipe across a list row, never presses it.
+   */
+  tapOnly?: boolean;
   entries: readonly MenuEntry[];
   /** Called with the chosen entry's `id`. */
   onSelect: (id: string) => void;
@@ -29,7 +34,7 @@ export function ActionMenu({ trigger, entries, onSelect, anchor, modifiers, chil
   const select = useRef(onSelect);
   select.current = onSelect;
   const events = useMemo(() => modifiers && createViewModifierEventListener(modifiers), [modifiers]);
-  return <NativeActionMenu entries={json} trigger={trigger} modifiers={modifiers} {...events}
+  return <NativeActionMenu entries={json} trigger={trigger} tapOnly={tapOnly} modifiers={modifiers} {...events}
     onSelect={event => select.current(event.nativeEvent.id)}>
     {anchor}
     {children}
