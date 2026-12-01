@@ -96,12 +96,11 @@ export async function snapshot(userId: string, cursor: string | undefined): Prom
     Object.assign(page, await syncAlbums(userId, ids))
     if (rows.length > albumLimit) page.nextCursor = encodeCursor({ seq, phase, position: ids.at(-1)! })
   } else if (phase === 'playlists') {
-    // Even a page of empty playlists has a bounded number of detail reads.
-    const limit = 100
-    const rows = await playlistIds(userId, position, limit + 1)
+    // Empty playlists also take space in the response.
+    const rows = await playlistIds(userId, position, itemLimit + 1)
     let last = position
     let items = 0
-    for (const { id } of rows.slice(0, limit)) {
+    for (const { id } of rows.slice(0, itemLimit)) {
       const row = await syncPlaylist(userId, id)
       if (row) {
         if (page.playlists.length > 0 && items + row.playlist.items.length > itemLimit) break
