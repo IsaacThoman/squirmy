@@ -29,8 +29,11 @@ export type TrackAvailability = z.infer<typeof TrackAvailability>
 export const AlbumAvailability = z.enum(['none', 'on_demand', 'partial', 'full'])
 export type AlbumAvailability = z.infer<typeof AlbumAvailability>
 
-/** Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. */
-export const ART_SIZES = [96, 300, 600, 1200] as const
+/**
+ * Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. 160 is for list
+ * rows: a cover of up to 53 points at 3x, a third of the bytes of 300.
+ */
+export const ART_SIZES = [96, 160, 300, 600, 1200] as const
 export type ArtSize = (typeof ART_SIZES)[number]
 
 export const Artwork = z.object({
