@@ -246,10 +246,11 @@ type NativeItem = {
   timing: { audibleStartMs, audibleEndMs, introEndMs, outroStartMs } | null   // crossfadePlan's input
 }
 interface SquirmyAudio {
+  start(): Promise<void>  // makes the engine off the JavaScript thread (every command makes it too); startEngine() calls it at sign-in
   load(item: NativeItem & { autoplay: boolean }): void
   preload(item: NativeItem | null): void
   play(): void; pause(): void; seek(positionMs: number): void; setGain(gain: number): void; stop(): void
-  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock
+  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock; never waits for the feed queue's work (see below)
   setEqualizer(curve: { bandsDb: number[]; preampDb: number } | null): void   // the device's setting, from followOutputSettings
   setCrossfade(seconds: number): void            // 0 for none; the device's setting
   setSmartTransitions(on: boolean): void         // crossfades follow the outro and intro; the device's setting
@@ -261,6 +262,7 @@ interface SquirmyAudio {
 ```
 
 - `NativeEngine` (`apps/mobile/src/player/engine/NativeEngine.ts`) implements `PlayerEngine` over it, with `canBoost = true`. Events map one to one onto `EngineEvent`; `status` is emitted on the same occasions as today (state or entry changes, a seek landing), and `ended` from a boundary time observer on the synchronizer, so its timing does not depend on JavaScript.
+- `getStatus()` reads what the feed queue published at the end of its last step (`StatusSource`: the state, entry and where the loaded entry's frames lie on the timeline) and the output's clock, so JavaScript never waits behind the queue's work (a load sets up the output, up to 60 ms on a busy phone). A load shows at once as it will start (`loading`, at its start); after `play`, `pause`, `seek`, `stop` or a system event it waits for the queue, so a read never reports the status from before a command its caller gave. `NativeEngine.load` reports its `loading` status from the load itself rather than reading it.
 - `EngineLoad` and `EnginePreload` gain an optional `media` object (the descriptor's `gapless` and `transcoded`, and the `cacheKey` the app's `resolvePlayback` adds), which `SessionClient` passes through. `NativeEngine` derives `decoder` from `transcoded`; engines that do not know `media` ignore it.
 - `gainFor` gains two options: `limiter` (skip the `1/peak` clamp) and `targetLufs` (default -18).
 - The `codecs` sent to `/tracks/:id/playback` come from `probeCodecs()` instead of `codecsFor('ios')`, plus `containers=fmp4`.
