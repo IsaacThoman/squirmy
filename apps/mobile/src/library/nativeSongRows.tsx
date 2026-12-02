@@ -53,9 +53,13 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   const likeFailures = useLikeFailures();
   const manager = useDownloadManager();
   const downloads = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
+  // The context by its kind and id, what `isOtherContext` compares: the session's hello after a
+  // reconnect brings an equal context as a new object, which redrew every list for nothing.
   const session = useSessionSelection(snapshot => ({
-    trackId: snapshot.session.current?.trackId ?? null, playing: snapshot.session.playing, context: snapshot.session.context,
-  }), (a, b) => a.trackId === b.trackId && a.playing === b.playing && a.context === b.context);
+    trackId: snapshot.session.current?.trackId ?? null, playing: snapshot.session.playing,
+    context: snapshot.session.context && { type: snapshot.session.context.type, id: snapshot.session.context.id ?? null },
+  }), (a, b) => a.trackId === b.trackId && a.playing === b.playing
+    && a.context?.type === b.context?.type && a.context?.id === b.context?.id);
   const loading = useTrackLoading(session.trackId ?? undefined);
   const artwork = useArtworkSources();
   const [ranges, setRanges] = useState<Ranges>({});
