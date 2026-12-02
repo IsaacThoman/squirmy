@@ -1,9 +1,8 @@
 import { ARTIST_SECTION_KEYS, type AlbumSummary, type ArtistDetail, type ArtistSectionKey, type ArtistSummary } from '@squirmy/contracts';
 import { findCached } from './albums';
 
-/** How often an artist page the server is still filling in (`detailPending`) is asked for again, and how many times. */
-export const pendingArtistPollMs = 3000;
-const pendingArtistPolls = 40;
+/** How long an artist page the server is still filling in (`detailPending`) keeps asking for more (`useFollowPending`). */
+export const pendingArtistFollowMs = 2 * 60_000;
 
 function isArtistSummary(value: object, id: string): value is ArtistSummary {
   // An album or a track has an `artistCredit`; an artist is the object with this id and none.
@@ -25,11 +24,6 @@ export function artistPlaceholder(artist: ArtistSummary): ArtistDetail {
     ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: false,
     topTracks: [], sections: [], releaseCount: 0, ownedReleaseCount: 0, similar: [], radio: false,
   };
-}
-
-/** Whether to ask again for an artist page the server said it is still filling in. */
-export function artistPending(artist: ArtistDetail | undefined, answers: number): boolean {
-  return Boolean(artist?.detailPending) && answers <= pendingArtistPolls;
 }
 
 /**

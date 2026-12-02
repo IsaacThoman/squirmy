@@ -34,7 +34,7 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
   // An on-demand track is fetched by the server; pretend it arrives some seconds later, after
   // the player has said "Still loading…", so the dev pages show that too.
   // Keyed by the entries waiting, so a song played later waits its own full time.
-  const preparing = [state.current, ...state.queue].flatMap(item => (item?.entry.state === 'preparing' ? [item.entry.id] : [])).join()
+  const preparing = [state.current, ...state.manual, ...state.queue].flatMap(item => (item?.entry.state === 'preparing' ? [item.entry.id] : [])).join()
   useEffect(() => {
     if (!preparing) return
     const timer = setTimeout(() => dispatch({ type: 'ready' }), STILL_LOADING_MS + 2000)
@@ -69,12 +69,23 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
         if (options?.shuffle) dispatch({ type: 'patch', patch: () => ({ shuffle: true }) })
         restart({ type: 'play', tracks, startIndex, context: context ?? null })
       },
+      continueFrom: (tracks, index, context) => dispatch({ type: 'continueFrom', tracks, index, context }),
       enqueue: (tracks, placement, toIndex) => dispatch({ type: 'enqueue', tracks, placement, toIndex }),
+      queueEntry: (entryId, track, placement) => {
+        dispatch({ type: 'patch', patch: state => ({
+          queue: state.queue.filter(item => item.entry.id !== entryId),
+          autoplayQueue: state.autoplayQueue.filter(item => item.entry.id !== entryId),
+        }) })
+        dispatch({ type: 'enqueue', tracks: [track], placement })
+      },
       playEntry: entryId => restart({ type: 'playEntry', entryId }),
-      removeEntry: entryId => dispatch({ type: 'patch', patch: state => ({ queue: state.queue.filter(item => item.entry.id !== entryId) }) }),
+      removeEntry: entryId => dispatch({ type: 'patch', patch: state => ({
+        manual: state.manual.filter(item => item.entry.id !== entryId),
+        queue: state.queue.filter(item => item.entry.id !== entryId),
+      }) }),
       moveEntry: (entryId, toIndex) => dispatch({ type: 'move', entryId, toIndex }),
       startRadio: () => tell({ message: 'Radio needs the server', tone: 'error' }),
-      clearQueue: () => dispatch({ type: 'patch', patch: () => ({ queue: [] }) }),
+      clearQueue: () => dispatch({ type: 'patch', patch: () => ({ manual: [] }) }),
       clearHistory: () => {
         dispatch({ type: 'patch', patch: () => ({ history: [] }) })
         tell({ message: 'History cleared', tone: 'info' })
@@ -140,6 +151,7 @@ function useFixtureLibrary(): LibraryActions {
     showRatings: false,
     setRating: async () => {},
     setArtistBlocked: async () => {},
+    setTrackBlocked: async () => {},
   }), [wanted])
 }
 
@@ -156,6 +168,7 @@ type Action =
   | { type: 'previous' }
   | { type: 'ready' }
   | { type: 'play'; tracks: TrackSummary[]; startIndex: number; context: PlayerState['context'] }
+  | { type: 'continueFrom'; tracks: TrackSummary[]; index: number; context: NonNullable<PlayerState['context']> }
   | { type: 'enqueue'; tracks: TrackSummary[]; placement: 'next' | 'last'; toIndex?: number }
   | { type: 'playEntry'; entryId: string }
   | { type: 'move'; entryId: string; toIndex: number }
@@ -205,6 +218,8 @@ function reduce(state: PlayerState, action: Action): PlayerState {
     case 'next': {
       const history = state.current ? [...state.history, state.current] : state.history
       if (state.repeat === 'one' && state.current) return state
+      const [queued, ...manual] = state.manual
+      if (queued) return withCurrent({ ...state, history, manual }, queued)
       const [next, ...queue] = state.queue
       if (next) return withCurrent({ ...state, history, queue }, next)
       const [suggested, ...autoplayQueue] = state.autoplay ? state.autoplayQueue : []
@@ -219,7 +234,7 @@ function reduce(state: PlayerState, action: Action): PlayerState {
     }
     case 'ready': {
       const ready = (entry: QueueItem): QueueItem => ({ ...entry, entry: { ...entry.entry, state: 'ready' } })
-      return { ...state, current: state.current && ready(state.current), queue: state.queue.map(ready) }
+      return { ...state, current: state.current && ready(state.current), manual: state.manual.map(ready), queue: state.queue.map(ready) }
     }
     case 'play': {
       const start = action.tracks[action.startIndex]
@@ -227,13 +242,17 @@ function reduce(state: PlayerState, action: Action): PlayerState {
       const history = state.current ? [...state.history, state.current] : state.history
       return { ...withCurrent({ ...state, history, queue, context: action.context }, current ?? null), playing: Boolean(current) }
     }
+    case 'continueFrom': {
+      if (!state.current || action.tracks[action.index]?.id !== state.current.track.id) return state
+      return { ...state, context: action.context, queue: playable(action.tracks.slice(action.index + 1)).map(item), autoplayQueue: [] }
+    }
     case 'enqueue': {
       const added = playable(action.tracks).map(item)
-      if (action.toIndex !== undefined) return { ...state, queue: [...state.queue.slice(0, action.toIndex), ...added, ...state.queue.slice(action.toIndex)] }
-      return { ...state, queue: action.placement === 'next' ? [...added, ...state.queue] : [...state.queue, ...added] }
+      if (action.toIndex !== undefined) return { ...state, manual: [...state.manual.slice(0, action.toIndex), ...added, ...state.manual.slice(action.toIndex)] }
+      return { ...state, manual: action.placement === 'next' ? [...added, ...state.manual] : [...state.manual, ...added] }
     }
     case 'playEntry': {
-      const all = [...state.queue, ...state.autoplayQueue, ...state.history]
+      const all = [...state.manual, ...state.queue, ...state.autoplayQueue, ...state.history]
       const target = all.find(entry => entry.entry.id === action.entryId)
       if (!target) return state
       const history = state.current ? [...state.history, state.current] : state.history
@@ -241,18 +260,20 @@ function reduce(state: PlayerState, action: Action): PlayerState {
       return withCurrent({
         ...state,
         history: history.filter(entry => entry !== target),
+        manual: state.manual.filter(entry => entry !== target),
         queue: index >= 0 ? state.queue.slice(index + 1) : state.queue,
         autoplayQueue: state.autoplayQueue.filter(entry => entry !== target),
         playing: true,
       }, target)
     }
     case 'move': {
-      const from = state.queue.findIndex(entry => entry.entry.id === action.entryId)
+      const list = state.manual.some(entry => entry.entry.id === action.entryId) ? 'manual' : 'queue'
+      const from = state[list].findIndex(entry => entry.entry.id === action.entryId)
       if (from < 0) return state
-      const queue = [...state.queue]
-      const [moved] = queue.splice(from, 1)
-      queue.splice(action.toIndex, 0, moved)
-      return { ...state, queue }
+      const entries = [...state[list]]
+      const [moved] = entries.splice(from, 1)
+      entries.splice(action.toIndex, 0, moved)
+      return { ...state, [list]: entries }
     }
   }
 }
@@ -272,6 +293,7 @@ function init(initial?: Partial<PlayerState>): Clock {
       repeat: 'off',
       autoplay: true,
       context: { type: 'album', id: current.track.album?.id ?? null, title: 'Blue Hour' },
+      manual: [],
       queue: queued(['soft-signal', 'blue-in-the-dark', 'underwater-light', 'stay-until-morning', 'night-swimming-demo', 'amber', 'passing-glass']),
       history: queued(['riverside', 'static-bloom', 'copper-lines']),
       autoplayQueue: queued(['strange-seasons', 'violet-noise-song', 'paper-flowers', 'tail-lights']),

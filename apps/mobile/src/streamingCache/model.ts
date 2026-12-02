@@ -119,7 +119,8 @@ export function evictionsAcross(rows: readonly CacheRow[], foreign: readonly For
 export function reconcile(rows: readonly CacheRow[], files: ReadonlyMap<string, number>, referenced: ReadonlySet<string>) {
   const orphans = [...files.keys()].filter(name => !referenced.has(name));
   const lost = rows.filter(row => files.get(row.file) !== row.bytes);
-  const updates = rows.filter(row => !lost.includes(row) && row.art !== null && !files.has(row.art)).map(row => ({ ...row, art: null }));
+  const lostRows = new Set(lost);
+  const updates = rows.filter(row => !lostRows.has(row) && row.art !== null && !files.has(row.art)).map(row => ({ ...row, art: null }));
   return { orphans, lost, updates };
 }
 
@@ -148,7 +149,7 @@ const near = ({ trackId, albumId, durationMs, state }: QueueEntry): Near => ({ t
  * shared reducer, so shuffle, repeat and autoplay are followed exactly as playback will.
  */
 export function outlookOf(session: Session, role: Outlook['role']): Outlook {
-  if (!session.current) return { role, current: null, upcoming: session.queue.slice(0, lookahead).map(near) };
+  if (!session.current) return { role, current: null, upcoming: [...session.manual.slice(0, lookahead), ...session.queue.slice(0, lookahead)].slice(0, lookahead).map(near) };
   const upcoming: Near[] = [];
   let state = session;
   for (let step = 0; step < lookahead; step += 1) {

@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import type { QueueEntry } from '@squirmy/contracts';
 import { useArtworkImage } from '../data/artwork';
 import { useTrack } from '../data/library';
-import { usePlaybackState } from '../playback';
+import { useSessionSelection } from '../playback';
 import { upcomingArtworkEntries } from './artwork';
 
 /**
@@ -12,12 +12,15 @@ import { upcomingArtworkEntries } from './artwork';
  * drawn.
  */
 export function ArtworkPrefetch({ size }: { size: number }) {
-  const { queue } = usePlaybackState();
-  const entries = upcomingArtworkEntries(queue);
+  // Redrawn only when the songs either side change, not on every edit further down the queue.
+  const entries = useSessionSelection(({ queue }) => upcomingArtworkEntries(queue), sameEntries);
   return <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.hidden}>
     {entries.map(entry => <Upcoming key={entry.id} entry={entry} size={size} />)}
   </View>;
 }
+
+const sameEntries = (a: readonly QueueEntry[], b: readonly QueueEntry[]) =>
+  a.length === b.length && a.every((entry, index) => entry === b[index]);
 
 function Upcoming({ entry, size }: { entry: QueueEntry; size: number }) {
   const track = useTrack(entry.trackId, entry.albumId);

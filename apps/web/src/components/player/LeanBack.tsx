@@ -26,7 +26,10 @@ export function LeanBack({ player, onExit, onNavigate, onInfo }: LeanBackProps) 
   const { state, controls } = player
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
-  const hasLyrics = state.lyricsStatus !== 'none' && Boolean(item?.track.hasLyrics)
+  // Room for lyrics once there are some, and while ones the server has load. A song whose lyrics
+  // are still being looked up keeps the cover centered until some are found.
+  const lyricsStatus = state.lyricsStatus ?? (item?.track.hasLyrics ? 'ready' : 'none')
+  const hasLyrics = lyricsStatus === 'ready' || lyricsStatus === 'failed' || (lyricsStatus === 'loading' && item?.track.hasLyrics === true)
   const [idle, wake] = useIdle(LEAN_BACK_IDLE_MS, !state.playing)
   const root = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLDivElement>(null)

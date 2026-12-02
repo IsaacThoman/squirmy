@@ -1,13 +1,13 @@
 import type { SavedSession, SessionClient, TrackStore } from '@squirmy/client-core';
 import type { SessionQueue, SessionState, TrackSummary } from '@squirmy/contracts';
 import { accountItem } from '../data/accountStorage';
-import { joinSaved, sameQueue, splitSaved, type SavedQueue, type SavedState } from './sessionHalves';
+import { joinSaved, SAVED_FORMAT, sameQueue, splitSaved, type SavedQueue, type SavedStateItem } from './sessionHalves';
 
 /** Summaries kept: the current entry, what comes next and a little history, not a whole long queue. */
 const keptAhead = 200;
 const keptBehind = 20;
 
-const stateItem = (account: string) => accountItem<{ session: SavedState }>('session', account);
+const stateItem = (account: string) => accountItem<SavedStateItem>('session', account);
 const queueItem = (account: string) => accountItem<SavedQueue>('sessionQueue', account);
 
 /** The session as the last run left it, with the summaries its entries need to show offline. */
@@ -28,11 +28,11 @@ export function sessionSaver(account: string, client: SessionClient, tracks: Tra
     const snapshot = client.getSnapshot();
     const summaries = summariesOf(snapshot.session, snapshot.queue, tracks);
     if (!sameQueue(savedQueue, queue) || summaries.length !== savedTracks) {
-      queueItem(account).writeAsync({ queue, tracks: summaries });
+      queueItem(account).writeAsync({ format: SAVED_FORMAT, queue, tracks: summaries });
       savedQueue = queue;
       savedTracks = summaries.length;
     }
-    stateItem(account).writeAsync({ session: state });
+    stateItem(account).writeAsync({ format: SAVED_FORMAT, session: state });
   };
 }
 
@@ -40,6 +40,7 @@ export function sessionSaver(account: string, client: SessionClient, tracks: Tra
 function summariesOf(state: SessionState, queue: SessionQueue, tracks: TrackStore): TrackSummary[] {
   const entries = [
     ...state.current ? [state.current] : [],
+    ...queue.manual.slice(0, keptAhead),
     ...queue.queue.slice(0, keptAhead),
     ...queue.autoplayQueue.slice(0, keptAhead),
     ...queue.history.slice(-keptBehind),

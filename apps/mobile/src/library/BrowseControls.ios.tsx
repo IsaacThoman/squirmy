@@ -1,6 +1,6 @@
-import { Fragment, useImperativeHandle, useRef, type ComponentProps } from 'react';
+import { Fragment, useImperativeHandle, useRef } from 'react';
 import {
-  Button, ContextMenu, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
+  Button, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
   type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
@@ -11,6 +11,7 @@ import {
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
+import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
@@ -20,11 +21,19 @@ import { collectionLabel } from './collectionLabel';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
-type ButtonSymbol = ComponentProps<typeof Button>['systemImage'];
-
 const footnote = font({ textStyle: 'footnote' });
 const labelFont = font({ textStyle: 'subheadline', weight: 'semibold' });
 const iconGlass = [buttonStyle('glass'), buttonBorderShape('circle')] as const;
+/** Between the tiles of a grid row. */
+const gridGap = 12;
+/** Between a tile's cover and its titles, and between its title and subtitle. */
+const tileSpacing = 6;
+const titleSpacing = 2;
+/**
+ * A tile's titles at the default text size as most are: two lines of title (most wrap in a
+ * tile's width) and one of subtitle.
+ */
+const typicalText = 54;
 
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
   const colors = useColors();
@@ -127,9 +136,13 @@ function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; si
   </RNHostView>;
 }
 
-function menuItems(actions: readonly RowAction[]) {
-  return actions.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as ButtonSymbol}
-    role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />);
+/** A collection's actions as `ActionMenu` entries; titles name them, as they are unique in a menu. */
+function menuEntries(actions: readonly RowAction[]): MenuEntry[] {
+  return actions.map(action => ({ id: action.title, title: action.title, icon: action.icon, destructive: action.destructive }));
+}
+
+function runAction(actions: readonly RowAction[], title: string) {
+  actions.find(action => action.title === title)?.onPress();
 }
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
@@ -140,16 +153,30 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
   </Host>;
 }
 
+/**
+ * One host for the row's tiles, side by side and top-aligned as separate tiles were: a host is
+ * a hosting controller of its own, which made a tile's host most of what it cost to show.
+ */
 export function CollectionGridRow({ items }: CollectionGridRowProps) {
-  return <View style={styles.gridRow}>
-    {items.map(({ id, ...item }) => <CollectionTile key={id} {...item} />)}
-  </View>;
+  const { fontScale } = useWindowDimensions();
+  // The height of most rows, until SwiftUI has measured this one and its height replaces this.
+  // Before that, React Native lays the row's views out in a column, a cover above each other
+  // cover, about twice the row's height: the list then took a few new rows for a screenful,
+  // dropped the others it had just mounted, and mounted them again once the rows shrank, which
+  // doubled the tiles a fling mounted. The closer the guess, the fewer rows the list mounts that
+  // it then finds it did not need.
+  const estimate = (items[0]?.size ?? 0) + tileSpacing + titleSpacing + typicalText * fontScale;
+  return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={[styles.gridRow, { height: estimate }]}>
+    <HStack alignment="top" spacing={gridGap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
+      {items.map(({ id, ...item }) => <CollectionTileButton key={id} {...item} />)}
+    </HStack>
+  </Host>;
 }
 
 function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
   if ('href' in props && props.href !== undefined) {
-    const { href, ...tile } = props;
-    return <ZoomLink href={href}><TileButton {...tile} zoom /></ZoomLink>;
+    const { href, preview, ...tile } = props;
+    return <ZoomLink href={href} preview={preview}><TileButton {...tile} zoom /></ZoomLink>;
   }
   return <TileButton {...props} />;
 }
@@ -165,9 +192,9 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
   const colors = useColors();
   const large = isAccessibilitySize(useWindowDimensions().fontScale);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
-    <VStack alignment="leading" spacing={6} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
+    <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
-      <VStack alignment="leading" spacing={2}>
+      <VStack alignment="leading" spacing={titleSpacing}>
         {/* Up to four lines (five at accessibility sizes), cut in the middle: editions of one
             release differ at the end of the title ("… (Acoustic Version)"), which a cut at the
             end would hide, and in a narrow grid tile the qualifier alone can take two lines. */}
@@ -177,21 +204,21 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     </VStack>
   </Button>;
   // A long press shows what can be done with it, as on a song row, rather than opening it.
-  return actions?.length ? <ContextMenu>
-    <ContextMenu.Trigger>{button}</ContextMenu.Trigger>
-    <ContextMenu.Items>{menuItems(actions)}</ContextMenu.Items>
-  </ContextMenu> : button;
+  return actions?.length
+    ? <ActionMenu trigger="longPress" entries={menuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
+    : button;
 }
 
-export function CollectionRow({ href, ...props }: CollectionButtonProps) {
+export function CollectionRow({ href, preview, ...props }: CollectionButtonProps) {
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    <ZoomLink href={href}><RowButton {...props} /></ZoomLink>
+    <ZoomLink href={href} preview={preview}><RowButton {...props} /></ZoomLink>
   </Host>;
 }
 
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useColors();
-  const menu = actions?.length ? menuItems(actions) : null;
+  const menu = actions?.length ? menuEntries(actions) : null;
+  const select = (title: string) => actions && runAction(actions, title);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned }))]} onPress={() => { onSelect?.(); onPress?.(); }}>
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
@@ -206,14 +233,9 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
   </Button>;
   return <VStack spacing={0}>
     {menu ? <HStack spacing={0}>
-      <ContextMenu>
-        <ContextMenu.Trigger>{button}</ContextMenu.Trigger>
-        <ContextMenu.Items>{menu}</ContextMenu.Items>
-      </ContextMenu>
-      <Menu label={<Symbol name="ellipsis" size={19} color={colors.muted} />}
-        modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`More options for ${title}`), frame({ width: 44, height: 44 }), hitShape]}>
-        {menu}
-      </Menu>
+      <ActionMenu trigger="longPress" entries={menu} onSelect={select} anchor={button} />
+      <ActionMenu trigger="tap" entries={menu} onSelect={select} anchor={<Symbol name="ellipsis" size={19} color={colors.muted} />}
+        modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`More options for ${title}`), frame({ width: 44, height: 44 }), hitShape]} />
     </HStack> : button}
     <Divider modifiers={[padding({ leading: size + 12 })]} />
   </VStack>;
@@ -257,5 +279,5 @@ function GenreTileButton({ title, color, width, cover, onPress }: GenreCardProps
 const styles = StyleSheet.create({
   search: { height: 46 },
   title: { flex: 1 },
-  gridRow: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
+  gridRow: { marginBottom: 19 },
 });

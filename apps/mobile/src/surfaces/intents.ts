@@ -4,8 +4,8 @@
  * only what plays for this listener is offered or started. Plain logic over `IntentDeps`, so
  * it is tested without React Native; `SystemSurfaces` gives it the app's clients.
  */
-import { albumPresentation, artworkUrl, mergeSearch, type SearchItem, type Viewer } from '@squirmy/client-core';
-import type { Artwork, PlaybackContext, RadioResponse, SearchResults, TrackSummary } from '@squirmy/contracts';
+import { albumPresentation, artworkUrl, mergeSearch, searchPollMs, type SearchItem, type Viewer } from '@squirmy/client-core';
+import type { Artwork, PlaybackContext, RadioResponse, TrackSummary } from '@squirmy/contracts';
 import type { IntentItem } from '../../modules/app-intents';
 import type { Api } from '../account/AccountProvider';
 import { loadRest, maxPlayed } from '../library/loadAll';
@@ -55,8 +55,6 @@ export const intentText = {
 } as const;
 
 const searchLimit = 12;
-/** Siri asks again after a few seconds; the catalog's answer is waited for this long at most. */
-const catalogWaitMs = 1200;
 const libraryBudgetMs = 4000;
 const pageSize = 200;
 const artworkSize = 300;
@@ -192,16 +190,14 @@ export async function search(query: string, deps: IntentDeps): Promise<IntentIte
   if (!q) return [];
   const api = online(deps);
   const params = { q, limit: searchLimit };
-  const library = api.search.library(params).catch(() => undefined);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const catalog = Promise.race<SearchResults | undefined>([
-    api.search.catalog(params).catch(() => undefined),
-    new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), catalogWaitMs); }),
-  ]);
-  const [local, remote] = await Promise.all([library, catalog]);
-  clearTimeout(timer);
-  if (!local && !remote) throw new IntentRefusal(intentText.offline);
-  const merged = mergeSearch(local, remote, deps.viewer, { query: q });
+  const first = await api.search.find(params).catch(() => undefined);
+  if (!first) throw new IntentRefusal(intentText.offline);
+  let answer = first;
+  if (first.catalogStatus === 'pending') {
+    await new Promise(resolve => setTimeout(resolve, searchPollMs));
+    answer = await api.search.find(params).catch(() => first);
+  }
+  const merged = mergeSearch(answer.library, answer.catalog, deps.viewer, { query: q });
   const items = merged.top && !merged.items.some(item => sameItem(item, merged.top!)) ? [merged.top, ...merged.items] : merged.items;
   return items.filter(item => plays(item, deps)).slice(0, searchLimit).map(item => intentItem(item, deps.serverUrl));
 }

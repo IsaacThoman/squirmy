@@ -1,8 +1,10 @@
+import { queryKeys } from '@squirmy/contracts';
 import { router, type Href } from 'expo-router';
 import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
 import { releasesId, songsId } from '../../library/pageIds';
 import { wait, type Ctx } from './context';
+import { median } from './stats';
 
 /**
  * The scenarios of `catalogue.ts`. Each starts on Home, settled, with the session as its
@@ -67,6 +69,49 @@ async function miniPlayerTitle(ctx: Ctx) {
 async function closePlayer(ctx: Ctx, name = 'close') {
   const { width, height } = ctx.screen;
   return ctx.measure(name, () => ctx.gesture({ kind: 'drag', from: { x: width / 2, y: height * 0.3 }, to: { x: width / 2, y: height * 0.92 }, seconds: 0.22 }), { quietMs: 400 });
+}
+
+/**
+ * Opens the first tile of a Library category with a real tap, as a person does: the tile hands
+ * its page the summary it shows, and the page's request starts as the finger lands. `.warm`
+ * opens it once first; otherwise its page is forgotten, in memory and saved.
+ */
+async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', kind: 'album' | 'artist' | 'playlist', flings: number) {
+  ctx.tab('library');
+  await ctx.idle();
+  await ctx.find.call('TitleMenu', 'onChange', category);
+  await ctx.idle();
+  const tile = await firstTile(ctx, kind);
+  ctx.notes.tile = tile.id;
+  if (ctx.has('warm')) {
+    await ctx.tap(tile.at);
+    await ctx.idle();
+    router.back();
+    await ctx.idle();
+  } else {
+    ctx.forget(tile.id);
+  }
+  await ctx.measure('open', () => ctx.tap(tile.at));
+  if (flings) await ctx.fling('fling', { count: flings });
+  await ctx.back();
+}
+
+/** The first tile on screen that opens a page of `kind`: its id and the centre of its cover. */
+async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
+  const sources = await ctx.find.findComponent('ZoomSource');
+  for (const { fiber, rect } of sources.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)) {
+    for (let node = fiber.return; node; node = node.return) {
+      // The `ZoomLink` around the cover: its page's route, `/(tabs)/(library)/album/[id]`, and id.
+      const href = (node.memoizedProps as { href?: { pathname?: string; params?: { id?: string } } } | null)?.href;
+      if (!href?.pathname) continue;
+      const id = href.params?.id;
+      if (href.pathname.endsWith(`/${kind}/[id]`) && id && id !== 'liked' && id !== 'recent') {
+        return { id, at: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } };
+      }
+      break;
+    }
+  }
+  throw new Error(`No ${kind} tile on screen`);
 }
 
 export const scenarios: Record<string, Scenario> = {
@@ -143,8 +188,25 @@ export const scenarios: Record<string, Scenario> = {
   },
 
   'detail.album.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('album')), [ctx.fixture('album')], { flings: 2 }),
+  'detail.album.tap': ctx => tapTile(ctx, 'Albums', 'album', 2),
+  'detail.artist.tap': ctx => tapTile(ctx, 'Artists', 'artist', 2),
+  'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),
   'detail.album-huge.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumHuge')), [ctx.fixture('albumHuge')], { flings: 6 }),
+  'detail.album.invalidations': async ctx => {
+    const albumId = ctx.fixture('album');
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'album', albumId));
+    // A scan's invalidations (library/progress.ts): coalesced to one message every 500 ms.
+    await ctx.measure('burst', async () => {
+      for (let index = 0; index < 20; index++) {
+        ctx.deps.serverInvalidate([queryKeys.library(), queryKeys.home(), queryKeys.album(albumId)]);
+        await wait(500);
+      }
+    });
+    await ctx.back();
+  },
   'detail.artist.open': async ctx => {
     const artistId = ctx.fixture('artist');
     ctx.tab('library');
@@ -171,6 +233,30 @@ export const scenarios: Record<string, Scenario> = {
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
   'detail.liked.open': ctx => detail(ctx, page('library', 'playlist', likedId), ['likes', likedId], { flings: 8 }),
+  'player.toggle.fling': async ctx => {
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'playlist', likedId), { forget: ['likes', likedId] });
+    // Pause and play every 400 ms while Liked Songs (10,000) is flung, each timed from the
+    // command until the server's answer has reached JavaScript.
+    const { session, actions } = ctx.deps;
+    const trips: number[] = [];
+    let flinging = true;
+    const fling = ctx.fling('fling', { count: 6 }).finally(() => { flinging = false; });
+    while (flinging) {
+      await wait(400);
+      const start = performance.now();
+      if (session.snapshot().session.playing) actions.pause();
+      else actions.play();
+      if (await session.settled('command', 5000)) trips.push(Math.round(performance.now() - start));
+    }
+    const phase = await fling;
+    if (session.snapshot().session.playing) actions.pause();
+    ctx.notes.roundTrips = trips;
+    ctx.phases.toggle = { ...phase, timeToContentMs: median(trips) };
+    ctx.phases['toggle-worst'] = { ...phase, timeToContentMs: Math.max(0, ...trips) };
+    await ctx.back();
+  },
   'detail.recent.open': ctx => detail(ctx, page('library', 'playlist', recentId), ['history', recentId], { flings: 5 }),
   'detail.genre.open': async ctx => {
     ctx.tab('search');
@@ -248,6 +334,17 @@ export const scenarios: Record<string, Scenario> = {
     await ctx.measure('drag', () => ctx.gesture({
       kind: 'drag', from: { x: width * 0.87, y: height * 0.35 }, to: { x: width * 0.87, y: height * 0.55 }, holdSeconds: 0.3, seconds: 1, endHoldSeconds: 0.3,
     }));
+    await closePlayer(ctx);
+  },
+
+  'player.scrub': async ctx => {
+    await openPlayer(ctx);
+    // The position slider's 44 pt touch target, across the screen under the titles.
+    const { rect } = await ctx.find.find('Playback position');
+    const y = rect.y + rect.height / 2;
+    const at = (fraction: number) => ({ x: rect.x + rect.width * fraction, y });
+    await ctx.measure('scrub', () => ctx.gesture({ kind: 'drag', from: at(0.3), to: at(0.8), seconds: 1 }), { quietMs: 400 });
+    await ctx.measure('scrub-fast', () => ctx.gesture({ kind: 'drag', from: at(0.8), to: at(0.05), seconds: 0.15 }), { quietMs: 400 });
     await closePlayer(ctx);
   },
 
