@@ -2,11 +2,12 @@ import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
 import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type Ref } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
-import { displayFontScale } from '../fontScale';
+import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { collectionLabel } from './collectionLabel';
+import { tileLines } from './tileLines';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink } from './ZoomLink';
 
@@ -139,12 +140,13 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, busy, disabled }: TileActionProps) {
   const styles = useStyles();
   const menu = useActionMenu(title, actions);
+  const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
     disabled={disabled} accessibilityState={{ busy, disabled }}
     style={({ pressed }) => [{ width: size }, pressed && styles.pressed]}>
     <View style={dim && styles.dim}>{cover}</View>
-    <Text numberOfLines={4} style={[styles.collectionTitle, { marginTop: 7 }, dim && styles.fadedTitle]}>{title}</Text>
-    <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={2} />
+    <Text numberOfLines={lines.title} style={[styles.collectionTitle, { marginTop: 7 }, dim && styles.fadedTitle]}>{title}</Text>
+    <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
     {menu.sheet}
   </Pressable>;
 }
