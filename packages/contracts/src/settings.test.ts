@@ -26,6 +26,9 @@ describe('settings patches', () => {
 
   it('keeps the wantlist off unless an admin turns it on', () => {
     expect(ServerSettings.parse({}).wantlistEnabled).toBe(false)
+    // New accounts wait for an admin, and people may delete their own, unless the admin says otherwise.
+    expect(ServerSettings.parse({})).toMatchObject({ newAccounts: 'approval', accountDeletionEnabled: true })
+    expect(UpdateServerSettings.safeParse({ newAccounts: 'invite' }).success).toBe(false)
     expect(ServerSettings.parse({ wantlistEnabled: true }).wantlistEnabled).toBe(true)
     expect(UpdateServerSettings.parse({ wantlistEnabled: true })).toEqual({ wantlistEnabled: true })
     expect(UpdateServerSettings.safeParse({ wantlistEnabled: 'yes' }).success).toBe(false)

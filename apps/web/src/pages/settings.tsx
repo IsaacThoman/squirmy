@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { useBlockedArtists, useScrobbling, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { useLogout } from '@/auth/actions'
+import { useAccountDeletion, useLogout } from '@/auth/actions'
 import { useCurrentUser, useSetupStatus, useSharingEnabled } from '@/auth/session'
 import type { SettingsDialogState } from '@/components/layout/AppShell'
 import type { SecuritySettingsProps } from '@/components/settings/SecuritySettings'
@@ -169,6 +169,8 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
     ? { [refusedIn(update.variables)]: `Couldn’t save that change. ${errorMessage(update.error)}` }
     : {}
   const lastFmStart = connections.lastFm.isError ? `Couldn’t start connecting to Last.fm. ${errorMessage(connections.lastFm.error)}` : undefined
+  const [deleting, setDeleting] = useState(false)
+  const deletion = useAccountDeletion(open && deleting)
   // What the dialog said goes with it: opened again, it starts afresh.
   const change = (next: boolean) => {
     if (!next) {
@@ -211,6 +213,7 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
       security={security}
       onRename={user.role === 'admin' ? displayName => rename.mutateAsync(displayName) : undefined}
       onLogout={logout}
+      deleteAccount={{ open: deleting, onOpenChange: setDeleting, ...deletion }}
       onOpenAdmin={user.role === 'admin' ? () => { onOpenChange(false); void navigate('/admin') } : undefined}
       onOpenUploads={canUploadMusic(user) ? () => { onOpenChange(false); void navigate('/uploads') } : undefined}
       blockedArtists={blockedArtists.data?.items}

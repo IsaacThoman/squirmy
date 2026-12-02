@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { appPasswords, authSessions, devices, invites, users } from '../../database/schema.js'
+import { appPasswords, authSessions, devices, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -27,7 +27,7 @@ describe('auth', () => {
   let adminToken = ''
 
   it('sets up the first admin once', async () => {
-    expect((await call({ url: '/api/v1/setup/status' })).json()).toMatchObject({ needsSetup: true, serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: false })
+    expect((await call({ url: '/api/v1/setup/status' })).json()).toMatchObject({ needsSetup: true, serverName: 'Squirmy', newAccounts: 'approval', wantlistEnabled: false })
     expect((await call({ url: '/api/v1/setup/status' })).json().version).toMatch(/^(\d+\.\d+\.\d+|dev(\+[0-9a-f]+)?)$/)
 
     // Concurrent attempts: exactly one wins.
@@ -172,26 +172,35 @@ describe('auth', () => {
     }
   })
 
-  it('registers with an invite, and without one only when allowed', async () => {
-    const [invite] = await db.insert(invites).values({ id: newId(), code: 'invite-123', canUpload: true }).returning()
-    const register = (payload: object) => call({ method: 'POST', url: '/api/v1/auth/register', payload })
+  it('signs up as the server’s new accounts setting says', async () => {
+    const signup = (payload: object) => call({ method: 'POST', url: '/api/v1/auth/signup', payload })
 
-    expect((await register({ username: 'nobody', password: 'long enough' })).json().error.code).toBe('invite_required')
-    expect((await register({ inviteCode: 'wrong', username: 'nobody', password: 'long enough' })).json().error.code).toBe('invalid_invite')
-    expect((await register({ inviteCode: 'invite-123', username: 'ADMIN', password: 'long enough' })).json().error.code).toBe('username_taken')
+    // Need approval, the default: signed in, but waiting.
+    const waiting = await signup({ username: 'walk-in', password: 'long enough', device })
+    expect(waiting.statusCode).toBe(200)
+    expect(waiting.json().user).toMatchObject({ username: 'walk-in', role: 'pending', canUpload: false, canAcquire: false })
+    expect((await call({ url: '/api/v1/auth/me', headers: bearer(waiting.json().token) })).json().role).toBe('pending')
+    expect((await signup({ username: 'ADMIN', password: 'long enough' })).json().error.code).toBe('username_taken')
+    expect((await signup({ username: 'x', password: 'long enough' })).statusCode).toBe(400)
+    expect((await signup({ username: 'short-pass', password: 'short' })).statusCode).toBe(400)
 
-    const joined = await register({ inviteCode: 'invite-123', username: 'mira', password: 'long enough' })
-    expect(joined.statusCode).toBe(200)
-    expect(joined.json().user).toMatchObject({ username: 'mira', role: 'member', canUpload: true })
-    const [used] = await db.select().from(invites).where(eq(invites.id, invite!.id))
-    expect(used?.usedBy).toBe(joined.json().user.id)
-    expect((await register({ inviteCode: 'invite-123', username: 'again', password: 'long enough' })).json().error.code).toBe('invalid_invite')
+    // Open: a member at once.
+    await updateServerSettings({ newAccounts: 'open' })
+    const open = await signup({ username: 'mira', password: 'long enough' })
+    expect(open.json().user).toMatchObject({ username: 'mira', role: 'member', canUpload: false })
 
-    await updateServerSettings({ registrationRequiresInvite: false })
-    const open = await register({ username: 'walk-in', password: 'long enough' })
-    expect(open.statusCode).toBe(200)
-    expect(open.json().user.canUpload).toBe(false)
-    await updateServerSettings({ registrationRequiresInvite: true })
+    // Off: refused.
+    await updateServerSettings({ newAccounts: 'off' })
+    const off = await signup({ username: 'late', password: 'long enough' })
+    expect(off.statusCode).toBe(403)
+    expect(off.json().error.code).toBe('signup_disabled')
+    expect((await call({ url: '/api/v1/setup/status' })).json().newAccounts).toBe('off')
+
+    // A password account could not sign in while passwords are off.
+    await updateServerSettings({ newAccounts: 'open', passwordLoginDisabled: true })
+    expect((await signup({ username: 'late', password: 'long enough' })).json().error.code).toBe('password_login_disabled')
+    await updateServerSettings({ newAccounts: 'approval', passwordLoginDisabled: false })
+    expect(await db.select().from(users).where(eq(users.usernameKey, 'late'))).toEqual([])
   })
 
   it('changes the password and ends the other sessions', async () => {
