@@ -24,6 +24,18 @@ async function detail(ctx: Ctx, href: Href, forget: string[], { flings = 4, tab 
   await ctx.back();
 }
 
+/**
+ * A long list flung far down: forty flings, each before the last has stopped, so the list goes
+ * thousands of rows in. What paging in and holding that many rows costs (the fling phase's memory).
+ */
+async function deep(ctx: Ctx, href: Href, forget: string[]) {
+  ctx.tab('library');
+  await ctx.idle();
+  await ctx.open(href, { forget });
+  await ctx.fling('fling', { count: 40, pauseMs: 450 });
+  await ctx.back();
+}
+
 async function sheet(ctx: Ctx, href: Href, forget: string[] = []) {
   await ctx.open(href, { forget });
   await ctx.measure('dismiss', () => router.back());
@@ -275,6 +287,8 @@ export const scenarios: Record<string, Scenario> = {
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
   'detail.liked.open': ctx => detail(ctx, page('library', 'playlist', likedId), ['likes', likedId], { flings: 8 }),
+  'detail.liked.deep': ctx => deep(ctx, page('library', 'playlist', likedId), ['likes', likedId]),
+  'detail.playlist-big.deep': ctx => deep(ctx, page('library', 'playlist', ctx.fixture('playlistBig')), [ctx.fixture('playlistBig')]),
   'player.toggle.fling': async ctx => {
     ctx.tab('library');
     await ctx.idle();
