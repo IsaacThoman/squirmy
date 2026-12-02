@@ -176,7 +176,10 @@ describe('artworkUrl', () => {
 
   it('picks the smallest served size that is large enough', () => {
     const artwork = { id, color: null, thumbhash: null }
-    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/300.webp`)
+    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/160.webp`)
+    // A 53 point row cover at 3x still gets the row size; anything larger the next one up.
+    expect(artworkUrl('', artwork, 159)).toBe(`/api/v1/art/${id}/160.webp`)
+    expect(artworkUrl('', artwork, 161)).toBe(`/api/v1/art/${id}/300.webp`)
     expect(artworkUrl('', artwork, 96)).toBe(`/api/v1/art/${id}/96.webp`)
     expect(artworkUrl('', artwork, 5000)).toBe(`/api/v1/art/${id}/1200.webp`)
     expect(artworkUrl('', null, 96)).toBeNull()
