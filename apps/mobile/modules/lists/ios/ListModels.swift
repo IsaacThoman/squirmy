@@ -8,7 +8,7 @@ import UIKit
  * a change of one row's text sends that row and not the order of five hundred.
  */
 struct ListSnapshot: Decodable, Equatable {
-  let sections: [SectionSpec]
+  var sections: [SectionSpec]
   /** The row or header the list rests on and goes back to (`homeRequest`); the top when absent. */
   let home: String?
   /** Let go between the two, the list settles on `home` or a screen above it (Apple Music's queue). */
@@ -24,7 +24,15 @@ struct SectionSpec: Decodable, Equatable {
   let id: String
   /** The id of the section's heading, whose content comes as an item; none without one. */
   let header: String?
-  let items: [String]
+  /**
+   * The section's row ids. JavaScript leaves them out when they are the ones it sent last, and
+   * sends only the ids a page added at the end (`appended`): a long list's thousands of ids go
+   * out once. `ListRegistry` fills them in from the snapshot before (`ListSnapshot.resolved`).
+   */
+  var items: [String]
+  /** Whether `items` came; without it, the ids are the last snapshot's, and `appended` after them. */
+  var sentItems = true
+  var appended: [String]?
   /** How far the section's rows and heading stand in from the list's edges. */
   let inset: Double?
   /** How far they stand in from the trailing edge, where it differs (rows that end on the page's gutter). */
@@ -45,6 +53,50 @@ struct SectionSpec: Decodable, Equatable {
    * its heading and rows: a page's header, a heading of its own, a footer.
    */
   let slot: String?
+}
+
+extension SectionSpec {
+  private enum CodingKeys: String, CodingKey {
+    case id, header, items, append, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let items = try container.decodeIfPresent([String].self, forKey: .items)
+    self.init(
+      id: try container.decode(String.self, forKey: .id),
+      header: try container.decodeIfPresent(String.self, forKey: .header),
+      items: items ?? [],
+      sentItems: items != nil,
+      appended: try container.decodeIfPresent([String].self, forKey: .append),
+      inset: try container.decodeIfPresent(Double.self, forKey: .inset),
+      insetTrailing: try container.decodeIfPresent(Double.self, forKey: .insetTrailing),
+      separatorTrailing: try container.decodeIfPresent(Double.self, forKey: .separatorTrailing),
+      reorder: try container.decodeIfPresent(Bool.self, forKey: .reorder),
+      clip: try container.decodeIfPresent(Bool.self, forKey: .clip),
+      pin: try container.decodeIfPresent(PinSpec.self, forKey: .pin),
+      kind: try container.decodeIfPresent(String.self, forKey: .kind),
+      headerKind: try container.decodeIfPresent(String.self, forKey: .headerKind),
+      slot: try container.decodeIfPresent(String.self, forKey: .slot))
+  }
+}
+
+extension ListSnapshot {
+  /** The snapshot with every section's ids filled in: those left out are `previous`'s, with what was appended after them. */
+  func resolved(after previous: ListSnapshot?) -> ListSnapshot {
+    guard sections.contains(where: { !$0.sentItems }) else { return self }
+    let before = Dictionary((previous?.sections ?? []).map { ($0.id, $0.items) }, uniquingKeysWith: { first, _ in first })
+    var copy = self
+    copy.sections = sections.map { section in
+      guard !section.sentItems else { return section }
+      var filled = section
+      filled.items = (before[section.id] ?? []) + (section.appended ?? [])
+      filled.sentItems = true
+      filled.appended = nil
+      return filled
+    }
+    return copy
+  }
 }
 
 /**

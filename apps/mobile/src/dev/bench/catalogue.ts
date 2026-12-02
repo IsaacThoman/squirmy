@@ -54,6 +54,8 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'detail.playlist-big.reorder', driver: true, description: 'Playlist of 5,000 songs: enter Reorder, drag a row down, leave Reorder.', conditions: play },
   { name: 'detail.playlist-small.open', driver: true, description: 'Playlist of ~40 songs: open, settle, fling, back.', conditions: open },
   { name: 'detail.liked.open', driver: true, description: 'Liked Songs (10,000): open, settle, fling down eight times.', conditions: open },
+  { name: 'detail.liked.deep', driver: true, description: 'Liked Songs (10,000): open, then forty flings down, each before the last has stopped: paging in and holding thousands of rows (memory at the end of the fling).', conditions: open },
+  { name: 'detail.playlist-big.deep', driver: true, description: 'Playlist of 5,000 songs: open, then forty flings down, each before the last has stopped: holding thousands of rows (memory at the end of the fling).', conditions: open },
   { name: 'detail.recent.open', driver: true, description: 'Recently Played: open, settle, fling down five times.', conditions: open },
   { name: 'detail.album.invalidations', description: 'Album open over the Library tab: the server invalidates the library, Home and the album every half second for 10 s, as a scan does; requests and renders.', conditions: play },
   { name: 'detail.genre.open', driver: true, description: 'A genre from Search: open, settle, fling.', conditions: open },
