@@ -241,13 +241,19 @@ struct SongRowLayout {
 enum SymbolBitmaps {
   private static var images: [String: UIImage] = [:]
 
-  static func image(_ name: String, points: CGFloat, color: UIColor, scale: CGFloat) -> UIImage? {
-    let key = "\(name)@\(points)@\(scale)@\(ObjectIdentifier(color).hashValue)"
+  /**
+   * The symbol tinted, as a bitmap of `canvas` (its own size without one) with the symbol centred
+   * on the pixel grid, as SwiftUI places an `Image` in its frame: drawn half a pixel off, it blurs.
+   */
+  static func image(_ name: String, points: CGFloat, color: UIColor, scale: CGFloat, canvas: CGSize? = nil) -> UIImage? {
+    let key = "\(name)@\(points)@\(scale)@\(ObjectIdentifier(color).hashValue)@\(canvas.map { "\($0.width)x\($0.height)" } ?? "")"
     if let image = images[key] { return image }
     guard let symbol = SongRowLayout.symbolImage(name, points: points)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+    let size = canvas ?? symbol.size
+    let origin = CGPoint(x: SongRowLayout.pixel((size.width - symbol.size.width) / 2, scale), y: SongRowLayout.pixel((size.height - symbol.size.height) / 2, scale))
     let format = UIGraphicsImageRendererFormat.preferred()
     format.scale = scale
-    let image = UIGraphicsImageRenderer(size: symbol.size, format: format).image { _ in symbol.draw(at: .zero) }
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in symbol.draw(at: origin) }
     if images.count > 128 { images.removeAll() }
     images[key] = image
     return image
@@ -280,8 +286,9 @@ final class IconControl: UIControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func set(symbol: String, points: CGFloat, color: UIColor, scale: CGFloat) {
-    let image = SymbolBitmaps.image(symbol, points: points, color: color, scale: scale)
+  /** The symbol, centred in `size` (the control's frame) on the pixel grid. */
+  func set(symbol: String, points: CGFloat, color: UIColor, scale: CGFloat, size: CGSize) {
+    let image = SymbolBitmaps.image(symbol, points: points, color: color, scale: scale, canvas: size)
     guard image !== shown else { return }
     shown = image
     layer.contents = image?.cgImage
@@ -502,21 +509,23 @@ final class SongRowCell: UICollectionViewListCell {
         return button
       }()
       button.isHidden = false
-      button.set(symbol: "arrow.turn.down.right", points: 17, color: colors.muted, scale: scale)
+      button.set(symbol: "arrow.turn.down.right", points: 17, color: colors.muted, scale: scale,
+                 size: CGSize(width: SongRowLayout.continueWidth, height: SongRowLayout.buttonHeight))
       button.accessibilityLabel = label
     } else {
       continueButton?.isHidden = true
     }
     if let heart = song?.heart {
       heartButton.isHidden = false
-      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == "danger" ? colors.danger : heart.tone == "accent" ? colors.accent : colors.muted, scale: scale)
+      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == "danger" ? colors.danger : heart.tone == "accent" ? colors.accent : colors.muted,
+                      scale: scale, size: CGSize(width: SongRowLayout.heartWidth, height: SongRowLayout.buttonHeight))
       heartButton.accessibilityLabel = heart.label
       heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
     } else {
       heartButton.isHidden = true
     }
     menuButton.isHidden = song == nil
-    menuButton.set(symbol: "ellipsis", points: 19, color: colors.text, scale: scale)
+    menuButton.set(symbol: "ellipsis", points: 19, color: colors.text, scale: scale, size: CGSize(width: SongRowLayout.menuWidth, height: SongRowLayout.buttonHeight))
     menuButton.accessibilityLabel = song?.menuLabel
     if drawsSeparator {
       let view = separator ?? {
