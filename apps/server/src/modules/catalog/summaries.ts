@@ -10,6 +10,7 @@ import { trackCredits, trackExplicit, trackWorks } from './credits.js'
 import type { AlbumSummary, ArtistRef, ArtistSummary, Artwork, TrackSummary } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { getServerSettings } from '../../lib/settings.js'
 import { retryFailedAfterMs } from '../artwork/index.js'
 import { albumAvailability, inLibraryAlbum, inLibraryRecording, saved, trackAvailability } from './availability.js'
 import { resolveMerged } from './redirects.js'
@@ -64,6 +65,8 @@ type TrackRow = ArtworkColumns & {
   durationMs: number
   explicit: boolean | null
   hasLyrics: boolean
+  /** A lyrics row exists: the file had lyrics, or a lookup ran (`none` when it found none). */
+  lyricsKnown: boolean
   albumId: string | null
   albumTitle: string | null
   disc: number | null
@@ -133,12 +136,13 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
 
   const pairs = [...new Map(known.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
   const ids = [...new Set(pairs.map((pair) => pair.id))]
-  const [rows, artists, liked, availability, inLibrary, contributors, works, rated, blocked] = await Promise.all([
+  const [rows, artists, liked, availability, inLibrary, contributors, works, rated, blocked, lookups] = await Promise.all([
     db.execute<TrackRow>(sql`
       select req.id, req.album_id as "albumContext", r.mbid, r.title, r.artist_credit as "artistCredit",
         r.primary_artist_id as "primaryArtistId", coalesce(r.duration_ms, place.duration_ms, 0) as "durationMs",
         ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)} as explicit,
         exists (select 1 from lyrics l where l.recording_id = r.id and (l.synced is not null or l.plain is not null)) as "hasLyrics",
+        exists (select 1 from lyrics l where l.recording_id = r.id) as "lyricsKnown",
         al.id as "albumId", al.title as "albumTitle", place.disc, place.position,
         coalesce(own.id, other.id) as "artworkId", coalesce(own.color, other.color) as "artworkColor",
         coalesce(own.thumbhash, other.thumbhash) as "artworkThumbhash"
@@ -176,6 +180,7 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
     db.execute<{ id: string }>(sql`
       select recording_id as id from blocked_tracks
       where user_id = ${userId} and recording_id = any(${uuidArray(ids)})`),
+    getServerSettings().then((settings) => settings.lrclibEnabled),
   ])
   const blockedIds = new Set(blocked.map((row) => row.id))
   const ratingOf = new Map(rated.map((row) => [row.id, row.rating]))
@@ -202,7 +207,8 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       explicit: row.explicit,
       credits: contributors.get(row.id),
       works: works.get(row.id),
-      hasLyrics: row.hasLyrics,
+      // Not looked up yet: the lyrics route looks, unless lookups are off.
+      hasLyrics: row.hasLyrics || (row.lyricsKnown || !lookups ? false : null),
       rating: ratingOf.get(row.id) ?? null,
       blocked: blockedIds.has(row.id),
     }

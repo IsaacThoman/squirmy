@@ -244,7 +244,9 @@ export class OfflineDownloadStore {
               if (!blob.size || !blob.type.startsWith('audio/') || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
                 throw new Error('Incomplete audio download')
               }
-              const lyrics = track.hasLyrics ? await api.catalog.lyrics(track.id).catch(() => null) : null
+              // Lyrics still being looked up are kept as none: the copy is taken now.
+              const fetched = track.hasLyrics === false ? null : await api.catalog.lyrics(track.id).catch(() => null)
+              const lyrics = fetched?.pending ? null : fetched
               signal.throwIfAborted()
               const cacheKey = this.prefix + crypto.randomUUID()
               await cache.put(cacheKey, new Response(blob))
