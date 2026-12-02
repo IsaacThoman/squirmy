@@ -1,3 +1,24 @@
+diff --git a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIHostingView.swift b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIHostingView.swift
+index 86ddf84..8848dd0 100644
+--- a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIHostingView.swift
++++ b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIHostingView.swift
+@@ -150,6 +150,16 @@ extension ExpoSwiftUI {
+       return true
+     }
+ 
++    /**
++     React Native's clipping pass stops here, as it does at the virtual views. A scroll view
++     sends it down to every view inside it as it scrolls, and the default passes it on to each
++     subview, so it walked all of SwiftUI's views in the host, every one of them, on each step.
++     Nothing in there takes part: SwiftUI's views are not React Native's, and React Native views
++     hosted inside are laid out by SwiftUI. The hosting view itself is still clipped, as one
++     view, by a parent that clips its subviews.
++     */
++    public override func updateClippedSubviews(withClipRect clipRect: CGRect, relativeTo clipView: UIView) {}
++
+     public override func layoutSubviews() {
+       super.layoutSubviews()
+       // TODO: Use updateLayoutMetrics from RN. Add support in ExpoFabricView.
 diff --git a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift b/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift
 index 271be21..3dcb1dd 100644
 --- a/node_modules/expo-modules-core/ios/Core/Views/SwiftUI/SwiftUIViewDefinition.swift
@@ -48,3 +69,20 @@ index 3e5f4e5..05a5e39 100644
  
        props.shadowNodeProxy.setViewSize = { [weak self] size in
          self?.setShadowNodeSize(Float(size.width), height: Float(size.height))
+diff --git a/node_modules/expo-modules-core/ios/Fabric/ExpoFabricViewObjC.h b/node_modules/expo-modules-core/ios/Fabric/ExpoFabricViewObjC.h
+index 4d1d43d..87efa06 100644
+--- a/node_modules/expo-modules-core/ios/Fabric/ExpoFabricViewObjC.h
++++ b/node_modules/expo-modules-core/ios/Fabric/ExpoFabricViewObjC.h
+@@ -37,6 +37,12 @@
+  */
+ - (void)unmountChildComponentView:(nonnull UIView *)childComponentView index:(NSInteger)index;
+ 
++/*
++ * React Native's clipping pass: a scroll view calls it on each of its subviews as it scrolls, and
++ * the default passes it on to every subview. Declared here so Swift subclasses can override it.
++ */
++- (void)updateClippedSubviewsWithClipRect:(CGRect)clipRect relativeToView:(nonnull UIView *)clipView;
++
+ @end
+ 
+ #endif // __cplusplus
