@@ -233,7 +233,7 @@ async function setup({ account = 'a', online = true, canFetch = false } = {}) {
     artwork: { id: id(800), color: '#112233', thumbhash: null }, availability: 'full', trackCount: count, ownedTrackCount: count,
     releaseDate: null, genres: [], description: null, label: null, durationMs: count * 1000,
     discs: [{ disc: 1, title: null, tracks: Array.from({ length: count }, (_, n) => track(n + 1, availability(n + 1))) }], liked: false, wanted: false,
-    library: null, versions: [], ownedVersions: [], versionId: null,
+    library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
   });
   const addAlbum = (count: number, availability?: Availability) => {
     const detail = album(count, availability);

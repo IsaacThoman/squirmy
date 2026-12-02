@@ -71,6 +71,49 @@ async function closePlayer(ctx: Ctx, name = 'close') {
   return ctx.measure(name, () => ctx.gesture({ kind: 'drag', from: { x: width / 2, y: height * 0.3 }, to: { x: width / 2, y: height * 0.92 }, seconds: 0.22 }), { quietMs: 400 });
 }
 
+/**
+ * Opens the first tile of a Library category with a real tap, as a person does: the tile hands
+ * its page the summary it shows, and the page's request starts as the finger lands. `.warm`
+ * opens it once first; otherwise its page is forgotten, in memory and saved.
+ */
+async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', kind: 'album' | 'artist' | 'playlist', flings: number) {
+  ctx.tab('library');
+  await ctx.idle();
+  await ctx.find.call('TitleMenu', 'onChange', category);
+  await ctx.idle();
+  const tile = await firstTile(ctx, kind);
+  ctx.notes.tile = tile.id;
+  if (ctx.has('warm')) {
+    await ctx.tap(tile.at);
+    await ctx.idle();
+    router.back();
+    await ctx.idle();
+  } else {
+    ctx.forget(tile.id);
+  }
+  await ctx.measure('open', () => ctx.tap(tile.at));
+  if (flings) await ctx.fling('fling', { count: flings });
+  await ctx.back();
+}
+
+/** The first tile on screen that opens a page of `kind`: its id and the centre of its cover. */
+async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
+  const sources = await ctx.find.findComponent('ZoomSource');
+  for (const { fiber, rect } of sources.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)) {
+    for (let node = fiber.return; node; node = node.return) {
+      // The `ZoomLink` around the cover: its page's route, `/(tabs)/(library)/album/[id]`, and id.
+      const href = (node.memoizedProps as { href?: { pathname?: string; params?: { id?: string } } } | null)?.href;
+      if (!href?.pathname) continue;
+      const id = href.params?.id;
+      if (href.pathname.endsWith(`/${kind}/[id]`) && id && id !== 'liked' && id !== 'recent') {
+        return { id, at: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } };
+      }
+      break;
+    }
+  }
+  throw new Error(`No ${kind} tile on screen`);
+}
+
 export const scenarios: Record<string, Scenario> = {
   // Launch: BenchRunner measures it from the process start; nothing more to do.
   'launch.home': async () => undefined,
@@ -145,6 +188,9 @@ export const scenarios: Record<string, Scenario> = {
   },
 
   'detail.album.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('album')), [ctx.fixture('album')], { flings: 2 }),
+  'detail.album.tap': ctx => tapTile(ctx, 'Albums', 'album', 2),
+  'detail.artist.tap': ctx => tapTile(ctx, 'Artists', 'artist', 2),
+  'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),
   'detail.album-huge.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumHuge')), [ctx.fixture('albumHuge')], { flings: 6 }),
   'detail.album.invalidations': async ctx => {
