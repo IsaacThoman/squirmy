@@ -44,7 +44,6 @@ export type SearchList = {
   failed: boolean
   /** The catalog could not be searched; what is listed is the server's own music. */
   catalogFailed: boolean
-  unavailable: boolean
   retry: () => void
   /** The failed search is being asked again. */
   retrying?: boolean
@@ -232,7 +231,7 @@ type ResultsProps = {
 }
 
 function Results({ term, filter, list, onChoose }: ResultsProps) {
-  const { items, creditItems, stale, pending, failed, catalogFailed, unavailable, retry, retrying = false, loadMore, hasMore, moreFailed, moreError } = list
+  const { items, creditItems, stale, pending, failed, catalogFailed, retry, retrying = false, loadMore, hasMore, moreFailed, moreError } = list
   // Every song found, in the order the page lists them (the list, then credit matches), each
   // once: a song whose title and credits both match is one song to pick, play or queue.
   const tracks = useMemo(() => {
@@ -255,7 +254,6 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
   const keys = useMemo(() => tracks.map(track => track.id), [tracks])
   const selection = useTrackSelection({ tracks, keys, batch: actions.batch, list: rowsList })
 
-  if (unavailable) return <EmptyState icon={<Search />} title="Search is not available yet" description="This server does not answer searches yet. Browse your library in the meantime." />
   if (failed) {
     return (
       <EmptyState
