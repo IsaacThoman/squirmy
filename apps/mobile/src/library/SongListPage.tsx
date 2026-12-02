@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import Animated, { useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nearListEnd, type SongRowItem } from './rows';
-import { SongList, useSongListItems, type SongListProps } from './SongList';
+import { SongList, type SongListProps } from './SongList';
+import { useSongListItems } from './songListRows';
 
 /** A section of a page's songs: its rows, and what is drawn above them (a disc's heading). */
 export type SongPageSection = {
