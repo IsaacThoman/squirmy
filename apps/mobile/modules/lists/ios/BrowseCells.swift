@@ -96,14 +96,17 @@ class BrowsePressControl: UIControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  /** The opacity each dimmed view had before the press, which a gray tile's cover keeps. */
+  /** The opacity each dimmed view had before the press (none of them is given another while pressed). */
   private var undimmed: [ObjectIdentifier: CGFloat] = [:]
 
   override var isHighlighted: Bool {
     didSet {
       guard isHighlighted != oldValue else { return }
       for view in dims {
-        if isHighlighted {
+        // A cover keeps its own opacity (a gray tile's), which the list may change mid-press.
+        if let cover = view as? CollectionCoverView {
+          cover.pressed = isHighlighted
+        } else if isHighlighted {
           undimmed[ObjectIdentifier(view)] = view.alpha
           view.alpha *= 0.55
         } else if let alpha = undimmed.removeValue(forKey: ObjectIdentifier(view)) {
@@ -226,6 +229,8 @@ final class TileView: BrowsePressControl {
     // A station while another starts, or offline: it takes no touches, and looks as it did.
     isEnabled = tile.disabled != true
     accessibilityLabel = tile.label ?? tile.title
+    // A station starting ("Starting…" in its label): VoiceOver reads the label again as it changes.
+    accessibilityTraits = tile.busy == true ? accessibilityTraits.union(.updatesFrequently) : accessibilityTraits.subtracting(.updatesFrequently)
     menu.tileId = tile.id
     menu.enabled = isEnabled
     if tile.menu == true, interaction == nil {
@@ -484,6 +489,9 @@ final class BrowseTitleCell: UICollectionViewCell {
   override init(frame: CGRect) {
     super.init(frame: frame)
     titleLabel.accessibilityTraits = .header
+    // A long title wraps, as `SectionTitle`'s did.
+    titleLabel.numberOfLines = 0
+    titleLabel.lineBreakStrategy = []
     contentView.addSubview(titleLabel)
     contentView.addSubview(detailLabel)
     contentView.addSubview(action)
@@ -505,9 +513,7 @@ final class BrowseTitleCell: UICollectionViewCell {
     self.content = content
     self.category = category
     let browse = content?.browse
-    titleLabel.attributedText = NSAttributedString(string: browse?.title ?? "", attributes: [
-      .font: BrowseMetrics.sectionFont(category), .kern: BrowseMetrics.sectionKern, .foregroundColor: colors.text,
-    ])
+    titleLabel.attributedText = BrowseMetrics.sectionTitle(browse?.title ?? "", color: colors.text, category: category)
     detailLabel.isHidden = browse?.detail == nil
     detailLabel.font = BrowseMetrics.sectionDetailFont(category)
     detailLabel.textColor = colors.quiet
@@ -532,27 +538,34 @@ final class BrowseTitleCell: UICollectionViewCell {
     guard let browse = content?.browse else { return }
     let bounds = contentView.bounds
     let top = CGFloat(browse.top ?? 0)
+    let title = browse.title ?? ""
     let font = BrowseMetrics.sectionFont(category)
     let lineHeight = BrowseMetrics.pixels(font.lineHeight)
-    let titleWidth = BrowseMetrics.textWidth(browse.title ?? "", font: font, kern: BrowseMetrics.sectionKern)
+    let titleWidth = BrowseMetrics.textWidth(title, font: font, kern: BrowseMetrics.sectionKern)
     guard let spec = browse.action else {
-      titleLabel.frame = CGRect(x: 0, y: top, width: min(titleWidth, bounds.width), height: lineHeight)
-      if !detailLabel.isHidden {
-        // On the title's baseline, 10 after it.
-        let size = detailLabel.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
-        let baseline = top + font.ascender
-        detailLabel.frame = CGRect(x: titleLabel.frame.maxX + 10, y: baseline - detailLabel.font.ascender, width: ceil(size.width), height: ceil(size.height))
+      let height = BrowseMetrics.sectionTitleHeight(title, width: bounds.width, category: category)
+      titleLabel.frame = CGRect(x: 0, y: top, width: min(titleWidth, bounds.width), height: height)
+      if let detail = browse.detail {
+        let size = BrowseMetrics.sectionDetailSize(detail, category: category)
+        if BrowseMetrics.sectionTitleFits(browse, beside: size.width, width: bounds.width, category: category) {
+          // On the title's baseline, 10 after it.
+          detailLabel.frame = CGRect(x: titleWidth + 10, y: top + font.ascender - detailLabel.font.ascender, width: size.width, height: size.height)
+        } else {
+          detailLabel.frame = CGRect(x: 0, y: top + height + 2, width: min(size.width, bounds.width), height: size.height)
+        }
       }
       return
     }
     let actionWidth = BrowseMetrics.actionWidth(spec, category: category)
-    if titleWidth <= bounds.width - actionWidth - 10 {
+    if BrowseMetrics.sectionTitleFits(browse, beside: actionWidth, width: bounds.width, category: category) {
       let band = max(44, lineHeight)
       titleLabel.frame = CGRect(x: 0, y: top + (band - lineHeight) / 2, width: titleWidth, height: lineHeight)
       action.frame = CGRect(x: bounds.width - actionWidth, y: top + (band - 44) / 2, width: actionWidth, height: 44)
     } else {
-      titleLabel.frame = CGRect(x: 0, y: top, width: bounds.width, height: lineHeight)
-      action.frame = CGRect(x: 0, y: top + lineHeight + 2, width: actionWidth, height: 44)
+      // The title across the width, in as many lines as it takes, and the button under it.
+      let height = BrowseMetrics.sectionTitleHeight(title, width: bounds.width, category: category)
+      titleLabel.frame = CGRect(x: 0, y: top, width: bounds.width, height: height)
+      action.frame = CGRect(x: 0, y: top + height + 2, width: actionWidth, height: 44)
     }
     let label = ceil(actionLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 44)).width)
     let icon = actionIcon.image?.size ?? .zero
@@ -640,12 +653,13 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     let sameRail = id == itemId
-    if !sameRail { saveOffset() }
+    if !sameRail { stopAndSaveOffset() }
     itemId = id
     self.content = content
     let next = content?.browse?.tiles ?? []
     let nextSize = CGFloat(content?.browse?.size ?? 131)
-    let changed = next != tiles || nextSize != size || category != self.category || colors.text !== self.colors?.text
+    // Another rail's tiles name this one's row, even where the tiles are the same.
+    let changed = !sameRail || next != tiles || nextSize != size || category != self.category || colors.text !== self.colors?.text
     tiles = next
     size = nextSize
     self.colors = colors
@@ -666,9 +680,15 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
     delegate?.railOffsets[itemId] = rail.contentOffset.x
   }
 
+  /** Stops a rail still moving (its deceleration would go on under the next rail) and keeps where it is. */
+  private func stopAndSaveOffset() {
+    if rail.isDecelerating || rail.isDragging { rail.setContentOffset(rail.contentOffset, animated: false) }
+    saveOffset()
+  }
+
   override func prepareForReuse() {
     super.prepareForReuse()
-    saveOffset()
+    stopAndSaveOffset()
     prefetches.values.forEach { $0.cancel() }
     prefetches.removeAll()
   }

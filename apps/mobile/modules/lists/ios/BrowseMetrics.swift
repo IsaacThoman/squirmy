@@ -189,14 +189,56 @@ enum BrowseMetrics {
     return max(44, text + (icon > 0 ? 6 + icon : 0))
   }
 
+  /**
+   * A section's title as React Native's `Text` set it (`SectionTitle`): bold, kerned, wrapping
+   * at the width as TextKit does, with no line-break strategy.
+   */
+  static func sectionTitle(_ text: String, color: UIColor, category: UIContentSizeCategory) -> NSAttributedString {
+    let style = NSMutableParagraphStyle()
+    style.lineBreakMode = .byWordWrapping
+    style.lineBreakStrategy = []
+    return NSAttributedString(string: text, attributes: [
+      .font: sectionFont(category), .kern: sectionKern, .foregroundColor: color, .paragraphStyle: style,
+    ])
+  }
+
+  /** The title's height at `width`, in as many lines as it takes, on whole pixels. */
+  static func sectionTitleHeight(_ text: String, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+    let rect = sectionTitle(text, color: .label, category: category)
+      .boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+    return pixels(max(rect.height, sectionFont(category).lineHeight))
+  }
+
+  /** Whether the title fits on one line beside what follows it (`after`, 10 apart). */
+  static func sectionTitleFits(_ content: BrowseContent, beside after: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> Bool {
+    textWidth(content.title ?? "", font: sectionFont(category), kern: sectionKern) <= width - after - 10
+  }
+
+  /** The detail after a title ("10 songs · 49 min"): its width and height on one line. */
+  static func sectionDetailSize(_ detail: String, category: UIContentSizeCategory) -> CGSize {
+    let size = (detail as NSString).size(withAttributes: [.font: sectionDetailFont(category)])
+    return CGSize(width: ceil(size.width), height: pixels(size.height))
+  }
+
+  /**
+   * As `SectionTitle` wraps: the button (or the detail) on the title's line when both fit, the
+   * row centred on the button's 44; otherwise the title takes the width, in as many lines as it
+   * needs, and the button goes under it, 2 apart.
+   */
   static func sectionHeight(_ content: BrowseContent, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
-    let font = sectionFont(category)
-    let titleWidth = textWidth(content.title ?? "", font: font, kern: sectionKern)
-    var height = pixels(font.lineHeight)
+    let title = content.title ?? ""
+    let line = pixels(sectionFont(category).lineHeight)
+    var height: CGFloat
     if let action = content.action {
-      // On one line with the button, centred in its 44; under the title when they don't fit.
-      let room = width - actionWidth(action, category: category) - 10
-      height = titleWidth <= room ? max(44, height) : height + 2 + 44
+      height = sectionTitleFits(content, beside: actionWidth(action, category: category), width: width, category: category)
+        ? max(44, line)
+        : sectionTitleHeight(title, width: width, category: category) + 2 + 44
+    } else {
+      height = sectionTitleHeight(title, width: width, category: category)
+      if let detail = content.detail {
+        let size = sectionDetailSize(detail, category: category)
+        if !sectionTitleFits(content, beside: size.width, width: width, category: category) { height += 2 + size.height }
+      }
     }
     return CGFloat(content.top ?? 0) + height + sectionGap
   }
