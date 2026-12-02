@@ -951,6 +951,26 @@ describe('DownloadManager lyrics', () => {
     expect(index.row(id(1))!.lyrics).toEqual(lyricsFor(id(1)));
   });
 
+  it('asks about a song whose lyrics were never looked up, and keeps nothing while the server is still looking', async () => {
+    const { manager, files, index, source, settle } = await setup();
+    const unasked = { ...track(1), hasLyrics: null };
+    source.lyricsOf.set(id(1), { ...lyricsFor(id(1)), synced: null, plain: null, lines: [], pending: true });
+    addSongs(manager, [unasked, { ...track(2), hasLyrics: null }]);
+    await settle();
+    for (const transfer of [...files.transfers]) transfer.complete();
+    await settle();
+    // Not "none": the summary said nothing yet, and the server is still looking.
+    expect(manager.lyrics(id(1))).toBeUndefined();
+    // The server looked and found none (a 404).
+    expect(manager.lyrics(id(2))).toBeNull();
+    expect(source.lyrics.mock.calls.map(([trackId]) => trackId).sort()).toEqual([id(1), id(2)]);
+
+    source.lyricsOf.set(id(1), lyricsFor(id(1)));
+    source.collections.set(id(950), { tracks: [unasked, { ...track(2), hasLyrics: false }] });
+    await manager.sync();
+    expect(index.row(id(1))!.lyrics).toEqual(lyricsFor(id(1)));
+  });
+
   it('keeps lyrics read on the Lyrics page for a downloaded song only', async () => {
     const { manager, files, settle } = await setup();
     addSongs(manager, [track(1), track(2)]);

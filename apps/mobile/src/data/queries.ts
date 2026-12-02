@@ -1,6 +1,6 @@
-import { ApiError, searchPageItems, searchPollMs } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumDetail, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
+  queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -435,31 +435,48 @@ export type KeptLyrics = { lyrics: Lyrics | null | undefined; keep: (lyrics: Lyr
 /**
  * Synced or plain lyrics, or null when the server has none for the track. Kept lyrics show
  * at once and answer offline, or when the server can't be reached; online the server is
- * asked too, and its answer is kept for next time.
+ * asked too, and its answer is kept for next time. Asked unless the track's summary says there
+ * are none: one whose lyrics were never looked up (`hasLyrics: null`) has the server look, and
+ * while it still is (`pending`) the answer is not kept and the lookup is followed with `wait`.
  */
 export function useLyrics(track: TrackSummary | undefined, kept?: KeptLyrics) {
   const api = useSignedInApi();
   const stored = kept?.lyrics;
-  return useQuery({
+  const ask = async (query?: DetailQuery, options?: CallOptions): Promise<Lyrics | null> => {
+    try {
+      const lyrics = await api!.catalog.lyrics(track!.id, query, options);
+      if (!lyrics.pending) kept?.keep(lyrics);
+      return lyrics;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        kept?.keep(null);
+        return null;
+      }
+      throw error;
+    }
+  };
+  const enabled = Boolean(api) && Boolean(track) && track?.hasLyrics !== false;
+  const query = useQuery({
     queryKey: queryKeys.lyrics(track?.id ?? ''),
     queryFn: async (): Promise<Lyrics | null> => {
       if (kept?.offline && stored !== undefined) return stored;
       try {
-        const lyrics = await api!.catalog.lyrics(track!.id);
-        kept?.keep(lyrics);
-        return lyrics;
+        const lyrics = await ask();
+        return lyrics?.pending ? stored ?? lyrics : lyrics;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 404) {
-          kept?.keep(null);
-          return null;
-        }
         if (stored !== undefined) return stored;
         throw error;
       }
     },
-    enabled: Boolean(api) && Boolean(track?.hasLyrics),
+    enabled,
     initialData: stored,
   });
+  useFollowPending({
+    queryKey: queryKeys.lyrics(track?.id ?? ''), pending: Boolean(query.data?.pending), enabled, forMs: LYRICS_FOLLOW_MS,
+    ask: (wait, signal) => ask({ wait }, { signal }),
+    isPending: answer => Boolean(answer?.pending),
+  });
+  return query;
 }
 
 /** The value of `value` once it has stopped changing for `delayMs`. */

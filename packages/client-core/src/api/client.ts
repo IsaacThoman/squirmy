@@ -541,7 +541,7 @@ export function createApiClient(options: ApiClientOptions) {
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
       album: (albumId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/albums/${id(albumId)}`, AlbumDetail, query, options),
       track: (trackId: string, query: TrackQuery = {}) => get(`/tracks/${id(trackId)}`, TrackSummary, query),
-      lyrics: (trackId: string) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics),
+      lyrics: (trackId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics, query, options),
       /** Tempo, key, energy and per-file timing (for transitions); see `TrackSonic`. */
       sonic: (trackId: string) => get(`/tracks/${id(trackId)}/sonic`, TrackSonic),
       trackSummaries: (body: TrackSummariesRequest) => send('POST', '/tracks/summaries', TrackSummariesResponse, body),
