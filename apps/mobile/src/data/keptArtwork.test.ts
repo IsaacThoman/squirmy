@@ -92,4 +92,24 @@ describe('KeptArtwork', () => {
     expect(a).toHaveBeenCalledTimes(1);
     expect(store.uri('a')).toBe('file:///a.webp');
   });
+
+  it('tells a list of many covers when any is kept or dropped, or the connection changes, and not on a tick', () => {
+    const downloads = keeper();
+    const store = new KeptArtwork();
+    store.setKeepers([downloads]);
+    const all = vi.fn();
+    const stop = store.subscribeAll(all);
+    const before = store.version();
+    downloads.tick();
+    expect(all).not.toHaveBeenCalled();
+    downloads.keep('a');
+    expect(all).toHaveBeenCalledTimes(1);
+    store.setOffline(true);
+    store.setOffline(true);
+    expect(all).toHaveBeenCalledTimes(2);
+    expect(store.version()).toBe(before + 2);
+    stop();
+    downloads.drop('a');
+    expect(all).toHaveBeenCalledTimes(2);
+  });
 });
