@@ -6,7 +6,7 @@ import {
   createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import Constants from 'expo-constants';
-import { AppState, Platform } from 'react-native';
+import { AppState } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
 import { clearHandoffs } from '../data/handoff';
 import {
@@ -19,12 +19,13 @@ import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
 import { clientName, fetchWithTimeout, serverFrom, type Server } from './server';
 import { clientDevice, createAccountStore, keychain, rememberUsername } from './storage';
+import { deviceNoun } from '../thisDevice';
 
 export type Api = ReturnType<typeof createApiClient>;
 
 const requestTimeoutMs = 15_000;
 /** Said on the account sheet (and sign-in) while the keychain refuses to keep the session. */
-export const unsavedSignIn = `This ${Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'phone'} couldn’t save your sign-in. You’ll need to sign in again next time.`;
+export const unsavedSignIn = `This ${deviceNoun()} couldn’t save your sign-in. You’ll need to sign in again next time.`;
 
 // The app in the background counts as unfocused, so interval refetches pause there.
 focusManager.setEventListener(setFocused => {

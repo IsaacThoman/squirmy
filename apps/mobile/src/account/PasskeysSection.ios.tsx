@@ -8,6 +8,7 @@ import { Alert } from 'react-native';
 import { createPasskey, PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { useColors } from '../theme';
 import { useAccount, useSignedInApi } from './AccountProvider';
+import { deviceNoun } from '../thisDevice';
 
 type Edit = { kind: 'add' } | { kind: 'rename'; passkey: Passkey };
 type Action = { kind: 'add'; name: string; password: string } | { kind: 'rename'; id: string; name: string } | { kind: 'remove'; id: string };
@@ -77,7 +78,7 @@ function PasskeyForm({ edit, busy, needsPassword, onSave, onCancel }: {
   edit: Edit; busy: boolean; needsPassword: boolean; onSave: (action: Action) => void; onCancel: () => void;
 }) {
   const colors = useColors();
-  const initial = edit.kind === 'add' ? 'iPhone' : edit.passkey.name;
+  const initial = edit.kind === 'add' ? deviceNoun() : edit.passkey.name;
   const [name, setName] = useState(initial);
   const [password, setPassword] = useState('');
   const nameField = useNativeState(initial);
