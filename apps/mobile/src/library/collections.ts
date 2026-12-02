@@ -4,6 +4,7 @@
  */
 import type { AlbumSummary, ArtistSummary, Artwork, HomeItem, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
+import type { PagePreview } from '../data/handoff';
 import type { Page } from './links';
 import { similarSongsId } from './similarSongs';
 
@@ -31,6 +32,8 @@ export type Collection = {
   otherArtists?: boolean;
   /** Pinned to the top of the Library; known only for the Library's own list, whose first page starts with the pins. */
   pinned?: boolean;
+  /** What the tile hands the page it opens, which draws its header from it at once (`handOff`). */
+  preview?: PagePreview;
 };
 
 type Link = (page: Page, id: string) => Href;
@@ -45,18 +48,22 @@ export function albumCollection(album: AlbumSummary, link: Link, subtitle = albu
     similarSongsHref: link('songs', similarSongsId('album', album.id)),
     dim: album.availability === 'none', availability: album.availability,
     artists: album.artists.map(artist => ({ id: artist.id, name: artist.name, href: link('artist', artist.id) })),
+    preview: { kind: 'album', summary: album },
   };
 }
 
 /** An artist as a tile. Never gray online: an artist's page lists their music whether or not it is in the library. */
 export function artistCollection(artist: ArtistSummary, link: Link): Collection {
-  return { key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id), artwork: artist.image, round: true };
+  return {
+    key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id), artwork: artist.image, round: true,
+    preview: { kind: 'artist', summary: artist },
+  };
 }
 
 export function playlistCollection(playlist: PlaylistSummary, link: Link): Collection {
   return {
     key: playlist.id, kind: 'playlist', title: playlist.name, subtitle: `Playlist · ${playlist.ownerName}`, href: link('playlist', playlist.id),
-    artworks: playlist.artworks, special: 'playlist',
+    artworks: playlist.artworks, special: 'playlist', preview: { kind: 'playlist', summary: playlist },
   };
 }
 
