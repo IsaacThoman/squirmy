@@ -75,11 +75,12 @@ export function useMe() {
 }
 
 /** Why sign-in is showing, when it is not the visitor's own doing. */
-export type SignInNotice = 'expired' | 'unreachable'
+export type SignInNotice = 'expired' | 'unreachable' | 'deleted'
 const signInNoticeKey = ['signInNotice'] as const
 export const signInNotices: Record<SignInNotice, string> = {
   expired: 'Your session ended. Sign in again to keep listening.',
   unreachable: 'You’re signed out on this browser. The server couldn’t be reached, so it ends the session once it can.',
+  deleted: 'Your account is deleted.',
 }
 
 /** What sign-in says about how the visitor got there, if anything. */

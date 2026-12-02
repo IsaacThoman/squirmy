@@ -41,6 +41,7 @@ import { useStreamingCache } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
+import { deviceKind, deviceNoun } from './thisDevice';
 
 export type { QueueEntry };
 
@@ -175,7 +176,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           ]);
         },
         onDetachedEnded: reason => {
-          const here = Platform.isTV ? 'This Apple TV' : 'This phone';
+          const here = `This ${deviceNoun()}`;
           report({ message: reason === 'expired'
             ? `${here} was away for over a week, so it’s playing with your other devices again.`
             : `${here} is playing with your other devices again.` });
@@ -765,8 +766,8 @@ function useDeviceRows(
   const route = useAudioRoute();
   return useMemo(() => {
     const self: DeviceInfo = {
-      id: device?.id ?? '', name: device?.name ?? (Platform.isTV ? 'Apple TV' : 'iPhone'),
-      kind: device?.kind ?? (Platform.isTV ? 'tv' : 'ios'), canPlay: true, isActive: false, isCurrent: true,
+      id: device?.id ?? '', name: device?.name ?? deviceNoun(),
+      kind: device?.kind ?? deviceKind(), canPlay: true, isActive: false, isCurrent: true,
       // Its own row never says how long it has been quiet.
       lastSeenAt: 0,
     };

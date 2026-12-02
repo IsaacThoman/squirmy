@@ -1,8 +1,28 @@
 import { z } from 'zod'
 import { Id, IsoDateTime, page } from './common.js'
 
-export const UserRole = z.enum(['admin', 'member'])
+/**
+ * `pending`: an account made by sign-up (or single sign-on) while the server's `newAccounts`
+ * is `approval`. It is signed in but can only read its own account and the server's status,
+ * sign out and delete itself; everything else is 403 `pending_approval` until an admin
+ * approves it as a member or an admin.
+ */
+export const UserRole = z.enum(['admin', 'member', 'pending'])
 export type UserRole = z.infer<typeof UserRole>
+
+/** The roles an admin gives: an account is only ever `pending` by signing up. */
+export const AssignableRole = z.enum(['admin', 'member'])
+export type AssignableRole = z.infer<typeof AssignableRole>
+
+/**
+ * Who may create an account on the server by signing up (and by single sign-on): `approval`
+ * makes it `pending` until an admin approves it, `open` makes a member at once, `off` refuses.
+ */
+export const NewAccounts = z.enum(['approval', 'open', 'off'])
+export type NewAccounts = z.infer<typeof NewAccounts>
+
+/** What a waiting account is told until the admin writes their own `pendingMessage`. */
+export const DEFAULT_PENDING_MESSAGE = 'An admin needs to approve your account before you can listen. This page opens the app as soon as they do.'
 
 export const Username = z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9._-]+$/, 'Letters, numbers, dots, dashes and underscores only')
 export const Password = z.string().min(8).max(200)
@@ -43,14 +63,16 @@ export type UserList = z.infer<typeof UserList>
 
 /**
  * `GET /setup/status`. `needsSetup` is true until the first admin exists.
- * `registrationRequiresInvite` lets sign-in screens say whether anyone can join.
+ * `newAccounts` lets sign-in screens offer sign-up, and say whether an admin approves it.
  * `wantlistEnabled` tells clients whether to show the wantlist at all.
  */
 export const SetupStatus = z.object({
   needsSetup: z.boolean(),
   version: z.string(),
   serverName: z.string(),
-  registrationRequiresInvite: z.boolean(),
+  newAccounts: NewAccounts,
+  /** What a `pending` account's waiting screen says, written by the admin. */
+  pendingMessage: z.string(),
   wantlistEnabled: z.boolean(),
   /** Whether members can make public share links. */
   sharingEnabled: z.boolean(),
@@ -64,14 +86,14 @@ export const SetupStatus = z.object({
 export type SetupStatus = z.infer<typeof SetupStatus>
 
 /**
- * Identifies the calling install. `id` is generated once per install and kept. `speaker` is a
- * headless Squirmy Connect speaker (`apps/speaker`); clients that do not know a kind show it
- * as they show `other`.
+ * Identifies the calling install. `id` is generated once per install and kept. `ios` is the
+ * iPhone app and `ipad` the same app on an iPad. `speaker` is a headless Squirmy Connect speaker
+ * (`apps/speaker`); clients that do not know a kind show it as they show `other`.
  */
 export const ClientDevice = z.object({
   id: z.string().min(8).max(80),
   name: z.string().min(1).max(80),
-  kind: z.enum(['ios', 'android', 'tv', 'web', 'desktop', 'speaker', 'other']),
+  kind: z.enum(['ios', 'ipad', 'android', 'tv', 'web', 'desktop', 'speaker', 'other']),
 })
 export type ClientDevice = z.infer<typeof ClientDevice>
 
@@ -82,12 +104,12 @@ export type SetupRequest = z.infer<typeof SetupRequest>
 export const LoginRequest = z.object({ username: z.string().trim().min(1).max(40), password: z.string().min(1).max(200), device: ClientDevice.optional() })
 export type LoginRequest = z.infer<typeof LoginRequest>
 
-/** `inviteCode` is required unless the operator turned off `registrationRequiresInvite`. */
-export const RegisterRequest = z.object({ inviteCode: z.string().min(1).optional(), username: Username, password: Password, device: ClientDevice.optional() })
-export type RegisterRequest = z.infer<typeof RegisterRequest>
+/** `POST /auth/signup`: a new account with a username and password; no email. */
+export const SignupRequest = z.object({ username: Username, password: Password, device: ClientDevice.optional() })
+export type SignupRequest = z.infer<typeof SignupRequest>
 
 /**
- * Returned by setup, login and register. Browsers also receive an httpOnly cookie and
+ * Returned by setup, login and sign-up. Browsers also receive an httpOnly cookie and
  * should ignore `token`; native clients store `token` and send it as a bearer token.
  */
 export const AuthResponse = z.object({ user: User, token: z.string() })
@@ -150,35 +172,11 @@ export const ChangePasswordRequest = z.object({
 })
 export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequest>
 
-export const Invite = z.object({
-  id: Id,
-  code: z.string(),
-  role: UserRole,
-  canUpload: z.boolean(),
-  canAcquire: z.boolean(),
-  expiresAt: IsoDateTime.nullable(),
-  /** Username of the account that redeemed it. */
-  usedBy: z.string().nullable(),
-  createdAt: IsoDateTime,
-})
-export type Invite = z.infer<typeof Invite>
-
-export const InviteList = page(Invite)
-export type InviteList = z.infer<typeof InviteList>
-
-export const CreateInviteRequest = z.object({
-  role: UserRole.default('member'),
-  canUpload: z.boolean().default(false),
-  canAcquire: z.boolean().default(false),
-  expiresInDays: z.number().int().min(1).max(365).nullable().default(14),
-})
-export type CreateInviteRequest = z.infer<typeof CreateInviteRequest>
-
 export const CreateUserRequest = z.object({
   username: Username,
   password: Password,
   displayName: z.string().max(80).nullable().default(null),
-  role: UserRole.default('member'),
+  role: AssignableRole.default('member'),
   canUpload: z.boolean().default(false),
   canAcquire: z.boolean().default(false),
   email: Email.nullable().default(null),
@@ -188,7 +186,7 @@ export type CreateUserRequest = z.infer<typeof CreateUserRequest>
 
 export const UpdateUserRequest = z.object({
   displayName: z.string().max(80).nullable().optional(),
-  role: UserRole.optional(),
+  role: AssignableRole.optional(),
   canUpload: z.boolean().optional(),
   canAcquire: z.boolean().optional(),
   disabled: z.boolean().optional(),
@@ -369,6 +367,43 @@ export const UserSecurity = z.object({
   passkeys: z.array(Passkey).default([]),
 })
 export type UserSecurity = z.infer<typeof UserSecurity>
+
+/**
+ * `POST /admin/users/:id/approve`: lets a `pending` account in, with the role and permissions
+ * the admin picks. Denying one deletes it (`DELETE /admin/users/:id`).
+ */
+export const ApproveUserRequest = z.object({
+  role: AssignableRole.default('member'),
+  canUpload: z.boolean().default(false),
+  canAcquire: z.boolean().default(false),
+})
+export type ApproveUserRequest = z.infer<typeof ApproveUserRequest>
+
+// ---------------------------------------------------------------------------
+// Deleting your own account
+// ---------------------------------------------------------------------------
+
+/**
+ * `GET /me/deletion`: what deleting the account asks for. `confirm` is `password` for an account
+ * with one, and `username` (typed out) for one without (made by single sign-on). `twoFactor`
+ * asks for an authenticator or recovery code as well. `blocked` says why the account cannot be
+ * deleted now: `disabled` while the admin has turned it off, `last_admin` for the server's
+ * only active admin.
+ */
+export const AccountDeletion = z.object({
+  confirm: z.enum(['password', 'username']),
+  twoFactor: z.boolean(),
+  blocked: z.enum(['disabled', 'last_admin']).nullable(),
+})
+export type AccountDeletion = z.infer<typeof AccountDeletion>
+
+/** `DELETE /me`. `currentPassword` or `username` as `AccountDeletion.confirm` says; `code` with two-factor on. */
+export const DeleteAccountRequest = z.object({
+  currentPassword: z.string().min(1).max(200).optional(),
+  username: z.string().trim().min(1).max(40).optional(),
+  code: SecondFactorCode.optional(),
+})
+export type DeleteAccountRequest = z.infer<typeof DeleteAccountRequest>
 
 // ---------------------------------------------------------------------------
 // Passkeys (WebAuthn)

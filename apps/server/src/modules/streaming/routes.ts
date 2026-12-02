@@ -28,7 +28,7 @@ const StreamQuery = z.object({
 async function authorizeStream(request: FastifyRequest, fileId: string, profile: StreamProfile, query: z.infer<typeof StreamQuery>) {
   const signedUser = query.sig ? await verifyStreamSignature(fileId, profile, query) : null
   if (signedUser) return signedUser
-  if (request.user) return request.user.id
+  if (request.user) return requireUser(request).id
   throw query.sig ? forbidden('This link is invalid or has expired', 'invalid_signature') : unauthorized()
 }
 

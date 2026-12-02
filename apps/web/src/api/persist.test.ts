@@ -51,7 +51,7 @@ const pointerKey = `${location.origin}|current`
 
 function signedIn(client: QueryClient, who: User = user) {
   client.setQueryData(queryKeys.me(), who)
-  client.setQueryData(['setup-status'], { needsSetup: false, version: 'test', serverName: 'Squirmy', registrationRequiresInvite: true })
+  client.setQueryData(['setup-status'], { needsSetup: false, version: 'test', serverName: 'Squirmy', newAccounts: 'approval' })
 }
 
 const hide = () => {

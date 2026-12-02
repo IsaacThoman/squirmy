@@ -2,7 +2,7 @@ import { albumPresentation, canFetch, searchContext, searchFilters, type SearchF
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
@@ -48,6 +48,7 @@ import type { SongListProps } from './library/SongList';
 import { usePlaybackActions } from './playback';
 import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
+import { deviceNoun } from './thisDevice';
 
 
 export type BrowseProps = {
@@ -149,7 +150,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
       top={top} contentGap={contentGap} bottomInset={bottomInset} header={<>
       <View style={[styles.pageHeader, styles.homeHeader]}>
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Listen now</Text>
-        {onOpenDevices && <BrowseButton label="Playback devices" icon="laptopcomputer.and.iphone" glass onPress={onOpenDevices} />}
+        {onOpenDevices && <BrowseButton label="Playback devices" icon={deviceNoun() === 'iPad' ? 'laptopcomputer.and.ipad' : 'laptopcomputer.and.iphone'} glass onPress={onOpenDevices} />}
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </View>
       <OfflineBadge style={styles.homeOffline} />
@@ -505,7 +506,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   const retry = () => void list.refetch();
   const notice = active ? searchNotice(list, offline) : null;
-  const noticeText = searchNoticeText(notice, { term, filter, device: Platform.OS === 'ios' ? 'iPhone' : 'phone' });
+  const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
   const header = active ? <>
     {noticeText ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}

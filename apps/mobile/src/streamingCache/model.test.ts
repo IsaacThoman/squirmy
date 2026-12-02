@@ -262,4 +262,9 @@ describe('clearCacheMessage', () => {
     expect(cacheNote('Apple TV')).not.toContain('Downloads');
     expect(cacheNote('iPhone')).toContain('Downloads are separate');
   });
+
+  it('calls an iPad by its name', () => {
+    expect(clearCacheMessage({ count: 2, usedBytes: 1 }, 'iPad')).toMatch(/removed from this iPad and won’t play without a connection until you play them again\. Downloads stay\.$/);
+    expect(cacheNote('iPad')).toContain('every account on this iPad together');
+  });
 });

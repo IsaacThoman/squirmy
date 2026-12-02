@@ -140,6 +140,10 @@ export function SettingsScreen() {
           onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />}
         {screen.errors.lastfm && <Text style={[styles.note, styles.error]}>{screen.errors.lastfm}</Text>}
       </>}
+      <SheetRows title="Account">
+        <SheetRow title="Delete Account" subtitle="Your likes, playlists and history on this server" icon="trash" destructive
+          onPress={() => router.push('/delete-account')} />
+      </SheetRows>
     </SheetFrame>
   </ScrollView>;
 }

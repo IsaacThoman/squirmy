@@ -1,13 +1,14 @@
 import { ApiError, createApiClient, type FetchLike } from '@squirmy/client-core';
-import type { SetupStatus } from '@squirmy/contracts';
+import type { NewAccounts, SetupStatus } from '@squirmy/contracts';
 import { displayAddress, parseServerAddress } from './address';
 
 /**
- * `registrationRequiresInvite` is false when anyone may create an account. `wantlistEnabled`
- * is whether the server's admin turned the wantlist on; while it is off the app never shows it.
+ * `newAccounts` says whether sign-in offers sign-up, and whether an admin approves new accounts
+ * first; `pendingMessage` is what a waiting account is told. `wantlistEnabled` is whether the
+ * server's admin turned the wantlist on; while it is off the app never shows it.
  */
 export type Server = {
-  url: string; name: string; version: string; registrationRequiresInvite: boolean; wantlistEnabled: boolean;
+  url: string; name: string; version: string; newAccounts: NewAccounts; pendingMessage: string; wantlistEnabled: boolean;
   /** The server's single sign-on provider, for "Sign in with …". */
   ssoName?: string;
   passkeysAvailable?: boolean;
@@ -30,7 +31,7 @@ export class ConnectError extends Error {
 /** The server at `url` as its setup status describes it. */
 export function serverFrom(url: string, status: SetupStatus): Server {
   return {
-    url, name: status.serverName, version: status.version, registrationRequiresInvite: status.registrationRequiresInvite,
+    url, name: status.serverName, version: status.version, newAccounts: status.newAccounts, pendingMessage: status.pendingMessage,
     wantlistEnabled: status.wantlistEnabled,
     sharingEnabled: status.sharingEnabled,
     ...(status.passkeysAvailable === true && { passkeysAvailable: true }),
