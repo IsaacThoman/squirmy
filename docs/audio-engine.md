@@ -163,7 +163,7 @@ A song chosen on another device, or one the user skips to, is not gapless by def
 ### Crossfade
 
 - **Setting:** off, or 2 to 12 s (Off, 2, 3, 4, 5, 6, 8, 10 or 12), per device. Off by default. A change applies from the next crossfade that is not queued yet.
-- **Never inside an album.** When the next entry is the next track of the same album in album order (the session's context is that album and shuffle is off, the same test `gainFor` uses for album gain, and the entry was not slotted in with Play next), the transition is gapless whatever the setting. `SessionClient` says so on the preload (`EnginePreload.albumRun`). Repeat all wrapping from an album's last track to its first counts as in order, so it is gapless too.
+- **Never inside an album.** When the next entry is the next track of the same album in album order (the session's context is that album and shuffle is off, the same test `gainFor` uses for album gain, and neither entry was queued by hand, `SessionState.fromManual`), the transition is gapless whatever the setting. `SessionClient` says so on the preload (`EnginePreload.albumRun`). Repeat all wrapping from an album's last track to its first counts as in order, so it is gapless too.
 - **Shape:** equal power (sine and cosine) over the whole duration, both items at their own normalization gain; measured constant within 0.0002 dB over a 4 s fade of two tones. The mix always goes through the limiter, since two songs can sum over the ceiling where neither does alone. A user skip uses the 5/10 ms de-click fades instead.
 - **Length.** At most half of either entry, so a short song is not all fade. The loaded entry's end has to be known when its fade begins, so while a crossfade is set its decoder runs the fade's length further ahead. A preload that arrives late, or is not decoded in time, gets what is left of the outgoing entry (gapless under 0.1 s).
 - **Placed by the songs' timing.** The playback descriptor's optional `timing` (the file's `audibleStartMs`, `audibleEndMs`, `introEndMs`, `outroStartMs`, `bpm` and `beatOffsetMs` from [sonic analysis](./server/sonic-analysis.md#how-crossfades-use-it); null for a file not analysed) reaches the engine as `EngineMedia.timing`, and `crossfadePlan` (`packages/client-core/src/transition.ts`) places the fade: it ends where the outgoing song falls silent, which then stops (`Crossfade.fromEnd`: its trailing silence is never queued), and the incoming one starts at its `audibleStartMs`. With **Smart transitions** (`setSmartTransitions`, a device setting beside the crossfade, off by default) the fade lasts the longer of the outgoing outro (`outroStartMs` to the silence) and the incoming intro (`audibleStartMs` to `introEndMs`), at least 1 s and at most the setting. Timing outside the song's half nearest the edge is ignored. The Swift `TransitionPlan` is the same rules with the same test cases. None of it applies to `albumRun`, or with crossfade off: gapless playback keeps every sample. Since the incoming entry can start past 0, `SessionClient` follows an `ended` whose new entry the engine reports 250 ms or more in with a `seek` to it, so the session neither seeks it back nor anchors other devices at 0. Beats are not matched yet.
@@ -246,10 +246,11 @@ type NativeItem = {
   timing: { audibleStartMs, audibleEndMs, introEndMs, outroStartMs } | null   // crossfadePlan's input
 }
 interface SquirmyAudio {
+  start(): Promise<void>  // makes the engine off the JavaScript thread (every command makes it too); startEngine() calls it at sign-in
   load(item: NativeItem & { autoplay: boolean }): void
   preload(item: NativeItem | null): void
   play(): void; pause(): void; seek(positionMs: number): void; setGain(gain: number): void; stop(): void
-  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock
+  getStatus(): { entryId: string | null; state: EngineState; positionMs: number }   // synchronous, reads the clock; never waits for the feed queue's work (see below)
   setEqualizer(curve: { bandsDb: number[]; preampDb: number } | null): void   // the device's setting, from followOutputSettings
   setCrossfade(seconds: number): void            // 0 for none; the device's setting
   setSmartTransitions(on: boolean): void         // crossfades follow the outro and intro; the device's setting
@@ -261,6 +262,7 @@ interface SquirmyAudio {
 ```
 
 - `NativeEngine` (`apps/mobile/src/player/engine/NativeEngine.ts`) implements `PlayerEngine` over it, with `canBoost = true`. Events map one to one onto `EngineEvent`; `status` is emitted on the same occasions as today (state or entry changes, a seek landing), and `ended` from a boundary time observer on the synchronizer, so its timing does not depend on JavaScript.
+- `getStatus()` reads what the feed queue published at the end of its last step (`StatusSource`: the state, entry and where the loaded entry's frames lie on the timeline) and the output's clock, so JavaScript never waits behind the queue's work (a load sets up the output, up to 60 ms on a busy phone). A load shows at once as it will start (`loading`, at its start), whatever was queued before it; after `play`, `pause`, `seek`, `stop` or a system event with no load since, it waits for the queue, so a read never reports the status from before a command its caller gave. `NativeEngine.load` reports its `loading` status from the load itself rather than reading it.
 - `EngineLoad` and `EnginePreload` gain an optional `media` object (the descriptor's `gapless` and `transcoded`, and the `cacheKey` the app's `resolvePlayback` adds), which `SessionClient` passes through. `NativeEngine` derives `decoder` from `transcoded`; engines that do not know `media` ignore it.
 - `gainFor` gains two options: `limiter` (skip the `1/peak` clamp) and `targetLufs` (default -18).
 - The `codecs` sent to `/tracks/:id/playback` come from `probeCodecs()` instead of `codecsFor('ios')`, plus `containers=fmp4`.
@@ -286,6 +288,17 @@ The Kotlin Expo module implements the native playback interface with Media3. A s
 - **System controls.** `SquirmyMediaService` publishes live Media3 playback in the notification shade, on the lock screen, and to Bluetooth controls. Transport and favorite actions go through the same session callbacks as the app. Media3 manages audio focus and pauses when an audio output disappears.
 - **Server connection.** Android accepts HTTP server addresses entered in Connect, including self-hosted servers on the local network.
 - **Android Auto.** The service exposes the live queue's current and preloaded entries to a media browser. Launch Squirmy and start a session on the phone to browse this queue. Browsing the full server library and restoring playback after the app process exits are follow-up work. Vehicle and Desktop Head Unit validation is pending.
+
+## Playing bars
+
+The bars beside the song playing dance to what the device plays: six capsules, low notes on the left and high on the right, each as tall as its band is loud. Every platform moves them the same way (`apps/web/src/player/visualizer.ts`, `PlayingBarsMotion` in `Spectrum.swift` and the Android module); keep the numbers in step.
+
+- **Bands.** A 2048-frame Hann window of the mono mix, as power (`|X|²/N²`, what a Web Audio `AnalyserNode` reports) summed over 40–120, 120–240, 240–530, 530–1800, 1800–4700 and 4700–12000 Hz, plus an offset per band (−2, −3, 4, 5, 10 and 7 dB) so a typical mix moves every bar.
+- **Motion.** A ceiling follows the loudest band and falls back 3 dB a second (never under −50 dB); a bar spans the 24 dB below it, from a dot to full height, and follows with a 30 ms time constant. Quiet songs still move, and a loud chorus stands taller than the verse. Paused, the bars settle at uneven resting heights; under reduced motion they stay there.
+- **Fitted to a reference.** The bands, offsets, range and time constants were fitted to a screen recording of the look we wanted, against its own audio: bar for bar the heights correlate 0.65 to 0.86 with the recording's, within 3.3 px of 27 on average.
+- **Where they listen.** The web reads an `AnalyserNode` on the `OutputChain`'s bus, after the equalizer. The iOS and tvOS engine measures what it queues (`SpectrumMeter`, a step every 1024 frames) and keys each step to the output timeline, so the bars read the frame being heard from the clock it publishes each tick; AirPlay's seconds of lead are lined up too. Android measures in its PCM sink.
+- **Music played elsewhere.** When the music plays where the device cannot hear it (on another device, or on the classic engine), the bars move to a steady beat of their own instead of lying flat.
+- **Drawing.** On iOS and tvOS a SwiftUI view sizes the bars for an `@expo/ui` row and a Core Animation shape layer draws them: a display link moves its path each frame while the music moves them or they settle (about 0.8 s), and stops while the view is out of the window or Now Playing covers the screen. Out of sight in the window (a row scrolled away) it only checks a few times a second for them to come back. A `TimelineView` and `Canvas` cost about half a millisecond of the main thread a frame, 30 ms a second, for as long as a playing row stayed mounted. Android draws them on Choreographer frames while they move and are shown.
 
 ## Server streaming
 

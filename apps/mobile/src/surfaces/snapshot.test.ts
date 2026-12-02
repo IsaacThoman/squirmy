@@ -10,7 +10,7 @@ const album = (id: string, artwork = art(1)): AlbumSummary => ({
 const track: TrackSummary = {
   id: 't1', mbid: null, title: 'Low Tide', artistCredit: 'Mira Vale', artists: [], durationMs: 200_000,
   album: { id: 'a1', title: 'Harbor', artwork: art(2) } as TrackSummary['album'], disc: null, position: null,
-  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 };
 const home: HomeResponse = {
   sections: [

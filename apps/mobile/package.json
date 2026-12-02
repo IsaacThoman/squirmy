@@ -23,6 +23,7 @@
     "@squirmy/contracts": "0.0.0",
     "@tanstack/react-query": "^5.108.2",
     "@tanstack/react-query-persist-client": "^5.108.2",
+    "engine.io-client": "~6.6.1",
     "expo": "~58.0.26",
     "expo-audio": "~58.0.12",
     "expo-blur": "~58.0.6",
@@ -61,5 +62,21 @@
     "@types/react": "~19.3.0",
     "typescript": "~6.0.3",
     "vitest": "^4.1.12"
+  },
+  "expo": {
+    "autolinking": {
+      "ios": {
+        "buildFromSource": [
+          "ExpoModulesCore",
+          "ExpoModulesWorklets",
+          "ExpoModulesJSI"
+        ]
+      }
+    }
+  },
+  "reanimated": {
+    "staticFeatureFlags": {
+      "IOS_SYNCHRONOUSLY_UPDATE_UI_PROPS": true
+    }
   }
 }

@@ -1,11 +1,11 @@
-import { albumNote, relatedAlbums, releaseSubtitle } from '@squirmy/client-core';
+import { albumNote, releaseSubtitle } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useWantlistEnabled } from '../../account/AccountProvider';
 import { awaitsTrackList } from '../../data/albums';
 import { useLibraryActions, useLiked, useLikeFailure, useWanted, useWantFailure } from '../../data/library';
-import { useAlbum, useArtist, useSimilarMix } from '../../data/queries';
+import { useAlbum, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useBriefFailures } from '../../inlineFeedback';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
@@ -65,10 +65,8 @@ export function AlbumPage({ id }: { id: string }) {
   const dim = useCollectionDim();
   const link = useCallback((page: Parameters<typeof pageHref>[1], to: string) => pageHref(tab, page, to), [tab]);
   const data = album.data;
-  const leadId = data?.artists[0]?.id;
-  const lead = useArtist(leadId ?? '', { enabled: Boolean(leadId), poll: false });
-  const leadData = lead.isPlaceholderData ? undefined : lead.data;
-  const related = useMemo(() => data ? relatedAlbums(data, leadData) : { versions: [], more: [] }, [data, leadData]);
+  // Other versions and more by the lead artist come with the album (`AlbumDetail.versions`, `moreBy`).
+  const otherVersions = useMemo(() => data?.versions.filter(other => other.id !== data.id) ?? [], [data]);
   const pickVersion = useVersionPick();
   const versionPicks = useStartGuard();
   const versionFailures = useBriefFailures<true>();
@@ -156,10 +154,10 @@ export function AlbumPage({ id }: { id: string }) {
       </View>
     </View>
     {data.description ? <TextCard label={`About ${data.title}`} text={data.description} lines={6} /> : null}
-    {related.versions.length > 0 && <Shelf title="Other versions" items={related.versions.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
+    {otherVersions.length > 0 && <Shelf title="Other versions" items={otherVersions.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
       keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
-    {related.more.length > 0 && leadData && <Shelf title={`More by ${leadData.name}`}
-      items={related.more.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
+    {data.moreBy && <Shelf title={`More by ${data.moreBy.artist.name}`}
+      items={data.moreBy.albums.map(other => dim(albumCollection(other, link, releaseSubtitle(other))))}
       keyOf={item => item.key} render={item => <CollectionLockup item={item} menu={menu} />} />}
     {similar.data && similarTracks.length > 0 && <SimilarSongs mix={similar.data} tracks={similarTracks}
       onSeeAll={() => openPage('songs', similarSongsId('album', data.id))} />}

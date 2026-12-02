@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { lyrics, recordings } from '../../database/schema.js'
+import { httpCache, lyrics, recordings } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
@@ -14,7 +14,7 @@ import { createAlbum, createArtist } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { lyricsRun } from './detail.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 
 /** Holds every provider request until `open` is called. */
 function holdRequests() {
@@ -46,9 +46,13 @@ describe('lyrics lookups', () => {
     app = await buildApp()
     user = await signIn()
   })
-  beforeEach(() => setDetailBudget(60_000))
+  beforeEach(async () => {
+    setDetailBudget(60_000)
+    // Each test's lookup reaches LRCLIB, where its held requests wait.
+    await db.delete(httpCache)
+  })
   afterAll(async () => {
-    setDetailBudget(4000)
+    resetDetailBudget()
     await app.close()
     await stopJobs()
   })
@@ -91,6 +95,34 @@ describe('lyrics lookups', () => {
       expect(found.lines.length).toBeGreaterThan(0)
     } finally {
       await realtime.stop()
+    }
+  })
+
+  it('holds a request asked with wait on the lookup, and answers when it ends', async () => {
+    const tone = await toneRecording()
+    const open = holdRequests()
+    setDetailBudget(300)
+    expect(body(await lyricsOf(tone), Lyrics).pending).toBe(true)
+
+    const started = Date.now()
+    const waiting = app.inject({ url: `/api/v1/tracks/${tone}/lyrics?wait=10000`, headers: user.headers })
+    setTimeout(open, 500)
+    expect(errorCode(await waiting, 404)).toBe('lyrics_not_found')
+    expect(Date.now() - started).toBeGreaterThanOrEqual(400)
+    expect(Date.now() - started).toBeLessThan(5000)
+  })
+
+  it('answers a wait with pending still when the lookup outlasts it', async () => {
+    const tone = await toneRecording()
+    const open = holdRequests()
+    setDetailBudget(300)
+    try {
+      const started = Date.now()
+      expect(body(await app.inject({ url: `/api/v1/tracks/${tone}/lyrics?wait=800`, headers: user.headers }), Lyrics).pending).toBe(true)
+      expect(Date.now() - started).toBeGreaterThanOrEqual(700)
+    } finally {
+      open()
+      await lyricsRun(tone)
     }
   })
 

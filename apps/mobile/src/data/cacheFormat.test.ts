@@ -1,6 +1,6 @@
 import { QueryClient, type DehydratedState } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
-import { decodeSaved, encodeSaved, hydrateSaved, serialiseQueries } from './cacheFormat';
+import { describe, expect, it, vi } from 'vitest';
+import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, serialiseQueries } from './cacheFormat';
 
 const hour = 3600_000;
 const now = 100 * hour;
@@ -11,10 +11,11 @@ function query(queryKey: unknown[], data: unknown, dataUpdatedAt = now) {
 
 const state = (...queries: DehydratedState['queries']): DehydratedState => ({ queries, mutations: [] });
 const keysOf = (lines: string[]) => lines.map(line => (JSON.parse(line) as { queryKey: unknown[] }).queryKey);
-const limits = { maxQueryLength: 300, maxPagesLength: 500 };
+const limits = { maxQueryLength: 300 };
+const pageKeys = (pages: { json: string }[]) => keysOf(pages.map(page => page.json));
 
 describe('serialiseQueries', () => {
-  it('keeps lists apart from detail pages, the most recent pages first', () => {
+  it('keeps lists apart from detail pages, each page by its query hash', () => {
     const { lists, pages } = serialiseQueries(state(
       query(['album', 'a'], {}, now - 2 * hour),
       query(['home'], { sections: [] }),
@@ -22,7 +23,8 @@ describe('serialiseQueries', () => {
       query(['playlists', 'list'], { pages: [], pageParams: [] }),
     ), limits);
     expect(keysOf(lists)).toEqual([['home'], ['playlists', 'list']]);
-    expect(keysOf(pages)).toEqual([['artist', 'b'], ['album', 'a']]);
+    expect(pageKeys(pages)).toEqual([['album', 'a'], ['artist', 'b']]);
+    expect(pages.map(page => [page.hash, page.updatedAt])).toEqual([['["album","a"]', now - 2 * hour], ['["artist","b"]', now - hour]]);
   });
 
   it('leaves out a query too large to read back quickly', () => {
@@ -32,13 +34,48 @@ describe('serialiseQueries', () => {
       query(['album', 'small'], {}),
     ), limits);
     expect(lists).toEqual([]);
-    expect(keysOf(pages)).toEqual([['album', 'small']]);
+    expect(pageKeys(pages)).toEqual([['album', 'small']]);
+  });
+});
+
+describe('dataSerialiser', () => {
+  const big = { pages: [{ items: ['a', '$&'] }, { items: ['b'] }], pageParams: [null, 'cursor'] };
+  const queries = () => state(
+    query(['home'], { sections: [{ title: 'Jump back in $1' }] }),
+    query(['library', 'items'], big),
+    query(['album', 'a'], null),
+    query(['playlists', 'list'], { pages: [], pageParams: [] }),
+  );
+
+  it('writes what plain JSON would', () => {
+    const plain = serialiseQueries(queries(), limits);
+    const remembered = serialiseQueries(queries(), limits, dataSerialiser());
+    expect(remembered).toEqual(plain);
+    expect(remembered.lists.map(line => JSON.parse(line) as unknown)).toEqual(plain.lists.map(line => JSON.parse(line) as unknown));
   });
 
-  it('keeps detail pages only up to their total size', () => {
-    const page = (id: string, age: number) => query(['album', id], { title: 'x'.repeat(100) }, now - age);
-    const { pages } = serialiseQueries(state(page('old', 3 * hour), page('new', hour), page('mid', 2 * hour)), limits);
-    expect(keysOf(pages)).toEqual([['album', 'new'], ['album', 'mid']]);
+  it('serialises data once while it stays the same object', () => {
+    const serialise = dataSerialiser();
+    const saved = queries();
+    const first = serialiseQueries(saved, limits, serialise);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const second = serialiseQueries(saved, limits, serialise);
+    const dataCalls = stringify.mock.calls.filter(([value]) => value === saved.queries[0]!.state.data || value === big.pages[0]);
+    stringify.mockRestore();
+    expect(second).toEqual(first);
+    expect(dataCalls).toEqual([]);
+  });
+
+  it('reuses the pages of a paged list as more are loaded', () => {
+    const serialise = dataSerialiser();
+    const page = { items: ['a'] };
+    serialise({ pages: [page], pageParams: [null] });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const json = serialise({ pages: [page, { items: ['b'] }], pageParams: [null, 'c'] });
+    const pageCalls = stringify.mock.calls.filter(([value]) => value === page);
+    stringify.mockRestore();
+    expect(pageCalls).toEqual([]);
+    expect(JSON.parse(json!)).toEqual({ pages: [{ items: ['a'] }, { items: ['b'] }], pageParams: [null, 'c'] });
   });
 });
 

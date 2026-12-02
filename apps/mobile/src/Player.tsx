@@ -1,11 +1,11 @@
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
-import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
-  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useReducedMotion,
+  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
   useSharedValue, withDelay, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,7 +18,10 @@ import { MiniPlayerContent } from './MiniPlayer';
 import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
-import { useLoading, usePlaybackState, usePosition } from './playback';
+import {
+  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
+  usePlaybackSignal, usePosition, usePositionClock, useSlowLoading,
+} from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
@@ -31,8 +34,9 @@ import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
-import { SystemVolumeSlider } from '../modules/now-playing';
-import LyricsPage, { type LyricsHandle } from './player/LyricsPage';
+import { ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
+import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
+import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
@@ -40,6 +44,7 @@ import { selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, type Rhythm } from './player/layout';
 import { seekLanded } from './player/scrub';
+import { clockPosition, stoppedClock, type Clock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
@@ -83,6 +88,17 @@ function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): 
 }
 
 /**
+ * How much of the panel's own glass and backdrop shows. Under the bubble the mini-player's
+ * Liquid Glass is already there, so the panel clears once its top edge is back on the bubble's,
+ * well before the trailing spring settles and the mini-player takes over. Left to `follow`, the
+ * fill was still showing on the last frame and the bubble turned from tinted to glass in one.
+ */
+function fill(lead: number) {
+  'worklet';
+  return interpolate(lead, [0.02, 0.1], [0, 1], clamp);
+}
+
+/**
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
@@ -118,8 +134,12 @@ function NowPlaying() {
   const docked = paneWidth > 0;
   const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
   const rhythm = rhythmFor(tablet ? Math.min(height, 667) : height);
-  const { current, track, actions } = usePlaybackState();
-  const loading = useLoading();
+  // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
+  // devices) leave this whole tree alone, though it stays mounted while collapsed.
+  const currentId = useCurrentEntryId();
+  const track = useCurrentTrack();
+  const actions = usePlaybackActions();
+  const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
   const detail = useSharedValue(0);
@@ -140,8 +160,8 @@ function NowPlaying() {
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
-  const title = track?.title ?? (current ? '' : 'Not Playing');
-  const subtitle = loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
+  const title = track?.title ?? (currentId ? '' : 'Not Playing');
+  const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
   // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
   const status = usePlaybackStatus();
@@ -244,8 +264,10 @@ function NowPlaying() {
 
   // On the iOS queue the song playing scrolls with the page, which draws its artwork and lines
   // once the player has carried them there (`onQueue`); taking them back, the player's start
-  // from where the page has them (`queueShift`), no further than just off its edges. Each
-  // style reads the shared values itself and passes them in, so it runs again when they change.
+  // from where the page has them (`queueShift`), no further than just off its edges. The page
+  // reports where that is as it comes to rest and as it is left, never as it scrolls, so its
+  // scrolling runs none of these styles. Each style reads the shared values itself and passes
+  // them in, so it runs again when they change.
   const onQueue = (d: number, shown: number, follow: number) => {
     'worklet';
     return queueShowsNowPlaying && d >= 1 && shown >= 1 && follow >= 1;
@@ -298,13 +320,17 @@ function NowPlaying() {
     return { transform: [{ translateX: bubble ? -sideInsets(bubble, progress(motion).follow, width).left : 0 }] };
   });
 
-  const glassProps = useAnimatedProps(() => ({
-    intensity: motion.bubble.value ? interpolate(progress(motion).follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) : 0,
-  }));
+  const glassProps = useAnimatedProps(() => {
+    if (!motion.bubble.value) return { intensity: 0 };
+    const { lead, follow } = progress(motion);
+    return { intensity: interpolate(follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) * fill(lead) };
+  });
 
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: motion.bubble.value ? interpolate(progress(motion).follow, [0, 0.4], [0, 1], clamp) : 1,
-  }));
+  const backdropStyle = useAnimatedStyle(() => {
+    if (!motion.bubble.value) return { opacity: 1 };
+    const { lead, follow } = progress(motion);
+    return { opacity: interpolate(follow, [0, 0.4], [0, 1], clamp) * fill(lead) };
+  });
 
   const contentStyle = useAnimatedStyle(() => ({
     opacity: motion.bubble.value ? interpolate(progress(motion).lead, [0.3, 0.62], [0, 1], clamp) : 1,
@@ -345,9 +371,8 @@ function NowPlaying() {
     opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : 1,
     transform: [{ translateY: queueShift(queueShown.value, nowPlayingShift.value) }],
   }));
-  const queueArtworkStyle = useAnimatedStyle(() => ({
-    opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0,
-  }));
+  // The queue draws the song playing's artwork itself once the player's has landed there.
+  const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
   const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
   const lyricsStyle = useAnimatedStyle(() => ({
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
@@ -408,23 +433,14 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'queue'}
     importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, queueStyle]}>
-    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlayingShift={docked ? undefined : nowPlayingShift}
-      nowPlaying={!docked && queueShowsNowPlaying && <View style={styles.queueNowPlaying}>
-        <Animated.View style={[styles.queueArtwork, queueArtworkStyle]}>
-          {artworkImage
-            ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
-              contentFit="cover" style={StyleSheet.absoluteFill} />
-            : <View style={styles.noArtwork}><Icon name="music.note" size={22} color={colors.quiet} /></View>}
-        </Animated.View>
-        <View style={[styles.metadata, styles.queueMetadata]}>{trackDetails(true)}</View>
-      </View>} />
+    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
+      nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
   </Animated.View>;
   const lyricsPanel = seenLyrics && <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <LyricsPage key={current?.id ?? 'none'} ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked}
-      onControlsHidden={setLyricsHideControls} />
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} onControlsHidden={setLyricsHideControls} />
   </Animated.View>;
 
   return (
@@ -483,7 +499,7 @@ function NowPlaying() {
                       accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                       onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
-                      <Transport key={current?.id ?? 'none'} compact={smallScreen || tablet}
+                      <Transport entryId={currentId} compact={smallScreen || tablet}
                         tabletWidth={tabletTransport ? Math.max(408, artSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
                         onDevices={() => router.push('/devices')} />
@@ -516,6 +532,25 @@ function NowPlaying() {
       </Animated.View>
     </Overlay>
   );
+}
+
+/**
+ * The lyrics of the song playing, while they can be seen. Hidden (another page is up, or Now
+ * Playing is collapsed), the page keeps the song it showed rather than lay out every line of each
+ * new one nobody sees; the new song's lyrics are fetched meanwhile, and the page takes them up,
+ * from their first line, as it shows again.
+ */
+function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
+  const shown = usePlayerShown();
+  const visible = props.selected && shown;
+  const entryId = useCurrentEntryId();
+  const track = useCurrentTrack();
+  // Fetched now, so the page has the lines when it shows them.
+  useTrackLyrics(track);
+  const [held, setHeld] = useState({ entryId, track });
+  if (visible && (held.entryId !== entryId || held.track !== track)) setHeld({ entryId, track });
+  const showing = visible ? { entryId, track } : held;
+  return <LyricsPage key={showing.entryId ?? 'none'} {...props} track={showing.track} />;
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
@@ -615,25 +650,47 @@ function PlayerSystemVolume() {
   return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={shown} style={styles.systemVolume} />;
 }
 
-/** The only part of the transport that follows the playback clock, so each tick redraws just this. */
+/**
+ * The clock the scrubber shows. Where the native bar and times keep time themselves (iOS), the
+ * clock as it moves, set again only when it does; elsewhere the position four times a second,
+ * as a stopped clock, so the scrubber re-renders as it ticks.
+ */
+const useScrubberClock: (durationMs: number, enabled: boolean) => Clock = SliderBar && ScrubberTimes ? usePositionClock : usePolledClock;
+
+function usePolledClock(durationMs: number, enabled: boolean): Clock {
+  const position = usePosition(enabled);
+  return useMemo(() => stoppedClock(position, durationMs), [durationMs, position]);
+}
+
+/**
+ * The only part of the transport that follows the playback clock. On iOS the bar and the times
+ * keep time natively, so nothing here re-renders as it ticks; elsewhere each tick redraws just this.
+ */
 function Scrubber() {
   const styles = useStyles();
   const colors = useColors();
   const reduceMotion = useReducedMotion();
-  const router = useRouter();
-  const { durationMs: duration, current, actions, signal } = usePlaybackState();
+  const { fontScale } = useWindowDimensions();
+  const duration = useCurrentDurationMs();
+  const current = useCurrentEntryId();
+  const actions = usePlaybackActions();
   // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
-  const position = usePosition(usePlayerShown());
+  const shownPlayer = usePlayerShown();
+  const live = useScrubberClock(duration, shownPlayer);
   const [draft, setDraft] = useState<number | null>(null);
   // Where the last drag let go, shown until playback reports it, so the bar never flicks back meanwhile.
   const [landing, setLanding] = useState<number | null>(null);
-  const shown = Math.min(draft ?? landing ?? position, duration || Infinity);
+  const pinned = draft ?? landing;
+  const clock = useMemo(() => (pinned === null ? live : stoppedClock(pinned, duration)), [duration, live, pinned]);
+  // Drawn here only without the native times, where the clock is stopped: this is where it stands.
+  const shown = clockPosition(clock, clock.at);
   const elapsed = formatDuration(shown);
   const scrubbing = useSharedValue(0);
+  const [active, setActive] = useState(false);
 
   useEffect(() => {
-    if (landing !== null && seekLanded(position, landing)) setLanding(null);
-  }, [landing, position]);
+    if (landing !== null && seekLanded(clockPosition(live, Date.now()), landing)) setLanding(null);
+  }, [landing, live]);
   useEffect(() => {
     if (landing === null) return;
     // A seek that never lands, such as one the server refused, lets go after a while.
@@ -652,8 +709,8 @@ function Scrubber() {
     <>
       <TransportSlider
         label="Playback position"
-        value={shown}
-        maximum={duration}
+        clock={clock}
+        running={shownPlayer}
         accessibilityStep={10_000}
         valueText={elapsed}
         onChange={value => {
@@ -662,22 +719,45 @@ function Scrubber() {
           actions.seek(value);
         }}
         onPreview={setDraft}
-        onScrubbing={active => { scrubbing.set(withTiming(active ? 1 : 0, { duration: active ? 160 : 260 })); }}
+        previewStep={1000}
+        onScrubbing={scrubs => {
+          if (ScrubberTimes) return setActive(scrubs);
+          scrubbing.set(withTiming(scrubs ? 1 : 0, { duration: scrubs ? 160 : 260 }));
+        }}
       />
-      <View style={styles.timeRow}>
-        <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-        <View style={styles.timeCenter} pointerEvents="box-none">
-          <FormatPill format={streamFormat(signal)} onPress={() => router.push('/track-info')} />
+      {ScrubberTimes ? (
+        <View style={styles.timeRow}>
+          {/* Never seen: it gives the row the height of the times, at the system text size. */}
+          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeSpacer]}
+            accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
+          <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
+            fontSize={styles.time.fontSize * Math.min(fontScale, secondaryFontScale)} color={colors.quiet} activeColor={colors.text} />
+          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
         </View>
-        <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
-          {formatRemaining(shown, duration)}
-        </Animated.Text>
-      </View>
+      ) : (
+        <View style={styles.timeRow}>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
+            {formatRemaining(shown, duration)}
+          </Animated.Text>
+        </View>
+      )}
     </>
   );
 }
 
-function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+/** What plays, in the pill between the times: drawn again when that changes, not with each tick of the clock. */
+const StreamFormat = memo(function StreamFormat() {
+  const router = useRouter();
+  const signal = usePlaybackSignal();
+  const format = useMemo(() => streamFormat(signal), [signal]);
+  return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
+});
+
+function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+  /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
+  entryId: string | null;
   compact: boolean;
   tabletWidth?: number;
   rhythm: Rhythm;
@@ -687,7 +767,10 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
 }) {
   const colors = useColors();
   const styles = useStyles();
-  const { session, output, volume, actions, remote, detached, hostControls } = usePlaybackState();
+  const playing = useIsPlaying();
+  const { output, volume, remote, detached } = usePlaybackOutput();
+  const hostControls = useHostControls();
+  const actions = usePlaybackActions();
   const loading = useLoading();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   // In someone else's listening session the host plays, pauses and skips; the buttons say so.
@@ -700,12 +783,12 @@ function Transport({ compact, tabletWidth, rhythm, page, onToggle, onDevices }: 
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
-      <Scrubber />
+      <Scrubber key={entryId ?? 'none'} />
       <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
         <PlayerButton icon="backward.fill" label="Previous track" size={27} onPress={control(actions.previous)} style={locked} />
         <PlayerButton
-          icon={session.playing ? 'pause.fill' : 'play.fill'}
-          label={playPauseLabel(session.playing, loading)}
+          icon={playing ? 'pause.fill' : 'play.fill'}
+          label={playPauseLabel(playing, loading)}
           busy={loading !== 'none'}
           size={40}
           color={colors.text}
@@ -774,10 +857,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   detailPanel: { flex: 1 },
   compactMetadata: { alignSelf: 'stretch', width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize,
     marginLeft: artworkInset + compactArtworkSize + 12, marginRight: artworkInset, marginBottom: 9 },
-  queueNowPlaying: { flexDirection: 'row', paddingTop: compactArtworkTop, paddingHorizontal: artworkInset, paddingBottom: 9 },
-  queueArtwork: { width: compactArtworkSize, height: compactArtworkSize, borderRadius: compactArtworkRadius,
-    overflow: 'hidden', backgroundColor: colors.surface },
-  queueMetadata: { flex: 1, width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize, marginLeft: 12 },
   compactTrackTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
   compactTrackArtist: { color: colors.muted, marginTop: 2, fontSize: 14 },
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
@@ -798,6 +877,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   time: { color: colors.quiet, fontVariant: ['tabular-nums'], fontSize: 12, fontWeight: '600' },
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
+  timeSpacer: { opacity: 0 },
+  // Over the row's padding, as the times drawn with text sit.
+  nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
   timeEnd: { transformOrigin: 'right top' },
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },

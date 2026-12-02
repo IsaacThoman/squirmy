@@ -1,4 +1,4 @@
-import type { PlaybackContext, QueueEntry } from '@squirmy/contracts'
+import type { PlaybackContext } from '@squirmy/contracts'
 
 /**
  * What a player shows of the session's context, the same on every app: a short heading
@@ -34,22 +34,25 @@ export function searchContext(query: string): PlaybackContext {
   return { type: 'search', id: null, title: query.trim() || null }
 }
 
+/** The heading of the queue's songs added by hand (`SessionQueue.manual`), on every app. */
+export const MANUAL_QUEUE_TITLE = 'Next in queue'
+
 /**
- * The line under the queue's Up next heading: where the songs come from, as Apple Music's
- * "From …", while every one of them does; once the user has queued songs of their own among
- * them (`queued`), or there is no context, how many there are. Null for an empty queue.
+ * The heading of the rest of what is playing (`SessionQueue.queue`), as streaming apps put it:
+ * "Next from: <the context's name>", or "Next up" for a context without one.
  */
-export function upNextDetail(context: { title: string } | null, entries: readonly Pick<QueueEntry, 'queued'>[]): string | null {
-  const count = entries.length
-  if (!count) return null
-  if (context && !entries.some(entry => entry.queued)) return `From ${context.title}`
-  return `${count} ${count === 1 ? 'song' : 'songs'}`
+export function nextFromTitle(context: PlaybackContext | null | undefined): string {
+  const label = contextLabel(context)
+  return label ? `Next from: ${label.title}` : 'Next up'
 }
 
 /**
- * The heading of the queue's Up next: Apple Music's "Continue Playing" while every song in it
- * comes from what is playing (its line says "From …"), otherwise "Up Next".
+ * Whether a list a song row is in is another context than the session's, compared by type and
+ * id: clicking the song playing there starts that list, and "Continue from here" moves the
+ * session onto it, rather than the row pausing what plays. A list without a context (`null`) is
+ * never another one.
  */
-export function upNextTitle(context: { title: string } | null, entries: readonly Pick<QueueEntry, 'queued'>[]): string {
-  return context && entries.length && !entries.some(entry => entry.queued) ? 'Continue Playing' : 'Up Next'
+export function isOtherContext(list: Pick<PlaybackContext, 'type' | 'id'> | null | undefined, session: Pick<PlaybackContext, 'type' | 'id'> | null | undefined): boolean {
+  if (!list) return false
+  return !session || list.type !== session.type || (list.id ?? null) !== (session.id ?? null)
 }

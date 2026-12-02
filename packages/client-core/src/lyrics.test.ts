@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Lyrics } from '@squirmy/contracts'
 import {
-  availableLyricAlternates, LYRICS_PENDING_POLL_MS, LYRICS_PENDING_POLLS, lyricsAnswer, lyricsRefetchInterval, parseLrc, shownLyricAlternates,
+  availableLyricAlternates, lyricsAnswer, parseLrc, shownLyricAlternates,
   stripWordStamps, withLyricAlternates, wordProgress,
 } from './lyrics.js'
 
@@ -140,13 +140,3 @@ describe('lyricsAnswer', () => {
   })
 })
 
-describe('lyricsRefetchInterval', () => {
-  it('asks again only while the server is still looking, a limited number of times', () => {
-    const pending = { pending: true as const }
-    expect(lyricsRefetchInterval(pending, 1)).toBe(LYRICS_PENDING_POLL_MS)
-    expect(lyricsRefetchInterval(pending, LYRICS_PENDING_POLLS + 1)).toBe(false)
-    expect(lyricsRefetchInterval({}, 1)).toBe(false)
-    expect(lyricsRefetchInterval(null, 1)).toBe(false)
-    expect(lyricsRefetchInterval(undefined, 0)).toBe(false)
-  })
-})
