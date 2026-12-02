@@ -7,7 +7,7 @@ import { CollectionRow } from './BrowseControls';
 import { sameRow, type SongListItems, type SongRowItem } from './rows';
 import { RecentHeading, resultCollection, resultCover, underSearchField, type CollectionResult, type SearchListProps } from './searchResults';
 import { CollectionCover, gutter, songRowLead } from './shared';
-import { useSongListItems } from './SongList';
+import { useSongListItems } from './songListRows';
 
 export type { SearchListProps } from './searchResults';
 

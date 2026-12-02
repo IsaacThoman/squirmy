@@ -242,6 +242,10 @@ export type NativeListProps = ViewProps & {
 };
 
 type ListsModule = {
+  /**
+   * A `ListSnapshot` as JSON. A section may leave out `items` (the ids it had in the last
+   * snapshot) or send only `append`, the ids added after them; `useListData` does so.
+   */
   setSnapshot(listId: string, json: string): Promise<void>;
   updateItems(listId: string, json: string): Promise<void>;
   provideMenu(request: number, json: string): Promise<void>;
