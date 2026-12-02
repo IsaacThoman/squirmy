@@ -35,13 +35,20 @@ function deletionError(error: unknown, serverName: string): string {
   return signInErrorMessage(error, serverName);
 }
 
+/** Settings → Delete Account, a sheet over Settings. */
+export function DeleteAccountSheet() {
+  const router = useRouter();
+  return <DeleteAccountScreen onClose={() => closeSheet(router)} />;
+}
+
 /**
  * Deletes the account in use, from Settings and from the waiting screen. It asks for the password
  * (an account made by single sign-on types its username) and, with two-factor on, a code, then
- * once more in an alert, since nothing brings the account back.
+ * once more in an alert, since nothing brings the account back. The waiting screen shows it in
+ * place, not as a sheet: an approval arriving meanwhile replaces the screen, where tearing down a
+ * sheet over it with a field still focused aborts SwiftUI's form.
  */
-export function DeleteAccountScreen() {
-  const router = useRouter();
+export function DeleteAccountScreen({ onClose }: { onClose: () => void }) {
   const { state, api, deleteAccount } = useAccount();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
@@ -66,7 +73,6 @@ export function DeleteAccountScreen() {
   if (!session) return null;
   const { server, user } = session;
   const info = deletion.data;
-  const close = () => closeSheet(router);
   const ready = info && (info.confirm === 'password' ? password : username.trim()) && (!info.twoFactor || code.trim());
   const submit = () => {
     if (!info || !ready || remove.isPending) return;
@@ -100,7 +106,7 @@ export function DeleteAccountScreen() {
     {/* Why it can't be deleted now, or couldn't be checked, under the way back. */}
     <AuthSection footer={info?.blocked ? blockedNotes[info.blocked] : info ? null : error} tone="error">
       {!info && error && <AuthLink title="Try Again" icon="arrow.clockwise" onPress={() => void deletion.refetch()} />}
-      <AuthLink title={info?.blocked ? 'Close' : 'Cancel'} onPress={close} />
+      <AuthLink title={info?.blocked ? 'Close' : 'Cancel'} onPress={onClose} />
     </AuthSection>
   </AuthPage>;
 }
