@@ -117,8 +117,25 @@ enum BrowseMetrics {
     size + tileSpacing + tileTextHeight(tile, width: size, category: category)
   }
 
+  /** A pill (`TileView` in a row of pills): its height at the default text size, the room around it, its corners and the cover's inset when round. */
+  static let pillHeight: CGFloat = 56
+  static let pillGap: CGFloat = 8
+  static let pillRadius: CGFloat = 6
+  static let pillInset: CGFloat = 6
+  static let pillTextGap: CGFloat = 10
+
+  static func pillTitleFont(_ category: UIContentSizeCategory) -> UIFont {
+    ListMetrics.font(.footnote, category, weight: .semibold)
+  }
+
+  /** A pill's height: room for two lines of its title, and never less than `pillHeight`. */
+  static func pillTileHeight(_ category: UIContentSizeCategory) -> CGFloat {
+    pixels(max(pillHeight, ceil(pillTitleFont(category).lineHeight * 2) + pillInset * 2))
+  }
+
   /** A row of a grid: its tallest tile, then the gap under it. */
   static func gridRowHeight(_ content: BrowseContent, category: UIContentSizeCategory) -> CGFloat {
+    if content.pill == true { return CGFloat(content.top ?? 0) + pillTileHeight(category) + pillGap }
     let size = CGFloat(content.size ?? 0)
     let tallest = (content.tiles ?? []).map { tileHeight($0, size: size, category: category) }.max() ?? size
     return tallest + gridRowGap
