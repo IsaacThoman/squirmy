@@ -59,6 +59,19 @@ function fresh(artist: ArtistRow, now: number): boolean {
   return age < (artist.mbid ? incompleteRetryMs : bridgeRetryMs)
 }
 
+/**
+ * Whether a page of the artist has to wait for its run: it was never filled in and has no
+ * music in the library. Any other artist page is shown at once and refreshed behind it.
+ */
+export async function artistIsStub(artistId: string): Promise<boolean> {
+  const [row] = await db.execute<{ stub: boolean }>(sql`
+    select a.detail_level = 0 and not exists (
+      select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and f.missing_since is null where aa.artist_id = a.id
+    ) as stub
+    from artists a where a.id = ${artistId}`)
+  return Boolean(row?.stub)
+}
+
 /** Deezer artist ids among MusicBrainz url relations (`https://www.deezer.com/artist/399`). */
 function deezerArtistIds(urls: readonly MbUrl[]): string[] {
   return [...new Set(urls.flatMap((link) => /deezer\.com\/(?:[a-z]{2}\/)?artist\/(\d+)/.exec(link.url)?.[1] ?? []))]
