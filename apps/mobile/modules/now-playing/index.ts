@@ -66,7 +66,17 @@ export type SliderBarProps = ViewProps & {
   tint?: string;
   /** The rest of the track. */
   trackTint?: string;
+  /**
+   * The playback clock, for the scrubber: the bar shows it in place of `value` and moves with
+   * it by itself, and says the time played as its accessibility value.
+   */
+  clock?: PlaybackClock;
+  /** False while nothing can see the bar (Now Playing closed): its clock waits. Defaults to true. */
+  running?: boolean;
 };
+
+/** As `Clock` in src/player/clock.ts: `positionMs` at `at` (`Date.now()`), moving `rate` per millisecond, capped at `durationMs` when above 0. */
+export type PlaybackClock = { positionMs: number; at: number; rate: number; durationMs: number };
 
 /**
  * A thumbless `UISlider`, as Apple Music's scrubber, that only draws: it takes no touches and
@@ -107,4 +117,25 @@ export type SystemVolumeSliderProps = ViewProps & {
 export const SystemVolumeSlider: ComponentType<SystemVolumeSliderProps> | null = SystemVolume
   && (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmySystemVolume')
   ? requireNativeView<SystemVolumeSliderProps>('SquirmySystemVolume')
+  : null;
+
+export type ScrubberTimesProps = ViewProps & {
+  clock: PlaybackClock;
+  /** False while nothing can see the times (Now Playing closed): their clock waits. Defaults to true. */
+  running?: boolean;
+  /** The times' size in points, with the system text size already applied. */
+  fontSize: number;
+  color: string;
+  /** The colour while a finger scrubs (`active`), when the times also grow a little. */
+  activeColor: string;
+  active?: boolean;
+};
+
+/**
+ * The time played and the time left beside the scrubber, as text in Now Playing's style, kept
+ * by `clock` natively so nothing re-renders as the song plays. iOS only; `null` elsewhere,
+ * the TV included.
+ */
+export const ScrubberTimes: ComponentType<ScrubberTimesProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyScrubberTimes')
+  ? requireNativeView<ScrubberTimesProps>('SquirmyScrubberTimes')
   : null;
