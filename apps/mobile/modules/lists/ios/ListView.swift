@@ -481,7 +481,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       pendingReconfigure.removeAll()
     }
     dataSource.apply(diffable, animatingDifferences: false)
-    store?.purgeRetired(keeping: Set(items.keys).union(headers))
+    // A set of every row id of a long list is made only when rows wait to be forgotten (they did while a row was carried).
+    if let store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
     // The data source has the list's own layout lay out what changed; the pinned layout lays out everything again.
     if !isListMode { layout.invalidateLayout() }
     collectionView.layoutIfNeeded()
@@ -587,11 +588,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   private func isHeader(_ id: String) -> Bool {
     snapshot?.sections.contains { $0.header == id } ?? false
-  }
-
-  /** Whether the list has this row or heading now. */
-  func isListed(_ id: String) -> Bool {
-    sectionOfItem[id] != nil || isHeader(id)
   }
 
   private func configure(_ cell: QueueRowCell, id: String) {

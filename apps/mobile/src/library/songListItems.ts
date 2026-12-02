@@ -41,8 +41,8 @@ export type SongRowState = {
 };
 
 /**
- * A row of a song list as the native list draws it (`SongRowCell`): what `SongRow` drew in
- * SwiftUI, from the row's data and its state. No lengths, as Apple Music's rows have none; VoiceOver
+ * A row of a song list as the native list draws it (`SongRowCell`): what the SwiftUI row drew,
+ * from the row's data and its state. No lengths, as Apple Music's rows have none; VoiceOver
  * still says each numbered song's.
  */
 export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes = false }: { noSwipes?: boolean } = {}): Extract<ListItem, { kind: 'song' }> {
