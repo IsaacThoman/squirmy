@@ -20,6 +20,8 @@ export class KeptArtwork {
   private readonly listeners = new Map<string, Set<() => void>>();
   /** What each followed cover was last told, by artwork id. */
   private readonly known = new Map<string, string | null>();
+  private readonly everyListener = new Set<() => void>();
+  private changes = 0;
 
   /** Follows these keepers instead of the previous ones. */
   setKeepers(keepers: readonly ArtworkKeeper[]): void {
@@ -34,6 +36,7 @@ export class KeptArtwork {
     if (offline === this.offline) return;
     this.offline = offline;
     for (const [artworkId, uri] of this.known) if (uri) this.notify(artworkId);
+    this.changed();
   }
 
   isOffline(): boolean {
@@ -66,6 +69,21 @@ export class KeptArtwork {
     };
   }
 
+  /**
+   * Calls `listener` whenever any cover is kept or dropped, or the connection comes or goes:
+   * for a list that draws hundreds of covers at once (the native queue), which reads `uri` for
+   * each rather than follow each one.
+   */
+  subscribeAll(listener: () => void): () => void {
+    this.everyListener.add(listener);
+    return () => { this.everyListener.delete(listener); };
+  }
+
+  /** Counts the changes `subscribeAll` reports. */
+  version(): number {
+    return this.changes;
+  }
+
   dispose(): void {
     this.stops.forEach(stop => stop());
     this.stops = [];
@@ -77,7 +95,13 @@ export class KeptArtwork {
     if (versions.every((version, index) => version === this.versions[index])) return;
     this.versions = versions;
     this.refresh();
+    this.changed();
   };
+
+  private changed(): void {
+    this.changes += 1;
+    for (const listener of [...this.everyListener]) listener();
+  }
 
   private refresh(): void {
     for (const [artworkId, before] of this.known) {
