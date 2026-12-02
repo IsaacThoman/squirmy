@@ -28,8 +28,8 @@ export function detachedHeader(track: { title: string; artistCredit: string } | 
 }
 
 /** "Bring this queue with me" needs something to bring; the server refuses an empty one (`nothing_to_bring`). */
-export function hasQueueToBring(session: Pick<SessionState, 'current'>, queue: Pick<SessionQueue, 'queue'>): boolean {
-  return session.current !== null || queue.queue.length > 0;
+export function hasQueueToBring(session: Pick<SessionState, 'current'>, queue: Pick<SessionQueue, 'manual' | 'queue'>): boolean {
+  return session.current !== null || queue.manual.length > 0 || queue.queue.length > 0;
 }
 
 export type SeparateRow = { id: string; name: string; icon: string; subtitle: string };

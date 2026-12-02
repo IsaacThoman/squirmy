@@ -86,7 +86,7 @@ export class FakeSocket {
       this.undoable.delete(command.commandId)
       if (!before) return ack(null, { ok: false, error: 'nothing_to_undo' })
       ack(null, { ok: true, version: this.version + 1 })
-      return this.commit({ ...this.session, queue: before.queue, autoplayQueue: before.autoplayQueue, playOrder: before.playOrder })
+      return this.commit({ ...this.session, manual: before.manual, queue: before.queue, autoplayQueue: before.autoplayQueue, playOrder: before.playOrder })
     }
     const next = reduceSession(this.session, { command, now: Date.now(), commandId, deviceId: this.deviceId })
     if (next !== this.session && ['removeFromQueue', 'enqueue', 'moveInQueue', 'clearQueue'].includes(command.type)) this.undoable.set(commandId, this.session)

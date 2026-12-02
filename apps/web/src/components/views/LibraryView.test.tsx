@@ -466,7 +466,7 @@ describe('Library', () => {
       expect(await screen.findByRole('menuitem', { name: 'Added to queue' })).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       const glassCity = albumDetail(libraryAlbums[2]!.id)!
-      await waitFor(() => expect(fake.socket.session.queue.map(entry => entry.trackId)).toEqual(glassCity.discs.flatMap(disc => disc.tracks).map(track => track.id)))
+      await waitFor(() => expect(fake.socket.session.manual.map(entry => entry.trackId)).toEqual(glassCity.discs.flatMap(disc => disc.tracks).map(track => track.id)))
 
       await userEvent.click(within(grid).getByRole('button', { name: 'More options for Glass City' }))
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Save to library' }))
