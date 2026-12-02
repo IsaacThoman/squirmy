@@ -18,7 +18,7 @@ import { PlaylistDetail } from './userdata.js'
  *   so a client knows when it is behind and asks for the changes.
  *
  * Rows are the server's own answers: an album row is what `GET /albums/:id` answers for the
- * user (less its other versions), a playlist row what `GET /playlists/:id` answers, and a
+ * user (less the other albums it names), a playlist row what `GET /playlists/:id` answers, and a
  * track row a `TrackSummary` as the album it names shows it. A client composes pages from
  * them that equal the server's, so its answer later changes nothing on screen.
  */
@@ -42,11 +42,11 @@ export const SyncAlbumTrack = z.object({ key: z.string(), position: z.number().i
 export type SyncAlbumTrack = z.infer<typeof SyncAlbumTrack>
 
 /**
- * A library album: `GET /albums/:id` for the user, without `versions` (other album rows,
- * which the page asks the server for) or `detailPending` (an album in a library has its
- * track list), and with its songs as track row keys.
+ * A library album: `GET /albums/:id` for the user, without `versions` and `moreBy` (other
+ * albums, which the page asks the server for) or `detailPending` (an album in a library has
+ * its track list), and with its songs as track row keys.
  */
-export const SyncAlbum = AlbumDetail.omit({ discs: true, versions: true, detailPending: true }).extend({
+export const SyncAlbum = AlbumDetail.omit({ discs: true, versions: true, moreBy: true, detailPending: true }).extend({
   discs: z.array(z.object({ disc: z.number().int(), title: z.string().nullable(), tracks: z.array(SyncAlbumTrack) })),
 })
 export type SyncAlbum = z.infer<typeof SyncAlbum>

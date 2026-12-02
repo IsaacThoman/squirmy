@@ -1,10 +1,11 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
+import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useFollowPending } from '@/api/follow-pending'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useCurrentUser } from '@/auth/session'
@@ -12,6 +13,7 @@ import { apiArtUrl } from '@/lib/artwork'
 import { explicitBlocked, isPlayable, isTrackBlocked, playableIfUnblocked } from '@/lib/catalog'
 import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
+import { playerLyrics } from '@/lib/lyrics'
 import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
@@ -268,11 +270,27 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     enabled: Boolean(current) && !offline,
   })
   const track = current && (fresh.data?.id === current.trackId ? fresh.data : stored)
+  // Asked for unless the server said the track has none: a track whose lyrics were never looked
+  // up (`hasLyrics: null`) has the server look, and a 404 is its answer that there are none.
+  // While it is still looking (`pending`) the lookup is followed with `wait`.
+  const askLyrics = (trackId: string, query?: DetailQuery, options?: CallOptions) => api.catalog.lyrics(trackId, query, options).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  })
+  const lyricsEnabled = Boolean(track) && track?.hasLyrics !== false && !offline
   const lyrics = useQuery({
     queryKey: queryKeys.lyrics(track?.id ?? ''),
-    queryFn: () => api.catalog.lyrics(track!.id),
-    enabled: Boolean(track?.hasLyrics) && !offline,
+    queryFn: () => askLyrics(track!.id),
+    enabled: lyricsEnabled,
     staleTime: Infinity,
+  })
+  useFollowPending({
+    queryKey: queryKeys.lyrics(track?.id ?? ''), pending: Boolean(lyrics.data?.pending), enabled: lyricsEnabled, forMs: LYRICS_FOLLOW_MS,
+    ask: (wait, signal) => askLyrics(track!.id, { wait }, { signal }),
+    isPending: answer => Boolean(answer?.pending),
+  })
+  const shownLyrics = playerLyrics({
+    hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: local?.lyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
   })
 
 
@@ -557,10 +575,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     thisDeviceId,
     activeDeviceId: session.activeDeviceId,
     away: snapshot.away,
-    lyrics: lyrics.data ?? local?.lyrics ?? null,
-    // "No lyrics" only once the server said so: before the answer, or after a failure, they may
-    // exist. A retry after a failure shows as loading again.
-    lyricsStatus: !track?.hasLyrics ? 'none' : lyrics.data || local?.lyrics ? 'ready' : offline ? 'none' : lyrics.error && !lyrics.isFetching ? 'failed' : 'loading',
+    lyrics: shownLyrics.lyrics,
+    lyricsStatus: shownLyrics.status,
     retryLyrics: () => void lyrics.refetch(),
     detached: snapshot.detached,
     canDetach: snapshot.canDetach,

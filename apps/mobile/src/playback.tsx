@@ -5,7 +5,7 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -189,8 +189,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
-          resolvePlayback: entry =>
-            resolvePlayback(entry, abr.quality, {
+          resolvePlayback: async entry => {
+            // Downloads and the streaming cache read their indexes off the JavaScript thread at
+            // launch; a song started meanwhile still plays from its file.
+            await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
+            return resolvePlayback(entry, abr.quality, {
               downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
               cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
@@ -200,7 +203,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
                   // The native engine keeps what it streams, under the key the cache gives the stream.
                   .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
               },
-            }, live.current.offline),
+            }, live.current.offline);
+          },
         },
       });
       const updateStreamQuality = () => {
@@ -998,8 +1002,13 @@ function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
 /** Who added the entry, by name, while the session is in a jam; null otherwise. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
-  const jam = useSessionValue(({ session }) => session.jam);
+  const jam = useJam();
   return jam ? addedByName({ jam }, entry) : null;
+}
+
+/** The listening session the session is in ("Listen together"), which names who added each entry. */
+export function useJam(): JamInfo | undefined {
+  return useSessionValue(({ session }) => session.jam);
 }
 
 function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {

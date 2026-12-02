@@ -42,7 +42,7 @@ export async function syncAlbums(userId: string, ids: readonly string[]) {
     }))
     for (const page of pages) {
       if (!page) continue
-      const { discs, versions: _versions, detailPending: _detailPending, ...album } = page
+      const { discs, versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = page
       albums.push({ ...album, discs: discs.map((disc) => ({
         ...disc,
         tracks: disc.tracks.map((track) => {

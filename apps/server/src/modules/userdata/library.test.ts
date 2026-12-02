@@ -30,7 +30,7 @@ vi.mock('../../realtime/index.js', async (importOriginal) => ({
 vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
   ensureArtistDetail: vi.fn(async () => {}),
-  ensureLyrics: vi.fn(async () => {}),
+  ensureLyrics: vi.fn(async () => true),
   warmAlbums: vi.fn(async () => {}),
   albumDetailRun: vi.fn(async () => {}),
 }))

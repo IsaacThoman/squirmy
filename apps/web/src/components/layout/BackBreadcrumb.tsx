@@ -8,6 +8,7 @@ function pageLabel(pathname: string): string | undefined {
     case 'search': return 'Search'
     case 'library': return 'Library'
     case 'liked': return 'Liked Songs'
+    case 'home': return homeSongsLabel(pathname)
     case 'wantlist': return 'Wantlist'
     case 'album': return 'album'
     case 'artist': return matchPath('/artist/:id/releases/:section', pathname) ? 'releases' : 'artist'
@@ -16,6 +17,20 @@ function pageLabel(pathname: string): string | undefined {
     case 'similar': return 'mix'
   }
 }
+
+/**
+ * A Home song row's page (`/home/most-played`) by its row's name ("Most played"): the server's
+ * ids are its titles, lower-cased and hyphenated, and the address is all the breadcrumb has.
+ */
+function homeSongsLabel(pathname: string): string | undefined {
+  const id = matchPath('/home/:section', pathname)?.params.section
+  if (!id) return undefined
+  const words = id.replaceAll('-', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** Pages a breadcrumb leads back from: the ones opened from a list, Liked Songs and Home's song rows among the playlists. */
+const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/home/:section', '/mix/:id', '/similar/track/:id', '/similar/album/:id']
 
 /**
  * Keep the source of each history entry so the breadcrumb can go back through the router.
@@ -41,7 +56,7 @@ export function BackBreadcrumb() {
 
   const source = history.sources.get(key)
   const label = source && source !== pathname ? pageLabel(source) : undefined
-  const detail = ['/album/:id', '/artist/:id', '/playlist/:id', '/mix/:id', '/similar/track/:id', '/similar/album/:id'].some(pattern => matchPath(pattern, pathname))
+  const detail = detailPages.some(pattern => matchPath(pattern, pathname))
   if (!detail || !label) return null
 
   return (

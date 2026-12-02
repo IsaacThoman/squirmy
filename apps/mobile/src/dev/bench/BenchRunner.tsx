@@ -160,6 +160,13 @@ type Result = {
 async function runAll(env: BenchEnv, host: Host, deps: () => Omit<Deps, 'conditions'> & { conditions: never[] }) {
   // Launch: Home settled for the first time after the process started.
   const first = new Ctx(deps());
+  // When the session first answers: its socket's messages wait for nothing else.
+  let onlineAt: number | null = null;
+  const watchOnline = setInterval(() => {
+    if (deps().session.snapshot().connection !== 'online') return;
+    onlineAt = performance.now();
+    clearInterval(watchOnline);
+  }, 5);
   const settledAt = await first.settle(launchStart, { quietMs: 500, timeoutMs: 60_000 });
   const launchPhase = launchWindow?.end();
   const toEpoch = (at: number) => Date.now() - (performance.now() - at);
@@ -170,7 +177,9 @@ async function runAll(env: BenchEnv, host: Host, deps: () => Omit<Deps, 'conditi
     processToHomeMs: settledAt === null ? null : round(toEpoch(settledAt) - processStart),
     jsToHomeMs: settledAt === null ? null : round(toEpoch(settledAt) - bundleStart()),
     processToFirstArtworkMs: images?.firstFinishedAt ? round(images.firstFinishedAt - processStart) : null,
+    jsToOnlineMs: onlineAt === null ? null : round(toEpoch(onlineAt) - bundleStart()),
   };
+  clearInterval(watchOnline);
   host.log(`launch ${JSON.stringify(launch)}`);
 
   for (const [index, scenario] of env.scenarios.entries()) {
