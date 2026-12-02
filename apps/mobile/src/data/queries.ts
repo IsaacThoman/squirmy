@@ -78,7 +78,10 @@ function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefine
     ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
     isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
     hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
-    loadMore: () => { if (more && step) setShown(items.length + step); },
+    // Each step at least doubles what is shown: a native list lays all of a section's rows out
+    // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
+    // square of their length; doubling makes that a handful of steps.
+    loadMore: () => { if (more && step) setShown(items.length + Math.max(step, items.length)); },
   } as PagedQuery<T> & { all?: readonly T[] };
 }
 
