@@ -8,6 +8,7 @@ import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
 import { KeptArtwork, type ArtworkKeeper } from './keptArtwork';
 import { useRealtime } from './realtime';
+import { useShownSubscription } from '../screenVisibility';
 
 /** The size covers are kept at with downloads. */
 const keptSize = 600;
@@ -51,7 +52,7 @@ export function useArtworkImage(artwork: Artwork | null | undefined, size: numbe
     (listener: () => void) => (store && artworkId ? store.subscribe(artworkId, listener) : noSubscription()),
     [artworkId, store],
   );
-  const kept = useSyncExternalStore(subscribe, () => (store && artworkId ? usableCopy(store, artworkId, pixels) : null));
+  const kept = useSyncExternalStore(useShownSubscription(subscribe), () => (store && artworkId ? usableCopy(store, artworkId, pixels) : null));
   return useMemo(() => {
     const uri = kept ?? artworkUrl(serverUrl, artwork, pixels);
     if (!artwork || !uri) return null;
@@ -74,7 +75,7 @@ export function useArtworkSources(): (artwork: Artwork, size: number) => { uri: 
   const serverUrl = useServerUrl();
   const store = use(KeptArtworkContext);
   const subscribe = useCallback((listener: () => void) => (store ? store.subscribeAll(listener) : noSubscription()), [store]);
-  const version = useSyncExternalStore(subscribe, () => store?.version() ?? 0);
+  const version = useSyncExternalStore(useShownSubscription(subscribe), () => store?.version() ?? 0);
   return useCallback((artwork: Artwork, size: number) => {
     void version;
     const pixels = size * PixelRatio.get();
