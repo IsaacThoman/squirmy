@@ -151,6 +151,16 @@ final class CollectionCoverView: UIView {
   private let markIcon = UIImageView()
   private var art: CoverArt?
   private var size: CGFloat = 0
+  /** A gray tile's opacity. */
+  private var baseAlpha: CGFloat = 1
+  /** Its tile is pressed: dimmed on top of its own opacity. */
+  var pressed = false {
+    didSet { if pressed != oldValue { updateAlpha() } }
+  }
+
+  private func updateAlpha() {
+    alpha = baseAlpha * (pressed ? 0.55 : 1)
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -181,7 +191,8 @@ final class CollectionCoverView: UIView {
 
   func configure(_ art: CoverArt, size: CGFloat, colors: ListColors, dim: Bool) {
     self.size = size
-    alpha = dim ? colors.fadedOpacity : 1
+    baseAlpha = dim ? colors.fadedOpacity : 1
+    updateAlpha()
     let radius = art.round == true ? size / 2 : CGFloat(art.radius ?? 8)
     let covers = art.covers ?? []
     let isMosaic = covers.count >= 4

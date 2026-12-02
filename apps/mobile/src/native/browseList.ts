@@ -70,10 +70,11 @@ export const stationKey = (id: string) => `station:${id}`;
 
 /**
  * A station as a tile (`StationTile`): its cover with the station mark, or the radio's gradient
- * without one. It plays rather than opens; offline it is gray, and while a station starts none can be pressed.
+ * without one. It plays rather than opens; offline it is gray, and while a station starts none
+ * can be pressed. `starting`: the station starting, if any.
  */
 export function stationTile(station: StationSummary, { size, radius, subtitle, offline, starting }: {
-  size: number; radius: number; subtitle: string; offline: boolean; starting: boolean;
+  size: number; radius: number; subtitle: string; offline: boolean; starting: string | null;
 }, source: CoverSource): TileSpec {
   const cover: CoverArt = station.artwork
     ? { covers: [source(station.artwork, size) ?? { uri: '' }], radius, mark: 'dot.radiowaves.left.and.right' }
@@ -81,7 +82,8 @@ export function stationTile(station: StationSummary, { size, radius, subtitle, o
   return {
     id: stationKey(station.id), title: station.title, subtitle, cover,
     ...offline ? { dim: true } : {},
-    ...offline || starting ? { disabled: true } : {},
+    ...offline || starting !== null ? { disabled: true } : {},
+    ...starting === station.id ? { busy: true } : {},
     label: collectionLabel({ title: station.title, subtitle }),
   };
 }

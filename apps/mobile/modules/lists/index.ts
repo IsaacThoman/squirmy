@@ -126,6 +126,8 @@ export type TileSpec = {
   /** It opens a page that zooms out of its cover. */
   zoom?: boolean;
   disabled?: boolean;
+  /** A station starting: VoiceOver reads its label ("Starting…") again as it changes. */
+  busy?: boolean;
   label?: string;
   menuLabel?: string;
 };

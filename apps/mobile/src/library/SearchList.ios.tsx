@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListItem, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
@@ -100,12 +100,24 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
   }, [browse, rows, stale]);
   const last = snapshot.sections.at(-2);
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
-    rows.onVisibleRange(ranges);
-    // The next page loads as the end of the results comes near.
+  // The next page loads as the end of the results comes near.
+  const loadNearEnd = useCallback((ranges: VisibleRanges) => {
     const range = last && ranges[last.id];
     if (range && last.items.length && range[1] >= last.items.length - 1) onEndReached?.();
-  }, [last, onEndReached, rows]);
+  }, [last, onEndReached]);
+  // The list reports its ranges again whenever the rows change, but not when a search can page
+  // again with its end already in view, or a page brings no new rows: then the last ranges, taken
+  // with the rows as they still are, are looked at again.
+  const endKey = last ? `${last.id}:${last.items.length}` : '';
+  const lastRanges = useRef({ ranges: {} as VisibleRanges, endKey: '' });
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
+    lastRanges.current = { ranges, endKey };
+    rows.onVisibleRange(ranges);
+    loadNearEnd(ranges);
+  }, [endKey, loadNearEnd, rows]);
+  useEffect(() => {
+    if (lastRanges.current.endKey === endKey) loadNearEnd(lastRanges.current.ranges);
+  }, [endKey, loadNearEnd]);
 
   if (!NativeList || !ListSlot) return null;
   return <View style={styles.page}>
@@ -121,6 +133,8 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     {rows.menus}
   </View>;
 }
+
+type VisibleRanges = Record<string, [number, number]>;
 
 const noop = () => undefined;
 

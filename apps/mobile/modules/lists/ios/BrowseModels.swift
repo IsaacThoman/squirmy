@@ -48,6 +48,8 @@ struct TileSpec: Decodable, Equatable {
   var zoom: Bool?
   /** It can't be pressed now (a station while another starts, or offline). */
   var disabled: Bool?
+  /** A station starting. */
+  var busy: Bool?
   /** What VoiceOver reads for it. */
   var label: String?
   /** A row's ⋯, for VoiceOver ("More options for …"). */

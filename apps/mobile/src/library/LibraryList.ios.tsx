@@ -1,4 +1,4 @@
-import { useCallback, useImperativeHandle, useMemo } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
@@ -77,12 +77,24 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
     if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
   }, [browse, rows]);
   const collectionSection = collections.sections[0]!;
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
-    rows.onVisibleRange(ranges);
-    // The collections' next page loads as their end comes near (a chunk of rows past the view).
+  // The collections' next page loads as their end comes near (a chunk of rows past the view).
+  const loadNearEnd = useCallback((ranges: VisibleRanges) => {
     const range = ranges[collectionSection.id];
     if (range && collectionSection.items.length && range[1] >= collectionSection.items.length - 1) onEndReached?.();
-  }, [collectionSection, onEndReached, rows]);
+  }, [collectionSection, onEndReached]);
+  // The list reports its ranges again whenever the rows change, but not when paging becomes
+  // possible with the end already in view, or a page brings no new rows: then the last ranges,
+  // taken with the rows as they still are, are looked at again.
+  const endKey = `${collectionSection.id}:${collectionSection.items.length}`;
+  const lastRanges = useRef({ ranges: {} as VisibleRanges, endKey: '' });
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
+    lastRanges.current = { ranges, endKey };
+    rows.onVisibleRange(ranges);
+    loadNearEnd(ranges);
+  }, [endKey, loadNearEnd, rows]);
+  useEffect(() => {
+    if (lastRanges.current.endKey === endKey) loadNearEnd(lastRanges.current.ranges);
+  }, [endKey, loadNearEnd]);
 
   if (!NativeList || !ListSlot) return null;
   return <View style={styles.page}>
@@ -97,6 +109,8 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
     {rows.menus}
   </View>;
 }
+
+type VisibleRanges = Record<string, [number, number]>;
 
 const noop = () => undefined;
 

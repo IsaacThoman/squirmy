@@ -76,7 +76,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       const size = railTileSize(homeRailSize(section), width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item => 'preset' in item
         ? stationTile(item, {
-          size, radius: radii.tile, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting !== null,
+          size, radius: radii.tile, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
         }, source)
         : collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
