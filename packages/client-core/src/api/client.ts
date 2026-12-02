@@ -1,6 +1,6 @@
 import {
   ActivityResponse,
-  SyncChanges, SyncChangesQuery, SyncSnapshotPage, SyncSnapshotQuery, SyncTracks, SyncTracksRequest,
+  SyncChanges, SyncChangesQuery, SyncRows, SyncRowsRequest, SyncSnapshotPage, SyncSnapshotQuery, SyncTracks, SyncTracksRequest,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -485,6 +485,7 @@ export function createApiClient(options: ApiClientOptions) {
       snapshot: (query: SyncSnapshotQuery = {}, options?: CallOptions) => get('/sync/snapshot', SyncSnapshotPage, SyncSnapshotQuery.parse(query), options),
       changes: (query: SyncChangesQuery, options?: CallOptions) => get('/sync/changes', SyncChanges, SyncChangesQuery.parse(query), options),
       tracks: (body: SyncTracksRequest) => send('POST', '/sync/tracks', SyncTracks, SyncTracksRequest.parse(body)),
+      rows: (body: Input<typeof SyncRowsRequest>) => send('POST', '/sync/rows', SyncRows, SyncRowsRequest.parse(body)),
     },
     library: {
       roots: () => get('/admin/library/roots', LibraryRootList),

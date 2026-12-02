@@ -234,6 +234,7 @@ describe('the route manifest', () => {
       else if (name === 'sync.snapshot') await method()
       else if (name === 'sync.changes') await method({ since: '0' })
       else if (name === 'sync.tracks') await method({ keys: [] })
+      else if (name === 'sync.rows') await method({})
       else await method('p', 'p')
       const [verb, pattern] = apiRoutes[name as keyof typeof apiRoutes].split(' ') as [string, string]
       expect(calls, name).toEqual([`${verb} /api/v1${pattern.replace(/:\w+/g, 'p')}`])
