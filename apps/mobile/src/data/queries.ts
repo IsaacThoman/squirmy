@@ -11,6 +11,8 @@ import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './a
 import { useFollowPending } from './followPending';
 import { handedOff } from './handoff';
 import type { AlbumMembership } from '../library/librarySearch';
+import type { LibraryStore } from '../library-store/store';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
 import { useTrackStore } from './library';
 import { useScreenQueries } from '../screenVisibility';
 
@@ -44,6 +46,40 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
   const pages = query.data?.pages;
   const items = useMemo(() => pages?.flatMap(page => page.items) ?? (noItems as T[]), [pages]);
   return { ...query, items, loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); } };
+}
+
+type PagedQuery<T> = ReturnType<typeof usePagedQuery<T>>;
+
+/**
+ * Songs a page shows from the library store, kept for queue rows and the lock screen as a
+ * server answer's are (`usePrime`), once the page has drawn.
+ */
+function usePrimeStored(tracks: readonly TrackSummary[] | undefined) {
+  const store = useTrackStore();
+  useEffect(() => {
+    if (tracks?.length) store.prime(tracks);
+  }, [store, tracks]);
+}
+
+/**
+ * A list the library store holds whole, in the shape of `usePagedQuery`'s answer: one page,
+ * nothing more to load. Its query stays disabled meanwhile, so the server's invalidations
+ * reach the list through the store's changes rather than a refetch of every page.
+ */
+function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined, step?: number): PagedQuery<T> & { all?: readonly T[] } {
+  // A long list is drawn a part at a time, as the server's pages were: a list of thousands of
+  // rows built at once holds the frame that opens it. Playing it takes it whole (`all`).
+  const [shown, setShown] = useState(step ?? Infinity);
+  const items = useMemo(() => (stored && stored.length > shown ? stored.slice(0, shown) : stored), [shown, stored]);
+  const data = useMemo(() => items && { pages: [{ items: items as T[], nextCursor: null }], pageParams: [undefined] }, [items]);
+  if (!stored || !items || !data) return query;
+  const more = items.length < stored.length;
+  return {
+    ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
+    isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
+    hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
+    loadMore: () => { if (more && step) setShown(items.length + step); },
+  } as PagedQuery<T> & { all?: readonly T[] };
 }
 
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
@@ -97,9 +133,12 @@ export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabl
   });
 }
 
-/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order. */
+/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
 export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
-  return usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }), enabled);
+  const stored = useStoredLibraryItems(sort);
+  const query = usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }),
+    enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /**
@@ -152,10 +191,17 @@ export function useLibraryAlbumIds(enabled: boolean) {
   }, { enabled });
 }
 
+/** Rows of Liked Songs drawn at once from the library store, and added each time the list nears its end. */
+const likedStep = 300;
+
+/** Liked Songs, newest first: from the library store once it has synced (`all` holds every song), else a page at a time. */
 export function useLikedTracks(enabled = true) {
   const prime = usePrime();
-  return usePagedQuery([...queryKeys.likes(), 'track'],
-    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled);
+  const stored = useStoredLiked();
+  usePrimeStored(enabled ? stored : undefined);
+  const query = usePagedQuery([...queryKeys.likes(), 'track'],
+    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
 export function useHistory() {
@@ -193,11 +239,17 @@ function unlessDropped<T>(value: T, signal: AbortSignal): T {
 }
 
 /** The request behind each kind of page a tile opens, shared by the page and by `usePagePrefetch`. */
-function pageQueries(api: Api, prime: ReturnType<typeof usePrime>) {
+function pageQueries(api: Api, prime: ReturnType<typeof usePrime>, store: LibraryStore | null = null) {
+  // A library album's or playlist's answer is kept in the library store too, which holds what
+  // the page shows the next time it opens.
   return {
     album: (id: string) => ({
       queryKey: queryKeys.album(id),
-      queryFn: async () => prime(await api.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+      queryFn: async () => {
+        const album = await api.catalog.album(id);
+        store?.absorbAlbum(album);
+        return prime(album, value => value.discs.flatMap(disc => disc.tracks));
+      },
     }),
     artist: (id: string) => ({
       queryKey: queryKeys.artist(id),
@@ -205,7 +257,11 @@ function pageQueries(api: Api, prime: ReturnType<typeof usePrime>) {
     }),
     playlist: (id: string) => ({
       queryKey: queryKeys.playlist(id),
-      queryFn: async () => prime(await api.userdata.playlist(id), playlist => playlist.items.map(item => item.track)),
+      queryFn: async () => {
+        const playlist = await api.userdata.playlist(id);
+        store?.absorbPlaylist(playlist);
+        return prime(playlist, value => value.items.map(item => item.track));
+      },
     }),
   };
 }
@@ -229,14 +285,21 @@ function usePagePlaceholder<T>(queryKey: readonly unknown[], id: string, handed:
 export function useAlbum(id: string, { enabled = true, background = false }: { enabled?: boolean; background?: boolean } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
+  const store = useLibraryStore();
+  // A library album opens from the device, whole: the server's answer then adds only its
+  // other versions and More by, which the store does not keep (so it is asked for at once).
+  const stored = useStoredAlbum(id);
   // Looked up once per page: the header draws from the tile that opened it.
-  const initial = usePagePlaceholder(queryKeys.album(id), id, () => handedOff('album', id), data => findAlbumSummary(data, id));
+  const initial = usePagePlaceholder(queryKeys.album(id), id, () => (stored ? undefined : handedOff('album', id)),
+    data => (stored ? undefined : findAlbumSummary(data, id)));
   const [placeholder] = useState(() => initial.summary && albumPlaceholder(initial.summary));
   useScreenQueries(queryKeys.album(id));
   const songs = (album: AlbumDetail) => album.discs.flatMap(disc => disc.tracks);
   const query = useQuery({
-    ...pageQueries(api!, prime).album(id),
+    ...pageQueries(api!, prime, store).album(id),
     enabled: Boolean(api) && enabled,
+    initialData: stored,
+    initialDataUpdatedAt: 0,
     placeholderData: initial.id === id ? placeholder : undefined,
   });
   // An album the server has only heard of (from search or an artist's discography) comes
@@ -275,8 +338,10 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
 } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
+  // A library artist's header is on the device; the rest of its page is the server's.
+  const stored = useStoredArtist(id);
   // As for albums: the header draws at once from the tile or row that opened the page.
-  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id));
+  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id) ?? stored);
   const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
   useScreenQueries(queryKeys.artist(id));
   const query = useQuery({
@@ -299,18 +364,31 @@ export function usePlaylistFolders(enabled: boolean) {
   return useApiQuery(queryKeys.playlistFolders(), api => api.userdata.playlistFolders(), { enabled });
 }
 
-/** A playlist's page. Opened from a tile, its header draws at once from the tile's summary, as an album's does. */
+/**
+ * A playlist's page. One the user can see opens from the library store, which the sync keeps
+ * current: the server is asked again only when the store has not heard from it lately.
+ * Another, opened from a tile, draws its header at once from the tile's summary, as an album's does.
+ */
 export function usePlaylist(id: string, enabled = true) {
   const prime = usePrime();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
+  const store = useLibraryStore();
+  const stored = useStoredPlaylist(id);
   const [placeholder] = useState(() => {
-    if (queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
+    if (stored || queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
     const summary = handedOff('playlist', id);
     return summary && playlistPlaceholder(summary);
   });
   useScreenQueries(queryKeys.playlist(id));
-  return useQuery({ ...pageQueries(api!, prime).playlist(id), enabled: Boolean(api) && enabled, placeholderData: placeholder });
+  const query = useQuery({
+    ...pageQueries(api!, prime, store).playlist(id), enabled: Boolean(api) && enabled, placeholderData: placeholder,
+    initialData: stored,
+    initialDataUpdatedAt: store?.freshAt(),
+  });
+  const items = query.data?.items;
+  usePrimeStored(useMemo(() => (items && items === stored?.items ? items.map(item => item.track) : undefined), [items, stored]));
+  return query;
 }
 
 export type PageKind = 'album' | 'artist' | 'playlist';
@@ -346,10 +424,19 @@ export function usePagePrefetch() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
+  const store = useLibraryStore();
   return useCallback((kind: PageKind, id: string, { later: background = false }: { later?: boolean } = {}) => {
     if (!api || !id) return;
-    const queries = pageQueries(api, prime);
-    const options = (kind === 'album' ? queries.album(id) : kind === 'artist' ? queries.artist(id) : queries.playlist(id)) as Parameters<typeof queryClient.prefetchQuery>[0];
+    // A playlist the library store keeps opens from it with nothing to ask. A library album
+    // is asked for its other versions and More by, with the stored page in the query meanwhile,
+    // so the page never waits on the request for what the store already has.
+    const stored = kind === 'album' ? store?.index.album(id) : kind === 'playlist' ? store?.index.playlist(id) : undefined;
+    if (kind === 'playlist' && stored) return;
+    const queries = pageQueries(api, prime, store);
+    const options = {
+      ...(kind === 'album' ? queries.album(id) : kind === 'artist' ? queries.artist(id) : queries.playlist(id)),
+      ...stored ? { initialData: stored, initialDataUpdatedAt: 0 } : {},
+    } as Parameters<typeof queryClient.prefetchQuery>[0];
     const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery(options);
     if (!background) {
       void fetch();
@@ -360,7 +447,7 @@ export function usePagePrefetch() {
     later.push({ key, run: fetch });
     if (later.length > laterQueued) later.shift();
     runLater();
-  }, [api, prime, queryClient]);
+  }, [api, prime, queryClient, store]);
 }
 
 type PagePrefetch = ReturnType<typeof usePagePrefetch>;

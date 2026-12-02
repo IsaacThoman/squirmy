@@ -69,6 +69,14 @@ describe('createApiClient', () => {
     await expect(loose.catalog.trackSummaries({ tracks: [] })).resolves.toEqual({ tracks: [{ id: 'nope' }] })
   })
 
+  it('checks a snapshot page’s frame but takes its rows as they are', async () => {
+    const page = { seq: '4', library: null, albums: [{ id: 'kept as sent' }], artists: [], playlists: [], likes: [], tracks: [{ id: 'nope' }], nextCursor: null }
+    const api = createApiClient({ baseUrl: '', fetch: respond(200, page) })
+    await expect(api.sync.snapshot()).resolves.toEqual(page)
+    const broken = createApiClient({ baseUrl: '', fetch: respond(200, { ...page, seq: 4 }) })
+    await expect(broken.sync.snapshot()).rejects.toThrow()
+  })
+
   it('throws ApiError with the server code and calls onUnauthorized on 401', async () => {
     const onUnauthorized = vi.fn()
     const api = createApiClient({
