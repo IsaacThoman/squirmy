@@ -37,13 +37,18 @@ export function useStoredPlaylist(id: string): PlaylistDetail | undefined {
   return useStoreRead(index => (id ? index.playlist(id) : undefined));
 }
 
-/** Liked Songs, whole, from the device; undefined until the library has been synced. */
+/**
+ * Liked Songs, whole, from the device; undefined until the library has been synced, and while
+ * the store cannot keep up with the server (`LibraryStore.serves`): the list is then the server's.
+ */
 export function useStoredLiked(): readonly TrackSummary[] | undefined {
-  return useStoreRead(index => index.likedTracks());
+  const store = useLibraryStore();
+  return useStoreRead(index => (store?.serves() ? index.likedTracks() : undefined));
 }
 
-/** The Library's All in `sort`'s order, from the device; undefined until synced. */
+/** The Library's All in `sort`'s order, from the device, as for `useStoredLiked`. */
 export function useStoredLibraryItems(sort: LibraryItemsSort): readonly LibraryItem[] | undefined {
-  return useStoreRead(index => index.libraryItems(sort));
+  const store = useLibraryStore();
+  return useStoreRead(index => (store?.serves() ? index.libraryItems(sort) : undefined));
 }
 

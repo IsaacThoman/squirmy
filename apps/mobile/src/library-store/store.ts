@@ -1,5 +1,5 @@
 import type { ChangePlan } from '@squirmy/client-core';
-import { SYNC_TRACKS_LIMIT, type AlbumDetail, type PlaylistDetail, type SyncChanges, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
+import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
 import type { LibraryStorage } from './database';
 import { LibraryIndex, type Dirty } from './model';
 
@@ -8,6 +8,7 @@ export type SyncApi = {
   snapshot: (query: { cursor?: string }) => Promise<SyncSnapshotPage>;
   changes: (query: { since: string; library?: string }) => Promise<SyncChanges>;
   tracks: (body: { keys: string[] }) => Promise<SyncTracks>;
+  rows: (body: { albums: string[]; artists: string[]; playlists: string[] }) => Promise<SyncRows>;
 };
 
 export type StoreTimings = {
@@ -17,11 +18,16 @@ export type StoreTimings = {
   pullDelayMs: number;
   /** Changes are written this long after the last one. */
   saveDelayMs: number;
-  /** After a failed request, the next try waits this long. */
+  /** After a failed request, the next try waits this long, twice as long after each further failure, up to `retryMaxMs`. */
   retryMs: number;
+  retryMaxMs: number;
+  /** Likes that no longer add up take a new snapshot at most this often. */
+  likesResyncMs: number;
 };
 
-export const storeTimings: StoreTimings = { snapshotDelayMs: 3000, pullDelayMs: 250, saveDelayMs: 1000, retryMs: 30_000 };
+export const storeTimings: StoreTimings = {
+  snapshotDelayMs: 3000, pullDelayMs: 250, saveDelayMs: 1000, retryMs: 30_000, retryMaxMs: 5 * 60_000, likesResyncMs: 60 * 60_000,
+};
 
 /** Whether log position `a` is after `b`. Positions are decimal strings that may outgrow a double's integers. */
 export function seqAfter(a: string, b: string | null): boolean {
@@ -29,8 +35,8 @@ export function seqAfter(a: string, b: string | null): boolean {
   return a.length !== b.length ? a.length > b.length : a > b;
 }
 
-/** The albums and playlists a pull brought. */
-export type Pulled = { albums: string[]; playlists: string[] };
+/** The albums and playlists a pull brought, and when it asked the server for them. */
+export type Pulled = { albums: string[]; playlists: string[]; askedAt: number };
 
 /** What a sync took, for the bench and the logs. */
 export type SyncReport = { kind: 'snapshot' | 'changes'; ms: number; pages: number; tracks: number };
@@ -52,6 +58,12 @@ export class LibraryStore {
   private live = false;
   /** A pull was asked for and has not started yet. */
   private pending = false;
+  /** The last pull failed: the server may not be telling the store what changed. */
+  private failing = false;
+  private failures = 0;
+  private likesResyncAt = 0;
+  /** Rows and keys the server did not answer when asked: not asked for again until a snapshot. */
+  private unanswered = new Set<string>();
   private stopped = false;
   private pulling: Promise<void> | null = null;
   private again = false;
@@ -129,8 +141,26 @@ export class LibraryStore {
 
   /** The socket opened (it asks for what it missed) or closed. */
   setLive(live: boolean): void {
-    this.live = live;
+    if (this.live !== live) {
+      this.live = live;
+      this.emit();
+    }
     if (live) this.requestPull();
+  }
+
+  /**
+   * Whether lists may be read from the store rather than the server: not while the socket is
+   * open and the store's last request failed, which leaves it behind with no end in sight.
+   * Offline it serves whatever it holds, as nothing else can.
+   */
+  serves(): boolean {
+    return !this.failing || !this.live;
+  }
+
+  private setFailing(failing: boolean): void {
+    if (this.failing === failing) return;
+    this.failing = failing;
+    this.emit();
   }
 
   /**
@@ -138,7 +168,7 @@ export class LibraryStore {
    * now while the socket is open and the store has caught up, else when it last did.
    */
   freshAt(): number {
-    return this.live && this.checkedAt > 0 && !this.pending && !this.pulling ? this.now() : this.checkedAt;
+    return this.live && !this.failing && this.checkedAt > 0 && !this.pending && !this.pulling ? this.now() : this.checkedAt;
   }
 
   /** A socket message was recorded at `seq`: the store asks for the changes when it is behind. */
@@ -169,19 +199,24 @@ export class LibraryStore {
     if (!this.index.loaded) return Promise.resolve();
     const run = (async () => {
       try {
+        let current = true;
         do {
           this.again = false;
-          if (!this.index.synced) await this.snapshot();
-          else await this.catchUp();
+          current = !this.index.synced ? await this.snapshot() : await this.catchUp();
         } while (this.again && !this.stopped);
-        this.checkedAt = this.now();
+        if (this.stopped) return;
+        this.failures = 0;
+        this.setFailing(false);
+        // A snapshot whose catching up the server answered with `resync` is not current: the
+        // next pull takes the new snapshot.
+        if (current) this.checkedAt = this.now();
+        else this.retryLater();
       } catch {
-        // Offline or refused: the next socket message or reconnect asks again; a store that
-        // was never filled tries again on its own.
-        if (!this.stopped && !this.index.synced) {
-          clearTimeout(this.retryTimer);
-          this.retryTimer = setTimeout(() => this.requestPull(), this.timings.retryMs);
-        }
+        // Offline or refused: tried again later, sooner if the socket says something new.
+        if (this.stopped) return;
+        this.failures += 1;
+        this.setFailing(true);
+        this.retryLater();
       }
     })();
     // Cleared once the run is over, never before it is the one in `pulling`: a run that ends
@@ -193,6 +228,12 @@ export class LibraryStore {
     return tracked;
   }
 
+  private retryLater(): void {
+    clearTimeout(this.retryTimer);
+    const delay = Math.min(this.timings.retryMs * 2 ** Math.max(0, this.failures - 1), this.timings.retryMaxMs);
+    this.retryTimer = setTimeout(() => this.requestPull(), delay);
+  }
+
   /**
    * A snapshot. The first one (nothing held yet) goes straight into the live index and is
    * written page by page, so a launch that ends before the last page carries on where it
@@ -200,7 +241,8 @@ export class LibraryStore {
    * own, which takes the live one's place once complete: pages keep showing the old rows
    * meanwhile, never half of each.
    */
-  private async snapshot(): Promise<void> {
+  private async snapshot(): Promise<boolean> {
+    this.unanswered = new Set();
     if (this.index.seq === null || this.index.snapshotCursor !== null) return this.fill();
     const started = this.now();
     const next = new LibraryIndex();
@@ -208,7 +250,7 @@ export class LibraryStore {
     let pages = 0;
     do {
       const page = await this.api.snapshot(cursor ? { cursor } : {});
-      if (this.stopped) return;
+      if (this.stopped) return false;
       next.addSnapshotPage(page);
       pages += 1;
       cursor = page.nextCursor ?? undefined;
@@ -218,23 +260,24 @@ export class LibraryStore {
     next.loaded = true;
     this.replaceIndex(next);
     // Changes made while the pages were read. Another resync then waits for the next pull.
-    await this.catchUp(false);
-    if (this.stopped || next !== this.index) return;
+    const current = await this.catchUp(false);
+    if (this.stopped || next !== this.index) return false;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: next.tracks.size };
     console.info(`[library] synced again: ${pages} pages, ${next.tracks.size} songs in ${this.lastSync.ms} ms`);
-    this.tellPulled({ albums: [...next.albums.keys()], playlists: [...next.playlists.keys()] });
+    this.tellPulled({ albums: [...next.albums.keys()], playlists: [...next.playlists.keys()], askedAt: started });
     await this.queueWrite(() => this.storage.replace(next));
+    return current;
   }
 
   /** The first snapshot, into the live index, saved after each page. */
-  private async fill(): Promise<void> {
+  private async fill(): Promise<boolean> {
     const started = this.now();
     const index = this.index;
     let cursor = index.snapshotCursor ?? undefined;
     let pages = 0;
     do {
       const page = await this.api.snapshot(cursor ? { cursor } : {});
-      if (this.stopped || index !== this.index) return;
+      if (this.stopped || index !== this.index) return false;
       index.addSnapshotPage(page);
       cursor = page.nextCursor ?? undefined;
       index.snapshotCursor = cursor ?? null;
@@ -244,11 +287,12 @@ export class LibraryStore {
       await this.queueWrite(() => this.storage.save(index, index.takeDirty()));
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     } while (cursor);
-    await this.catchUp(false);
-    if (this.stopped || index !== this.index) return;
+    const current = await this.catchUp(false);
+    if (this.stopped || index !== this.index) return false;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: index.tracks.size };
     console.info(`[library] synced ${pages} pages, ${index.tracks.size} songs in ${this.lastSync.ms} ms`);
-    this.tellPulled({ albums: [...index.albums.keys()], playlists: [...index.playlists.keys()] });
+    this.tellPulled({ albums: [...index.albums.keys()], playlists: [...index.playlists.keys()], askedAt: started });
+    return current;
   }
 
   private replaceIndex(next: LibraryIndex): void {
@@ -260,40 +304,61 @@ export class LibraryStore {
     this.emit();
   }
 
-  /** `resync`: whether the server's word that the store is too far behind may start a snapshot now. */
-  private async catchUp(resync = true): Promise<void> {
+  /**
+   * The changes since the store's position. `resync`: whether the server's word that the store
+   * is too far behind may start a snapshot now. Resolves with whether the store is current.
+   */
+  private async catchUp(resync = true): Promise<boolean> {
     const started = this.now();
     const index = this.index;
     const changes = await this.api.changes({ since: index.seq!, ...index.library ? { library: index.library.hash } : {} });
-    if (this.stopped || index !== this.index) return;
-    if (changes.resync) {
-      if (resync) await this.snapshot();
-      return;
-    }
+    if (this.stopped || index !== this.index) return false;
+    if (changes.resync) return resync ? this.snapshot() : false;
     const removes = changes.removedAlbums.length + changes.removedArtists.length + changes.removedPlaylists.length > 0 || changes.library !== null;
     index.applyChanges(changes);
-    if (resync && changes.liked && !likesMatch(index, changes.liked)) {
-      // Likes changed in a way the log did not name (a merge, an import): only a snapshot says which.
-      await this.snapshot();
-      return;
+    if (resync && changes.liked && !likesMatch(index, changes.liked) && this.now() - this.likesResyncAt >= this.timings.likesResyncMs) {
+      // Likes changed in a way the log did not name (a merge, an import): only a snapshot says
+      // which. Once in a while: should the two counts disagree for good, not on every pull.
+      this.likesResyncAt = this.now();
+      return this.snapshot();
     }
     const fetched = await this.fillMissing(index);
-    if (this.stopped || index !== this.index) return;
+    if (this.stopped || index !== this.index) return false;
     if (removes) index.dropUnlisted();
     this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + fetched };
     index.changed();
     this.scheduleSave();
-    this.tellPulled({ albums: changes.albums.map(album => album.id), playlists: changes.playlists.map(playlist => playlist.id) });
+    this.tellPulled({ albums: changes.albums.map(album => album.id), playlists: changes.playlists.map(playlist => playlist.id), askedAt: started });
+    return true;
   }
 
-  /** Rows of new playlist items the changes listed without them. */
+  /**
+   * Rows the store's lists name that it does not hold: albums, artists and playlists the
+   * Library's order lists anew (one back after a scan re-added its files), then the songs of
+   * new playlist items. The order does not say which kind an id is, so each is asked for as
+   * all three; the server answers the one it is. What the server does not answer is not asked
+   * for again until the next snapshot.
+   */
   private async fillMissing(index: LibraryIndex): Promise<number> {
-    const missing = index.missingKeys();
+    const ids = index.missingRows().filter(id => !this.unanswered.has(id));
+    for (let start = 0; start < ids.length; start += SYNC_ROWS_LIMIT) {
+      const slice = ids.slice(start, start + SYNC_ROWS_LIMIT);
+      const rows = await this.api.rows({ albums: slice, artists: slice, playlists: slice });
+      if (this.stopped || index !== this.index) return 0;
+      for (const track of rows.tracks) index.putTrack(track);
+      for (const album of rows.albums) index.putAlbum(album);
+      for (const artist of rows.artists) index.putArtist(artist);
+      for (const playlist of rows.playlists) index.putPlaylist(playlist);
+      for (const id of slice) if (!index.albums.has(id) && !index.artists.has(id) && !index.playlists.has(id)) this.unanswered.add(id);
+    }
+    const keys = index.missingKeys().filter(key => !this.unanswered.has(key));
     let fetched = 0;
-    for (let start = 0; start < missing.length; start += SYNC_TRACKS_LIMIT) {
-      const { tracks } = await this.api.tracks({ keys: missing.slice(start, start + SYNC_TRACKS_LIMIT) });
+    for (let start = 0; start < keys.length; start += SYNC_TRACKS_LIMIT) {
+      const slice = keys.slice(start, start + SYNC_TRACKS_LIMIT);
+      const { tracks } = await this.api.tracks({ keys: slice });
       if (this.stopped || index !== this.index) return fetched;
       for (const track of tracks) index.putTrack(track);
+      for (const key of slice) if (!index.tracks.has(key)) this.unanswered.add(key);
       fetched += tracks.length;
     }
     return fetched;
