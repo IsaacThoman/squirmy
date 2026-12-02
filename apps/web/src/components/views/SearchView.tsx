@@ -35,7 +35,7 @@ import { useTrackActions } from '@/player/use-track-actions'
 export type SearchList = {
   /** Null until an answer that may be shown has arrived. */
   items: SearchItem[] | null
-  lyricItems?: SearchItem[]
+  /** Songs found by their credits, listed after `items` (All only). Songs whose lyrics match strongly are among `items`. */
   creditItems?: SearchItem[]
   /** The items answer an earlier query or filter and stay, faded, while the new answer loads. */
   stale: boolean
@@ -44,7 +44,6 @@ export type SearchList = {
   failed: boolean
   /** The catalog could not be searched; what is listed is the server's own music. */
   catalogFailed: boolean
-  unavailable: boolean
   retry: () => void
   /** The failed search is being asked again. */
   retrying?: boolean
@@ -108,7 +107,7 @@ export function SearchView(props: SearchViewProps) {
       first.focus()
     } else if (event.key === 'Enter') {
       // Results of an earlier query are not what Enter should open.
-      const best = term && !list.stale ? (list.items?.[0] ?? list.lyricItems?.[0] ?? list.creditItems?.[0]) : undefined
+      const best = term && !list.stale ? (list.items?.[0] ?? list.creditItems?.[0]) : undefined
       if (!best) return
       event.preventDefault()
       onChoose(best)
@@ -232,17 +231,17 @@ type ResultsProps = {
 }
 
 function Results({ term, filter, list, onChoose }: ResultsProps) {
-  const { items, lyricItems, creditItems, stale, pending, failed, catalogFailed, unavailable, retry, retrying = false, loadMore, hasMore, moreFailed, moreError } = list
-  // Every song found, in the order the page lists them (the list, then lyric and credit matches),
-  // each once: a song whose title and lyrics both match is one song to pick, play or queue.
+  const { items, creditItems, stale, pending, failed, catalogFailed, retry, retrying = false, loadMore, hasMore, moreFailed, moreError } = list
+  // Every song found, in the order the page lists them (the list, then credit matches), each
+  // once: a song whose title and credits both match is one song to pick, play or queue.
   const tracks = useMemo(() => {
     const seen = new Set<string>()
-    return [...(items ?? []), ...(lyricItems ?? []), ...(creditItems ?? [])].flatMap(item => {
+    return [...(items ?? []), ...(creditItems ?? [])].flatMap(item => {
       if (item.type !== 'track' || seen.has(item.track.id)) return []
       seen.add(item.track.id)
       return [item.track]
     })
-  }, [items, lyricItems, creditItems])
+  }, [items, creditItems])
   const songIndexes = useMemo(() => new Map(tracks.map((track, index) => [track.id, index])), [tracks])
   const actions = useTrackActions(tracks)
   const rights = useJamRights()
@@ -250,12 +249,11 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
   const viewer = useViewer()
   const navigate = useNavigate()
   // Songs found can be picked with ⌘/Ctrl-click and Shift-click, as in a track list, across the
-  // list and its Lyrics and Credits sections; a click plays one.
+  // list and its Credits section; a click plays one.
   const rowsList = useRef<HTMLDivElement>(null)
   const keys = useMemo(() => tracks.map(track => track.id), [tracks])
   const selection = useTrackSelection({ tracks, keys, batch: actions.batch, list: rowsList })
 
-  if (unavailable) return <EmptyState icon={<Search />} title="Search is not available yet" description="This server does not answer searches yet. Browse your library in the meantime." />
   if (failed) {
     return (
       <EmptyState
@@ -270,7 +268,7 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
   if (!items) return <ResultsSkeleton />
   const kind = filter === 'all' ? 'results' : filterLabels[filter].toLowerCase()
   // A catalog that could not be searched is no answer: "No results" would say there is nothing to find.
-  if (!items.length && !lyricItems?.length && !creditItems?.length && !pending && !stale && !catalogFailed) {
+  if (!items.length && !creditItems?.length && !pending && !stale && !catalogFailed) {
     return (
       <EmptyState
         icon={<Search />}
@@ -297,6 +295,7 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
           act: action => actions.onAction(action, track, songIndex!),
           navigate: to => void navigate(to),
           rights,
+          blockedArtistIds: viewer?.blockedArtistIds,
         }) : undefined}
         resultMenu={resultMenu}
         onLike={item.type === 'track' ? () => actions.onAction('like', item.track, songIndex!) : undefined}
@@ -324,15 +323,12 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
               {resultRows(items)}
             </ol>
           )}
-          {([
-            { title: 'Lyrics', rows: lyricItems },
-            { title: 'Credits', rows: creditItems },
-          ]).map(({ title, rows }) => rows?.length ? (
-            <section key={title} inert={stale || undefined}>
-              <SectionHeader title={title} />
-              <ol aria-label={`Matching ${title.toLowerCase()}`} className="-mx-2.5 flex flex-col">{resultRows(rows)}</ol>
+          {creditItems?.length ? (
+            <section inert={stale || undefined}>
+              <SectionHeader title="Credits" />
+              <ol aria-label="Matching credits" className="-mx-2.5 flex flex-col">{resultRows(creditItems)}</ol>
             </section>
-          ) : null)}
+          ) : null}
           {selection.bar}
         </div>,
       )}

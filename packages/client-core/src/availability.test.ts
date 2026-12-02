@@ -1,8 +1,9 @@
 import type { AlbumSummary, TrackAvailability } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  albumNote, albumPresentation, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, canFetch, EXPLICIT_OFF_LABEL, explicitBlocked,
-  isArtistBlocked, isPlayable, librarySave, UNAVAILABLE_LABEL, unavailableLabel, type Viewer,
+  albumNote, albumPresentation, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, blockedLabel, canFetch, EXPLICIT_OFF_LABEL,
+  explicitBlocked, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, playableIfUnblocked, TRACK_BLOCKED_LABEL, trackBlockLabel, UNAVAILABLE_LABEL,
+  unavailableLabel, type Viewer,
 } from './availability.js'
 
 const admin: Viewer = { role: 'admin', canAcquire: false }
@@ -73,6 +74,38 @@ describe('blocked artists', () => {
     expect(artistBlocked(track, blocking)).toBe(false)
     expect(isPlayable(track, blocking)).toBe(true)
     expect(albumPresentation({ availability: 'full', artists: [{ id: otherId }] }, blocking)).toBe('normal')
+  })
+})
+
+describe('blocked songs', () => {
+  const artistId = '01900000-0000-7000-8000-000000000001'
+  const blocking: Viewer = { ...admin, blockedArtistIds: [artistId] }
+
+  it('grays a song the viewer blocked, whatever its availability, and words its menu entry', () => {
+    const track = { availability: 'server' as const, blocked: true, artists: [{ id: '01900000-0000-7000-8000-000000000002' }] }
+    expect(isTrackBlocked(track, admin)).toBe(true)
+    expect(isPlayable(track, admin)).toBe(false)
+    expect(playableIfUnblocked(track, admin)).toBe(true)
+    expect(blockedLabel(track, admin)).toBe(TRACK_BLOCKED_LABEL)
+    expect(unavailableLabel(track, admin)).toBe(TRACK_BLOCKED_LABEL)
+    expect(trackBlockLabel(track)).toBe('Unblock song')
+    expect(trackBlockLabel({ ...track, blocked: false })).toBe('Block song')
+  })
+
+  it('counts a song by a blocked artist as blocked, and names the artist first', () => {
+    const byBlocked = { availability: 'server' as const, blocked: false, artists: [{ id: artistId }] }
+    expect(isTrackBlocked(byBlocked, blocking)).toBe(true)
+    expect(blockedLabel(byBlocked, blocking)).toBe(ARTIST_BLOCKED_LABEL)
+    expect(blockedLabel({ ...byBlocked, blocked: true }, blocking)).toBe(ARTIST_BLOCKED_LABEL)
+    expect(trackBlockLabel(byBlocked)).toBe('Block song')
+  })
+
+  it('leaves an unblocked song playable, and keeps blocking apart from availability', () => {
+    const track = { availability: 'none' as const, blocked: false, artists: [] }
+    expect(isTrackBlocked(track, blocking)).toBe(false)
+    expect(blockedLabel(track, blocking)).toBeNull()
+    expect(playableIfUnblocked(track, blocking)).toBe(false)
+    expect(isPlayable({ ...track, availability: 'server' }, blocking)).toBe(true)
   })
 })
 

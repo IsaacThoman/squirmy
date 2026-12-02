@@ -273,6 +273,7 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
       hasLyrics: Boolean(song.lyrics),
       inLibrary: collected,
       rating: null,
+      blocked: false,
     }
     tracksBySlug.set(song.slug, track)
     return track
@@ -300,6 +301,7 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
     wanted: Boolean(seed.wanted),
     library: owned ? 'collection' : null,
     versions: [],
+    moreBy: null,
     ownedVersions: [],
     versionId: null,
   }

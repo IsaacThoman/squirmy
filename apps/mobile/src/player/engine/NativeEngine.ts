@@ -42,6 +42,8 @@ export class NativeEngine implements PlayerEngine {
   private readonly native: SquirmyAudio;
   private readonly listeners = new Set<(event: EngineEvent) => void>();
   private readonly subscriptions: { remove(): void }[];
+  /** Whether the sound goes to AirPlay, as the engine last said: `load` reports it without asking. */
+  private airPlay: boolean | undefined;
   readonly androidNowPlaying?: AndroidNowPlaying;
 
   constructor(private readonly options: NativeEngineOptions) {
@@ -55,6 +57,7 @@ export class NativeEngine implements PlayerEngine {
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
       this.native.addListener('status', ({ entryId, state, positionMs, airPlay }) => {
+        this.airPlay = airPlay;
         if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
@@ -66,9 +69,13 @@ export class NativeEngine implements PlayerEngine {
   }
 
   load(request: EngineLoad): void {
-    this.native.load({ ...item(request), startMs: Math.max(0, request.startMs), autoplay: request.autoplay });
+    const startMs = Math.max(0, request.startMs);
+    this.native.load({ ...item(request), startMs, autoplay: request.autoplay });
     // At once, as the contract has it: the client follows `loading` to know when to look again.
-    this.emit({ type: 'status', status: this.getStatus() });
+    // It is what the engine reports once it has the load, said without asking: asked now, the
+    // engine would hold JavaScript until its feed queue has done the load (up to 60 ms a skip).
+    const { airPlay } = this;
+    this.emit({ type: 'status', status: { entryId: request.entryId, state: 'loading', positionMs: startMs, ...(airPlay === undefined ? {} : { airPlay }) } });
   }
 
   preload(request: EnginePreload | null): void {
@@ -109,6 +116,7 @@ export class NativeEngine implements PlayerEngine {
 
   getStatus(): EngineStatus {
     const { entryId, state, positionMs, airPlay } = this.native.getStatus();
+    this.airPlay = airPlay;
     return { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) };
   }
 

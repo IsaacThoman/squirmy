@@ -3,6 +3,7 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
 import { AccountProvider, createQueryClient, useAccount } from '../account/AccountProvider';
+import { KeptArtworkProvider } from '../data/artwork';
 import { LibraryProvider } from '../data/library';
 import { RealtimeProvider } from '../data/realtime';
 import { DownloadsProvider } from '../downloads/DownloadsProvider';
@@ -32,11 +33,13 @@ export function TvRootLayout() {
             <LibraryProvider>
               <DownloadsProvider>
                 <StreamingCacheProvider>
-                  <PlaybackProvider>
-                    <OwnPlaylistsProvider>
-                      <Routes />
-                    </OwnPlaylistsProvider>
-                  </PlaybackProvider>
+                  <KeptArtworkProvider>
+                    <PlaybackProvider>
+                      <OwnPlaylistsProvider>
+                        <Routes />
+                      </OwnPlaylistsProvider>
+                    </PlaybackProvider>
+                  </KeptArtworkProvider>
                 </StreamingCacheProvider>
               </DownloadsProvider>
             </LibraryProvider>

@@ -483,7 +483,7 @@ function fits(placed: Placed, recent: Placed[], level: (typeof levels)[number]):
 type Ranked = Pick<Candidate, 'id' | 'albumId' | 'artistIds' | 'primaryArtistId' | 'owned' | 'related' | 'score'>
 
 type PickOptions = {
-  /** Recordings by blocked artists: kept in the list (grayed out and skipped), never crowding out playable music. */
+  /** Recordings the user blocked, or by artists they blocked: kept in the list (grayed out and skipped), never crowding out playable music. */
   blocked?: ReadonlySet<string>
   /** Require the first pick to be unblocked when any unblocked candidate exists. */
   requirePlayableFirst?: boolean

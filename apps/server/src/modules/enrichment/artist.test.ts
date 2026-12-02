@@ -15,7 +15,7 @@ import { deezerDiscography, detachDeezerArtist } from './deezer-rows.js'
 import { remoteImage } from '../artwork/index.js'
 import { newPublicId } from '../../lib/ids.js'
 import { artistDetailRun, ensureArtistDetail } from './detail.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 import { artistRow, artistStub } from '../../test/enrichment-stubs.js'
 
 const radiohead = 'a74b1b7f-71a5-4011-9441-d0b5e4122711'
@@ -44,7 +44,7 @@ describe('artist detail', () => {
   })
   // Recording waits out MusicBrainz's rate limit.
   beforeEach(() => setDetailBudget(60_000))
-  afterAll(() => setDetailBudget(4000))
+  afterAll(() => resetDetailBudget())
 
   it('bridges a Deezer artist by URL relation into the MusicBrainz row and fills in profile, discography, image, bio and top tracks', async () => {
     const existing = await artistStub({ name: 'Radiohead', mbid: radiohead })
@@ -219,7 +219,7 @@ describe('artist detail, first answer and pictures', () => {
     userId = (await createUser()).id
   })
   beforeEach(() => setDetailBudget(60_000))
-  afterAll(() => setDetailBudget(4000))
+  afterAll(() => resetDetailBudget())
 
   it('answers with Deezer’s dated discography before MusicBrainz’s is in', async () => {
     const existing = await artistStub({ name: 'Radiohead', mbid: radiohead })
@@ -285,7 +285,7 @@ describe('artist detail, first answer and pictures', () => {
 
   it('moves a namesake’s Deezer page and the albums made from it to an artist of its own', async () => {
     const id = await artistStub({ name: 'Relaxing Rain Sounds Hub', mbid: '11111111-2222-4333-8444-000000000009', deezerId: 156692872 })
-    const created = await deezerDiscography(id, '156692872')
+    const { created } = await deezerDiscography(id, '156692872')
     expect(created.length).toBeGreaterThan(0)
     await detachDeezerArtist(id, '156692872', created)
     const [moved] = await db.execute<{ artistId: string; albums: number }>(sql`

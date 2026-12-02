@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { AppRoutes } from '@/App'
 import { setSignedInUser } from '@/auth/session'
-import { album, artists, home, mixes, personalHome, similarMixDetail, summary, track } from '@/fixtures/catalog'
+import { album, artists, home, libraryTracks, mixes, personalHome, similarMixDetail, summary, track } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
 import { dataTransfer } from '@/test/data-transfer'
 import { renderWithApp } from '@/test/render'
@@ -128,6 +128,66 @@ describe('personal home', () => {
     ] })
     await screen.findByRole('region', { name: 'Jump back in' })
     expect(screen.queryByRole('heading', { name: 'From a newer server' })).toBeNull()
+  })
+})
+
+describe('Home song rows', () => {
+  const songs = libraryTracks.slice(0, 7)
+  const mostPlayed = { kind: 'tracks', id: 'most-played', title: 'Most played', tracks: songs } as const
+  const context = { type: 'other', id: 'most-played', title: 'Most played' }
+  const seeds = songs.map(song => expect.objectContaining({ trackId: song.id }))
+
+  it('shows the first five songs and plays the whole row from one, under the row’s name', async () => {
+    const fake = renderHome({ sections: [mostPlayed] })
+    const row = await screen.findByRole('region', { name: 'Most played' })
+    expect(within(row).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(row).getByRole('link', { name: 'See all' })).toHaveAttribute('href', '/home/most-played')
+    await userEvent.click(within(row).getByRole('button', { name: `Play ${songs[2]!.title}` }))
+    await waitFor(() => expect(fake.socket.commands.find(command => command.type === 'playTracks')).toMatchObject({ tracks: seeds, startIndex: 2, context }))
+  })
+
+  it('has no See all when the row shows every song', async () => {
+    renderHome({ sections: [{ ...mostPlayed, tracks: songs.slice(0, 5) }] })
+    const row = await screen.findByRole('region', { name: 'Most played' })
+    expect(within(row).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(row).queryByRole('link', { name: 'See all' })).toBeNull()
+  })
+
+  it('opens See all as a read-only playlist that plays under the row’s name, with a breadcrumb back to Home', async () => {
+    const fake = renderHome({ sections: [mostPlayed] })
+    await userEvent.click(within(await screen.findByRole('region', { name: 'Most played' })).getByRole('link', { name: 'See all' }))
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Most played' })
+    expect(within(heading.closest('header')!).getByText('From Home')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to Home' })).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: 'Most played tracks' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(songs.length)
+    expect(screen.queryByRole('button', { name: /^Move/ })).toBeNull()
+
+    await userEvent.click(within(list).getByRole('button', { name: `Play ${songs[6]!.title}` }))
+    await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ tracks: seeds, startIndex: 6, context }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Shuffle' }))
+    await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ context, shuffle: true, startedFrom: 'collection' }))
+  })
+
+  it('names the row in the breadcrumb of a page opened from it', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.home.mockResolvedValue({ sections: [mostPlayed] })
+    renderWithApp(<AppRoutes />, '/home/most-played', fake.services)
+    const list = await screen.findByRole('list', { name: 'Most played tracks' })
+    // Directly opened, it has nowhere to go back to.
+    expect(screen.queryByRole('navigation', { name: 'Back navigation' })).toBeNull()
+    const albumLink = within(list).getAllByRole('link').find(link => link.getAttribute('href')?.startsWith('/album/'))!
+    await userEvent.click(albumLink)
+    expect(await screen.findByRole('button', { name: 'Back to Most played' })).toBeInTheDocument()
+  })
+
+  it('says a row Home no longer has is not here', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.home.mockResolvedValue({ sections: [mostPlayed] })
+    renderWithApp(<AppRoutes />, '/home/rediscover', fake.services)
+    expect(await screen.findByRole('heading', { name: 'Nothing here' })).toBeInTheDocument()
   })
 })
 

@@ -316,6 +316,7 @@ final class FakeOutput: AudioOutput {
   init(sampleRate: Double) { self.sampleRate = sampleRate }
 
   func currentFrame() -> Double { Double(time) }
+  var clock: () -> Double { { [unowned self] in Double(self.time) } }
 
   func setRate(_ rate: Float, at frame: Int64) {
     if frame != time { dropTaken() }
@@ -515,13 +516,13 @@ final class Harness {
   var onEvent: ((EngineEvent) -> Void)?
 
   /// `sources` replaces the fixture files of `factory`, such as a `StreamStore` on a fake server.
-  init(rate: Double = Fixtures.rate, fadeIn: Double = 0, sources: SourceFactory? = nil,
+  init(rate: Double = Fixtures.rate, fadeIn: Double = 0, sources: SourceFactory? = nil, spectrum: SpectrumMeter? = nil,
        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
     output = FakeOutput(sampleRate: rate)
     var config = EngineConfig()
     config.manualTicks = true
     config.fadeIn = fadeIn
-    engine = Engine(output: output, factory: sources ?? factory, config: config, now: now)
+    engine = Engine(output: output, factory: sources ?? factory, config: config, spectrum: spectrum, now: now)
     engine.listener = { [weak self] event in
       guard let self else { return }
       self.onEvent?(event)

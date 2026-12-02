@@ -1,4 +1,5 @@
-import { useNavigation, useRootNavigationState, type Href } from 'expo-router';
+import { useRootNavigationState, useRoute, type Href } from 'expo-router';
+import { routeBefore } from './routeBefore';
 import { tabIn, type Tab } from './tabs';
 
 export type { Tab };
@@ -27,10 +28,10 @@ export function usePageLinks() {
 
 /** The prior screen in this tab's stack, named the way it appears in the app. */
 export function useBrowseBackLabel() {
-  const navigation = useNavigation();
-  const tab = useCurrentTab();
-  const state = navigation.getState();
-  const previous = state?.routes[state.index - 1]?.name.split('/')[0];
+  const root = useRootNavigationState();
+  const { key } = useRoute();
+  const tab = tabIn(root);
+  const previous = routeBefore(root, key);
   switch (previous) {
     case 'index': return { home: 'Home', library: 'Library', search: 'Search' }[tab];
     case 'album': return 'Album';

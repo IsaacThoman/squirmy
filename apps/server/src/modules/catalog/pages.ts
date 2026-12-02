@@ -1,15 +1,16 @@
 /** Artist, album and track pages. Ids from clients may be stale; each page follows merge redirects. */
 import {
   ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW,
-  type AlbumDetail, type AlbumDisc, type AlbumPage, type ArtistDetail, type ArtistReleasesQuery, type ArtistSection, type ArtistSectionKey, type Lyrics, type TrackSummary,
+  type AlbumDetail, type AlbumDisc, type AlbumPage, type AlbumSummary, type ArtistDetail, type ArtistReleasesQuery, type ArtistSection, type ArtistSectionKey, type Lyrics, type TrackSummary,
 } from '@squirmy/contracts'
+import { relatedAlbums } from '@squirmy/client-core'
 import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { queueAlbumResolve } from '../acquisition/coverage.js'
-import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics } from '../enrichment/detail.js'
+import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
 import { canStartArtistRadio, similarArtists } from '../radio/index.js'
@@ -18,6 +19,7 @@ import { canonicalRelease, collectionCounts, collectionFile } from './availabili
 import { cleanTrackList } from './explicit.js'
 import { editionOf, shownVersion } from './versions.js'
 import { resolveOne } from './redirects.js'
+import { uuidArray } from './sql.js'
 import { alignedTrackSummaries, albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const TOP_TRACKS = 10
@@ -195,14 +197,15 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
  * server holds (`shownVersion`) and its other versions (`albumVersionIds`). Fetches missing
  * detail first.
  */
-export async function albumDetail(userId: string, id: string): Promise<AlbumDetail> {
-  const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'))
+export async function albumDetail(userId: string, id: string, options: DetailOptions = {}): Promise<AlbumDetail> {
+  const settled = await ensureAlbumDetail(await resolveOrThrow('albums', id, 'album'), options)
   // Completing a stub may merge it into the album's existing row.
   const albumId = await resolveOrThrow('albums', id, 'album')
   // The edition whose songs the page lists: the viewer's pick, else the album's own.
   const shown = await shownVersion(userId, albumId)
-  const [[summary], [extra], tracks, { wantlistEnabled }, versions] = await Promise.all([
-    albumSummaries([albumId]),
+  const summaries = albumSummaries([albumId])
+  const [[summary], [extra], tracks, { wantlistEnabled }, related] = await Promise.all([
+    summaries,
     db.execute<{
       releaseDate: string | null; genres: string[]; description: string | null; label: string | null; liked: boolean; wanted: boolean
       library: 'collection' | 'saved' | null
@@ -220,16 +223,19 @@ export async function albumDetail(userId: string, id: string): Promise<AlbumDeta
       where a.id = ${albumId}`),
     albumTrackList(albumId, shown.editionId),
     getServerSettings(),
-    albumVersionIds(albumId).then(albumSummaries),
+    Promise.all([summaries, albumVersionIds(albumId).then(albumSummaries)])
+      .then(([[album], named]) => album ? relatedTo(album, named) : { versions: named, moreBy: null }),
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
+  // Its other versions are a tap away.
+  void warmAlbums(related.versions.map((version) => version.id))
 
   // Clean versions stand in for explicit songs for a user who has explicit content off.
-  const summaries = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
-  await queueAlbumResolve(summaries.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
+  const trackRows = await cleanTrackList(userId, await alignedTrackSummaries(userId, tracks.map((track) => ({ id: track.recordingId, albumId }))), albumId)
+  await queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {
-    const summary = summaries[index]
+    const summary = trackRows[index]
     if (!summary) continue
     let disc = discs.at(-1)
     if (disc?.disc !== track.disc) {
@@ -243,7 +249,7 @@ export async function albumDetail(userId: string, id: string): Promise<AlbumDeta
   const durationMs = discs.reduce((total, disc) => total + disc.tracks.reduce((sum, track) => sum + track.durationMs, 0), 0)
   // A switched-off wantlist keeps its rows but marks nothing as wanted.
   return {
-    ...summary, ...extra, wanted: wantlistEnabled && extra.wanted, durationMs, discs, versions,
+    ...summary, ...extra, wanted: wantlistEnabled && extra.wanted, durationMs, discs, ...related,
     ownedVersions: shown.versions, versionId: shown.pickedId,
     ...(settled ? {} : { detailPending: true as const }),
   }
@@ -253,6 +259,44 @@ export async function albumDetail(userId: string, id: string): Promise<AlbumDeta
 const sectionTitles: Record<ArtistSectionKey, string> = {
   album: 'Albums', mixtape: 'Mixtapes', ep: 'EPs', single: 'Singles', live: 'Live albums', compilation: 'Compilations',
   soundtrack: 'Soundtracks', other: 'Other releases', appears_on: 'Appears on',
+}
+
+/** The artist page's sections of a discography: the first `ARTIST_SECTION_PREVIEW` releases of each, and how many it has. */
+async function artistSections(rows: readonly DiscographyRow[], section: (row: DiscographyRow) => ArtistSectionKey): Promise<ArtistSection[]> {
+  const bySection = new Map<ArtistSectionKey, DiscographyRow[]>()
+  for (const row of rows) {
+    const key = section(row)
+    const list = bySection.get(key)
+    if (list) list.push(row)
+    else bySection.set(key, [row])
+  }
+  const keys = ARTIST_SECTION_KEYS.filter((key) => bySection.has(key))
+  const previewed = new Set(keys.flatMap((key) => bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).map((row) => row.id)))
+  const summaries = await albumSummaries(rows.filter((row) => previewed.has(row.id)).map((row) => row.id))
+  const byId = new Map(summaries.map((album) => [album.id, album]))
+  return keys.map((key) => ({
+    key,
+    title: sectionTitles[key],
+    total: bySection.get(key)!.length,
+    items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).flatMap((row) => byId.get(row.id) ?? []),
+  }))
+}
+
+/**
+ * What an album page shows after its songs (client-core's `relatedAlbums`): its other versions,
+ * and more by its lead artist, from that artist's page as it stands (not filled in first), so
+ * the album page needs no second request.
+ */
+async function relatedTo(album: AlbumSummary, named: AlbumSummary[]): Promise<Pick<AlbumDetail, 'versions' | 'moreBy'>> {
+  const lead = album.artists[0]
+  if (!lead) return { versions: named, moreBy: null }
+  const [[artist], { rows, section }] = await Promise.all([
+    db.execute<{ name: string; mbid: string | null }>(sql`select name, mbid::text as mbid from artists where id = ${lead.id}`),
+    discography(lead.id),
+  ])
+  if (!artist) return { versions: named, moreBy: null }
+  const { versions, more } = relatedAlbums({ ...album, versions: named }, { mbid: artist.mbid, sections: await artistSections(rows, section) })
+  return { versions, moreBy: more.length ? { artist: { id: lead.id, name: artist.name }, albums: more } : null }
 }
 
 const hasSecondary = (row: DiscographyRow, type: string) => row.secondaryTypes.some((one) => one.toLowerCase() === type)
@@ -335,8 +379,8 @@ export async function discography(artistId: string): Promise<{ rows: Discography
  * server, then popularity. MusicBrainz's placeholders (Various Artists) have none, no
  * radio, no similar artists and no profile beyond the name: they stand for no one in particular.
  */
-export async function artistDetail(userId: string, id: string): Promise<ArtistDetail> {
-  const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'))
+export async function artistDetail(userId: string, id: string, options: DetailOptions = {}): Promise<ArtistDetail> {
+  const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'), options)
   const artistId = await resolveOrThrow('artists', id, 'artist')
   const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`)
   const placeholder = Boolean(artist?.mbid && specialPurposeArtists.has(artist.mbid))
@@ -357,28 +401,17 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
   // compilations to this artist") and Wikipedia's article is about compilation albums.
   if (placeholder) Object.assign(profile, { disambiguation: null, bio: null, bioUrl: null, genres: [] })
 
-  const bySection = new Map<ArtistSectionKey, DiscographyRow[]>()
-  for (const row of rows) {
-    const key = section(row)
-    const list = bySection.get(key)
-    if (list) list.push(row)
-    else bySection.set(key, [row])
-  }
-  const keys = ARTIST_SECTION_KEYS.filter((key) => bySection.has(key))
-  const previewed = new Set(keys.flatMap((key) => bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).map((row) => row.id)))
-  const shown = rows.filter((row) => previewed.has(row.id))
-  const [summaries, topTracks, composedOrProduced] = await Promise.all([
-    albumSummaries(shown.map((row) => row.id)),
+  const [sections, topTracks, composedOrProduced] = await Promise.all([
+    artistSections(rows, section),
     trackSummaries(userId, top.map((trackId) => ({ id: trackId }))),
     trackSummaries(userId, composed.map((id) => ({ id }))),
   ])
-  const byId = new Map(summaries.map((album) => [album.id, album]))
-  const sections: ArtistSection[] = keys.map((key) => ({
-    key,
-    title: sectionTitles[key],
-    total: bySection.get(key)!.length,
-    items: bySection.get(key)!.slice(0, ARTIST_SECTION_PREVIEW).flatMap((row) => byId.get(row.id) ?? []),
-  }))
+  // What the page shows is a tap away: its releases (an album page's "More by" is this page
+  // too) and its similar artists' lead albums; the first section and the leads go first.
+  const ids = (list: readonly ArtistSection[]) => list.flatMap((one) => one.items.map((album) => album.id))
+  void similarLeadAlbums(similar.map((artist) => artist.id))
+    .then((leads) => warmAlbums([...ids(sections.slice(0, 1)), ...leads, ...ids(sections.slice(1))]))
+    .catch(() => {})
   const led = rows.filter((row) => row.led)
   return {
     ...summary,
@@ -392,6 +425,20 @@ export async function artistDetail(userId: string, id: string): Promise<ArtistDe
     radio: summary.blocked ? false : radio,
     ...(settled ? {} : { detailPending: true as const }),
   }
+}
+
+/**
+ * Each artist's lead album: the newest album (by type) it leads, which its page lists first
+ * under Albums. In the artists' order; an artist with none is left out.
+ */
+async function similarLeadAlbums(artistIds: readonly string[]): Promise<string[]> {
+  if (artistIds.length === 0) return []
+  const rows = await db.execute<{ id: string; artistId: string }>(sql`
+    select distinct on (a.primary_artist_id) a.id, a.primary_artist_id as "artistId" from albums a
+    where a.primary_artist_id = any(${uuidArray([...artistIds])}) and a.merged_into_id is null and a.edition_of_id is null and a.type = 'album'
+    order by a.primary_artist_id, coalesce(a.release_date, a.year::text) desc nulls last, a.id`)
+  const byArtist = new Map(rows.map((row) => [row.artistId, row.id]))
+  return artistIds.flatMap((artistId) => byArtist.get(artistId) ?? [])
 }
 
 async function composedOrProducedIds(artistId: string): Promise<string[]> {
@@ -503,10 +550,10 @@ type StoredLyrics = Omit<Lyrics, 'lines' | 'pending'>
 
 /**
  * Stored lyrics, looked up first when the track has none yet: null when there are none, or
- * `pending` when the lookup is still running once the page's budget is spent.
+ * `pending` when the lookup is still running once the budget (or the client's `wait`) is spent.
  */
-async function lookedUpLyrics(recordingId: string): Promise<StoredLyrics | null | 'pending'> {
-  const settled = await ensureLyrics(recordingId)
+async function lookedUpLyrics(recordingId: string, options: DetailOptions = {}): Promise<StoredLyrics | null | 'pending'> {
+  const settled = await ensureLyrics(recordingId, options)
   const [row] = await db.execute<StoredLyrics & { known: boolean }>(sql`
     select recording_id as "trackId", synced, plain, translation, romanized, instrumental, source,
       synced is not null or plain is not null or instrumental as known
@@ -527,10 +574,13 @@ export async function storedTrackLyrics(id: string): Promise<StoredLyrics> {
   return lyrics
 }
 
-/** A track's lyrics, `pending` while they are still being looked up (`Lyrics.pending`). 404 `lyrics_not_found` when there are none. */
-export async function trackLyrics(id: string): Promise<Lyrics> {
+/**
+ * A track's lyrics, `pending` while they are still being looked up (`Lyrics.pending`); with
+ * `waitMs` it holds on the lookup (`ensureLyrics`). 404 `lyrics_not_found` when there are none.
+ */
+export async function trackLyrics(id: string, options: DetailOptions = {}): Promise<Lyrics> {
   const recordingId = await resolveOrThrow('recordings', id, 'track')
-  const lyrics = await lookedUpLyrics(recordingId)
+  const lyrics = await lookedUpLyrics(recordingId, options)
   if (lyrics === 'pending') {
     return { trackId: recordingId, synced: null, plain: null, instrumental: false, source: 'lrclib', lines: [], pending: true }
   }

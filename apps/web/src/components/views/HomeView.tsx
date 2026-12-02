@@ -1,5 +1,6 @@
 import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts'
 import { FolderPlus, Search } from 'lucide-react'
+import { useMemo } from 'react'
 import { Link } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, RadioCard, StationCard } from '@/components/music/Cards'
@@ -10,6 +11,7 @@ import { RailSkeleton } from '@/components/music/Skeletons'
 import { Button } from '@/components/ui/button'
 import { ProgressBar } from '@/components/ui/feedback'
 import { plural } from '@/lib/format'
+import { usePlayerControls } from '@/player/player-context'
 import { useMixMenu } from '@/player/use-mix-menu'
 import { useTrackActions } from '@/player/use-track-actions'
 
@@ -90,7 +92,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
                 </Rail>
               )
             case 'tracks':
-              return <TrackSection key={section.id} title={section.title} tracks={section.tracks} />
+              return <TrackSection key={section.id} section={section} />
             default:
               return null
           }
@@ -130,12 +132,29 @@ function HomeMixCard({ mix, onPlay }: { mix: MixSummary; onPlay: () => void }) {
   return <MixCard mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} />
 }
 
-function TrackSection({ title, tracks }: Pick<Extract<HomeSection, { kind: 'tracks' }>, 'title' | 'tracks'>) {
-  const actions = useTrackActions(tracks)
+/** Songs a Home song row shows before See all, as on the phone. */
+const HOME_SONG_LIMIT = 5
+
+/** Where a Home song row's See all leads: the page of all its songs, `/home/:section`. */
+const homeSongsHref = (sectionId: string) => `/home/${encodeURIComponent(sectionId)}`
+
+/**
+ * A song row (Rediscover, Most played): its first few songs, with the rest a See all away. A row
+ * plays the whole list from that song, under the row's name, as its page does.
+ */
+function TrackSection({ section }: { section: Extract<HomeSection, { kind: 'tracks' }> }) {
+  const { id, title, tracks } = section
+  const controls = usePlayerControls()
+  const context = useMemo(() => ({ type: 'other', id, title }) as const, [id, title])
+  const shown = useMemo(() => tracks.slice(0, HOME_SONG_LIMIT), [tracks])
+  const actions = useTrackActions(shown, context, {
+    onPlay: index => controls.playTracks(tracks, index, context),
+    onContinue: index => controls.continueFrom(tracks, index, context),
+  })
   return (
-    <section>
-      <SectionHeader title={title} />
-      <div className="-mx-2"><TrackList label={title} tracks={tracks} variant="compact" header={false} {...actions} /></div>
+    <section aria-label={title}>
+      <SectionHeader title={title} href={tracks.length > HOME_SONG_LIMIT ? homeSongsHref(id) : undefined} />
+      <div className="-mx-2"><TrackList label={title} tracks={shown} variant="compact" header={false} {...actions} /></div>
     </section>
   )
 }

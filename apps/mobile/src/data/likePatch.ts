@@ -1,4 +1,4 @@
-import type { ChangePlan } from '@squirmy/client-core';
+import { entityIds, type ChangePlan } from '@squirmy/client-core';
 import type { Page, TrackSummary } from '@squirmy/contracts';
 import type { InfiniteData } from '@tanstack/react-query';
 
@@ -38,12 +38,16 @@ function isTrack(value: Record<string, unknown>): boolean {
   return typeof value.durationMs === 'number' && typeof value.artistCredit === 'string' && 'availability' in value;
 }
 
-/** The first track summary with this id anywhere in `data`. */
+/** The first track summary with this id anywhere in `data`, a cached answer (one that does not name it is not walked). */
 export function findTrack(data: unknown, id: string): TrackSummary | undefined {
+  return entityIds(data).has(id) ? searchTrack(data, id) : undefined;
+}
+
+function searchTrack(data: unknown, id: string): TrackSummary | undefined {
   if (!data || typeof data !== 'object') return undefined;
   if (Array.isArray(data)) {
     for (const item of data) {
-      const found = findTrack(item, id);
+      const found = searchTrack(item, id);
       if (found) return found;
     }
     return undefined;
@@ -51,7 +55,7 @@ export function findTrack(data: unknown, id: string): TrackSummary | undefined {
   const record = data as Record<string, unknown>;
   if (record.id === id && isTrack(record)) return record as TrackSummary;
   for (const value of Object.values(record)) {
-    const found = findTrack(value, id);
+    const found = searchTrack(value, id);
     if (found) return found;
   }
   return undefined;

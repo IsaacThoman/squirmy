@@ -19,7 +19,7 @@ vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
 const track: TrackSummary = {
   id: 't1', mbid: null, title: 'Slow Tide', artistCredit: 'Low Hum', artists: [],
   durationMs: 180_000, album: null, disc: null, position: null, availability: 'server',
-  liked: false, explicit: false, hasLyrics: false, inLibrary: false, rating: null,
+  liked: false, explicit: false, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 };
 const detail: MixDetail = {
   id: 'm1', name: 'Similar to Slow Tide', description: 'Low Hum',

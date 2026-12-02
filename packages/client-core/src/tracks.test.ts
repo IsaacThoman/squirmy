@@ -19,6 +19,7 @@ const summary = (n: number, albumId: string | null = null): TrackSummary => ({
   hasLyrics: false,
   inLibrary: false,
   rating: null,
+  blocked: false,
 })
 
 /** An answer of `POST /tracks/summaries` that names, for each summary, its own id as the one asked for. */
