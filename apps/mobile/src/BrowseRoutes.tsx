@@ -29,6 +29,13 @@ function useTabMounted(visible: boolean): boolean {
 type StackState = { index: number; routes: readonly { key: string }[] };
 const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
 
+/** The key of the front screen of the stack under the tab route `tabKey`, in the navigation state being rendered. */
+function frontScreen(state: { routes: readonly { key: string; state?: unknown }[] }, tabKey: string): string | undefined {
+  const stack = state.routes.find(one => one.key === tabKey)?.state as { index?: number; routes?: readonly { key?: string }[] } | undefined;
+  if (!stack?.routes?.length) return undefined;
+  return stack.routes[stack.index ?? stack.routes.length - 1]?.key;
+}
+
 /**
  * A tab's stack. Only its front screen in the selected tab runs: the others are frozen
  * (react-native-screens keeps showing their last frame, so the swipe back and the zoom back
@@ -41,6 +48,10 @@ export function BrowseStack() {
   useSharedPagePrefetch();
   const route = useRoute();
   const visible = useNavigationState(state => isFront(state, route.key));
+  // Read from the state being rendered: `navigation.getState()` while the stack renders a push is
+  // the stack before it, which froze the page just pushed (front, but not yet in that state) after
+  // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
+  const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
@@ -48,8 +59,11 @@ export function BrowseStack() {
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
     // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
-    unstable_nativeProps: { freezeOnBlur: true, shouldFreeze: mounted && !(visible && isFront(navigation.getState(), screen.key)) },
-  }), [colors.background, mounted, visible]);
+    unstable_nativeProps: {
+      freezeOnBlur: true,
+      shouldFreeze: mounted && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+    },
+  }), [colors.background, front, mounted, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
