@@ -197,3 +197,17 @@ export async function propAbove(match: Match, name: string, index = 0): Promise<
   }
   return undefined;
 }
+
+/**
+ * The id of the first native list mounted whose id starts with `name` (`useListId`): its tiles
+ * are UIKit cells, which the React tree can't find, but the list can say where they are.
+ */
+export function nativeListId(name: string): string | undefined {
+  for (const root of roots()) {
+    for (const fiber of walk(root)) {
+      const { listId } = props(fiber);
+      if (typeof listId === 'string' && listId.startsWith(`${name}-`)) return listId;
+    }
+  }
+  return undefined;
+}
