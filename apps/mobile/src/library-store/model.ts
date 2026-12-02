@@ -114,7 +114,7 @@ export class LibraryIndex {
 
   putTrack(track: TrackSummary): void {
     const key = syncTrackKey(track);
-    if (this.tracks.get(key) === track) return;
+    if (same(this.tracks.get(key), track)) return;
     this.tracks.set(key, track);
     let keys = this.keysOf.get(track.id);
     if (!keys) this.keysOf.set(track.id, keys = new Set());
@@ -123,17 +123,20 @@ export class LibraryIndex {
   }
 
   putAlbum(album: SyncAlbum): void {
+    if (same(this.albums.get(album.id), album)) return;
     this.albums.set(album.id, album);
     this.dirty.albums.add(album.id);
   }
 
   putArtist(artist: SyncArtist): void {
+    if (same(this.artists.get(artist.id), artist)) return;
     this.artists.set(artist.id, artist);
     this.dirty.artists.add(artist.id);
   }
 
   putPlaylist(playlist: SyncPlaylist): void {
     const { items, ...head } = playlist;
+    if (same(this.playlists.get(playlist.id), head) && same(this.items.get(playlist.id), items)) return;
     this.playlists.set(playlist.id, head);
     this.items.set(playlist.id, items);
     this.dirty.playlists.add(playlist.id);
@@ -389,11 +392,28 @@ export class LibraryIndex {
       const id = ids[index]!;
       const playedAt = library.playedAt[id] ?? null;
       const pinned = pins.has(id);
-      if (typeof row === 'string') return id === LIKED_SONGS_ID ? [{ kind: 'liked', playedAt, pinned }] : [];
-      if ('discs' in row) return [{ kind: 'album', album: albumSummaryOf(row), playedAt, pinned }];
-      if ('ownerId' in row) return [{ kind: 'playlist', playlist: playlistSummaryOf(row), playedAt, pinned }];
-      return [{ kind: 'artist', artist: artistSummaryOf(row), playedAt, pinned }];
+      if (typeof row === 'string') return id === LIKED_SONGS_ID ? [this.libraryItem(this.likedRow, playedAt, pinned, () => ({ kind: 'liked', playedAt, pinned }))] : [];
+      // Each row keeps its item while it and its place in the Library stay, so the Library
+      // redraws only the tiles that changed.
+      return [this.libraryItem(row, playedAt, pinned, (): LibraryItem => {
+        if ('discs' in row) return { kind: 'album', album: albumSummaryOf(row), playedAt, pinned };
+        if ('ownerId' in row) return { kind: 'playlist', playlist: playlistSummaryOf(row), playedAt, pinned };
+        return { kind: 'artist', artist: artistSummaryOf(row), playedAt, pinned };
+      })];
     }));
+  }
+
+  /** Library items by the row they were made from (`likedRow` stands for Liked Songs, which has none). */
+  private readonly rowItems = new WeakMap<object, { playedAt: string | null; pinned: boolean; item: LibraryItem }>();
+  private readonly likedRow = {};
+
+  /** The Library item made for `row`, made again only when the row or its place changed. */
+  private libraryItem(row: object, playedAt: string | null, pinned: boolean, make: () => LibraryItem): LibraryItem {
+    const held = this.rowItems.get(row);
+    if (held && held.playedAt === playedAt && held.pinned === pinned) return held.item;
+    const item = make();
+    this.rowItems.set(row, { playedAt, pinned, item });
+    return item;
   }
 
   /** A library artist's summary, for the header of its page while the page loads. */
@@ -407,6 +427,15 @@ export class LibraryIndex {
     this.composed.clear();
     this.likedOrder = null;
   }
+}
+
+/**
+ * Whether a row the server sent again is the one held: then the held object stays, so pages
+ * and the Library made from it are not made again (an album page's answer is taken in on
+ * every open). Only compared when a row is held: a snapshot into an empty store costs nothing.
+ */
+function same(held: unknown, next: unknown): boolean {
+  return held === next || (held !== undefined && JSON.stringify(held) === JSON.stringify(next));
 }
 
 /** `row` with the fields of `fields` it carries set, or `row` itself when none differ. */

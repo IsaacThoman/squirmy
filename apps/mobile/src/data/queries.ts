@@ -61,14 +61,20 @@ function usePrimeStored(tracks: readonly TrackSummary[] | undefined) {
  * nothing more to load. Its query stays disabled meanwhile, so the server's invalidations
  * reach the list through the store's changes rather than a refetch of every page.
  */
-function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined): PagedQuery<T> {
-  const data = useMemo(() => stored && { pages: [{ items: stored as T[], nextCursor: null }], pageParams: [undefined] }, [stored]);
-  if (!stored || !data) return query;
+function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined, step?: number): PagedQuery<T> & { all?: readonly T[] } {
+  // A long list is drawn a part at a time, as the server's pages were: a list of thousands of
+  // rows built at once holds the frame that opens it. Playing it takes it whole (`all`).
+  const [shown, setShown] = useState(step ?? Infinity);
+  const items = useMemo(() => (stored && stored.length > shown ? stored.slice(0, shown) : stored), [shown, stored]);
+  const data = useMemo(() => items && { pages: [{ items: items as T[], nextCursor: null }], pageParams: [undefined] }, [items]);
+  if (!stored || !items || !data) return query;
+  const more = items.length < stored.length;
   return {
-    ...query, data, items: stored as T[], status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
+    ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
     isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
-    hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, loadMore: () => undefined,
-  } as PagedQuery<T>;
+    hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
+    loadMore: () => { if (more && step) setShown(items.length + step); },
+  } as PagedQuery<T> & { all?: readonly T[] };
 }
 
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
@@ -179,14 +185,17 @@ export function useLibraryAlbumIds(enabled: boolean) {
   }, { enabled });
 }
 
-/** Liked Songs, newest first: whole from the library store once it has synced, else a page at a time. */
+/** Rows of Liked Songs drawn at once from the library store, and added each time the list nears its end. */
+const likedStep = 300;
+
+/** Liked Songs, newest first: from the library store once it has synced (`all` holds every song), else a page at a time. */
 export function useLikedTracks(enabled = true) {
   const prime = usePrime();
   const stored = useStoredLiked();
   usePrimeStored(enabled ? stored : undefined);
   const query = usePagedQuery([...queryKeys.likes(), 'track'],
     async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
-  return useStoredPages(query, enabled ? stored : undefined);
+  return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
 export function useHistory() {
