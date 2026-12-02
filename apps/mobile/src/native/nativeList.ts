@@ -19,15 +19,19 @@ export function useListId(name: string): string {
  * sends that one row; nothing is sent when nothing changed.
  */
 export function useListData(listId: string, snapshot: ListSnapshot, items: Readonly<Record<string, ListItem>>): { resync: () => void } {
-  const sent = useRef({ items: new Map<string, string>(), snapshot: '' });
+  const sent = useRef({ items: new Map<string, string>(), objects: new Map<string, ListItem>(), snapshot: '', shape: null as ListSnapshot | null });
   const [resent, setResent] = useState(0);
   useLayoutEffect(() => {
     if (!Lists) return;
     const known = sent.current.items;
+    const objects = sent.current.objects;
     const changed: Record<string, ListItem> = {};
     let count = 0;
     for (const id in items) {
       const item = items[id]!;
+      // The same object as last sent is the same content: a long list keeps its rows' objects.
+      if (objects.get(id) === item) continue;
+      objects.set(id, item);
       const json = JSON.stringify(item);
       if (known.get(id) === json) continue;
       known.set(id, json);
@@ -36,14 +40,21 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
     }
     // Content first, so rows the new snapshot brings are drawn with it.
     if (count) void Lists.updateItems(listId, JSON.stringify({ items: changed }));
-    const shape = JSON.stringify(snapshot);
-    if (shape !== sent.current.snapshot) {
-      sent.current.snapshot = shape;
-      void Lists.setSnapshot(listId, shape);
+    // The same snapshot object goes unread: a long list's thousands of row ids aren't written out again.
+    if (snapshot !== sent.current.shape) {
+      sent.current.shape = snapshot;
+      const shape = JSON.stringify(snapshot);
+      if (shape !== sent.current.snapshot) {
+        sent.current.snapshot = shape;
+        void Lists.setSnapshot(listId, shape);
+      }
     }
     const removed = [...known.keys()].filter(id => !(id in items));
     if (removed.length) {
-      for (const id of removed) known.delete(id);
+      for (const id of removed) {
+        known.delete(id);
+        objects.delete(id);
+      }
       void Lists.updateItems(listId, JSON.stringify({ items: {}, removed }));
     }
   }, [items, listId, resent, snapshot]);
@@ -53,6 +64,7 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
   return useMemo(() => ({
     resync: () => {
       sent.current.snapshot = '';
+      sent.current.shape = null;
       setResent(count => count + 1);
     },
   }), []);
