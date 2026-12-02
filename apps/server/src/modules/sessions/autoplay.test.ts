@@ -5,7 +5,7 @@ import { AUTOPLAY_EXCLUDE, AUTOPLAY_EXCLUDE_PLAYED, autoplayRequest } from './au
 const entry = (trackId: string): QueueEntry => ({ id: `e-${trackId}`, trackId, albumId: null, durationMs: 1, state: 'ready' } as QueueEntry)
 const entries = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => entry(`${prefix}${index}`))
 const session = (overrides: Partial<Parameters<typeof autoplayRequest>[0]> = {}) => ({
-  autoplay: true, current: entry('now'), queue: [] as QueueEntry[], history: [] as QueueEntry[], autoplayQueue: [] as QueueEntry[], ...overrides,
+  autoplay: true, current: entry('now'), manual: [] as QueueEntry[], queue: [] as QueueEntry[], history: [] as QueueEntry[], autoplayQueue: [] as QueueEntry[], ...overrides,
 })
 
 describe('autoplayRequest', () => {
@@ -34,6 +34,12 @@ describe('autoplayRequest', () => {
     expect(autoplayRequest(session({ autoplay: false }))).toBeNull()
     expect(autoplayRequest(session({ current: null }))).toBeNull()
     expect(autoplayRequest(session({ autoplayQueue: [entry('s')] }))).toBeNull()
+  })
+
+  it('seeds from the songs queued by hand before the rest of the context', () => {
+    const request = autoplayRequest(session({ manual: [entry('m')], queue: [entry('q')] }))
+    expect(request?.seeds).toEqual(['now', 'm', 'q'])
+    expect(request?.exclude).toEqual(['now', 'm', 'q'])
   })
 
   it('names a track once, though the queue repeats it', () => {

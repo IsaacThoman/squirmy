@@ -7,7 +7,7 @@ import {
 const entry = (id: string, extra: Partial<QueueEntry> = {}): QueueEntry => ({ id, trackId: `t-${id}`, albumId: null, durationMs: 1000, state: 'ready', ...extra });
 
 const session = (extra: Partial<Parameters<typeof nextEntry>[0]> = {}): Parameters<typeof nextEntry>[0] => ({
-  current: entry('now'), repeat: 'off', autoplay: false, queue: [], autoplayQueue: [], playedInCycle: [], ...extra,
+  current: entry('now'), fromManual: false, repeat: 'off', autoplay: false, manual: [], queue: [], autoplayQueue: [], playedInCycle: [], ...extra,
 });
 
 describe('skipCommits', () => {
@@ -79,10 +79,15 @@ describe('nextEntry', () => {
     expect(nextEntry(session({ queue: [entry('a', { state: 'failed' }), entry('b'), entry('c')] }))?.id).toBe('b');
   });
 
-  it('starts a new cycle with repeat all once the queue is done, leaving out what was added with Play next', () => {
-    const played = [entry('p1', { queued: true }), entry('p2'), entry('p3')];
+  it('plays the songs queued by hand first', () => {
+    expect(nextEntry(session({ manual: [entry('m', { state: 'failed' }), entry('n')], queue: [entry('b')] }))?.id).toBe('n');
+  });
+
+  it('starts a new cycle with repeat all once the queue is done, leaving out a song queued by hand', () => {
+    const played = [entry('p1', { state: 'failed' }), entry('p2'), entry('p3')];
     expect(nextEntry(session({ repeat: 'all', playedInCycle: played }))?.id).toBe('p2');
     expect(nextEntry(session({ repeat: 'all' }))?.id).toBe('now');
+    expect(nextEntry(session({ repeat: 'all', fromManual: true }))).toBeNull();
   });
 
   it('goes on to Autoplay’s suggestions when Autoplay is on', () => {
