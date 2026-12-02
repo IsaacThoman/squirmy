@@ -4,6 +4,7 @@ import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
 import { releasesId, songsId } from '../../library/pageIds';
 import { wait, type Ctx } from './context';
+import { median } from './stats';
 
 /**
  * The scenarios of `catalogue.ts`. Each starts on Home, settled, with the session as its
@@ -232,6 +233,30 @@ export const scenarios: Record<string, Scenario> = {
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
   'detail.liked.open': ctx => detail(ctx, page('library', 'playlist', likedId), ['likes', likedId], { flings: 8 }),
+  'player.toggle.fling': async ctx => {
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'playlist', likedId), { forget: ['likes', likedId] });
+    // Pause and play every 400 ms while Liked Songs (10,000) is flung, each timed from the
+    // command until the server's answer has reached JavaScript.
+    const { session, actions } = ctx.deps;
+    const trips: number[] = [];
+    let flinging = true;
+    const fling = ctx.fling('fling', { count: 6 }).finally(() => { flinging = false; });
+    while (flinging) {
+      await wait(400);
+      const start = performance.now();
+      if (session.snapshot().session.playing) actions.pause();
+      else actions.play();
+      if (await session.settled('command', 5000)) trips.push(Math.round(performance.now() - start));
+    }
+    const phase = await fling;
+    if (session.snapshot().session.playing) actions.pause();
+    ctx.notes.roundTrips = trips;
+    ctx.phases.toggle = { ...phase, timeToContentMs: median(trips) };
+    ctx.phases['toggle-worst'] = { ...phase, timeToContentMs: Math.max(0, ...trips) };
+    await ctx.back();
+  },
   'detail.recent.open': ctx => detail(ctx, page('library', 'playlist', recentId), ['history', recentId], { flings: 5 }),
   'detail.genre.open': async ctx => {
     ctx.tab('search');

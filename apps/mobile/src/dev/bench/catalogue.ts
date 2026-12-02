@@ -66,6 +66,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'player.skip.swipe', driver: true, description: 'Now Playing: swipe the titles to skip four times (artwork and backdrop change).', conditions: play },
   { name: 'player.backdrop.skip', description: 'Now Playing open: skip five times from code, each settled.', conditions: play },
   { name: 'player.lyrics', driver: true, description: 'Open Lyrics while a synced-lyrics song plays; 15 s of auto-scroll.', conditions: ['playing'] },
+  { name: 'player.toggle.fling', driver: true, description: 'Fling Liked Songs (10,000) six times while pausing and playing every 400 ms: each command timed until the server’s answer reaches JavaScript (`toggle` median, `toggle-worst`).', conditions: ['playing'] },
   { name: 'player.queue', driver: true, description: 'Open the queue (500 songs): settle, fling down five times, drag a row.', conditions: play },
   { name: 'player.idle', description: 'Now Playing open and still for 10 s: the cost of the progress ticking.', conditions: play },
   { name: 'player.scrub', driver: true, description: 'Now Playing: drag the position slowly across half the bar (1 s), then quickly back past the start (0.15 s).', conditions: play },
