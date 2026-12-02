@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PlaybackDescriptor } from './playback.js'
-import { ServerEvent, SessionHelloAck, SignalReport } from './session.js'
+import { ServerEvent, SessionCommand, SessionHelloAck, SignalReport } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -29,8 +29,8 @@ describe('signal path', () => {
   it('reads a hello answer with or without one', () => {
     const snapshot = {
       version: 1, queueVersion: 1,
-      state: { current: null, playing: false, positionMs: 0, anchorAt: 0, stalled: false, activeDeviceId: null, shuffle: false, repeat: 'off', autoplay: true, context: null, volumes: {} },
-      queue: { queue: [], history: [], autoplayQueue: [], playOrder: [], playedInCycle: [] },
+      state: { current: null, playing: false, positionMs: 0, anchorAt: 0, stalled: false, activeDeviceId: null, shuffle: false, repeat: 'off', autoplay: true, context: null, fromManual: false, volumes: {} },
+      queue: { manual: [], queue: [], history: [], autoplayQueue: [], playOrder: [], playedInCycle: [] },
       scope: { type: 'shared' },
     }
     expect(SessionHelloAck.parse({ serverTime: 0, snapshot, devices: [] }).signal).toBeUndefined()
@@ -48,5 +48,16 @@ describe('PlaybackDescriptor', () => {
     expect(PlaybackDescriptor.safeParse(descriptor).success).toBe(false)
     const source = { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: null, versionId: null }
     expect(PlaybackDescriptor.parse({ ...descriptor, source }).source).toEqual(source)
+  })
+})
+
+describe('continueFrom', () => {
+  const tracks = [{ trackId: '00000000-0000-4000-8000-000000000001', durationMs: 1 }]
+
+  it('needs the context it makes current', () => {
+    const command = { type: 'continueFrom', tracks, index: 0, seed: 1, context: { type: 'album', id: 'a', title: 'A' } }
+    expect(SessionCommand.parse(command)).toEqual(command)
+    expect(SessionCommand.safeParse({ ...command, context: null }).success).toBe(false)
+    expect(SessionCommand.safeParse({ ...command, index: -1 }).success).toBe(false)
   })
 })

@@ -92,11 +92,13 @@ Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the
 
 ## The queue
 
-The queue works as in other streaming apps:
+The queue works as in other streaming apps. After the song playing come two lists: **Next in queue**, the songs you added yourself, then **Next from:** the list you are playing from (an album, a playlist, Liked Songs…), then the **Autoplay** suggestions.
 
-- **Playing a song from a list** (an album, a playlist, an artist's top songs, search results, liked songs) plays the whole list from that song. **Previous** goes back through the songs before it, and **Repeat** comes round to the first song after the last. Previous never goes back past the start of the list into what played before it: on the first song it starts the song again.
-- **Shuffle** shuffles what is still to come of the list, including songs before the one you started from. Turning it off goes back to the list's order after the song that is playing.
-- **Clicking a song further down Up next** jumps there: the songs above it are skipped, and Previous goes back through them. Songs you added with **Play next** or **Add to queue** stay queued, keep their place when you shuffle, and are not repeated.
+- **Playing a song from a list** (an album, a playlist, an artist's top songs, search results, liked songs) plays that song, then whatever is in **Next in queue**, then the rest of the list. Starting something new keeps **Next in queue**: what you queued always plays first. **Previous** goes back through the list's songs before the one playing, and **Repeat** comes round to the first song after the last. Previous never goes back past the start of the list into what played before it: on the first song it starts the song again.
+- **Add to queue** puts a song at the end of **Next in queue**, and **Play next** at its front. Either way it plays before the rest of the list. Once a song you queued has played it is gone: **Repeat** doesn't play it again, and **Previous** goes back to the list's songs. **Clear** empties **Next in queue** only.
+- **Shuffle** shuffles what is still to come of the list, including songs before the one you started from. Turning it off goes back to the list's order after the song that is playing. **Next in queue** keeps its order.
+- **Clicking a song further down** jumps there: songs of the list above it are skipped, and Previous goes back through them. The songs in **Next in queue** stay there.
+- **The song playing, in another list.** Click it there (an album, after starting it from Liked Songs) and it starts again, with that list as what plays after it. Its row also has **Continue from here**, which moves playback onto that list without stopping the song: the list's songs after it come next (shuffled, when Shuffle is on), and **Next in queue** stays.
 
 ## Sleep timer
 

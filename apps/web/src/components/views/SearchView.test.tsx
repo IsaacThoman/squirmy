@@ -93,7 +93,7 @@ describe('search page', () => {
     expect(socket.session.current).toBeNull()
     await userEvent.click(within(bar).getByRole('button', { name: 'Add to queue' }))
     // In the page's order: the list, then the credit matches.
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual([nightSwimming, amber, staticBloom, tailLights].map(item => item!.id)))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([nightSwimming, amber, staticBloom, tailLights].map(item => item!.id)))
   })
 
   it('shows the matched composer on the Credits filter', async () => {

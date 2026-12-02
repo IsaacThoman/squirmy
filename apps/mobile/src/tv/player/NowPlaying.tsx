@@ -44,9 +44,9 @@ function Playing() {
   const { chrome, controls, scrubber, settled, awake, hide } = useChrome(focused && canIdle({ playing: session.playing, failed }));
   const shift = useIdleShift(focused && chrome === 'idle' && panel !== 'lyrics');
   const { current, autoplay } = session;
-  const { history, queue: upNext, autoplayQueue } = queue;
-  const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, queue: upNext, autoplayQueue }),
-    [autoplay, autoplayQueue, current, history, upNext]);
+  const { history, manual, queue: upNext, autoplayQueue } = queue;
+  const slots = useMemo(() => carouselSlots({ current, autoplay }, { history, manual, queue: upNext, autoplayQueue }),
+    [autoplay, autoplayQueue, current, history, manual, upNext]);
 
   const [cover, setCover] = useState<CoverRef | null>(null);
 
@@ -92,7 +92,7 @@ function Playing() {
       }]}>
         {containerTitle(session.context, track?.album?.title)}
       </Animated.Text>
-      <Carousel slots={slots} queued={upNext.length} suggested={autoplay ? autoplayQueue.length : 0} view={panel}
+      <Carousel slots={slots} manual={manual.length} context={upNext.length} suggested={autoplay ? autoplayQueue.length : 0} view={panel}
         spread={spread} aside={aside} settled={settled} awake={awake} onSelect={onSelect} onCurrentCover={setCover} />
       <Animated.View style={[styles.status, { transform: [{ translateX: toSide }, { translateY: settled.interpolate({ inputRange: [0, 1], outputRange: [0, 40] }) }] }]}>
         <Status remote={elsewhere} where={where} detached={detached} />

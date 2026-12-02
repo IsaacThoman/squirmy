@@ -1,4 +1,4 @@
-import type { TrackSummary } from '@squirmy/contracts';
+import type { PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
@@ -56,12 +56,23 @@ export type SongListProps = {
   forceUnavailable?: string;
   /** No swipe actions: the list sits in something that scrolls sideways, which a swipe has to move. The menu has the same actions. */
   noSwipes?: boolean;
+  /**
+   * Where the list plays from (what `onPlay` passes as the context). The row of the song
+   * playing from another list starts this one when pressed, rather than pausing it, and offers
+   * "Continue from here".
+   */
+  context?: PlaybackContext;
+  /**
+   * "Continue from here" on the row at `index`, which is the song playing: this list becomes
+   * what plays after it. Left out, it continues from `tracks`.
+   */
+  onContinue?: (index: number) => void;
 };
 
 const rowHeight = 58;
 
 export function SongList(props: SongListProps) {
-  const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
+  const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
   return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
 }
@@ -69,7 +80,7 @@ export function SongList(props: SongListProps) {
 /** The rows of a long list, for a virtualized list to render. */
 export function useSongListItems(props: SongListProps): SongListItems {
   const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
-  const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
+  const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
   const opens = Boolean(onUnavailable);
   const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);

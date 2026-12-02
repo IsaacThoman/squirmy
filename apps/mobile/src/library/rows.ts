@@ -1,4 +1,4 @@
-import type { TrackSummary } from '@squirmy/contracts';
+import type { PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useMemo, useRef, type ReactElement } from 'react';
 import type { SharedValue } from 'react-native-reanimated';
 import type { SongListProps } from './SongList';
@@ -26,6 +26,8 @@ export type SongRowItem = {
   opens?: boolean;
   /** Forces the row grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string;
+  /** Where the list plays from (`SongListProps.context`). */
+  context?: PlaybackContext;
 };
 
 /** What a row does when pressed. One object per list, which never changes, so no row redraws for it. */
@@ -34,6 +36,8 @@ export type SongRowHandlers = {
   unavailable: (index: number) => void;
   menu: (track: TrackSummary, index: number) => void;
   remove: (itemId: string) => void;
+  /** "Continue from here" on the row at `index`, the song playing (`SongListProps.onContinue`). */
+  continueFrom: (index: number) => void;
 };
 
 /** The rows of a long list, for a virtualized list (`FlatList`) to render. */
@@ -70,7 +74,7 @@ export type LongSongListProps = {
   inset: number;
 };
 
-export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable'> & {
+export function songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, opens = false }: Pick<SongListProps, 'tracks' | 'numbered' | 'album' | 'artist' | 'kind' | 'addedByNames' | 'forceUnavailable' | 'context'> & {
   playlist?: Pick<NonNullable<SongListProps['playlist']>, 'id' | 'itemIds'>;
   /** The list has `onUnavailable`. */
   opens?: boolean;
@@ -91,6 +95,7 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
       kind,
       opens: opens && Boolean(track.album),
       forceUnavailable,
+      context,
     };
   });
 }
@@ -105,26 +110,38 @@ export function rowsOfTrack(rows: readonly SongRowItem[], trackId: string | null
   return keys.length ? keys : noRows;
 }
 
+/** The playback actions song rows use. */
+type RowPlayback = {
+  toggleIfCurrent: (trackId: string, context?: PlaybackContext) => boolean;
+  continueFrom: (tracks: readonly TrackSummary[], index: number, context: PlaybackContext) => void;
+};
+
 /**
  * Stable handlers that always reach the latest props. Pressing the song that is playing (or
  * paused) pauses or resumes it, as on the web, rather than starting it over: `toggleIfCurrent`
- * is the playback action of that name, which says whether it did.
+ * is the playback action of that name, which says whether it did. In another list than the one
+ * playing (`context`), it starts that list from the song.
  */
 export function useSongRowHandlers(
-  { tracks, onPlay, onUnavailable, onTrackMenu, playlist }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist'>,
-  toggleIfCurrent: (trackId: string) => boolean,
+  { tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist' | 'context' | 'onContinue'>,
+  playback: RowPlayback,
 ): SongRowHandlers {
-  const latest = useRef({ tracks, onPlay, onUnavailable, onTrackMenu, playlist, toggleIfCurrent });
-  latest.current = { tracks, onPlay, onUnavailable, onTrackMenu, playlist, toggleIfCurrent };
+  const latest = useRef({ tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue, playback });
+  latest.current = { tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue, playback };
   return useMemo(() => ({
     play: index => {
       const track = latest.current.tracks[index];
-      if (track && latest.current.toggleIfCurrent(track.id)) return;
+      if (track && latest.current.playback.toggleIfCurrent(track.id, latest.current.context)) return;
       latest.current.onPlay(index);
     },
     unavailable: index => latest.current.onUnavailable?.(index),
     menu: (track, index) => latest.current.onTrackMenu(track, index),
     remove: itemId => latest.current.playlist?.onRemove(itemId),
+    continueFrom: index => {
+      const { onContinue, playback, tracks, context } = latest.current;
+      if (onContinue) onContinue(index);
+      else if (context) playback.continueFrom(tracks, index, context);
+    },
   }), []);
 }
 
@@ -144,5 +161,6 @@ export function pressVerb(current: 'playing' | 'paused' | null): string {
 export function sameRow(a: SongRowItem, b: SongRowItem) {
   return a === b || (a.key === b.key && a.track === b.track && a.index === b.index && a.number === b.number
     && a.playlist?.itemId === b.playlist?.itemId && a.playlist?.id === b.playlist?.id && a.showArtist === b.showArtist && a.album === b.album && a.artist === b.artist && a.kind === b.kind
-    && a.opens === b.opens && a.addedByName === b.addedByName && a.forceUnavailable === b.forceUnavailable);
+    && a.opens === b.opens && a.addedByName === b.addedByName && a.forceUnavailable === b.forceUnavailable
+    && a.context?.type === b.context?.type && a.context?.id === b.context?.id);
 }
