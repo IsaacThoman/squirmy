@@ -14,16 +14,21 @@ import { Echoes } from './echoes';
 import { socketTransports } from './nativeSocket';
 import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
+import { libraryStoreOf } from '../library-store/registry';
 import { refreshAfterReconnect } from './reconnect';
 import { ChangeRefetch } from './refetchThrottle';
 import { isShownQuery } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
-/** `own`: the echo of a change this device made, whose result it already shows. */
-type InvalidateListener = (keys: Keys, info: { own: boolean }) => void;
+/**
+ * `own`: the echo of a change this device made, whose result it already shows. `seq`: where
+ * the server's sync log stood once it recorded the message (the library store catches up to it).
+ */
+type MessageInfo = { own: boolean; seq?: string };
+type InvalidateListener = (keys: Keys, info: MessageInfo) => void;
 /** Called after the cache took the changes in, with what they set. */
-type ChangesListener = (plan: ChangePlan, info: { own: boolean }) => void;
+type ChangesListener = (plan: ChangePlan, info: MessageInfo) => void;
 
 type Realtime = {
   /** The signed-in user's socket, shared with the session client. Null while signed out. */
@@ -155,7 +160,8 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       if (link.everConnected) {
         batch.clear();
         changes.clear();
-        void refreshAfterReconnect(queryClient);
+        const store = libraryStoreOf(queryClient);
+        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
       }
       link = { ...link, connected: true, everConnected: true };
       updateOffline();
@@ -178,17 +184,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
         if (!parking.parked) next.connect();
       }, refusedRetryMs);
     });
-    next.on('invalidate', ({ keys }) => {
+    next.on('invalidate', ({ keys, seq }) => {
       const own = echoes.isOwn(keys);
       batch.invalidate(keys, own ? 'own' : 'others');
-      for (const listener of [...listeners]) listener(keys, { own });
+      for (const listener of [...listeners]) listener(keys, { own, seq });
     });
-    next.on('changes', ({ changes }: { changes: EntityChange[] }) => {
+    next.on('changes', ({ changes, seq }: { changes: EntityChange[]; seq?: string }) => {
       // A like or save made here comes back as a patch of that item.
       const own = echoes.isOwn(changes.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
       const plan = planChanges(changes);
       applyChanges(queryClient, plan, { own });
-      for (const listener of [...changeListeners]) listener(plan, { own });
+      for (const listener of [...changeListeners]) listener(plan, { own, seq });
     });
     next.io.on('ping', heard);
 
