@@ -1,21 +1,21 @@
 import { mergeSearch } from '@squirmy/client-core'
-import { AlbumDetail, AlbumPage, SearchResults } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, SearchResponse } from '@squirmy/contracts'
 import { and, eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { albumArtists, albums, artists, assets, externalIds, recordingArtists, recordings, releases } from '../../database/schema.js'
 import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
-import { body, errorCode, signIn } from '../../test/api.js'
+import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { albumSummaries } from '../catalog/summaries.js'
 import { materialize } from './materialize.js'
-import { searchCatalog, type ProviderAlbum, type ProviderResults } from './providers.js'
+import { deezerProvider, searchCatalog, type ProviderAlbum, type ProviderResults } from './providers.js'
 
 const radioheadMbid = 'a74b1b7f-71a5-4011-9441-d0b5e4122711'
 const okComputerGroup = 'b1392450-e666-3926-a536-22c65f834433'
@@ -42,15 +42,18 @@ function album(id: string, title: string, artist: { id: string; name: string }, 
   }
 }
 
-describe('GET /search/catalog', () => {
+describe('GET /search catalog results', () => {
   useTestDatabase()
   const http = useHttpFixtures('deezer', 'musicbrainz')
   let app: FastifyInstance
   let user: Awaited<ReturnType<typeof signIn>>
   let owned: Awaited<ReturnType<typeof createAlbum>>
 
-  const search = async (q: string, limit: number) =>
-    body(await app.inject({ url: `/api/v1/search/catalog?q=${encodeURIComponent(q)}&limit=${limit}`, headers: user.headers }), SearchResults)
+  const ask = (q: string, limit: number, extra = '') =>
+    app.inject({ url: `/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}${extra}`, headers: user.headers })
+  const answer = async (...args: Parameters<typeof ask>) => body(await ask(...args), SearchResponse)
+  const completed = (...args: Parameters<typeof ask>) => completedSearch(() => ask(...args))
+  const search = async (q: string, limit: number) => (await completed(q, limit)).catalog!
   /** Every row a provider's answer was stored as, including those the route leaves out because the library shows them. */
   const stored = async (q: string, limit: number) => {
     const { provider, results } = await searchCatalog(q, limit)
@@ -112,7 +115,8 @@ describe('GET /search/catalog', () => {
   })
 
   it('leaves out what the library answer for the same query already shows', async () => {
-    const results = await search('Radiohead OK Computer', 5)
+    const { library, catalog } = await completed('Radiohead OK Computer', 5)
+    const results = catalog!
     expect(results.provider).toBe('deezer')
     expect(results.albums.map((one) => [one.title, one.availability])).toEqual([
       ['OK Computer OKNOTOK 1997 2017', 'none'],
@@ -122,7 +126,6 @@ describe('GET /search/catalog', () => {
     ])
     // Only what the library answer lists goes: it has the album but not these two songs,
     // so they stay, as owned. Tracks of the album the user does not have point at it too.
-    const library = body(await app.inject({ url: '/api/v1/search/library?q=Radiohead+OK+Computer&limit=5', headers: user.headers }), SearchResults)
     expect(library.albums.map((one) => one.id)).toEqual([owned.albumId])
     expect(library.tracks).toEqual([])
     expect(results.tracks.map((one) => [one.title, one.availability, one.album?.id])).toEqual([
@@ -140,8 +143,8 @@ describe('GET /search/catalog', () => {
   })
 
   it('ranks the library answer\'s page with its own results, on one scale', async () => {
-    const results = await search('Radiohead OK Computer', 5)
-    const library = body(await app.inject({ url: '/api/v1/search/library?q=Radiohead+OK+Computer&limit=5', headers: user.headers }), SearchResults)
+    const { library, catalog } = await completed('Radiohead OK Computer', 5)
+    const results = catalog!
     const ranked = results.ranked!
     // The user's own album, named by artist and title, leads both lists.
     expect(ranked[0]).toMatchObject({ type: 'album', id: owned.albumId })
@@ -375,23 +378,23 @@ describe('GET /search/catalog', () => {
     expect(results.tracks.length).toBeGreaterThan(0)
   })
 
-  it('answers 502 when every provider fails', async () => {
+  it('returns usable library results when every provider fails', async () => {
     await updateServerSettings({ musicBrainzEnabled: false })
-    expect(errorCode(await app.inject({ url: '/api/v1/search/catalog?q=karma+police&limit=3', headers: user.headers }), 502)).toBe('provider_unavailable')
+    const answer = body(await app.inject({ url: '/api/v1/search?q=karma+police&limit=3', headers: user.headers }), SearchResponse)
+    expect(answer).toMatchObject({ catalog: null, catalogStatus: 'failed' })
   })
 
   it('answers nothing for queries under two characters or with every provider off', async () => {
-    expect(await search('a', 3)).toEqual({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
+    expect(await answer('a', 3)).toMatchObject({ catalog: null, catalogStatus: 'ready' })
     await updateServerSettings({ deezerEnabled: false, musicBrainzEnabled: false })
-    expect(await search('radiohead', 3)).toEqual({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
+    expect(await answer('radiohead', 3)).toMatchObject({ catalog: null, catalogStatus: 'ready' })
     // Neither search asked a provider. Background detail of earlier tests may still fetch, so
     // only these searches' own requests are checked.
     expect(http.requests.filter((request) => /[?&](q|query)=(a|radiohead)(&|$)/.test(request))).toEqual([])
   })
 
   it('searches only the kind a filter asks for, page by page', async () => {
-    const page = async (offset: number) =>
-      body(await app.inject({ url: `/api/v1/search/catalog?q=radiohead&type=album&limit=3&offset=${offset}`, headers: user.headers }), SearchResults)
+    const page = async (offset: number) => (await completed('radiohead', 3, `&type=album&offset=${offset}`)).catalog!
     const first = await page(0)
     expect(first.artists).toEqual([])
     expect(first.tracks).toEqual([])
@@ -407,14 +410,45 @@ describe('GET /search/catalog', () => {
   })
 
   it('searches a name of symbols alone with the provider, though the library cannot', async () => {
-    const results = await search('!!!', 3)
+    const { library, catalog } = await completed('!!!', 3)
+    const results = catalog!
     expect(results.artists[0]?.name).toBe('!!!')
     expect(results.top).toEqual({ type: 'artist', id: results.artists[0]!.id, score: 3 })
-    const library = body(await app.inject({ url: '/api/v1/search/library?q=!!!', headers: user.headers }), SearchResults)
     expect(library.artists).toEqual([])
   })
 
+  it('returns local matches while a slow provider runs and reuses its completed result', async () => {
+    const remote = {
+      artists: [],
+      albums: [album('10001', 'OK Computer Sessions', { id: '10002', name: 'Radiohead' })],
+      tracks: [],
+    }
+    let resolve!: (result: ProviderResults) => void
+    const promise = new Promise<ProviderResults>((done) => { resolve = done })
+    const timeout = setTimeout(() => resolve(remote), 3000)
+    const provider = vi.spyOn(deezerProvider, 'search').mockReturnValue(promise)
+    try {
+      const first = await answer('OK Computer', 3, '&type=album')
+      expect(first).toMatchObject({ catalog: null, catalogStatus: 'pending' })
+      expect(first.library.albums.map((one) => one.id)).toContain(owned.albumId)
+      const whileWaiting = await answer('OK Computer', 3, '&type=album')
+      expect(whileWaiting.catalogStatus).toBe('pending')
+      resolve(remote)
+      const complete = await answer('OK Computer', 3, '&type=album')
+      expect(complete).toMatchObject({
+        catalogStatus: 'ready',
+        catalog: { provider: 'deezer', albums: [{ title: 'OK Computer Sessions' }] },
+      })
+      expect(complete.library.albums.map((one) => one.id)).toContain(owned.albumId)
+      expect(provider).toHaveBeenCalledOnce()
+    } finally {
+      clearTimeout(timeout)
+      resolve(remote)
+      provider.mockRestore()
+    }
+  })
+
   it('needs a session', async () => {
-    expect(errorCode(await app.inject({ url: '/api/v1/search/catalog?q=radiohead' }), 401)).toBe('unauthorized')
+    expect(errorCode(await app.inject({ url: '/api/v1/search?q=radiohead' }), 401)).toBe('unauthorized')
   })
 })

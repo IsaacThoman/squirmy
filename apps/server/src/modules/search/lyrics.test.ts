@@ -1,4 +1,4 @@
-import { SearchResults } from '@squirmy/contracts'
+import { SearchResponse, type SearchResults } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -109,9 +109,9 @@ describe('lyric search ranking', () => {
 
   const search = async (q: string, options: Record<string, string> = {}) =>
     body(await app.inject({
-      url: `/api/v1/search/library?${new URLSearchParams({ q, scope: 'server', ...options })}`,
+      url: `/api/v1/search?catalog=false&${new URLSearchParams({ q, scope: 'server', ...options })}`,
       headers: user.headers,
-    }), SearchResults)
+    }), SearchResponse).library
   const rankedTracks = (answer: SearchResults) => answer.ranked.filter(({ type }) => type === 'track').map(({ id }) => answer.tracks.find((track) => track.id === id)!.title)
 
   it('puts a near-exact phrase ahead of the same words scattered on the Lyrics filter', async () => {

@@ -1,13 +1,13 @@
-import { ApiError, mergeSearch, continuesQuery, filterKind, keepOrder, playlistScore, searchItemKey, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { mergeSearch, continuesQuery, filterKind, keepOrder, searchItemKey, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import {
   addRecentSearch, parseRecentSearches, recentSearchesStorageKey, type RecentSearch,
 } from '@squirmy/client-core';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccountKey } from '../account/AccountProvider';
-import { useAllPlaylists, useSearch, useSearchPages } from '../data/queries';
+import { useSearch, useSearchPages } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { catalogWaitMs, searchItems, searchStage } from './search';
+import { searchItems } from './search';
 import { useLocalSearch } from './useLocalSearch';
 
 /** The results for what is typed and the filter chosen, however they were found. */
@@ -35,53 +35,29 @@ export type SearchList = {
   local?: boolean;
 };
 
-/**
- * The Search tab's list. All mixes every kind as the server ranks them: it waits for both
- * answers, or `catalogWaitMs` after the library's, keeping the last results on
- * screen meanwhile, so rows do not reshuffle with every key. A kind pages further as the
- * list ends. Older servers fall back to matching the device’s loaded playlists. Offline,
- * the list comes from matching music held on the phone.
- */
+/** The Search tab shows the first answer and fills in a slow catalog while the query is open. */
 export function useSearchList(text: string, filter: SearchFilter): SearchList {
   const viewer = useViewer();
   const { offline } = useRealtime();
   const term = text.trim();
   const local = useLocalSearch(text, 'all', offline);
-  const search = useSearch(filter === 'all' ? text : '');
-  const pages = useSearchPages(text, filterKind(filter));
-  const answered = search.query === term && term.length > 0;
-  const library = answered && !search.library.isPlaceholderData ? search.library.data : undefined;
-  const playlistPage = !pages.isPlaceholderData && pages.data?.pages[0];
-  const legacyPlaylistPage = filter === 'playlist' && (playlistPage
-    ? playlistPage.library?.playlists === undefined
-    : pages.error instanceof ApiError && (pages.error.status === 400 || pages.error.status === 404));
-  const playlists = useAllPlaylists(Boolean(legacyPlaylistPage || (filter === 'all' && library && library.playlists === undefined)));
-  const playlistItems = useMemo(() => playlists.data?.pages.flatMap(page => page.items) ?? [], [playlists.data]);
-  const catalog = answered && !search.catalog.isPlaceholderData ? search.catalog.data : undefined;
-  // A query is in error while fetching only when it is asked again after failing (Try again):
-  // the failure stays shown meanwhile, so the list does not jump in between.
-  const catalogFailed = answered && search.catalog.isError;
-  const catalogRetrying = catalogFailed && search.catalog.isFetching;
-  const libraryFailed = answered && search.library.isError && !search.library.isFetching;
-
-  const [waited, setWaited] = useState<string | null>(null);
-  useEffect(() => {
-    if (!library || catalog) return;
-    const timer = setTimeout(() => setWaited(term), catalogWaitMs);
-    return () => clearTimeout(timer);
-  }, [library, catalog, term]);
-  const stage = searchStage({ library: library !== undefined || libraryFailed, catalog: catalog !== undefined, catalogFailed, waited: waited === term });
+  const { term: asked, query: search } = useSearch(filter === 'all' ? text : '');
+  const { term: pageTerm, query: pages } = useSearchPages(text, filterKind(filter));
+  const answered = asked === term && term.length > 0;
+  const response = answered && !search.isPlaceholderData ? search.data : undefined;
+  const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && search.isError);
+  const pending = response?.catalogStatus === 'pending' && !search.isError;
 
   // The order rows were shown in for this query once both answers were in, so a refreshed answer does not move them.
   const shownOrder = useRef<{ term: string; order: string[] } | null>(null);
   const all = useMemo(() => {
-    if (stage === 'wait') return null;
-    const items = searchItems(library, catalog, viewer, term, playlistItems);
-    if (stage !== 'full') return { term, items, full: false };
+    if (!response) return null;
+    const items = searchItems(response.library, response.catalog ?? undefined, viewer, term);
+    if (pending) return items;
     const kept = keepOrder(items, shownOrder.current?.term === term ? shownOrder.current.order : null);
     shownOrder.current = { term, order: kept.order };
-    return { term, items: kept.items, full: true };
-  }, [stage, library, catalog, viewer, term, playlistItems]);
+    return kept.items;
+  }, [response, pending, viewer, term]);
 
   const paged = useMemo(() => {
     const kind = filterKind(filter);
@@ -92,7 +68,6 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
       const merged = mergeSearch(page.library, page.catalog, viewer, { query: term });
       const rows = searchItemsOfKind(merged, kind);
       for (const item of rows) {
-        // An older server ignores `type` and answers every kind.
         if (!seen.has(searchItemKey(item))) {
           seen.add(searchItemKey(item));
           items.push(item);
@@ -104,37 +79,30 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
 
   const current = useMemo((): SearchList | null => {
     if (!term) return null;
-    if (legacyPlaylistPage) {
-      const items = playlistItems.map(playlist => ({ playlist, score: playlistScore(term, playlist.name) }))
-        .filter(({ score }) => score > 0).sort((a, b) => b.score - a.score)
-        .map(({ playlist }): SearchItem => ({ type: 'playlist', playlist }));
-      if (playlists.isError && !playlists.data) return { items: null, stale: false, pending: false, failed: true, catalogFailed: false, refetch: playlists.refetch };
-      // Found among the playlists loaded so far, with more on their way until the list is whole.
-      const pending = !playlists.complete && !playlists.isFetchNextPageError;
-      return { items, stale: false, pending, failed: false, catalogFailed: false, refetch: playlists.refetch };
-    }
     if (filter === 'all') {
-      if (libraryFailed && (catalogFailed || search.catalog.isError)) {
-        return { items: null, stale: false, pending: false, failed: true, catalogFailed: false, refetch: () => Promise.all([search.library.refetch(), search.catalog.refetch()]) };
+      if (answered && search.isError && !response) {
+        return { items: null, stale: false, pending: false, failed: true, catalogFailed: false, refetch: search.refetch };
       }
       if (!all) return null;
       return {
-        items: all.items, stale: false, pending: !all.full, failed: false, catalogFailed, retrying: catalogRetrying,
-        refetch: () => Promise.all([search.library.refetch(), search.catalog.refetch()]),
+        items: all, stale: false, pending, failed: false, catalogFailed, retrying: catalogFailed && search.isFetching,
+        refetch: search.refetch,
       };
     }
+    if (pageTerm !== term) return null;
     if (pages.isError && !pages.data) return { items: null, stale: false, pending: false, failed: true, catalogFailed: false, refetch: pages.refetch };
     if (!paged || pages.isPlaceholderData) return null;
     const moreFailed = pages.isFetchNextPageError;
+    const catalogPending = pages.data?.pages.some(page => page.catalogStatus === 'pending') ?? false;
     return {
-      items: paged, stale: false, pending: pages.isFetchingNextPage, failed: false,
-      catalogFailed: pages.data?.pages.some(page => page.catalogFailed) ?? false, refetch: pages.refetch,
+      items: paged, stale: false, pending: pages.isFetchingNextPage || (catalogPending && !pages.isError), failed: false,
+      catalogFailed: (pages.data?.pages.some(page => page.catalogStatus === 'failed') ?? false) || (catalogPending && pages.isRefetchError), refetch: pages.refetch,
       retrying: pages.isRefetching && !pages.isFetchingNextPage,
       // A page that failed is asked for again only from its Try again, not as the list's end comes into view.
       loadMore: pages.hasNextPage && !pages.isFetchingNextPage && !moreFailed ? () => void pages.fetchNextPage() : undefined,
       moreFailed, retryMore: () => void pages.fetchNextPage(),
     };
-  }, [term, filter, all, paged, pages, legacyPlaylistPage, playlists, playlistItems, search.library, search.catalog, libraryFailed, catalogFailed, catalogRetrying]);
+  }, [term, filter, all, paged, pageTerm, pages, answered, search, response, pending, catalogFailed]);
 
   // The last results shown stand in, faded, while the next ones are on their way: only for the
   // same filter and the same search typed on or deleted back, never under an unrelated one.
