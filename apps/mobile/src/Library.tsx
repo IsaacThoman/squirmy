@@ -525,7 +525,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
           const artwork = genreCovers[index]?.artwork;
           return {
-            id: name, title: name, width: genreWidth, color: shade(artwork?.color),
+            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork,
             cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)),
           };
         })} />
