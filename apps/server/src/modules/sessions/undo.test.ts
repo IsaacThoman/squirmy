@@ -6,6 +6,7 @@ import { applyUndo, fresh, pushUndo, undoStepFor, type UndoStep } from './undo.j
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const seeds = (...ns: number[]): QueueSeed[] => ns.map(n => ({ trackId: track(n), albumId: null, durationMs: 200_000 }))
 const numbers = (session: Session) => session.queue.map(entry => Number(entry.trackId.slice(-12)))
+const manualNumbers = (session: Session) => session.manual.map(entry => Number(entry.trackId.slice(-12)))
 
 let serial = 0
 const run = (session: Session, command: AnySessionCommand) => reduceSession(session, { command, now: 1000, commandId: `c${++serial}`, deviceId: 'phone' })
@@ -29,30 +30,41 @@ const playing = (...ns: number[]) => run(createInitialSession(), { type: 'playTr
 
 describe('undo', () => {
   it('round-trips every undoable command', () => {
-    const before = playing(1, 2, 3, 4, 5)
+    const before = run(playing(1, 2, 3, 4, 5), { type: 'enqueue', tracks: seeds(7, 8, 9), placement: 'last' })
     for (const command of [
       { type: 'removeFromQueue', entryId: before.queue[2]!.id },
       { type: 'removeFromQueue', entryId: before.queue[0]!.id },
+      { type: 'removeFromQueue', entryId: before.manual[1]!.id },
       { type: 'enqueue', tracks: seeds(8, 9), placement: 'next' },
       { type: 'enqueue', tracks: seeds(8), placement: 'last' },
       { type: 'moveInQueue', entryId: before.queue[0]!.id, toIndex: 3 },
       { type: 'moveInQueue', entryId: before.queue[3]!.id, toIndex: 0 },
+      { type: 'moveInQueue', entryId: before.manual[2]!.id, toIndex: 0 },
       { type: 'clearQueue' },
     ] satisfies SessionCommand[]) {
       const { after, step } = edit(before, command)
-      expect(undone(after, step).queue, command.type).toEqual(before.queue)
+      const back = undone(after, step)
+      expect(back.queue, command.type).toEqual(before.queue)
+      expect(back.manual, command.type).toEqual(before.manual)
     }
   })
 
   it('puts a removed entry back after its old neighbour, wherever that is now', () => {
     const before = playing(1, 2, 3, 4, 5)
     const { after, step } = edit(before, { type: 'removeFromQueue', entryId: before.queue[2]!.id })
-    // Another device moves the neighbour to the end and adds a song in front.
-    let elsewhere = run(after, { type: 'moveInQueue', entryId: before.queue[1]!.id, toIndex: 9 })
-    elsewhere = run(elsewhere, { type: 'enqueue', tracks: seeds(7), placement: 'next' })
-    expect(numbers(undone(elsewhere, step))).toEqual([7, 2, 5, 3, 4])
+    // Another device moves the neighbour to the end.
+    const elsewhere = run(after, { type: 'moveInQueue', entryId: before.queue[1]!.id, toIndex: 9 })
+    expect(numbers(undone(elsewhere, step))).toEqual([2, 5, 3, 4])
     // Its neighbour is playing now: back at the front.
     expect(numbers(undone(run(run(after, { type: 'next' }), { type: 'next' }), step))).toEqual([4, 5])
+  })
+
+  it('puts a song queued by hand back among those, not into the context', () => {
+    const before = run(playing(1, 2, 3), { type: 'enqueue', tracks: seeds(7, 8), placement: 'last' })
+    const { after, step } = edit(before, { type: 'removeFromQueue', entryId: before.manual[1]!.id })
+    const back = undone(run(after, { type: 'enqueue', tracks: seeds(9), placement: 'next' }), step)
+    expect(manualNumbers(back)).toEqual([9, 7, 8])
+    expect(numbers(back)).toEqual([2, 3])
   })
 
   it('moves an entry back after its old neighbour', () => {
@@ -65,21 +77,20 @@ describe('undo', () => {
   it('removes only the added entries still queued, and keeps what was queued since a clear', () => {
     const before = playing(1, 2, 3)
     const added = edit(before, { type: 'enqueue', tracks: seeds(8, 9), placement: 'last' })
-    expect(numbers(undone(run(added.after, { type: 'removeFromQueue', entryId: added.after.queue.at(-1)!.id }), added.step))).toEqual([2, 3])
+    expect(manualNumbers(undone(run(added.after, { type: 'removeFromQueue', entryId: added.after.manual.at(-1)!.id }), added.step))).toEqual([])
 
-    const cleared = edit(before, { type: 'clearQueue' })
-    expect(numbers(undone(run(cleared.after, { type: 'enqueue', tracks: seeds(7), placement: 'last' }), cleared.step))).toEqual([2, 3, 7])
+    const queued = run(before, { type: 'enqueue', tracks: seeds(5, 6), placement: 'last' })
+    const cleared = edit(queued, { type: 'clearQueue' })
+    expect(numbers(cleared.after)).toEqual([2, 3])
+    const back = undone(run(cleared.after, { type: 'enqueue', tracks: seeds(7), placement: 'last' }), cleared.step)
+    expect(manualNumbers(back)).toEqual([5, 6, 7])
+    expect(numbers(back)).toEqual([2, 3])
   })
 
-  it('puts the shuffle order back with the entries', () => {
+  it('puts the shuffle order back with an entry of the context', () => {
     const before = run(playing(1, 2, 3, 4, 5, 6), { type: 'setShuffle', value: true, seed: 3 })
     const removed = edit(before, { type: 'removeFromQueue', entryId: before.queue[1]!.id })
     expect(undone(removed.after, removed.step).playOrder).toEqual(before.playOrder)
-    const cleared = edit(before, { type: 'clearQueue' })
-    const back = undone(cleared.after, cleared.step)
-    expect(back.playOrder).toEqual(before.playOrder)
-    // Shuffle off afterwards restores the collection order of what came back.
-    expect(numbers(run(back, { type: 'setShuffle', value: false, seed: 0 })).length).toBe(before.queue.length)
   })
 
   it('has nothing to undo once the edit no longer applies', () => {

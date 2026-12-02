@@ -11,7 +11,7 @@ import { useHttpFixtures } from '../../test/http.js'
 import { albumDetail } from '../catalog/pages.js'
 import { albumDetailRun } from './detail.js'
 import { keepNamedEditions, queueEditionCheck } from './named-editions.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 
 /** Tate McRae's So Close to What: the deluxe, "SO CLOSE TO WHAT???", is a release of the same group. */
 const soCloseToWhat = '3607f069-61cb-4e4a-b450-863ad0cf7f95'
@@ -29,7 +29,7 @@ describe('editions with a title of their own', () => {
     setDetailBudget(60_000)
   })
   afterAll(async () => {
-    setDetailBudget(4000)
+    resetDetailBudget()
     await stopJobs()
   })
 

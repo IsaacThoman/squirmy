@@ -11,7 +11,6 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { contextLabel } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { NativeQueueRow } from '../../modules/menus';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
@@ -28,8 +27,8 @@ import type { QueueProps } from './QueuePage';
 import { selectionFeedback } from './design';
 import { clipInset, pushedOpacity, restingStop, rowWindow, snapStops, stickyShift, type Band, type RowWindow } from './queueScroll';
 import {
-  pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, upNextDetail, upNextTitle,
-  type QueuePosition,
+  joinsQueue, MANUAL_QUEUE_TITLE, nextFromTitle, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow,
+  type QueueList, type QueuePosition,
 } from './session';
 import { isAccessibilitySize } from '../fontScale';
 import { radii, unavailableOpacity, useColors } from '../theme';
@@ -44,7 +43,7 @@ const listModifiers = [listStyle('plain'), scrollContentBackground('hidden'), sc
 /** Headings and their quieter lines stop growing here, so they stay a line or two beside the lists. */
 const headingTextLimit = dynamicTypeSize({ max: 'xxxLarge' });
 const headingHeight = 44;
-/** Up next shows this many entries at first, and this many more each time more are asked for. */
+/** Next in queue and Next from show this many entries at first, and this many more each time more are asked for. */
 const upNextPage = 100;
 /**
  * Only the rows near the part of the page in view are laid out (`rowWindow`): every row is a
@@ -100,13 +99,13 @@ function useRowHeights() {
 
 type RowHeights = ReturnType<typeof useRowHeights>;
 /** The lists whose rows are laid out only near the view. */
-type ListKey = 'historyRows' | 'upNextRows' | 'autoplayRows';
+type ListKey = 'historyRows' | 'manualRows' | 'upNextRows' | 'autoplayRows';
 
 const headingFont = font({ textStyle: 'headline', weight: 'semibold' });
 const detailFont = font({ textStyle: 'footnote' });
 
 /** The parts of the page whose places the scrolling follows. */
-type BandKey = 'historyHeading' | 'historyRows' | 'now' | 'toggles' | 'upNextHeading' | 'upNextRows' | 'autoplayHeading' | 'autoplayRows';
+type BandKey = 'historyHeading' | 'historyRows' | 'now' | 'toggles' | 'manualHeading' | 'manualRows' | 'upNextHeading' | 'upNextRows' | 'autoplayHeading' | 'autoplayRows';
 type Bands = Partial<Record<BandKey, Band>>;
 /** A sticky heading: pinned to the top, or just below `below`, until its part ends where `until` starts. */
 type Pin = { key: BandKey; below?: BandKey; until?: BandKey; fades?: boolean };
@@ -114,6 +113,7 @@ type Pin = { key: BandKey; below?: BandKey; until?: BandKey; fades?: boolean };
 const pins = {
   history: { key: 'historyHeading', until: 'now' },
   toggles: { key: 'toggles' },
+  manual: { key: 'manualHeading', below: 'toggles', until: 'upNextHeading', fades: true },
   upNext: { key: 'upNextHeading', below: 'toggles', until: 'autoplayHeading', fades: true },
   autoplay: { key: 'autoplayHeading', below: 'toggles' },
 } satisfies Record<string, Pin>;
@@ -131,7 +131,8 @@ type Scrolling = { bands: SharedValue<Bands>; scrollY: SharedValue<number>; onBa
 
 /**
  * Laid out and scrolled as Apple Music's queue. It rests on the song playing, with Shuffle,
- * Repeat and Autoplay below it as one row of toggles, then Up next ("Continue Playing") and the
+ * Repeat and Autoplay below it as one row of toggles, then Next in queue (the songs queued by
+ * hand, while there are any), Next from (the rest of what plays, under its name) and the
  * Autoplay suggestions as headed lists whose rows carry reorder handles. The history is above,
  * out of view: scrolled into and let go of partway, the page settles back on the song playing
  * or a full screen into the history. The heading of the part in view sticks to the top, under
@@ -147,6 +148,7 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
   const actions = usePlaybackActions();
   const { history } = queue;
   const historyRows = useRowHeights();
+  const manualRows = useRowHeights();
   const upNextRows = useRowHeights();
   const autoplayRows = useRowHeights();
   const { height: screenHeight } = useWindowDimensions();
@@ -161,14 +163,18 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
   const measured = useRef<Bands>({});
   const placed = useRef(false);
   const [viewport, setViewport] = useState(0);
+  const [manualShown, setManualShown] = useState(upNextPage);
+  const manual = useMemo(() => queue.manual.slice(0, manualShown), [queue.manual, manualShown]);
+  const manualHidden = queue.manual.length - manual.length;
   const [upNextShown, setUpNextShown] = useState(upNextPage);
   const upNext = useMemo(() => queue.queue.slice(0, upNextShown), [queue.queue, upNextShown]);
   const hidden = queue.queue.length - upNext.length;
-  const context = contextLabel(session.context);
   const stops = snapStops(history.length ? home : 0, viewport);
   const view = viewport || screenHeight;
   // Until a list has been laid out, it is taken to start about where it will.
-  const autoplayTop = home + 220 + upNextRows.total(upNext);
+  const manualTop = home + 160;
+  const upNextTop = manualTop + (manual.length ? headingHeight + manualRows.total(manual) : 0);
+  const autoplayTop = upNextTop + 60 + upNextRows.total(upNext);
 
   const jump = useCallback((y: number) => {
     scrollY.set(y);
@@ -255,14 +261,27 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           </HStack>
         </QueueBand>
       </Sticky>
+      {queue.manual.length > 0 && <>
+        <Sticky pin={pins.manual} scrolling={scrolling}>
+          {/* As on the web, the songs queued by hand clear at once, with Undo on the player. */}
+          <QueueHeading title={MANUAL_QUEUE_TITLE} detail={songCount(queue.manual.length)}
+            action={<TextButton label="Clear" spoken="Clear queue" color={colors.muted} onPress={actions.clearQueue} />} />
+        </Sticky>
+        <Clipped band="manualRows" under={pins.manual} scrolling={scrolling}>
+          <QueueRows band="manualRows" entries={manual} total={queue.manual.length} list="manual" rows={manualRows}
+            scrolling={scrolling} expectedTop={manualTop + headingHeight} view={view} />
+          {manualHidden > 0 && <QueueBand height={44}>
+            <TextButton label={`Show ${Math.min(upNextPage, manualHidden)} more`} color={colors.accent} onPress={() => setManualShown(shown => shown + upNextPage)} />
+          </QueueBand>}
+        </Clipped>
+      </>}
       <Sticky pin={pins.upNext} scrolling={scrolling}>
-        {/* As on the web, the queue clears at once: what was in it is still in the album or list it came from. */}
-        <QueueHeading title={upNextTitle(context, queue.queue)} detail={upNextDetail(context, queue.queue) ?? 'Songs you queue appear here.'}
-          action={queue.queue.length > 0 && <TextButton label="Clear" spoken="Clear queue" color={colors.muted} onPress={actions.clearQueue} />} />
+        <QueueHeading title={nextFromTitle(session.context)}
+          detail={queue.queue.length ? songCount(queue.queue.length) : queue.manual.length ? null : 'Songs you queue appear here.'} />
       </Sticky>
       <Clipped band="upNextRows" under={pins.upNext} scrolling={scrolling}>
-        {queue.queue.length > 0 && <QueueRows band="upNextRows" entries={upNext} total={queue.queue.length} rows={upNextRows}
-          scrolling={scrolling} expectedTop={home + 160} view={view} />}
+        {queue.queue.length > 0 && <QueueRows band="upNextRows" entries={upNext} total={queue.queue.length} list="context" rows={upNextRows}
+          scrolling={scrolling} expectedTop={upNextTop + headingHeight} view={view} />}
         {hidden > 0 && <QueueBand height={44}>
           <TextButton label={`Show ${Math.min(upNextPage, hidden)} more`} color={colors.accent} onPress={() => setUpNextShown(shown => shown + upNextPage)} />
         </QueueBand>}
@@ -272,7 +291,7 @@ export default function QueuePage({ selected = true, nowPlaying, nowPlayingShift
           detail={session.autoplay ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening'} />
       </Sticky>
       <Clipped band="autoplayRows" under={pins.autoplay} scrolling={scrolling}>
-        {session.autoplay && <QueueRows band="autoplayRows" entries={queue.autoplayQueue} autoplay rows={autoplayRows}
+        {session.autoplay && <QueueRows band="autoplayRows" entries={queue.autoplayQueue} list="autoplay" rows={autoplayRows}
           scrolling={scrolling} expectedTop={autoplayTop} view={view} />}
       </Clipped>
     </Animated.ScrollView>
@@ -397,13 +416,13 @@ function useQueueHandlers(history: boolean): QueueHandlers {
     move: (entry, index) => actions.moveInQueue(entry.id, index),
     remove: (entry, title) => actions.removeWithUndo(entry.id, title),
     run,
-    runQueued: (entry, track, action, { total, autoplay }) => {
+    runQueued: (entry, track, action, { total, list }) => {
       switch (queuedEntryCommand(action.id)) {
         case 'playEntry': return actions.playQueueEntry(entry.id);
-        case 'promote': return actions.promote(entry, track, autoplay);
+        case 'promote': return actions.promote(entry, track, joinsQueue(list));
         case 'moveToEnd':
-          if (!autoplay) return actions.moveInQueue(entry.id, total - 1);
-          // A suggestion joins the end of the queue and leaves the suggestions, as Play next takes it to the front.
+          if (!joinsQueue(list)) return actions.moveInQueue(entry.id, total - 1);
+          // A song of the context or a suggestion joins the end of Next in queue and leaves its own list, as Play next takes it to the front.
           actions.enqueue([track], 'last');
           return actions.removeFromQueue(entry.id);
         default: return run(track, action);
@@ -418,7 +437,8 @@ type QueueRowsProps = {
   total?: number;
   /** The history's rows: played again rather than moved, and not reordered. */
   history?: boolean;
-  autoplay?: boolean;
+  /** Which list of what plays next the rows are; left out for the history. */
+  list?: QueueList;
   rows: RowHeights;
   scrolling: Scrolling;
   /** Where the list is taken to start until it has been laid out. */
@@ -447,8 +467,8 @@ const QueueRows = memo(function QueueRows({ band, entries, rows, scrolling: { sc
 });
 
 /** The rows of a list from `start` to `end`, the room the rows above and below them take kept. */
-const QueueWindow = memo(function QueueWindow({ entries, total = entries.length, history = false, autoplay = false, rows, start, end, above, below }:
-  Pick<QueueRowsProps, 'entries' | 'total' | 'history' | 'autoplay' | 'rows'> & RowWindow) {
+const QueueWindow = memo(function QueueWindow({ entries, total = entries.length, history = false, list = 'context', rows, start, end, above, below }:
+  Pick<QueueRowsProps, 'entries' | 'total' | 'history' | 'list' | 'rows'> & RowWindow) {
   const actions = usePlaybackActions();
   const handlers = useQueueHandlers(history);
   if (!entries.length) return null;
@@ -480,7 +500,7 @@ const QueueWindow = memo(function QueueWindow({ entries, total = entries.length,
     <List modifiers={[...listModifiers, reordering]}>
       <List.ForEach data={slice} keyExtractor={entry => entry.id} recycling={false}
         onMove={entries.length > 1 ? onMove : undefined}>
-        {({ item, index }) => <QueueTrack entry={item} handlers={handlers} position={{ index: index + start, total, autoplay }}
+        {({ item, index }) => <QueueTrack entry={item} handlers={handlers} position={{ index: index + start, total, list }}
           minHeight={rows.floor} onHeight={rows.measure} />}
       </List.ForEach>
     </List>
@@ -568,8 +588,11 @@ const QueueTrack = memo(function QueueTrack({ entry, handlers, position, minHeig
     </RNHostView>
   </NativeQueueRow>;
 }, (a, b) => a.entry === b.entry && a.handlers === b.handlers && a.position?.index === b.position?.index
-  && a.position?.total === b.position?.total && a.position?.autoplay === b.position?.autoplay
+  && a.position?.total === b.position?.total && a.position?.list === b.position?.list
   && a.minHeight === b.minHeight && a.onHeight === b.onHeight);
+
+/** How many songs a list of the queue holds, under its heading. */
+const songCount = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
 
 const styles = StyleSheet.create({
   cover: { width: coverSize, height: coverSize },

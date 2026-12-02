@@ -2,7 +2,7 @@ import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   codecsFor, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
-  seedOf, upNextDetail, upNextTitle, whereItPlays,
+  seedOf, whereItPlays,
 } from './session';
 
 const phone: DeviceInfo = { id: 'phone', name: 'Isa’s iPhone', kind: 'ios', canPlay: true, isActive: false, isCurrent: true, lastSeenAt: Date.now() };
@@ -177,24 +177,28 @@ describe('nextDownloaded', () => {
 
   it('finds the first downloaded entry that is ready, passing over the rest', () => {
     const queue = [entry('a', 'ready'), entry('x', 'preparing'), entry('b', 'ready'), entry('d', 'ready')];
-    expect(nextDownloaded({ autoplay: false, queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
+    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
+  });
+
+  it('looks through the songs queued by hand before the rest', () => {
+    expect(nextDownloaded({ autoplay: false, manual: [entry('x', 'ready')], queue: [entry('b', 'ready')], autoplayQueue: [] }, isDownloaded)?.id).toBe('x');
   });
 
   it('goes on to autoplay suggestions only when autoplay is on', () => {
-    const session = { queue: [entry('a', 'ready')], autoplayQueue: [entry('d', 'ready')] };
+    const session = { manual: [], queue: [entry('a', 'ready')], autoplayQueue: [entry('d', 'ready')] };
     expect(nextDownloaded({ ...session, autoplay: true }, isDownloaded)?.id).toBe('d');
     expect(nextDownloaded({ ...session, autoplay: false }, isDownloaded)).toBeNull();
   });
 
   it('skips blocked entries when searching for the next downloaded track', () => {
     const queue = [{ ...entry('b', 'ready'), blocked: true }, entry('d', 'ready')];
-    expect(nextDownloaded({ autoplay: false, queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('d');
+    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('d');
   });
 
   it('copes with a long queue at once', () => {
     const queue = Array.from({ length: 5000 }, (_, index) => entry(`t${index}`, 'ready'));
     queue.push(entry('b', 'ready'));
-    expect(nextDownloaded({ autoplay: false, queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
+    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
   });
 });
 
@@ -246,15 +250,16 @@ describe('queued rows', () => {
     expect(['play', 'next', 'last', 'like', 'radio'].map(queuedEntryCommand)).toEqual(['playEntry', 'promote', 'moveToEnd', null, null]);
   });
 
-  it('offers Move to end for an Up next entry, and no move that would leave it in place', () => {
-    expect(queuedEntryActions(menu, { index: 2, total: 5, autoplay: false }).map(action => action.title))
+  it('offers Move to end for an entry of Next in queue, and no move that would leave it in place', () => {
+    expect(queuedEntryActions(menu, { index: 2, total: 5, list: 'manual' }).map(action => action.title))
       .toEqual(['Play now', 'Play next', 'Move to end', 'Save to library']);
-    expect(queuedEntryActions(menu, { index: 0, total: 5, autoplay: false }).map(action => action.id)).toEqual(['play', 'last', 'like']);
-    expect(queuedEntryActions(menu, { index: 4, total: 5, autoplay: false }).map(action => action.id)).toEqual(['play', 'next', 'like']);
+    expect(queuedEntryActions(menu, { index: 0, total: 5, list: 'manual' }).map(action => action.id)).toEqual(['play', 'last', 'like']);
+    expect(queuedEntryActions(menu, { index: 4, total: 5, list: 'manual' }).map(action => action.id)).toEqual(['play', 'next', 'like']);
   });
 
-  it('keeps the usual menu for an autoplay suggestion, which joins the queue', () => {
-    expect(queuedEntryActions(menu, { index: 0, total: 3, autoplay: true })).toEqual(menu);
+  it('keeps the usual menu for a song of the context or an autoplay suggestion, which joins Next in queue', () => {
+    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' })).toEqual(menu);
+    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'autoplay' })).toEqual(menu);
   });
 });
 
@@ -272,37 +277,5 @@ describe('queuePlacementEntries', () => {
     expect(queuePlacementEntries({ index: 1, total: 3 }).map(entry => queuePlacement(entry.id))).toEqual(['up', 'down', 'remove']);
     expect(queuePlacement('next')).toBeNull();
     expect(queuePlacement('queue')).toBeNull();
-  });
-});
-
-describe('upNextDetail', () => {
-  const songs = (count: number, queued?: boolean) => Array.from({ length: count }, () => ({ queued }));
-
-  it('says where the songs come from, as Apple Music does', () => {
-    expect(upNextDetail({ title: 'Dummy' }, songs(12))).toBe('From Dummy');
-  });
-
-  it('counts the songs once some were queued by hand, since they come from elsewhere', () => {
-    expect(upNextDetail({ title: 'Dummy' }, [...songs(1, true), ...songs(11)])).toBe('12 songs');
-  });
-
-  it('counts the songs when they come from nowhere in particular, and says nothing of an empty queue', () => {
-    expect(upNextDetail(null, songs(1))).toBe('1 song');
-    expect(upNextDetail(null, songs(25))).toBe('25 songs');
-    expect(upNextDetail({ title: 'Dummy' }, [])).toBeNull();
-  });
-});
-
-describe('upNextTitle', () => {
-  const songs = (count: number, queued?: boolean) => Array.from({ length: count }, () => ({ queued }));
-
-  it('continues playing what is playing, as Apple Music says', () => {
-    expect(upNextTitle({ title: 'Dummy' }, songs(3))).toBe('Continue Playing');
-  });
-
-  it('is plain Up Next once songs were queued by hand, without a context, or with nothing left', () => {
-    expect(upNextTitle({ title: 'Dummy' }, [...songs(1, true), ...songs(2)])).toBe('Up Next');
-    expect(upNextTitle(null, songs(3))).toBe('Up Next');
-    expect(upNextTitle({ title: 'Dummy' }, [])).toBe('Up Next');
   });
 });
