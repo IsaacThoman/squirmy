@@ -3,13 +3,18 @@
 #
 #   launch-check.sh boot <iOS|tvOS>     makes and boots a new simulator; prints its UDID
 #   launch-check.sh run <udid> <app>    installs and opens the app, and fails unless it starts
-#                                       the native engine and is still running 15 s later
+#                                       the native engine, is still running 15 s later and
+#                                       logged no JavaScript error
 #
 # `boot` returns once the simulator starts booting; `run` waits for it to finish. The app opens with
 # `-SquirmyLaunchCheck` and no server: it stays at its connect screen, starts the engine as its
 # first song would, and writes launch-check.json to its documents (runLaunchCheck in
 # apps/mobile/src/player/engine/launchCheck.ts). The simulator has no launch watchdog, so an app
 # whose engine deadlocks keeps running; the missing file is what fails it.
+#
+# A Release build doesn't crash on an uncaught JavaScript error: React unmounts the tree and the
+# process keeps running with a blank screen. React Native logs the error (with its component stack)
+# to the unified log at error level, so any such line from the app also fails the run.
 set -euo pipefail
 
 boot() {
@@ -67,8 +72,21 @@ run() {
     exit 1
   }
 
+  # React Native's console.error and uncaught errors, from this launch only, with their component
+  # stacks (continuation lines). Empty when there are none.
+  js_errors() {
+    local found
+    found=$(xcrun simctl spawn "$udid" log show --start "$launched_at" --style compact --predicate \
+      "process == \"$executable\" AND subsystem == \"com.facebook.react.log\" AND category == \"javascript\" AND (messageType == error OR messageType == fault)" \
+      2>/dev/null || true)
+    if grep -qF "[com.facebook.react.log:javascript]" <<< "$found"; then
+      sed '/^Timestamp /d' <<< "$found"
+    fi
+  }
+
   xcrun simctl bootstatus "$udid" -b
   xcrun simctl install "$udid" "$app"
+  launched_at=$(date '+%Y-%m-%d %H:%M:%S')
   pid=$(xcrun simctl launch "$udid" "$bundle" -SquirmyLaunchCheck | awk '{print $NF}')
   # From here: on a runner still busy with a new simulator, `simctl launch` alone can take a minute.
   started=$(date +%s)
@@ -92,7 +110,15 @@ run() {
   if [ -n "$(new_reports)" ]; then
     fail "$executable left a crash report."
   fi
-  echo "$executable is running $(($(date +%s) - started)) s after launch, on the native engine, with no crash report."
+  local errors
+  errors=$(js_errors)
+  if [ -n "$errors" ]; then
+    echo "--- JavaScript errors"
+    echo "$errors" | head -c 20000
+    echo
+    fail "$executable logged a JavaScript error at launch."
+  fi
+  echo "$executable is running $(($(date +%s) - started)) s after launch, on the native engine, with no crash report or JavaScript error."
 
   xcrun simctl terminate "$udid" "$bundle" || true
   xcrun simctl shutdown "$udid" || true
