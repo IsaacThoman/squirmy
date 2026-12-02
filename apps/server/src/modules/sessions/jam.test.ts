@@ -198,18 +198,18 @@ describe('listen together', () => {
     // Members add to the queue, under their name, and can take back only what they added.
     const track = album.tracks[2]!
     b.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue[0]).toMatchObject({ trackId: track.recordingId, addedBy: guest.userId, queued: true }))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual[0]).toMatchObject({ trackId: track.recordingId, addedBy: guest.userId }))
     await inStep(guest)
-    const hostQueue = (await getSnapshot(host.userId)).queue.queue
-    const guestEntry = hostQueue[0]!
-    const hostEntry = hostQueue[1]!
+    const hostQueue = (await getSnapshot(host.userId)).queue
+    const guestEntry = hostQueue.manual[0]!
+    const hostEntry = hostQueue.queue[0]!
     expect(await rawCommand(b, { type: 'removeFromQueue', entryId: hostEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
     expect(await rawCommand(b, { type: 'removeFromQueue', entryId: guestEntry.id })).toMatchObject({ ok: true })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.map((entry) => entry.id)).not.toContain(guestEntry.id))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.map((entry) => entry.id)).not.toContain(guestEntry.id))
 
     // The host's own additions are marked as theirs.
     a.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.at(-1)).toMatchObject({ addedBy: host.userId }))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: host.userId }))
 
     expect(await jam(b, { action: 'settings', queuePolicy: 'host' })).toEqual({ ok: false, error: 'jam_host_only' })
     expect(await jam(a, { action: 'settings', queuePolicy: 'host' })).toMatchObject({ ok: true, jam: { queuePolicy: 'host' } })
@@ -390,17 +390,17 @@ describe('listen together', () => {
     a.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
     await inStep(guest)
     b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.at(-1)).toMatchObject({ addedBy: guest.userId }))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: guest.userId }))
     await inStep(guest)
-    const removed = (await getSnapshot(host.userId)).queue.queue[0]!.id
+    const removed = (await getSnapshot(host.userId)).queue.manual[0]!.id
     a.client.dispatch({ type: 'removeFromQueue', entryId: removed })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue.map((entry) => entry.id)).not.toContain(removed))
+    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.manual.map((entry) => entry.id)).not.toContain(removed))
     await inStep(guest)
 
     // The guest's own queue versions, one change after another, and the same queue as the host's.
     const guestSnapshot = await getSnapshot(guest.userId)
     await eventually(() => expect(b.client.getSnapshot().queue).toEqual(guestSnapshot.queue))
-    expect(guestSnapshot.queue.queue).toEqual((await getSnapshot(host.userId)).queue.queue)
+    expect(guestSnapshot.queue.manual).toEqual((await getSnapshot(host.userId)).queue.manual)
     expect(opsLog.length).toBeGreaterThanOrEqual(3)
     for (const [index, update] of opsLog.entries()) {
       if (index > 0) expect(update.baseQueueVersion).toBe(opsLog[index - 1]!.queueVersion)
@@ -443,7 +443,7 @@ describe('listen together', () => {
     // A member's additions are not on the host's stack: the host removes them instead.
     const track = album.tracks[2]!
     const added = b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })!
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue.at(-1)).toMatchObject({ addedBy: guest.userId }))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: guest.userId }))
     expect(await rawCommand(a, { type: 'undo', commandId: added })).toEqual({ ok: false, error: 'nothing_to_undo' })
 
     // Out of the jam, the guest's queue is the one the jam had: the edit made before joining is not undone into it.
