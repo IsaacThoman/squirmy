@@ -112,9 +112,10 @@ export function SeekBar({ durationMs, onSeek, disabled, stacked, center, classNa
     return (
       <div className={cn('w-full', className)}>
         {slider}
-        <div className={cn('relative mt-1 flex items-center justify-between text-xs tabular text-muted-foreground', disabled && 'opacity-50')}>
+        {/* As tall as the pill (18 px) and a little more, so it sits on the times' line without spilling toward the slider or the buttons. */}
+        <div className={cn('relative mt-1.5 flex h-5 items-center justify-between text-xs tabular text-muted-foreground', disabled && 'opacity-50')}>
           <span>{elapsed}</span>
-          {center && <div className="absolute left-1/2 -translate-x-1/2">{center}</div>}
+          {center && <div className="absolute inset-y-0 left-1/2 flex -translate-x-1/2 items-center">{center}</div>}
           <span>{left}</span>
         </div>
       </div>
