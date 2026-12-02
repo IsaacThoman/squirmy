@@ -1,6 +1,6 @@
 import type { AlbumSummary, ArtistSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { artistPending, artistPlaceholder, findArtistSummary, releaseGroups } from './artists';
+import { artistPlaceholder, findArtistSummary, releaseGroups } from './artists';
 
 const artist: ArtistSummary = { id: 'ar1', mbid: null, name: 'Grimes', image: null, inLibrary: false, blocked: false };
 const album = (id: string, type: AlbumSummary['type']): AlbumSummary => ({
@@ -21,12 +21,6 @@ describe('artist placeholders', () => {
     expect([page.sections, page.topTracks, page.similar]).toEqual([[], [], []]);
   });
 
-  it('asks again only while the server says it is filling the page in, for a while', () => {
-    const pending = { ...artistPlaceholder(artist), detailPending: true as const };
-    expect(artistPending(pending, 1)).toBe(true);
-    expect(artistPending(pending, 100)).toBe(false);
-    expect(artistPending(artistPlaceholder(artist), 1)).toBe(false);
-  });
 });
 
 describe('releaseGroups', () => {

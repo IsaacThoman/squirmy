@@ -129,7 +129,7 @@ export class PlaybackNoticeWatcher {
       const now = find(current.id)
       if (!now) {
         failed.push(current)
-        const ahead = [...before.queue.queue, ...before.queue.autoplayQueue]
+        const ahead = [...before.queue.manual, ...before.queue.queue, ...before.queue.autoplayQueue]
         const to = ahead.findIndex(entry => entry.id === session.current?.id)
         passed.push(...ahead.slice(0, Math.max(0, to)).filter(entry => entry.state === 'failed' && !find(entry.id)))
       } else if (now.state === 'failed' && session.current?.id === now.id) held = now
@@ -140,7 +140,7 @@ export class PlaybackNoticeWatcher {
     // could play was the listener's choice.
     const reached = session.current
     if (!failed.length && !held && reached && current?.id !== reached.id) {
-      const ahead = [...before.queue.queue, ...before.queue.autoplayQueue]
+      const ahead = [...before.queue.manual, ...before.queue.queue, ...before.queue.autoplayQueue]
       const over = ahead.slice(0, Math.max(0, ahead.findIndex(entry => entry.id === reached.id)))
       if (over.every(entry => entry.state === 'failed' && !find(entry.id))) failed.push(...over)
     }
@@ -164,5 +164,5 @@ export class PlaybackNoticeWatcher {
 }
 
 function entriesOf({ session, queue }: Pick<Watched, 'session' | 'queue'>): QueueEntry[] {
-  return [session.current, ...queue.queue, ...queue.autoplayQueue, ...queue.history].filter((entry): entry is QueueEntry => entry !== null)
+  return [session.current, ...queue.manual, ...queue.queue, ...queue.autoplayQueue, ...queue.history].filter((entry): entry is QueueEntry => entry !== null)
 }

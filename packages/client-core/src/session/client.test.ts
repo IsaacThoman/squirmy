@@ -423,9 +423,10 @@ describe('SessionClient sync', () => {
     transport.deliverOne()
     const snapshot = client.getSnapshot()
     expect(snapshot.session.repeat).toBe('one')
-    expect(snapshot.queue.queue.map(trackOf)).toEqual([2, 3, 9])
+    expect(snapshot.queue.manual.map(trackOf)).toEqual([9])
+    expect(snapshot.queue.queue.map(trackOf)).toEqual([2, 3])
     transport.flush()
-    expect(client.getSnapshot().queue.queue.map(entry => entry.id)).toEqual(server.session.queue.map(entry => entry.id))
+    expect(client.getSnapshot().queue.manual.map(entry => entry.id)).toEqual(server.session.manual.map(entry => entry.id))
   })
 
   it('keeps an acked command applied until the state that includes it arrives, without applying it twice', async () => {
@@ -476,12 +477,12 @@ describe('SessionClient sync', () => {
     client.dispatch({ type: 'enqueue', tracks: seeds(7), placement: 'last' })
     client.dispatch({ type: 'setRepeat', value: 'all' })
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(client.getSnapshot().queue.queue.map(trackOf)).toEqual([2, 7])
+    expect(client.getSnapshot().queue.manual.map(trackOf)).toEqual([7])
     expect(server.commands).toEqual([])
     transport.connect()
     await settle()
     expect(server.commands.map(envelope => envelope.command.type)).toEqual(['enqueue', 'setRepeat'])
-    expect(server.session.queue.map(trackOf)).toEqual([2, 7])
+    expect(server.session.manual.map(trackOf)).toEqual([7])
     expect(client.getSnapshot().session.repeat).toBe('all')
   })
 
@@ -494,8 +495,8 @@ describe('SessionClient sync', () => {
     transport.connect()
     await settle()
     expect(server.commands).toHaveLength(2)
-    expect(server.session.queue.map(trackOf)).toEqual([5])
-    expect(client.getSnapshot().queue.queue.map(trackOf)).toEqual([5])
+    expect(server.session.manual.map(trackOf)).toEqual([5])
+    expect(client.getSnapshot().queue.manual.map(trackOf)).toEqual([5])
   })
 
   it('stays stable between changes and notifies subscribers', async () => {
@@ -1272,7 +1273,7 @@ describe('SessionClient engine', () => {
       restore: { ...saved, pending: [broken, ...saved.pending] },
     })
     expect(restored.save().pending.map(pending => pending.commandId)).toEqual([saved.pending[0]!.commandId])
-    expect(trackOf(restored.getSnapshot().queue.queue[0])).toBe(1)
+    expect(trackOf(restored.getSnapshot().queue.manual[0])).toBe(1)
   })
 
   it('restores a session another device plays as it was', async () => {
