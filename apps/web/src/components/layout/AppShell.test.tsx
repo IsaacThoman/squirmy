@@ -1049,6 +1049,31 @@ describe('AppShell', () => {
       expect(screen.getByRole('button', { name: 'Back to Search' })).toBeInTheDocument()
     })
 
+    it('gives Liked Songs opened from the Library a breadcrumb back to it', async () => {
+      // jsdom lays nothing out, so the Library's virtual grid would show no tiles: every box is a screen's size.
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900)
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(220)
+      renderWithApp(<><AppRoutes /><Where /></>, '/library', fakeServices().services)
+      const main = await screen.findByRole('main', { hidden: true })
+      fireEvent.click(await within(main).findByRole('link', { name: /^Liked Songs/, hidden: true }))
+      await waitFor(() => expect(where()).toBe('/liked'))
+      expect(screen.getByRole('button', { name: 'Back to Library', hidden: true })).toBeInTheDocument()
+    })
+
+    it('gives Liked Songs opened from the sidebar a breadcrumb back to the page it was opened over, as a playlist has', async () => {
+      await renderShell()
+      fireEvent.click(await within(sidebar()).findByRole('link', { name: /^Liked Songs/ }))
+      await waitFor(() => expect(where()).toBe('/liked'))
+      expect(screen.getByRole('button', { name: 'Back to Home' })).toBeInTheDocument()
+    })
+
+    it('leaves the breadcrumb out of directly opened Liked Songs', async () => {
+      await renderShell('/liked')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Liked Songs', hidden: true })).toBeInTheDocument()
+      expect(screen.queryByRole('navigation', { name: 'Back navigation' })).toBeNull()
+    })
+
     it('leaves the breadcrumb out of a directly opened album', async () => {
       await renderShell(`/album/${album('blue-hour').id}`)
       expect(screen.queryByRole('navigation', { name: 'Back navigation' })).toBeNull()
