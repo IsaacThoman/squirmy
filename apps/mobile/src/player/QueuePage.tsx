@@ -3,7 +3,7 @@ import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from '
 import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { plural } from '@squirmy/client-core';
+import { MANUAL_QUEUE_TITLE, nextFromTitle, plural } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
@@ -141,13 +141,20 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
             />
             <QueueMode icon="infinity" label="Autoplay" active={session.autoplay} onPress={actions.toggleAutoplay} />
           </View>
+          {queue.manual.length > 0 && <>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>{MANUAL_QUEUE_TITLE}</Text>
+              <Text style={styles.sectionDetail}>{plural(queue.manual.length, 'track')}</Text>
+            </View>
+            <SortableRows entries={queue.manual} scrollGesture={scrollGesture} onTrackMenu={onTrackMenu} />
+          </>}
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Up next</Text>
+            <Text style={styles.sectionTitle}>{nextFromTitle(session.context)}</Text>
             <Text style={styles.sectionDetail}>{plural(queue.queue.length, 'track')}</Text>
           </View>
           {queue.queue.length ? (
             <SortableRows entries={queue.queue} scrollGesture={scrollGesture} onTrackMenu={onTrackMenu} />
-          ) : (
+          ) : queue.manual.length ? null : (
             <Text style={styles.sectionNote}>Songs you add to the queue will appear here.</Text>
           )}
           <View style={[styles.sectionHeader, styles.autoplayHeader]}>
