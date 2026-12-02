@@ -28,3 +28,13 @@ export function edgeStops(solid: number, fade: number, count = 16): string[] {
     return `#FFFFFF${Math.round(alpha * 255).toString(16).padStart(2, '0').toUpperCase()}`;
   });
 }
+
+/**
+ * What a scroll edge draws besides its blur (iOS): nothing under the status bar, where every page
+ * shows the same plain blur whatever colour is behind it; the page colour's fade under a pinned
+ * header (`underHeader`); and only the fade, with no blur, for Reduce Transparency (`plain`).
+ */
+export function scrollEdgeFadeKind(statusBar: boolean, reduceTransparency: boolean): 'plain' | 'underHeader' | null {
+  if (reduceTransparency) return 'plain';
+  return statusBar ? null : 'underHeader';
+}
