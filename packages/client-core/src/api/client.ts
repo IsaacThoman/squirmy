@@ -58,7 +58,8 @@ import {
   type CreateAppPasswordRequest,
   type CreateAcquisitionProviderRequest,
   type CreateImportRequest,
-  CreateInviteRequest,
+  AccountDeletion,
+  ApproveUserRequest,
   CreateLibraryRootRequest,
   type CreatePlaylistRequest,
   type CreateShareRequest,
@@ -98,8 +99,6 @@ import {
   ImportList,
   type ImportListQuery,
   ImportOptions,
-  Invite,
-  InviteList,
   JobQueueStats,
   type LastFmConnectRequest,
   LastFmConnectStart,
@@ -149,7 +148,8 @@ import {
   PlaylistPerson,
   PlaylistPage,
   PlaylistSummary,
-  type RegisterRequest,
+  type DeleteAccountRequest,
+  type SignupRequest,
   RadioResponse,
   type RadioPresetRequest,
   type RematchAlbumRequest,
@@ -227,7 +227,7 @@ export type ApiClientOptions = {
   onUnauthorized?: () => void
   /**
    * Sent as `X-Squirmy-Client`. The web app must send `web`: only then does the server
-   * set the session cookie on setup, login and register. Defaults to `client-core`.
+   * set the session cookie on setup, login and sign-up. Defaults to `client-core`.
    */
   client?: string
   /** For uploads. Default to `globalThis.XMLHttpRequest` and `globalThis.FormData`. */
@@ -422,9 +422,12 @@ export function createApiClient(options: ApiClientOptions) {
       approveTvPairing: (body: Input<typeof ApproveTvPairing>) => send('POST', '/auth/tv-pairing/approve', Ok, body),
       login: (body: LoginRequest) => send('POST', '/auth/login', AuthResponse, body),
       logout: () => send('POST', '/auth/logout', Ok),
-      register: (body: RegisterRequest) => send('POST', '/auth/register', AuthResponse, body),
+      signup: (body: SignupRequest) => send('POST', '/auth/signup', AuthResponse, body),
       changePassword: (body: ChangePasswordRequest) => send('POST', '/auth/password', Ok, body),
       me: () => get('/auth/me', User),
+      /** What deleting the account asks for, or why it can't be deleted now. */
+      deletion: () => get('/me/deletion', AccountDeletion),
+      deleteAccount: (body: DeleteAccountRequest) => send('DELETE', '/me', Ok, body),
       appPasswords: () => get('/auth/app-passwords', AppPasswordList),
       /** The response is the only time `secret` is returned. */
       createAppPassword: (body: CreateAppPasswordRequest) => send('POST', '/auth/app-passwords', AppPassword, body),
@@ -474,15 +477,14 @@ export function createApiClient(options: ApiClientOptions) {
       users: () => get('/admin/users', UserList),
       createUser: (body: Input<typeof CreateUserRequest>) => send('POST', '/admin/users', User, body),
       updateUser: (userId: string, body: UpdateUserRequest) => send('PATCH', `/admin/users/${id(userId)}`, User, body),
+      /** Lets a `pending` account in. Denying one is `deleteUser`. */
+      approveUser: (userId: string, body: Input<typeof ApproveUserRequest> = {}) => send('POST', `/admin/users/${id(userId)}/approve`, User, body),
       deleteUser: (userId: string) => send('DELETE', `/admin/users/${id(userId)}`, Ok),
       userSecurity: (userId: string) => get(`/admin/users/${id(userId)}/security`, UserSecurity),
       revokeUserSession: (userId: string, sessionId: string) => send('DELETE', `/admin/users/${id(userId)}/sessions/${id(sessionId)}`, Ok),
       revokeUserSessions: (userId: string) => send('DELETE', `/admin/users/${id(userId)}/sessions`, Ok),
       resetTwoFactor: (userId: string) => send('DELETE', `/admin/users/${id(userId)}/two-factor`, Ok),
       testSso: () => send('POST', '/admin/sso/test', SsoTestResult),
-      invites: () => get('/admin/invites', InviteList),
-      createInvite: (body: Input<typeof CreateInviteRequest> = {}) => send('POST', '/admin/invites', Invite, body),
-      deleteInvite: (inviteId: string) => send('DELETE', `/admin/invites/${id(inviteId)}`, Ok),
       settings: () => get('/admin/settings', ServerSettings),
       updateSettings: (body: UpdateServerSettings) => send('PATCH', '/admin/settings', ServerSettings, body),
       jobs: () => get('/admin/jobs', JobList),
