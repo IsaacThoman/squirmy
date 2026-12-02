@@ -309,6 +309,10 @@ export const scenarios: Record<string, Scenario> = {
     await ctx.tap(await searchField(ctx));
     await ctx.gesture({ kind: 'type', text: 'love', perCharSeconds: 0.05 });
     await ctx.idle(600);
+    // XCUITest types as a hardware keyboard, and about 2.5 s after the last key UIKit switches back
+    // to the software keyboard, rebuilding it (50–100 ms on the main thread). A person typing never
+    // sees that, so it happens before the flings are measured.
+    await wait(3500);
     // Above the keyboard; the first fling also puts it away, as it does for a person.
     const { width, height } = ctx.screen;
     await ctx.fling('fling', { count: 5, at: { x: width / 2, y: height * 0.38 }, distance: height * 0.3 });
