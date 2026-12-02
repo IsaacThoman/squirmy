@@ -220,12 +220,12 @@ describe('album page', () => {
       const { queryClient } = renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('list', { name: 'Low Tide tracks' })
       const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-      const searches = api.search.catalog.mock.calls.length + api.search.library.mock.calls.length
+      const searches = api.search.find.mock.calls.length + api.search.library.mock.calls.length
       await userEvent.click(await screen.findByRole('button', { name: 'Save to library' }))
       await waitFor(() => expect(api.userdata.like).toHaveBeenCalledWith('album', lowTide.id))
       expect(screen.getByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
       expect(invalidate).not.toHaveBeenCalled()
-      expect(api.search.catalog.mock.calls.length + api.search.library.mock.calls.length).toBe(searches)
+      expect(api.search.find.mock.calls.length + api.search.library.mock.calls.length).toBe(searches)
     })
 
     it('saves without a word: the filled heart says it', async () => {

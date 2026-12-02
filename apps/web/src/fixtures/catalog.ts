@@ -301,6 +301,7 @@ export const albums: AlbumDetail[] = albumSeeds.map((seed, albumIndex) => {
     wanted: Boolean(seed.wanted),
     library: owned ? 'collection' : null,
     versions: [],
+    moreBy: null,
     ownedVersions: [],
     versionId: null,
   }

@@ -20,7 +20,7 @@ import {
 } from './player/transition';
 import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
-  usePlaybackSignal, usePosition, useSlowLoading,
+  usePlaybackSignal, usePosition, usePositionClock, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
@@ -34,7 +34,7 @@ import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
-import { SystemVolumeSlider } from '../modules/now-playing';
+import { ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
@@ -44,6 +44,7 @@ import { selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, type Rhythm } from './player/layout';
 import { seekLanded } from './player/scrub';
+import { clockPosition, stoppedClock, type Clock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
@@ -656,26 +657,47 @@ function PlayerSystemVolume() {
   return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={shown} style={styles.systemVolume} />;
 }
 
-/** The only part of the transport that follows the playback clock, so each tick redraws just this. */
+/**
+ * The clock the scrubber shows. Where the native bar and times keep time themselves (iOS), the
+ * clock as it moves, set again only when it does; elsewhere the position four times a second,
+ * as a stopped clock, so the scrubber re-renders as it ticks.
+ */
+const useScrubberClock: (durationMs: number, enabled: boolean) => Clock = SliderBar && ScrubberTimes ? usePositionClock : usePolledClock;
+
+function usePolledClock(durationMs: number, enabled: boolean): Clock {
+  const position = usePosition(enabled);
+  return useMemo(() => stoppedClock(position, durationMs), [durationMs, position]);
+}
+
+/**
+ * The only part of the transport that follows the playback clock. On iOS the bar and the times
+ * keep time natively, so nothing here re-renders as it ticks; elsewhere each tick redraws just this.
+ */
 function Scrubber() {
   const styles = useStyles();
   const colors = useColors();
   const reduceMotion = useReducedMotion();
+  const { fontScale } = useWindowDimensions();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
   const actions = usePlaybackActions();
   // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
-  const position = usePosition(usePlayerShown());
+  const shownPlayer = usePlayerShown();
+  const live = useScrubberClock(duration, shownPlayer);
   const [draft, setDraft] = useState<number | null>(null);
   // Where the last drag let go, shown until playback reports it, so the bar never flicks back meanwhile.
   const [landing, setLanding] = useState<number | null>(null);
-  const shown = Math.min(draft ?? landing ?? position, duration || Infinity);
+  const pinned = draft ?? landing;
+  const clock = useMemo(() => (pinned === null ? live : stoppedClock(pinned, duration)), [duration, live, pinned]);
+  // Drawn here only without the native times, where the clock is stopped: this is where it stands.
+  const shown = clockPosition(clock, clock.at);
   const elapsed = formatDuration(shown);
   const scrubbing = useSharedValue(0);
+  const [active, setActive] = useState(false);
 
   useEffect(() => {
-    if (landing !== null && seekLanded(position, landing)) setLanding(null);
-  }, [landing, position]);
+    if (landing !== null && seekLanded(clockPosition(live, Date.now()), landing)) setLanding(null);
+  }, [landing, live]);
   useEffect(() => {
     if (landing === null) return;
     // A seek that never lands, such as one the server refused, lets go after a while.
@@ -694,8 +716,8 @@ function Scrubber() {
     <>
       <TransportSlider
         label="Playback position"
-        value={shown}
-        maximum={duration}
+        clock={clock}
+        running={shownPlayer}
         accessibilityStep={10_000}
         valueText={elapsed}
         onChange={value => {
@@ -705,15 +727,29 @@ function Scrubber() {
         }}
         onPreview={setDraft}
         previewStep={1000}
-        onScrubbing={active => { scrubbing.set(withTiming(active ? 1 : 0, { duration: active ? 160 : 260 })); }}
+        onScrubbing={scrubs => {
+          if (ScrubberTimes) return setActive(scrubs);
+          scrubbing.set(withTiming(scrubs ? 1 : 0, { duration: scrubs ? 160 : 260 }));
+        }}
       />
-      <View style={styles.timeRow}>
-        <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-        <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-        <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
-          {formatRemaining(shown, duration)}
-        </Animated.Text>
-      </View>
+      {ScrubberTimes ? (
+        <View style={styles.timeRow}>
+          {/* Never seen: it gives the row the height of the times, at the system text size. */}
+          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeSpacer]}
+            accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
+          <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
+            fontSize={styles.time.fontSize * Math.min(fontScale, secondaryFontScale)} color={colors.quiet} activeColor={colors.text} />
+          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+        </View>
+      ) : (
+        <View style={styles.timeRow}>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
+            {formatRemaining(shown, duration)}
+          </Animated.Text>
+        </View>
+      )}
     </>
   );
 }
@@ -852,6 +888,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   time: { color: colors.quiet, fontVariant: ['tabular-nums'], fontSize: 12, fontWeight: '600' },
   // Each time grows from the end it sits at.
   timeStart: { transformOrigin: 'left top' },
+  timeSpacer: { opacity: 0 },
+  // Over the row's padding, as the times drawn with text sit.
+  nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
   timeEnd: { transformOrigin: 'right top' },
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },

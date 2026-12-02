@@ -108,7 +108,7 @@ describe('localLibrary', () => {
   const page = <T,>(items: T[]) => ({ pages: [{ items, nextCursor: null }], pageParams: [undefined] });
   const albumPage = (title: string, library: AlbumDetail['library'], tracks: TrackSummary[]): AlbumDetail => ({
     ...album(title, 'Fixture'), releaseDate: null, genres: [], description: null, label: null, durationMs: 1, liked: false, wanted: false,
-    library, discs: [{ disc: 1, title: null, tracks }], versions: [], ownedVersions: [], versionId: null,
+    library, discs: [{ disc: 1, title: null, tracks }], versions: [], moreBy: null, ownedVersions: [], versionId: null,
   });
   const queries = [
     { queryKey: ['library', 'items', 'recent'], data: page([{ kind: 'album', album: album('Listed', 'Fixture'), playedAt: null, pinned: false }]) },

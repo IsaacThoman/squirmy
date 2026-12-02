@@ -4,6 +4,7 @@ import { router, type Href } from 'expo-router';
 import { Dimensions } from 'react-native';
 import Bench from '../../../modules/bench';
 import type { Api } from '../../account/AccountProvider';
+import { forgetSavedPages } from '../../data/cache';
 import type { PlaybackActions } from '../../playback';
 import * as finder from './finder';
 import type { Gesture, Host, Point } from './host';
@@ -26,6 +27,17 @@ export type Fixtures = {
 export type Phase = Metrics & {
   /** From the step's start to its content rendered and two main-thread frames on time after it. */
   timeToContentMs?: number;
+  /**
+   * From the step's start to the first frame of the view controller transition it started (a
+   * push's zoom): how long a tap waits before anything moves. `transitionMs` is how long the
+   * transition ran, `transitionWorstMs` its worst frame interval.
+   */
+  timeToTransitionMs?: number;
+  transitionMs?: number;
+  transitionWorstMs?: number;
+  /** Components mounted, and rendered, by the commits before the transition's first frame: what a tap waited for. */
+  mountsBeforeTransition?: number;
+  rendersBeforeTransition?: number;
   /** Settling gave up (20 s): something kept fetching or rendering. */
   settleTimedOut?: boolean;
 };
@@ -56,6 +68,24 @@ export type Deps = {
 
 const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
 export const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** The window's transition (`FrameStats.transition`) on the step's clock. */
+function transitionTimes(metrics: Metrics, start: number): Pick<Phase, 'timeToTransitionMs' | 'transitionMs' | 'transitionWorstMs' | 'mountsBeforeTransition' | 'rendersBeforeTransition'> {
+  const transition = metrics.frames.transition;
+  if (!Bench || !transition?.startAt) return {};
+  // Frame times are CACurrentMediaTime(); performance.now() is another clock.
+  const offset = performance.now() - Bench.mediaTime();
+  const at = transition.startAt + offset - start;
+  // The window's clock starts a moment before the step's.
+  const before = (metrics.react.commitLog ?? []).filter(commit => commit.atMs < at);
+  return {
+    timeToTransitionMs: round(at),
+    mountsBeforeTransition: before.reduce((sum, commit) => sum + commit.mounts, 0),
+    rendersBeforeTransition: before.reduce((sum, commit) => sum + commit.renders, 0),
+    ...(transition.endAt ? { transitionMs: round(transition.endAt - transition.startAt) } : {}),
+    ...(transition.worstMs !== undefined ? { transitionWorstMs: round(transition.worstMs) } : {}),
+  };
+}
 
 /** What a scenario works with: navigation, measured steps, real gestures, the session. */
 export class Ctx {
@@ -96,6 +126,9 @@ export class Ctx {
       const last = Math.max(react?.lastContentCommitAt ?? 0, start);
       if (queryClient.isFetching() + queryClient.isMutating() > 0 || now - last < quietMs) continue;
       if (!Bench) return last;
+      // A push or sheet still moving is not done: what a page draws once it lands counts too.
+      const transition = Bench.readFrames().transition;
+      if (transition?.startAt && !transition.endAt) continue;
       // Frame times are CACurrentMediaTime(); performance.now() is another clock.
       const offset = performance.now() - Bench.mediaTime();
       const at = settledFrame(Bench.recentFrames(), last - offset, this.frameMs);
@@ -116,7 +149,11 @@ export class Ctx {
       if (at === null) settleTimedOut = true;
       else timeToContentMs = round(at - start);
     }
-    const phase: Phase = { ...window.end(), ...(timeToContentMs !== undefined ? { timeToContentMs } : {}), ...(settleTimedOut ? { settleTimedOut } : {}) };
+    const metrics = window.end();
+    const phase: Phase = {
+      ...metrics, ...(timeToContentMs !== undefined ? { timeToContentMs } : {}), ...(settleTimedOut ? { settleTimedOut } : {}),
+      ...transitionTimes(metrics, start),
+    };
     let key = name;
     for (let n = 2; key in this.phases; n++) key = `${name}#${n}`;
     this.phases[key] = phase;
@@ -133,10 +170,13 @@ export class Ctx {
    * as `library`), so the next screen that reads them asks the server: the "cold" condition.
    */
   forget(...parts: string[]) {
-    this.deps.queryClient.removeQueries({ predicate: query => {
-      const key = JSON.stringify(query.queryKey);
+    const matches = (queryKey: readonly unknown[]) => {
+      const key = JSON.stringify(queryKey);
       return parts.some(part => key.includes(part));
-    } });
+    };
+    this.deps.queryClient.removeQueries({ predicate: query => matches(query.queryKey) });
+    // And the pages saved on the device, which an opened page reads back.
+    forgetSavedPages(matches);
   }
 
   /** Pushes `href` measured as `name`; with `.warm` it is opened and closed once first, with `.cold` its data is forgotten first. */
