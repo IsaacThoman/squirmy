@@ -3,7 +3,7 @@ import { accessibilityHidden, frame, padding, tint } from '@expo/ui/swift-ui/mod
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { IconButton } from '../native/Controls';
-import { useCurrentDurationMs, useLoading, usePlaybackState, usePositionEvery } from '../playback';
+import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionEvery } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover } from '../ui';
@@ -12,6 +12,7 @@ import type { MiniPlayerContentProps } from './MiniPlayerContent';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
+import { useAudioRoute } from './useAudioRoute';
 import { usePlayerShown } from './visibility';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
@@ -35,11 +36,19 @@ const titlesEnd = 4;
 
 export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
   const colors = useColors();
-  const { current, track, output, session, queue, actions, remote, detached } = usePlaybackState();
-  const { previous, next } = useSkipNeighbours(session, queue);
+  // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
+  const current = useCurrentEntryId();
+  const track = useCurrentTrack();
+  const playing = useIsPlaying();
+  const actions = usePlaybackActions();
+  const { output, remote, detached } = usePlaybackOutput();
+  const { previous, next } = useSkipNeighbours();
   const loading = useLoading();
   const status = usePlaybackStatus();
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
+  const route = useAudioRoute();
+  // Another device plays, this phone plays apart, or its sound goes to AirPods, a car, AirPlay.
+  const elsewhere = remote || detached || route !== null;
   // Until the current song's details load, say nothing rather than claim nothing is playing.
   const title = track?.title ?? (current ? '' : 'Not Playing');
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
@@ -72,18 +81,18 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
                 onPress={onOpen} style={styles.opener}>
                 {cover}
                 {/* The compact bubble, inline with the shrunken tab bar, is shorter still and keeps the smaller limit. */}
-                <SwipeTitles swipe={swipe} current={{ key: current?.id ?? '', title, subtitle }} previous={previous} next={next}
+                <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
                   twoLines={twoLines} statusShown={status !== null || loading === 'slow'}
                   maxFontSizeMultiplier={twoLines || compact ? twoLineLimit : oneLineLimit}
                   titleStyle={[styles.title, { color: colors.text }]}
-                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.muted }]} />
+                  subtitleStyle={[styles.subtitle, { color: status ? colors.accent : colors.text }]} />
               </Pressable>
             </RNHostView>
             {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : output.icon} label={deviceLabel}
-              size={20} color={remote || detached ? colors.accent : colors.muted} onPress={onDevices} />}
+              size={20} color={elsewhere ? colors.accent : colors.muted} onPress={onDevices} />}
             {!compact && track && <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected}
               size={20} color={heartColor(heart, colors, colors.muted)} onPress={preview ? undefined : toggleLiked} />}
-            <IconButton symbol={session.playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(session.playing, loading)}
+            <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
               busy={loading !== 'none'} size={22} onPress={preview ? undefined : actions.playPause} />
           </HStack>
           {!compact && <Progress preview={preview} />}
@@ -104,7 +113,7 @@ function Progress({ preview }: { preview: boolean }) {
   const position = usePositionEvery(progressIntervalMs, usePlayerShown() === preview);
   const fraction = durationMs > 0 ? Math.min(1, position / durationMs) : 0;
   return <ProgressView value={fraction}
-    modifiers={[tint(colors.accent), padding({ horizontal: 26, bottom: 1 }), accessibilityHidden(true)]} />;
+    modifiers={[tint(colors.text), padding({ horizontal: 26, bottom: 1 }), accessibilityHidden(true)]} />;
 }
 
 const styles = StyleSheet.create({

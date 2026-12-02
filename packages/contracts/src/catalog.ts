@@ -29,8 +29,11 @@ export type TrackAvailability = z.infer<typeof TrackAvailability>
 export const AlbumAvailability = z.enum(['none', 'on_demand', 'partial', 'full'])
 export type AlbumAvailability = z.infer<typeof AlbumAvailability>
 
-/** Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. */
-export const ART_SIZES = [96, 300, 600, 1200] as const
+/**
+ * Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. 160 is for list
+ * rows: a cover of up to 53 points at 3x, a third of the bytes of 300.
+ */
+export const ART_SIZES = [96, 160, 300, 600, 1200] as const
 export type ArtSize = (typeof ART_SIZES)[number]
 
 export const Artwork = z.object({
@@ -139,7 +142,12 @@ export const TrackSummary = z.object({
   explicit: z.boolean().nullable(),
   credits: z.array(TrackCredit).optional(),
   works: z.array(TrackWork).optional(),
-  hasLyrics: z.boolean(),
+  /**
+   * True when the server has lyrics for the track, false when it has none (it looked, or
+   * lyric lookups are off), and null when it has not looked yet: `GET /tracks/:id/lyrics`
+   * looks them up, so a client asks it and shows the lyrics as loading meanwhile.
+   */
+  hasLyrics: z.boolean().nullable(),
   /**
    * True when the track is in the viewer's library: a collection file links it, the viewer
    * saved (hearted) it, or the viewer saved the album a present file of it belongs to.
@@ -151,6 +159,12 @@ export const TrackSummary = z.object({
    * Clients show it only for a viewer with `showRatings` on.
    */
   rating: z.number().int().min(1).max(5).nullable(),
+  /**
+   * The viewer blocked this song itself (`PUT /me/blocked-tracks/:id`): it shows grayed out,
+   * refuses to play and is skipped, like a song by a blocked artist (`User.blockedArtistIds`),
+   * which this flag does not include.
+   */
+  blocked: z.boolean(),
 })
 export type TrackSummary = z.infer<typeof TrackSummary>
 
@@ -271,8 +285,11 @@ export const AlbumDetail = AlbumSummary.extend({
   liked: z.boolean(),
   wanted: z.boolean(),
   /**
-   * True when the page was answered while its detail (track list, edition) was still
-   * being fetched: what it shows is not final, and an invalidation of the album follows.
+   * True when the page was answered while the album's track list was still being fetched
+   * (the server knew of the album but not its songs): what it shows is not final, and an
+   * invalidation of the album follows. Ask again with `wait` (`DetailQuery`) to be answered
+   * as soon as there is more. An album with a track list is answered at once and never
+   * pending; a stale one is refreshed behind the answer, and invalidated if it changed.
    * Absent otherwise.
    */
   detailPending: z.literal(true).optional(),
@@ -284,12 +301,19 @@ export const AlbumDetail = AlbumSummary.extend({
    */
   library: AlbumLibrary.nullable(),
   /**
-   * Other versions of this album: its other editions (a deluxe beside the standard
-   * edition, the standard edition from a deluxe) and its lead artist's other rows of the
-   * same release, at most 20, the standard edition first. The artist page lists each
-   * release once, so these are not in its discography.
+   * Other versions of this album, as its page shows them after the songs: its other editions
+   * (a deluxe beside the standard edition, the standard edition from a deluxe) and its lead
+   * artist's other rows of the same release, at most 20, the standard edition first, then the
+   * lead artist's releases of the same title (a live or remastered record), newest first.
    */
   versions: z.array(AlbumSummary),
+  /**
+   * More by the album's lead artist (`artist`), shown after the versions: each of the artist's
+   * other releases once, by its plainest title, albums and EPs before singles, newest first, at
+   * most 12. Taken from the artist's page as it stands. Null when there are none, and for
+   * Various Artists, whose discography is everyone's compilations.
+   */
+  moreBy: z.object({ artist: ArtistRef, albums: z.array(AlbumSummary) }).nullable(),
   /**
    * The editions of this album the server holds files of, one per quality tier (see
    * `AlbumVersion`), oldest edition first and best tier first within one. Clients show a
@@ -334,6 +358,21 @@ export const ArtistSection = z.object({
 })
 export type ArtistSection = z.infer<typeof ArtistSection>
 
+/** The longest `wait` of `DetailQuery`, in milliseconds. */
+export const MAX_DETAIL_WAIT_MS = 20_000
+
+/**
+ * Query of `GET /albums/:id`, `GET /artists/:id` and `GET /tracks/:id/lyrics`. `wait`: the
+ * client saw the page `detailPending` (or the lyrics `pending`) and asks to be answered when
+ * there is more instead of polling. The server
+ * holds the request on the fetch in progress until it lands, has something to show (an
+ * album's track list, a page of an artist's discography), or `wait` milliseconds pass (at
+ * most `MAX_DETAIL_WAIT_MS`), then answers the page as it is then. Without it, or for a page
+ * that is not pending, the answer is immediate.
+ */
+export const DetailQuery = z.object({ wait: z.coerce.number().int().min(0).max(MAX_DETAIL_WAIT_MS).optional() })
+export type DetailQuery = z.infer<typeof DetailQuery>
+
 /** Query of `GET /artists/:id/releases`: one section of the artist page, paged. */
 export const ArtistReleasesQuery = PageQuery.extend({ section: ArtistSectionKey })
 export type ArtistReleasesQuery = z.infer<typeof ArtistReleasesQuery>
@@ -368,9 +407,10 @@ export const ArtistDetail = ArtistSummary.extend({
    */
   radio: z.boolean(),
   /**
-   * As on `AlbumDetail`: the profile and discography are still being fetched. The page
-   * shows what is known (a provider's discography first, then MusicBrainz's as it comes
-   * in), and invalidations of the artist follow as it fills in.
+   * As on `AlbumDetail`, for an artist the server had never filled in: the profile and
+   * discography are still being fetched. The page shows what is known (a provider's
+   * discography first, then MusicBrainz's as it comes in), and invalidations of the artist
+   * follow as it fills in. Ask again with `wait` to be answered at the next of those.
    */
   detailPending: z.literal(true).optional(),
 })
@@ -414,6 +454,13 @@ export const Lyrics = z.object({
    * have them. Empty without synced lyrics.
    */
   lines: z.array(LyricLine),
+  /**
+   * The lookup is still running: nothing is known yet (no text, no lines), and not that the
+   * track has none. An invalidation of `queryKeys.lyrics` follows when it ends, whatever it
+   * found; clients show the lyrics as loading and ask again with `wait` (`DetailQuery`), which
+   * the server answers when the lookup ends.
+   */
+  pending: z.literal(true).optional(),
 })
 export type Lyrics = z.infer<typeof Lyrics>
 
@@ -449,6 +496,18 @@ export type LibraryItemsQuery = z.infer<typeof LibraryItemsQuery>
 /** An item of `GET /library/genres`, sorted by name. */
 export const GenreSummary = z.object({ name: z.string(), albumCount: z.number().int() })
 export type GenreSummary = z.infer<typeof GenreSummary>
+
+/** Query of `GET /genres/recommended`: a genre as `GET /library/genres` names it, in any case. */
+export const GenreRecommendationsQuery = z.object({ genre: z.string().trim().min(1).max(200) })
+export type GenreRecommendationsQuery = z.infer<typeof GenreRecommendationsQuery>
+
+/**
+ * `GET /genres/recommended`: albums of a genre picked for the user from their listening, none
+ * of them in their library, best first. Only albums they can play: with a file on the server,
+ * or on demand for a user who may have tracks fetched.
+ */
+export const GenreRecommendations = z.object({ albums: z.array(AlbumSummary) })
+export type GenreRecommendations = z.infer<typeof GenreRecommendations>
 
 /** Query of `GET /tracks/:id`: the album the track is shown in (see `TrackSummary.album`). */
 export const TrackQuery = z.object({ albumId: Id.optional() })

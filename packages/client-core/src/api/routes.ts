@@ -95,6 +95,7 @@ export const apiRoutes = {
   'catalog.artists': 'GET /library/artists',
   'catalog.tracks': 'GET /library/tracks',
   'catalog.genres': 'GET /library/genres',
+  'catalog.genreRecommendations': 'GET /genres/recommended',
   'catalog.collectionAlbums': 'GET /collection/albums',
   'catalog.collectionArtists': 'GET /collection/artists',
   'catalog.collectionTracks': 'GET /collection/tracks',
@@ -150,14 +151,16 @@ export const apiRoutes = {
   'userdata.blockedArtists': 'GET /me/blocked-artists',
   'userdata.blockArtist': 'PUT /me/blocked-artists/:id',
   'userdata.unblockArtist': 'DELETE /me/blocked-artists/:id',
+  'userdata.blockTrack': 'PUT /me/blocked-tracks/:id',
+  'userdata.unblockTrack': 'DELETE /me/blocked-tracks/:id',
 
   'sessions.session': 'GET /me/session',
   'sessions.devices': 'GET /me/devices',
   'sessions.jam': 'GET /jams/:id',
   'sessions.jamPeople': 'GET /jams/people',
 
-  'search.library': 'GET /search/library',
-  'search.catalog': 'GET /search/catalog',
+  'search.find': 'GET /search',
+  'search.library': 'GET /search',
 
   'sessions.controlPlayback': 'POST /me/session/command',
   'integrations.personalWebhooks': 'GET /me/webhooks',

@@ -1,7 +1,30 @@
-import type { TimedLyric } from '@squirmy/client-core'
+import { lyricsAnswer, type TimedLyric } from '@squirmy/client-core'
 import type { Lyrics } from '@squirmy/contracts'
 
 export { parseLrc, wordProgress } from '@squirmy/client-core'
+
+/**
+ * The current track's lyrics for the player, and where they stand. "No lyrics" (`none`) only once
+ * the server said so, or offline without a downloaded copy: before the answer, while the server is
+ * still looking (`pending`), or after a failure, they may exist. A retry after a failure shows as
+ * loading again.
+ *
+ * @param hasLyrics the track's `hasLyrics`; undefined while its summary is not in.
+ * @param answer the server's: null when it said there are none (a 404), undefined before it.
+ * @param kept the downloaded copy's, if any.
+ */
+export function playerLyrics({ hasLyrics, answer, kept, offline, failed }: {
+  hasLyrics: boolean | null | undefined
+  answer: Lyrics | null | undefined
+  kept: Lyrics | null | undefined
+  offline: boolean
+  failed: boolean
+}): { lyrics: Lyrics | null; status: 'none' | 'loading' | 'failed' | 'ready' } {
+  const lyrics = answer && !answer.pending ? answer : kept ?? null
+  if (lyrics) return { lyrics, status: 'ready' }
+  if (offline || lyricsAnswer(hasLyrics, answer) === 'none') return { lyrics, status: 'none' }
+  return { lyrics, status: failed ? 'failed' : 'loading' }
+}
 
 /** The timed lines of a track's lyrics, as the server read them, with word times; none without synced lyrics. */
 export function syncedLines(lyrics: Pick<Lyrics, 'lines'> | null | undefined): TimedLyric[] {

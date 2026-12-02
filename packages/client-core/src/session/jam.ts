@@ -108,7 +108,9 @@ export function sitOutNotice(title: string | undefined, error?: unknown): Playba
     ? 'Explicit content is off for you.'
     : code === 'artist_blocked'
       ? 'You blocked this artist.'
-      : 'It can’t play here.'
+      : code === 'track_blocked'
+        ? 'You blocked this song.'
+        : 'It can’t play here.'
   return {
     message: title ? `“${title}” isn’t playing for you` : 'This song isn’t playing for you',
     detail: `${detail} You’ll hear the next song with everyone.`,

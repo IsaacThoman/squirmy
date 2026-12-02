@@ -14,6 +14,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   foreignKey,
   index,
   integer,
@@ -39,6 +40,8 @@ import type {
 const id = () => uuid('id').primaryKey()
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
 const createdAt = () => at('created_at').notNull().defaultNow()
+/** A full-text vector, written by Postgres (generated columns), never by the app. */
+const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' })
 const updatedAt = () => at('updated_at').notNull().defaultNow()
 const textArray = (name: string) => text(name).array().notNull().default(sql`'{}'::text[]`)
 
@@ -605,7 +608,12 @@ export const lyrics = pgTable('lyrics', {
   source: text('source').notNull(),
   language: text('language'),
   fetchedAt: at('fetched_at').notNull().defaultNow(),
-}, (t) => [index('lyrics_search').using('gin', sql`to_tsvector('simple', search_lyric_text(${t.plain}, ${t.synced}))`).where(sql`not ${t.instrumental}`)])
+  /**
+   * The words lyric search matches, stored: ranking reads every candidate's word positions,
+   * and parsing the text again for each one is most of a search's time.
+   */
+  searchVector: tsvector('search_vector').generatedAlwaysAs(sql`to_tsvector('simple', search_lyric_text(plain, synced))`),
+}, (t) => [index('lyrics_search').using('gin', t.searchVector).where(sql`not ${t.instrumental}`)])
 
 // ---------------------------------------------------------------------------
 // Library: files on disk and everything derived from them.
@@ -1265,6 +1273,16 @@ export const blockedArtists = pgTable('blocked_artists', {
   index('blocked_artists_artist').on(t.artistId),
 ])
 
+/** Songs a user has blocked: like a blocked artist's, they show grayed out, refuse to play, and are skipped. */
+export const blockedTracks = pgTable('blocked_tracks', {
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  recordingId: uuid('recording_id').notNull().references(() => recordings.id, { onDelete: 'cascade' }),
+  createdAt: createdAt(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.recordingId] }),
+  index('blocked_tracks_recording').on(t.recordingId),
+])
+
 // ---------------------------------------------------------------------------
 // Acquisition providers: external services that can supply missing music.
 // ---------------------------------------------------------------------------
@@ -1334,6 +1352,11 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
    * order within a provider's `maxConcurrent`, so a prefetch never holds up what is playing.
    */
   origin: text('origin').$type<AcquisitionOrigin>().notNull().default('play'),
+  /**
+   * When the provider said it had delivered everything. Its import may take a while after
+   * that, and only a failing streak that began before then is ended by the delivery.
+   */
+  deliveredAt: at('delivered_at'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   completedAt: at('completed_at'),

@@ -1,4 +1,4 @@
-import { type AwayDevice, deviceLabel, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
+import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RadioPresetRequest, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
@@ -27,6 +27,9 @@ export type PlayerState = {
   repeat: RepeatMode
   autoplay: boolean
   context: PlaybackContext | null
+  /** Next in queue: the songs added by hand, which play before the rest of the context. */
+  manual: QueueItem[]
+  /** Next from the context: the rest of what is playing. */
   queue: QueueItem[]
   history: QueueItem[]
   autoplayQueue: QueueItem[]
@@ -96,16 +99,24 @@ export type PlayerControls = {
   /** Sets the session's sleep timer, or turns it off with null. */
   setRate?: (rate: number) => void
   setSleepTimer: (timer: SleepTimerRequest | null) => void
-  /** Replaces the queue with the playable `tracks`, starting at `startIndex` (or shuffled). */
+  /** Replaces the context with the playable `tracks`, starting at `startIndex` (or shuffled). Songs queued by hand stay. */
   playTracks: (tracks: TrackSummary[], startIndex?: number, context?: PlaybackContext, options?: PlayOptions) => void
-  /** Adds to Up next: before it, after it, or at `toIndex` of the entries it shows (a drop into the queue). */
+  /**
+   * Makes `tracks` the context around the song playing, which is `tracks[index]`, without
+   * touching playback ("Continue from here").
+   */
+  continueFrom: (tracks: TrackSummary[], index: number, context: PlaybackContext) => void
+  /** Adds to Next in queue: at its front, at its end, or at `toIndex` of the entries it shows (a drop into the queue). */
   enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => void
+  /** Moves an entry of Next from or Autoplay (`track` is its song) into Next in queue: at its front, or at its end. */
+  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
   startRadio: (seed: RadioSeed) => void
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void
   removeEntry: (entryId: string) => void
-  /** `toIndex` counts the entries shown in the queue. */
+  /** Within the entry's own list; `toIndex` counts the entries shown in it. */
   moveEntry: (entryId: string, toIndex: number) => void
+  /** Empties Next in queue. */
   clearQueue: () => void
   /** Clears the history at once; the queue asks first. */
   clearHistory: () => void
@@ -273,15 +284,19 @@ export const PositionContext = createContext(new PositionClock(() => 0))
 /**
  * The session's current track as a song row shows it. `loading`: its music is on its way (a
  * fetch looks like buffering). `failed`: its music could not be had, so that row is unavailable
- * rather than current, before the track's own availability reaches the list.
+ * rather than current, before the track's own availability reaches the list. `context`: where
+ * the session plays from, so the row of that track in another list knows it is elsewhere.
  */
-export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; failed?: boolean }
+export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; failed?: boolean; context?: ContextKey | null }
+
+type ContextKey = Pick<PlaybackContext, 'type' | 'id'>
 
 /** What one row shows of the session: nothing, unless it is the current track. */
 export type TrackPlayback = 'playing' | 'paused' | 'loading' | 'failed' | null
 
 const sameNowPlaying = (a: NowPlaying | null, b: NowPlaying | null) => a === b || (a !== null && b !== null
-  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.failed) === Boolean(b.failed))
+  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.failed) === Boolean(b.failed)
+  && a.context?.type === b.context?.type && (a.context?.id ?? null) === (b.context?.id ?? null))
 
 /**
  * The current track, kept apart from the session as the position is, so that song rows render
@@ -311,12 +326,13 @@ export class NowPlayingStore {
 }
 
 /** What the rows show of `state`. */
-export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage'>): NowPlaying | null {
+export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlaying | null {
   return state.current && {
     trackId: state.current.track.id,
     playing: state.playing,
     loading: state.waiting,
     failed: readsUnavailable(state.current.entry, state.outage),
+    context: state.context && { type: state.context.type, id: state.context.id },
   }
 }
 
@@ -324,7 +340,7 @@ export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'w
  * A `NowPlayingStore` that follows `state`. It is told after the provider's render commits, so
  * the rows that change render in the same frame, after it.
  */
-export function useNowPlayingStore(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage'>): NowPlayingStore {
+export function useNowPlayingStore(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlayingStore {
   const [store] = useState(() => new NowPlayingStore(nowPlayingOf(state)))
   const value = nowPlayingOf(state)
   useLayoutEffect(() => store.set(value))
@@ -343,6 +359,20 @@ function playbackOf(now: NowPlaying | null, trackId: string): TrackPlayback {
 export function useTrackPlayback(trackId: string): TrackPlayback {
   const store = useContext(NowPlayingContext)
   return useSyncExternalStore(store.subscribe, () => playbackOf(store.get(), trackId))
+}
+
+/**
+ * Whether `trackId` is the current track and `list`, the context of the list its row is in, is
+ * another one than the session plays from (client-core's `isOtherContext`): the row then starts
+ * its list rather than pausing, and offers to continue from there. Rows of other tracks never
+ * render again for it.
+ */
+export function useCurrentElsewhere(trackId: string, list: PlaybackContext | undefined): boolean {
+  const store = useContext(NowPlayingContext)
+  return useSyncExternalStore(store.subscribe, () => {
+    const now = store.get()
+    return now?.trackId === trackId && isOtherContext(list, now.context)
+  })
 }
 
 /**

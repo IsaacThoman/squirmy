@@ -29,9 +29,3 @@ export function useCached(trackId: string | undefined): boolean {
   const cache = useStreamingCache();
   return useSyncExternalStore(cache?.subscribe ?? noSubscription, () => Boolean(trackId && cache?.has(trackId)));
 }
-
-/** The local copy of a cover, when one was kept with a cached track. */
-export function useCachedArtwork(artworkId: string | undefined): string | null {
-  const cache = useStreamingCache();
-  return useSyncExternalStore(cache?.subscribe ?? noSubscription, () => artworkId ? cache?.artworkUri(artworkId) ?? null : null);
-}

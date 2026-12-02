@@ -15,7 +15,7 @@ const album = (n: number, availability: AlbumSummary['availability'] = 'full'): 
 })
 const track = (n: number, availability: TrackAvailability = 'server'): TrackSummary => ({
   id: uuid(n), mbid: null, title: `Track ${n}`, artistCredit: 'A', artists: [], durationMs: 1000, album: null,
-  disc: null, position: null, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  disc: null, position: null, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 })
 const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [], ...parts })
 const ids = (items: readonly { id: string }[]) => items.map(item => Number(item.id.slice(-12)))

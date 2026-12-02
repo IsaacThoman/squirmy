@@ -1,7 +1,7 @@
 import type { ComponentRef, Ref } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
-import { useCurrentDurationMs, useLoading, usePlaybackState, usePositionEvery } from '../playback';
+import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionEvery } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover, Icon } from '../ui';
@@ -30,8 +30,13 @@ export type MiniPlayerContentProps = Appearance & {
 export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
   const colors = useColors();
   const styles = useStyles();
-  const { current, track, output, session, queue, actions, remote, detached } = usePlaybackState();
-  const { previous, next } = useSkipNeighbours(session, queue);
+  // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
+  const current = useCurrentEntryId();
+  const track = useCurrentTrack();
+  const playing = useIsPlaying();
+  const actions = usePlaybackActions();
+  const { output, remote, detached } = usePlaybackOutput();
+  const { previous, next } = useSkipNeighbours();
   const loading = useLoading();
   const status = usePlaybackStatus();
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
@@ -60,7 +65,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
             <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} />
           )}
           <View style={styles.copy}>
-            <SwipeTitles swipe={swipe} current={{ key: current?.id ?? '', title, subtitle }} previous={previous} next={next}
+            <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
               twoLines={!compact} statusShown={status !== null || loading === 'slow'}
               titleStyle={styles.title} subtitleStyle={[styles.subtitle, status && { color: colors.accent }]} />
           </View>
@@ -73,9 +78,9 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
           style={styles.control} onPress={preview ? undefined : toggleLiked}>
           <Icon name={heart.icon} size={21} color={heartColor(heart, colors, colors.muted)} />
         </Pressable>}
-        <Pressable accessibilityRole="button" accessibilityLabel={playPauseLabel(session.playing, loading)}
+        <Pressable accessibilityRole="button" accessibilityLabel={playPauseLabel(playing, loading)}
           accessibilityState={{ busy: loading !== 'none' }} onPress={preview ? undefined : actions.playPause} style={styles.control}>
-          {loading !== 'none' ? <ActivityIndicator color={colors.text} /> : <Icon name={session.playing ? 'pause.fill' : 'play.fill'} size={23} />}
+          {loading !== 'none' ? <ActivityIndicator color={colors.text} /> : <Icon name={playing ? 'pause.fill' : 'play.fill'} size={23} />}
         </Pressable>
         {!compact && <Progress preview={preview} />}
       </Animated.View>

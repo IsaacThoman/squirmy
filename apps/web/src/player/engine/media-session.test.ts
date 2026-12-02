@@ -33,7 +33,7 @@ describe('media session', () => {
   })
 
   it('lists every rendition as artwork', () => {
-    expect(mediaArtwork(size => `/art/x/${size}`).map(image => image.sizes)).toEqual(['96x96', '300x300', '600x600', '1200x1200'])
+    expect(mediaArtwork(size => `/art/x/${size}`).map(image => image.sizes)).toEqual(['96x96', '160x160', '300x300', '600x600', '1200x1200'])
   })
 
   it('mirrors the snapshot and turns actions into commands', () => {
