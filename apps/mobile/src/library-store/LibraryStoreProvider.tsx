@@ -76,7 +76,7 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
     const index = store.index;
     for (const id of albums) {
       const album = index.album(id);
-      if (album) queryClient.setQueryData<AlbumDetail>(queryKeys.album(id), current => current && { ...album, versions: current.versions });
+      if (album) queryClient.setQueryData<AlbumDetail>(queryKeys.album(id), current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
     }
     for (const id of playlists) {
       const playlist = index.playlist(id);

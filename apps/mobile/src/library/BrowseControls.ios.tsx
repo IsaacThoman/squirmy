@@ -175,8 +175,8 @@ export function CollectionGridRow({ items }: CollectionGridRowProps) {
 
 function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
   if ('href' in props && props.href !== undefined) {
-    const { href, ...tile } = props;
-    return <ZoomLink href={href}><TileButton {...tile} zoom /></ZoomLink>;
+    const { href, preview, ...tile } = props;
+    return <ZoomLink href={href} preview={preview}><TileButton {...tile} zoom /></ZoomLink>;
   }
   return <TileButton {...props} />;
 }
@@ -209,9 +209,9 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     : button;
 }
 
-export function CollectionRow({ href, ...props }: CollectionButtonProps) {
+export function CollectionRow({ href, preview, ...props }: CollectionButtonProps) {
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    <ZoomLink href={href}><RowButton {...props} /></ZoomLink>
+    <ZoomLink href={href} preview={preview}><RowButton {...props} /></ZoomLink>
   </Host>;
 }
 

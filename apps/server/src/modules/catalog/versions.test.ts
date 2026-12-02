@@ -25,7 +25,7 @@ import { albumVersions } from './versions.js'
 vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => true),
   ensureArtistDetail: vi.fn(async () => true),
-  ensureLyrics: vi.fn(async () => {}),
+  ensureLyrics: vi.fn(async () => true),
   warmAlbums: vi.fn(async () => {}),
 }))
 
