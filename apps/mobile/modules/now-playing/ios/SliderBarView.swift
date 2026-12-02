@@ -105,7 +105,11 @@ class SliderBarView: ExpoView {
     slider.value = held ?? clock?.fraction() ?? value
   }
 
-  /** Shows where the bar is, and how long until it has moved about a pixel, while the clock moves it. */
+  /**
+   * Shows where the bar is, and how long until it has moved a pixel while the clock moves it, but
+   * no sooner than a quarter of a second: as often as React once moved it, which costs the main
+   * thread less than following every pixel of a short song.
+   */
   private func tick() -> TimeInterval? {
     show()
     guard held == nil, let clock, clock.moving, clock.durationMs > 0 else {
@@ -116,7 +120,7 @@ class SliderBarView: ExpoView {
       return nil
     }
     let pixels = max(1, bounds.width * (window?.screen.scale ?? 3))
-    return min(1, max(1.0 / 30, clock.secondsUntil(position + clock.durationMs / pixels, from: position)))
+    return min(1, max(0.25, clock.secondsUntil(position + clock.durationMs / pixels, from: position)))
   }
 
   /** The slider fills the view, and reaches past the side it is pulled toward. */
