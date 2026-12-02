@@ -60,7 +60,7 @@ import { useOverdue } from './useOverdue';
 import { emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, SongListPage, songListDrawsEdge, type SongPageSection } from './SongListPage';
-import { chunk } from './rows';
+import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
@@ -72,7 +72,7 @@ const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
 const listBatch = 14;
 const listWindow = 7;
-const gridRowKey = (row: readonly Collection[]) => row[0]!.key;
+const gridEntryKey = (entry: GridEntry<Collection>) => entry.key;
 const noSections: readonly SongPageSection[] = [];
 /** Room between a page's header and its first song: a playlist's, and an album's. */
 const songsGap = 18;
@@ -973,7 +973,7 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
   const albums = paged ? releases.items : group?.albums ?? [];
   const items = useMemo(() => albums.map(album => releaseTile(album, key, link, artistId, blocked)), [albums, artistId, blocked, key, link]);
   const loading = !artist.data || artist.isPlaceholderData;
-  return <CollectionGridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} items={items} onBack={onBack}
+  return <CollectionGridPage title={group?.title ?? 'Releases'} detail={artist.data?.name} sections={[{ items }]} onBack={onBack}
     bottomInset={bottomInset}
     onEndReached={paged ? releases.loadMore : undefined} loadingMore={paged && releases.isFetchingNextPage}
     header={<>
@@ -996,7 +996,7 @@ export function SongsScreen(props: PageProps) {
 
 function DownloadedArtistSongs({ artistId, props }: { artistId: string; props: PageProps }) {
   const kept = useDownloadedArtist(artistId);
-  if (!kept) return <CollectionGridPage title="Downloaded Songs" items={[]} onBack={props.onBack} bottomInset={props.bottomInset ?? 155}
+  if (!kept) return <CollectionGridPage title="Downloaded Songs" sections={[]} onBack={props.onBack} bottomInset={props.bottomInset ?? 155}
     header={<EmptyState icon="arrow.down.circle" title="No songs downloaded" description="Download the artist again to keep their songs on this device." />} />;
   const { artist, tracks } = kept;
   return <TrackListPage item={artistCollection(artist, props.link)} title="Downloaded Songs" info={artist.name} tracks={tracks}
@@ -1047,32 +1047,34 @@ const noop = () => undefined;
  * be on demand), then the user's own albums of it.
  */
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
-  const styles = useStyles();
   const albums = useGenreAlbums(id);
   const recommended = useGenreRecommendations(id);
   const items = useMemo(() => albums.items.map(album => albumCollection(album, link)), [albums.items, link]);
   const picks = useMemo(() => (recommended.data ?? []).map(album => albumCollection(album, link)), [recommended.data, link]);
-  return <CollectionGridPage title={id} items={items} onBack={onBack} bottomInset={bottomInset}
+  // Both in one grid of the same tiles; the user's own albums are headed only under picks.
+  const sections = useMemo(() => [
+    { title: 'Recommended', items: picks },
+    { title: picks.length ? 'In your library' : undefined, items },
+  ], [items, picks]);
+  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
-    header={<>
-      {picks.length > 0 && <View style={styles.genrePicks}>
-        <SectionTitle title="Recommended" />
-        <CollectionRail items={picks} />
-        {albums.items.length > 0 && <SectionTitle title="In your library" style={styles.genreLibraryTitle} />}
-      </View>}
-      {!albums.data ? <QueryState query={albums} what={id} />
-        : !albums.items.length && !picks.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />}
-    </>} />;
+    footer={!albums.data ? <QueryState query={albums} what={id} />
+      : !albums.items.length && !picks.length && <EmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
 }
 
-/** A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one discography heading. */
-function CollectionGridPage({ title, detail, items, header, onBack, onEndReached, loadingMore = false, bottomInset }: {
+/**
+ * A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one
+ * discography heading. Its sections follow one another in the same grid, each under its heading.
+ */
+function CollectionGridPage({ title, detail, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: {
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
-  items: readonly Collection[];
+  sections: readonly GridSection<Collection>[];
   /** Under the title: the loading state, or what to say when there is nothing. */
   header?: ReactNode;
+  /** Under the tiles: the loading state of the last section, under the ones that have loaded. */
+  footer?: ReactNode;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;
@@ -1081,21 +1083,24 @@ function CollectionGridPage({ title, detail, items, header, onBack, onEndReached
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
   const contentGap = 8 + albumNavSize;
-  const list = useAnimatedRef<Animated.FlatList<Collection[]>>();
+  const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
   const { width, fontScale } = useWindowDimensions();
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   const columns = gridColumns(width, fontScale);
   const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
-  const rows = useMemo(() => chunk(items.map(collectionDim), columns), [items, columns, collectionDim]);
-  const renderRow = useCallback(({ item: row }: { item: Collection[] }) => <CollectionGridRow items={row.map(item => ({
-    id: item.key, title: item.title, subtitle: item.subtitle, size, cover: <CollectionCover item={item} size={size} />, href: item.href, preview: item.preview, dim: item.dim,
-    actions: actionsFor(item),
-  }))} />, [actionsFor, size]);
+  const entries = useMemo(() => gridSections(sections.map(section => ({ ...section, items: section.items.map(collectionDim) })), columns),
+    [sections, columns, collectionDim]);
+  const renderEntry = useCallback(({ item: entry }: { item: GridEntry<Collection> }) => 'heading' in entry
+    ? <SectionTitle title={entry.heading} style={entry.first ? styles.gridHeading : [styles.gridHeading, styles.gridHeadingAfter]} />
+    : <CollectionGridRow items={entry.row.map(item => ({
+      id: item.key, title: item.title, subtitle: item.subtitle, size, cover: <CollectionCover item={item} size={size} />, href: item.href, preview: item.preview, dim: item.dim,
+      actions: actionsFor(item),
+    }))} />, [actionsFor, size, styles]);
   // The tiles scroll on under the status bar and the floating back button, as on the other pages.
   return <View style={styles.page}>
-    <Animated.FlatList ref={list} data={rows} renderItem={renderRow} keyExtractor={gridRowKey}
+    <Animated.FlatList ref={list} data={entries} renderItem={renderEntry} keyExtractor={gridEntryKey}
       initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
       contentInsetAdjustmentBehavior="never"
       contentContainerStyle={[styles.genreBody, { paddingTop: top + contentGap, paddingBottom: bottomInset }]}
@@ -1106,7 +1111,7 @@ function CollectionGridPage({ title, detail, items, header, onBack, onEndReached
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
         {header}
       </>}
-      ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.more} /> : undefined} />
+      ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
     <View pointerEvents="box-none" style={[styles.nav, { top: top + 8 }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
@@ -1156,9 +1161,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   section: { marginTop: 28 },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
-  // The rail and its headings reach the screen's edges, past the grid's gutters, as on the other pages.
-  genrePicks: { marginHorizontal: -gutter, marginBottom: 6 },
-  genreLibraryTitle: { marginTop: 28 },
+  // On the grid's gutters already. A later section's heading sits as far under the row above
+  // it (whose own margin takes 19) as a page's sections do.
+  gridHeading: { marginHorizontal: 0 },
+  gridHeadingAfter: { marginTop: 15 },
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
