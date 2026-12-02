@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Id, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncPlaylist, type TrackSummary } from '@squirmy/contracts'
+import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncPlaylist, type TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
@@ -9,10 +9,34 @@ import { uuidArray } from '../catalog/sql.js'
 import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
 import { getPlaylist } from '../userdata/playlists.js'
 
+const partHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 11)
+
+/** The value of one part of the Library's All. */
+function partOf(library: Omit<SyncLibrary, 'hash'>, part: SyncLibraryPart): unknown {
+  return part === 'pins' ? library.pins : part === 'playedAt' ? library.playedAt : library.order[part]
+}
+
+/** The Library's All for the user, its `hash` one short hash per part (`syncLibraryParts`), joined. */
 export async function syncLibrary(userId: string): Promise<SyncLibrary> {
   const library = await libraryItemOrders(userId)
-  const hash = createHash('sha256').update(JSON.stringify(library)).digest('base64url').slice(0, 22)
+  const hash = syncLibraryParts.map((part) => partHash(partOf(library, part))).join('.')
   return { ...library, hash }
+}
+
+/**
+ * What a client holding the Library of hash `held` needs to have `library`: the parts whose
+ * hash differs (all of them for a hash of another shape), or null when none does.
+ */
+export function libraryChange(library: SyncLibrary, held: string | undefined): SyncLibraryChange | null {
+  if (library.hash === held) return null
+  const old = held?.split('.') ?? []
+  const differs = (part: SyncLibraryPart) => old.length !== syncLibraryParts.length
+    || old[syncLibraryParts.indexOf(part)] !== library.hash.split('.')[syncLibraryParts.indexOf(part)]
+  const change: SyncLibraryChange = { hash: library.hash, order: {} }
+  if (differs('pins')) change.pins = library.pins
+  if (differs('playedAt')) change.playedAt = library.playedAt
+  for (const sort of LibraryItemsSort.options) if (differs(sort)) change.order[sort] = library.order[sort]
+  return change
 }
 
 export async function syncArtists(userId: string, ids: readonly string[]): Promise<SyncArtist[]> {

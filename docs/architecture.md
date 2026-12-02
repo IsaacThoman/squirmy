@@ -212,7 +212,7 @@ await schedule('library.scan-all', '0 4 * * *')
 
 The first snapshot page captures the current log sequence before reading the Library’s All orders, pins, play times and artists. Later pages carry the same sequence and read library albums, visible playlists and Liked Songs with their track summaries. The album read uses the same edition and track list as the album page and skips enrichment and acquisition. After the last page the client catches up from the captured sequence.
 
-`invalidate` and `publishChanges` append entity IDs and affected scopes to `sync_changes` before notifying clients. Rows are scoped to a user or apply to everyone. The changes route looks up the current rows and reports removals for the requesting user. It sends library order when its hash differs from the client’s and includes track summaries for the affected album and recording contexts. Clients can hydrate missing playlist track keys with the tracks route.
+`invalidate` and `publishChanges` append entity IDs and affected scopes to `sync_changes` before notifying clients. Rows are scoped to a user or apply to everyone. The changes route looks up the current rows and reports removals for the requesting user. The Library’s order has one short hash per part (pins, each sort, play times), joined into its `hash`; the route sends only the parts whose hash differs from the client’s, so a heart, which moves Liked Songs in the orders by time, sends two of the five orders and includes track summaries for the affected album and recording contexts. Clients can hydrate missing playlist track keys with the tracks route.
 
 The daily `sync.prune` job keeps 14 days of rows and saves the highest pruned sequence. A sequence older than that boundary or ahead of the log, a whole-entity invalidation, or more than 2,000 distinct changed entities asks the client to fetch a new snapshot.
 
@@ -235,7 +235,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET /admin/library/file-health`, `POST /admin/library/file-health/:id` | library | checked, unchecked and failed files; POST queues a re-check |
 | `GET/PATCH /admin/albums/:id/tags`, `GET /admin/albums/:id/tag-covers` | organize | the verified tag editor; PATCH reports successes and errors per file |
 | `GET /sync/snapshot` | sync | snapshot pages with a common sequence, the Library’s All orders and rows for offline reads |
-| `GET /sync/changes` | sync | current rows and removals after `since`, with the library orders when the supplied hash differs |
+| `GET /sync/changes` | sync | current rows and removals after `since`, with the parts of the Library's order whose hash differs from the supplied one |
 | `POST /sync/tracks` | sync | track summaries by recording and album context key |
 | `GET /library/items` | catalog | the Library's All, `LibraryItemPage`: library albums and artists, the playlists the user can see and Liked Songs in one list; `sort` (`played`, the default, or the album list's orders) and `genre` (only albums then); see "Catalog read side" |
 | `GET /library/albums`, `/library/artists`, `/library/tracks`, `/library/genres` | catalog | the user's library: their saves, and the collection when they include it (see [Availability](#availability)); `sort`, `genre` (artists have one order and no genre filter); tracks by `year` follow their album's year, then path order within it |
