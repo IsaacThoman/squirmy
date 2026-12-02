@@ -32,6 +32,7 @@ import {
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
+import { nextClock, type Clock, type ClockReading } from './player/clock';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -947,6 +948,50 @@ export function usePosition(enabled = true): number {
   return usePositionValue(250, enabled, identityPosition);
 }
 
+/**
+ * The current entry's clock, for a view that keeps time itself (the native scrubber), capped
+ * at `durationMs`. It changes only when the clock moves (a seek, a new song, play and pause, a
+ * stall), so nothing re-renders as it ticks. While it moves, the app is on screen and
+ * `enabled`, the position is read again every second and the clock set again only if it has
+ * drifted (`nextClock`): an engine that started late, or buffers without the session saying so.
+ */
+export function usePositionClock(durationMs: number, enabled = true): Clock {
+  const runtime = useContext(RuntimeContext);
+  const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
+  const rate = useSessionValue(({ session }) => session.rate ?? 1);
+  const key = useSessionValue(clockKey);
+  const active = useAppActive();
+  const [clock, setClock] = useState(() => {
+    const at = Date.now();
+    return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
+  });
+  useEffect(() => {
+    let before: ClockReading | undefined;
+    const read = (checking: boolean) => {
+      const reading = { positionMs: runtime?.seeks.position() ?? 0, at: Date.now() };
+      setClock(current => nextClock(current, reading, moving ? rate : 0, durationMs, checking ? before : undefined));
+      before = reading;
+    };
+    read(false);
+    if (!runtime) return;
+    // A seek kept for a song still being fetched moves the position without a session change.
+    const stopSeeks = runtime.seeks.subscribe(() => read(false));
+    if (!enabled || !active || !moving) return stopSeeks;
+    const timer = setInterval(() => read(true), 1000);
+    return () => {
+      stopSeeks();
+      clearInterval(timer);
+    };
+  }, [active, durationMs, enabled, key, moving, rate, runtime]);
+  return clock;
+}
+
+/** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
+function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
+  const { current, positionMs, anchorAt, rate } = session;
+  return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
+}
+
 // Narrow subscriptions. A component that shows one fact about the session reads it here
 // and re-renders only when that fact changes, not on every session broadcast.
 
@@ -1022,10 +1067,7 @@ export function useActiveLyricLine(lines: readonly LyricLine[] | undefined, inte
 function usePositionValue(intervalMs: number, enabled: boolean, project: (position: number) => number): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
-  const clock = useSessionValue(({ session, isActiveDevice }) => {
-    const { current, positionMs, anchorAt, rate } = session;
-    return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
-  });
+  const clock = useSessionValue(clockKey);
   const active = useAppActive();
   const [reading, setReading] = useState(() => ({ project, value: project(runtime?.seeks.position() ?? 0) }));
   useEffect(() => {
