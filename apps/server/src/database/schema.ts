@@ -1516,3 +1516,21 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   uniqueIndex('webhook_deliveries_event').on(t.webhookId, t.eventId),
   index('webhook_deliveries_recent').on(t.updatedAt),
 ])
+
+export const syncChanges = pgTable('sync_changes', {
+  seq: bigint('seq', { mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
+  userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  entity: text('entity').notNull(),
+  entityId: uuid('entity_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  index('sync_changes_user_seq_idx').on(t.userId, t.seq),
+  index('sync_changes_global_seq_idx').on(t.seq).where(sql`${t.userId} is null`),
+  index('sync_changes_created_idx').on(t.createdAt),
+])
+
+export const syncLogState = pgTable('sync_log_state', {
+  id: integer('id').primaryKey(),
+  currentSeq: bigint('current_seq', { mode: 'bigint' }).default(sql`0`).notNull(),
+  prunedThrough: bigint('pruned_through', { mode: 'bigint' }).default(sql`0`).notNull(),
+})
