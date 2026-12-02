@@ -104,9 +104,12 @@ export function lyricsRun(recordingId: string): Promise<void> {
   return shared(`lyrics:${recordingId}`, () => fetchLyrics(recordingId))
 }
 
-/** Look a track's lyrics up once when it has no lyrics row yet. */
-export async function ensureLyrics(recordingId: string): Promise<void> {
-  await onPage(`lyrics:${recordingId}`, () => fetchLyrics(recordingId), 'enrichment.lyrics', recordingId, { recordingId })
+/**
+ * Look a track's lyrics up once when it has no lyrics row yet. Resolves like
+ * `ensureAlbumDetail`: false while the lookup is still running.
+ */
+export async function ensureLyrics(recordingId: string): Promise<boolean> {
+  return onPage(`lyrics:${recordingId}`, () => fetchLyrics(recordingId), 'enrichment.lyrics', recordingId, { recordingId })
 }
 
 /**

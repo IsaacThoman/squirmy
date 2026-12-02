@@ -16,7 +16,7 @@ import { libraryAlbumsQuery, libraryArtistsQuery, libraryTracksQuery, type Libra
 vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
   ensureArtistDetail: vi.fn(async () => {}),
-  ensureLyrics: vi.fn(async () => {}),
+  ensureLyrics: vi.fn(async () => true),
   albumDetailRun: vi.fn(async () => {}),
 }))
 

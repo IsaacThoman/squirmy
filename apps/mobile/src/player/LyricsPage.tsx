@@ -115,7 +115,7 @@ export default function LyricsPage({ selected }: LyricsProps) {
             </View>
           ))}
         </ScrollView>
-      ) : <LyricsEmpty lyrics={lyrics} />}
+      ) : <LyricsEmpty lyrics={lyrics} track={track} />}
       {lines.length > 0 && !follows && (
         <Pressable accessibilityRole="button" onPress={() => { selectionFeedback(); setFollowing(true); }}
           style={({ pressed }) => [styles.backToLine, pressed && styles.pressed]}>

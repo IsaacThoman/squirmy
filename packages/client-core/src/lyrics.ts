@@ -175,3 +175,31 @@ export function wordProgress(words: readonly TimedWord[], positionMs: number): {
   const length = word.endMs - word.startMs
   return { index, fraction: length > 0 ? (positionMs - word.startMs) / length : 1 }
 }
+
+/**
+ * How often lyrics the server is still looking up (`Lyrics.pending`) are asked for again, and
+ * for how many answers: the invalidation the server sends when the lookup ends usually comes
+ * first, and this covers one missed while the connection was down.
+ */
+export const LYRICS_PENDING_POLL_MS = 3000
+export const LYRICS_PENDING_POLLS = 40
+
+/** A lyrics query's `refetchInterval`: asks again while the server is still looking. `answers` is the query's `dataUpdateCount`. */
+export function lyricsRefetchInterval(lyrics: Pick<Lyrics, 'pending'> | null | undefined, answers: number): number | false {
+  return lyrics?.pending && answers <= LYRICS_PENDING_POLLS ? LYRICS_PENDING_POLL_MS : false
+}
+
+/**
+ * What is known of a track's lyrics: `ready` with an answer that has them (or says the song is
+ * instrumental), `none` once the server or a kept copy said there are none, and `unknown` while
+ * nothing has (the track's summary or the answer is on its way, or the server is still looking).
+ * Only `none` may say "No lyrics": a song whose lyrics were never looked up has `hasLyrics: null`.
+ *
+ * @param hasLyrics the track's `hasLyrics`; undefined while its summary is not in.
+ * @param lyrics the answer: null for none (a 404, or a kept copy of one), undefined before one.
+ */
+export function lyricsAnswer(hasLyrics: boolean | null | undefined, lyrics: Lyrics | null | undefined): 'ready' | 'none' | 'unknown' {
+  if (lyrics && !lyrics.pending) return 'ready'
+  if (lyrics === null || (hasLyrics === false && lyrics === undefined)) return 'none'
+  return 'unknown'
+}
