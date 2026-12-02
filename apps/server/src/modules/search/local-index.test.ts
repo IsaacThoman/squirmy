@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { SearchResults } from '@squirmy/contracts'
+import { SearchResponse } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -26,7 +26,7 @@ describe('catalog search from the local index', () => {
   let catalog: Catalog
 
   const search = async (q: string) =>
-    body(await app.inject({ url: `/api/v1/search/catalog?q=${encodeURIComponent(q)}&limit=5`, headers: user.headers }), SearchResults)
+    body(await app.inject({ url: `/api/v1/search?q=${encodeURIComponent(q)}&limit=5`, headers: user.headers }), SearchResponse).catalog!
 
   beforeAll(async () => {
     app = await buildApp()
@@ -81,7 +81,7 @@ describe('catalog search from the local index', () => {
     expect((await materialize(provider!.idSource, found)).tracks[0]).toBe(opera.tracks[0]!.recordingId)
     const results = await search('bohemian rhapsody')
     expect(results.tracks.map((track) => track.id)).not.toContain(opera.tracks[0]!.recordingId)
-    const library = body(await app.inject({ url: '/api/v1/search/library?q=bohemian+rhapsody&limit=5', headers: user.headers }), SearchResults)
+    const library = body(await app.inject({ url: '/api/v1/search?catalog=false&q=bohemian+rhapsody&limit=5', headers: user.headers }), SearchResponse).library
     expect(library.tracks[0]).toMatchObject({ id: opera.tracks[0]!.recordingId, availability: 'server', album: { id: opera.albumId } })
   })
 })

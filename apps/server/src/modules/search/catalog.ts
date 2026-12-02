@@ -3,6 +3,7 @@ import { matchKey } from '../../lib/text.js'
 import { explicitAllowed, withoutExplicit } from '../catalog/explicit.js'
 import { albumSummaries, artistSummaries, trackSummaries } from '../catalog/summaries.js'
 import { warmArtist } from '../enrichment/detail.js'
+import { interactiveLookup } from './interactive.js'
 import { searchLibrary } from './library.js'
 import { labelFreeKey } from './keys.js'
 import { materialize, type StubIds } from './materialize.js'
@@ -58,10 +59,10 @@ export function oncePerTitle(albums: AlbumSummary[], shown: readonly AlbumSummar
 export const empty: SearchResults = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] }
 export const ranked = (list: Ranked[]) => list.map(({ type, id, score }) => ({ type, id, score }))
 
-const emptyPage = { result: empty, more: [] as SearchKind[] }
+const emptyPage = { result: empty, more: [] as SearchKind[], status: 'ready' } as const
 
 /** Counts before deduplication and availability filtering determine which provider lists can continue. */
-export async function catalogPage(userId: string, query: SearchQuery, options: { shown?: Promise<StubIds>; types?: SearchKind[] } = {}) {
+export async function catalogPage(userId: string, query: SearchQuery, options: { shown?: Promise<StubIds>; types?: SearchKind[]; interactive?: boolean } = {}) {
   const { q, limit, type, offset, scope, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
@@ -71,11 +72,16 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
   // catalog answer can leave out what the library answer already shows: on this page or
   // an earlier one. Results are matched to owned rows on purpose (materialize.ts), so
   // without this the user's own albums would come back a second time as "not in your library".
-  const [{ provider, results }, library, allowsExplicit] = await Promise.all([
-    searchCatalog(q, limit, undefined, { offset, types }),
+  const [answer, library, allowsExplicit] = await Promise.all([
+    options.interactive
+      ? interactiveLookup(q, limit, { offset, types })
+      : searchCatalog(q, limit, undefined, { offset, types }).then((lookup) => ({ status: 'ready', lookup } as const)),
     options.shown ?? (key ? searchLibrary(userId, key, limit + offset, { types, scope }) : { artists: [], albums: [], tracks: [] }),
     explicitAllowed(userId),
   ])
+  if (answer.status === 'failed') throw answer.error
+  if (answer.status === 'pending') return { ...emptyPage, status: answer.status }
+  const { provider, results } = answer.lookup
   if (!provider) return emptyPage
   const stored = await materialize(provider.idSource, results)
   const without = (found: string[], shown: string[]) => found.filter((id) => !shown.includes(id))
@@ -97,17 +103,17 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
   }, { userId, popularity: stored.popularity, owned: [...page.artists, ...page.albums, ...page.tracks] })
   const ownIds = new Set([...own.artists, ...own.albums, ...own.tracks].map((item) => item.id))
   // `top` names an item of this answer's own lists: a client looks it up there.
-  const answer: SearchResults = { ...own, provider: provider.name, top: topOf(list.filter((item) => ownIds.has(item.id))), ranked: ranked(list) }
+  const result: SearchResults = { ...own, provider: provider.name, top: topOf(list.filter((item) => ownIds.has(item.id))), ranked: ranked(list) }
   // A catalog result's page fetches its detail when opened, which can take seconds, and a
   // stub album is gray until its track list arrives. Start on what the user is likely to
   // open: the top result, then the first albums without a track list (warm.ts).
   if (offset === 0) {
-    if (answer.top?.type === 'artist') warmArtist(answer.top.id)
+    if (result.top?.type === 'artist') warmArtist(result.top.id)
     warmAlbums([
-      ...(answer.top?.type === 'album' ? [answer.top.id] : []),
-      ...answer.albums.filter((album) => album.trackCount === 0).map((album) => album.id),
+      ...(result.top?.type === 'album' ? [result.top.id] : []),
+      ...result.albums.filter((album) => album.trackCount === 0).map((album) => album.id),
     ])
   }
   const more = types.filter((kind) => results[kind === 'artist' ? 'artists' : kind === 'album' ? 'albums' : 'tracks'].length >= limit)
-  return { result: answer, more }
+  return { result, more, status: 'ready' } as const
 }
