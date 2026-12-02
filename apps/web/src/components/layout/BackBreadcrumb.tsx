@@ -17,6 +17,9 @@ function pageLabel(pathname: string): string | undefined {
   }
 }
 
+/** Pages a breadcrumb leads back from: the ones opened from a list, Liked Songs among the playlists. */
+const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/mix/:id', '/similar/track/:id', '/similar/album/:id']
+
 /**
  * Keep the source of each history entry so the breadcrumb can go back through the router.
  * A POP restores the original entry and its scroll position, including a search's query and filters.
@@ -41,7 +44,7 @@ export function BackBreadcrumb() {
 
   const source = history.sources.get(key)
   const label = source && source !== pathname ? pageLabel(source) : undefined
-  const detail = ['/album/:id', '/artist/:id', '/playlist/:id', '/mix/:id', '/similar/track/:id', '/similar/album/:id'].some(pattern => matchPath(pattern, pathname))
+  const detail = detailPages.some(pattern => matchPath(pattern, pathname))
   if (!detail || !label) return null
 
   return (
