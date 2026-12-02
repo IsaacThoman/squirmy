@@ -307,7 +307,7 @@ final class CollectionRowCell: UICollectionViewCell {
   let cover = CollectionCoverView()
   private lazy var titles = CollectionTitles(in: button)
   private let chevron = UIImageView()
-  private let menuButton = SymbolButton(size: 19)
+  private let menuButton = RowMenuButton(size: 19)
   private let separator = UIView()
   private let menu = TileMenuInteraction()
   private var interaction: UIContextMenuInteraction?
@@ -408,6 +408,47 @@ final class CollectionRowCell: UICollectionViewCell {
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
     layoutAttributes
+  }
+}
+
+/**
+ * A row's ⋯, drawn as `SymbolButton` draws it, whose menu grows out of the glyph, as SwiftUI's
+ * `Menu` grew the row's out of its label, rather than out of the whole 44 point button.
+ */
+final class RowMenuButton: UIButton {
+  private let pointSize: CGFloat
+  private var symbol: String?
+  private var color: UIColor?
+
+  init(size: CGFloat) {
+    pointSize = size
+    super.init(frame: .zero)
+    adjustsImageWhenHighlighted = false
+    tintAdjustmentMode = .normal
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func set(symbol: String, color: UIColor) {
+    guard symbol != self.symbol || color !== self.color else { return }
+    self.symbol = symbol
+    self.color = color
+    let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize))
+    setImage(image?.withTintColor(color, renderingMode: .alwaysOriginal), for: .normal)
+  }
+
+  override var isHighlighted: Bool {
+    didSet { imageView?.alpha = isHighlighted ? 0.55 : 1 }
+  }
+
+  override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                       highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+    guard let imageView, imageView.window != nil, imageView.bounds.width > 0 else {
+      return super.contextMenuInteraction(interaction, configuration: configuration, highlightPreviewForItemWithIdentifier: identifier)
+    }
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    return UITargetedPreview(view: imageView, parameters: parameters)
   }
 }
 
