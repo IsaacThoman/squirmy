@@ -84,6 +84,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('library lists in a catalog of stubs'
     } while (cursor)
     expect(tracks).toBe((30 + 10) * TRACKS_PER_ALBUM)
     const artists = body(await app.inject({ url: '/api/v1/library/artists?limit=200', headers: user.headers }), ArtistPage)
-    expect(artists.items).toHaveLength(50)
+    // The collection's artists; saving an album does not bring its artist in.
+    expect(artists.items).toHaveLength(30)
   }, 120_000)
 })
