@@ -115,7 +115,12 @@ export class LibraryIndex {
   putTrack(track: TrackSummary): void {
     const key = syncTrackKey(track);
     if (same(this.tracks.get(key), track)) return;
-    this.tracks.set(key, track);
+    // An album's songs carry the same album and, mostly, the same artists: one copy of each
+    // is held for all of them, which is most of what thousands of rows would take apart.
+    const album = this.shared(track.album);
+    const artists = this.shared(track.artists);
+    const row = album === track.album && artists === track.artists ? track : { ...track, album, artists };
+    this.tracks.set(key, row);
     let keys = this.keysOf.get(track.id);
     if (!keys) this.keysOf.set(track.id, keys = new Set());
     keys.add(key);
@@ -401,6 +406,18 @@ export class LibraryIndex {
         return { kind: 'artist', artist: artistSummaryOf(row), playedAt, pinned };
       })];
     }));
+  }
+
+  /** One copy of each album reference and artist list the track rows carry, by their JSON. */
+  private readonly copies = new Map<string, unknown>();
+
+  private shared<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    const json = JSON.stringify(value);
+    const held = this.copies.get(json) as T | undefined;
+    if (held !== undefined) return held;
+    this.copies.set(json, value);
+    return value;
   }
 
   /** Library items by the row they were made from (`likedRow` stands for Liked Songs, which has none). */

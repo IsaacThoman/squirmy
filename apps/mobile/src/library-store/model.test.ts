@@ -41,6 +41,15 @@ describe('LibraryIndex', () => {
     expect(index.album(id('al1'))).toBeUndefined();
   });
 
+  it('holds one copy of an album and artists its songs share', () => {
+    const { index, one, two } = filled();
+    const first = index.tracks.get(syncTrackKey(one))!;
+    const second = index.tracks.get(syncTrackKey(two))!;
+    expect(second.album).toBe(first.album);
+    expect(second.artists).toBe(first.artists);
+    expect(first).toEqual(one);
+  });
+
   it('composes playlists and Liked Songs, newest like first', () => {
     const { index, one, loose } = filled();
     expect(index.playlist(id('pl1'))!.items.map(item => item.track)).toEqual([loose, one]);
@@ -123,7 +132,7 @@ describe('LibraryIndex', () => {
     expect(index.missingKeys()).toEqual([syncTrackKey(added)]);
     expect(index.playlist(id('pl1'))).toBeUndefined();
     index.putTrack(added);
-    expect(index.playlist(id('pl1'))!.items[0]!.track).toBe(added);
+    expect(index.playlist(id('pl1'))!.items[0]!.track).toEqual(added);
   });
 
   it('takes the server’s album and playlist pages for rows it keeps', () => {
