@@ -41,9 +41,9 @@ export function thumbhashUrl(hash: string): string | undefined {
   return url || undefined
 }
 
-/** The next size up, for high-density screens. */
+/** The smallest size at least twice as large, for high-density screens; the largest when none is. */
 export function doubleSize(size: ArtSize): ArtSize {
-  return ART_SIZES[Math.min(ART_SIZES.indexOf(size) + 1, ART_SIZES.length - 1)]!
+  return ART_SIZES.find(candidate => candidate >= size * 2) ?? ART_SIZES[ART_SIZES.length - 1]!
 }
 
 const loaded = new Map<string, string>()

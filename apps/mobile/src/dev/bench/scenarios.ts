@@ -1,3 +1,4 @@
+import { queryKeys } from '@squirmy/contracts';
 import { router, type Href } from 'expo-router';
 import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
@@ -191,6 +192,20 @@ export const scenarios: Record<string, Scenario> = {
   'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),
   'detail.album-huge.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumHuge')), [ctx.fixture('albumHuge')], { flings: 6 }),
+  'detail.album.invalidations': async ctx => {
+    const albumId = ctx.fixture('album');
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'album', albumId));
+    // A scan's invalidations (library/progress.ts): coalesced to one message every 500 ms.
+    await ctx.measure('burst', async () => {
+      for (let index = 0; index < 20; index++) {
+        ctx.deps.serverInvalidate([queryKeys.library(), queryKeys.home(), queryKeys.album(albumId)]);
+        await wait(500);
+      }
+    });
+    await ctx.back();
+  },
   'detail.artist.open': async ctx => {
     const artistId = ctx.fixture('artist');
     ctx.tab('library');
