@@ -8,6 +8,10 @@ import { buildApp } from '../app.js'
 import { db } from '../database/client.js'
 import { authSessions } from '../database/schema.js'
 import { hashToken } from '../lib/crypto.js'
+import { changes as syncChanges } from '../modules/sync/changes.js'
+import { currentSeq } from '../modules/sync/log.js'
+import { likeEntity } from '../modules/userdata/likes.js'
+import { createAlbum } from '../test/factories.js'
 import { useTestDatabase } from '../test/database.js'
 import { changeKeys, disconnectSockets, invalidate, publish, publishChanges, startRealtime } from './index.js'
 import type { RealtimeSocket } from './types.js'
@@ -101,7 +105,7 @@ describe('realtime', () => {
 
     const toMember = next(memberClient, 'invalidate')
     await invalidate({ user: member.id }, [queryKeys.likes(), queryKeys.playlist('p1')])
-    expect(await toMember).toEqual({ keys: [['likes'], ['playlists', 'p1']] })
+    expect(await toMember).toEqual({ keys: [['likes'], ['playlists', 'p1']], seq: await currentSeq() })
 
     const event: ServerEvent = { type: 'scan.progress', rootId: '0190d3a6-0000-7000-8000-000000000000', phase: 'probing', processed: 1, total: 2 }
     const toAdmins = next(adminClient, 'event')
@@ -136,15 +140,19 @@ describe('realtime', () => {
     const client = await open({ token: member.token })
     const keys = Array.from({ length: 300 }, (_, index) => queryKeys.album(`0190d3a6-0000-7000-8000-${String(index).padStart(12, '0')}`))
     const received: (readonly unknown[])[] = []
+    const sequences: (string | undefined)[] = []
     // Resolves on the notification that completes the set, however long the round trips
     // through Postgres take; keys that never arrive fail the test at its timeout.
     const all = new Promise<void>((resolve) => client.on('invalidate', (update) => {
       received.push(...update.keys)
+      sequences.push(update.seq)
       if (received.length >= keys.length) resolve()
     }))
     await invalidate({ user: member.id }, keys)
     await all
     expect(received).toEqual(keys)
+    expect(sequences.length).toBeGreaterThan(1)
+    expect(new Set(sequences)).toEqual(new Set([await currentSeq()]))
   })
 
   it('delivers changes to the target only, splitting large ones, and drops the cached reads they make stale', async () => {
@@ -156,20 +164,43 @@ describe('realtime', () => {
 
     const patched = next(memberClient, 'changes')
     await publishChanges({ user: member.id }, [{ kind: 'patch', entity: 'track', id: id(1), fields: { liked: true } }])
-    expect(await patched).toEqual({ changes: [{ kind: 'patch', entity: 'track', id: id(1), fields: { liked: true } }] })
+    expect(await patched).toEqual({ changes: [{ kind: 'patch', entity: 'track', id: id(1), fields: { liked: true } }], seq: await currentSeq() })
 
     // Availability of a whole box set reaches everyone, cut to fit in notifications.
     const tracks = Array.from({ length: 300 }, (_, index) => ({ id: id(index), availability: 'server' as const }))
     const received: string[] = []
+    const sequences: (string | undefined)[] = []
     const all = new Promise<void>((resolve) => memberClient.on('changes', (update) => {
+      sequences.push(update.seq)
       for (const change of update.changes) if (change.kind === 'availability') received.push(...change.tracks.map((track) => track.id))
       if (received.length >= tracks.length) resolve()
     }))
+    const before = await currentSeq()
     await publishChanges('all', [{ kind: 'availability', tracks, albums: [] }])
     await all
     expect(received).toEqual(tracks.map((track) => track.id))
+    expect(sequences.length).toBeGreaterThan(1)
+    // Logged for clients that reconnect, but no client is told it is behind: the message carries the values.
+    expect(sequences.every((seq) => seq === undefined)).toBe(true)
+    expect(BigInt(await currentSeq())).toBeGreaterThan(BigInt(before))
     // The admin never saw the member's patch.
     expect(toAdmin.some((change) => change.kind === 'patch')).toBe(false)
+  })
+
+  it('announces a change only once it can be read: a heart’s message finds the like in the changes', async () => {
+    const memberClient = await open({ token: member.token })
+    const { tracks } = await createAlbum()
+    const recordingId = tracks[0]!.recordingId
+    const since = await currentSeq()
+    const patched = new Promise<string>((resolve) => memberClient.on('changes', (update) => {
+      if (update.seq && update.changes.some((change) => change.kind === 'patch' && change.id === recordingId)) resolve(update.seq)
+    }))
+    await likeEntity(member.id, 'track', recordingId)
+    const seq = await patched
+    // Read the moment the message arrives, as a client does.
+    const read = await syncChanges(member.id, { since })
+    expect(BigInt(read.seq)).toBeGreaterThanOrEqual(BigInt(seq))
+    expect(read.likes).toEqual([expect.objectContaining({ id: recordingId, likedAt: expect.any(String) })])
   })
 
   it('names the cached reads a change makes stale', () => {
