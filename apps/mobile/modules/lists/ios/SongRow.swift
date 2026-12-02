@@ -206,7 +206,8 @@ struct SongRowLayout {
 /** The row's leading column: its number, or its cover, and what shows it is the song playing. */
 private final class SongLeadingView: UIView {
   let number = UILabel()
-  let cover = ArtworkView(radius: 5, iconPoints: max(14, SongRowLayout.cover * 0.34))
+  // The corners of `Cover`'s expo-image, which the row drew before (`radii.rowCover`, circular).
+  let cover = ArtworkView(radius: 5, iconPoints: max(14, SongRowLayout.cover * 0.34), continuous: false)
   /** Over the cover of the song playing, under its bars. */
   let shade = UIView()
   let bars = PlayingBarsLayerView()
@@ -218,7 +219,6 @@ private final class SongLeadingView: UIView {
     number.textAlignment = .center
     shade.backgroundColor = UIColor(white: 0, alpha: 0x59 / 255)
     shade.layer.cornerRadius = 5
-    shade.layer.cornerCurve = .continuous
     spinner.hidesWhenStopped = true
     for view in [cover, number, shade, bars, spinner] as [UIView] { addSubview(view) }
   }
