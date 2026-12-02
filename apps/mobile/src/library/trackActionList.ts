@@ -1,4 +1,4 @@
-import { creditGroups, isArtistBlocked, isPlayable, librarySave, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
+import { creditGroups, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, trackBlockLabel, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
@@ -30,8 +30,8 @@ export type TrackAction = {
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
-  | 'credits';
+  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockTrack' | 'unblockTrack' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'credits' | 'continue';
 
 export type TrackActionOptions = {
   /** The playlist the track is shown in, for "Remove from playlist". */
@@ -40,7 +40,15 @@ export type TrackActionOptions = {
   album?: string;
   /** The artist whose page the track is shown on, which "Go to artist" would only reopen. */
   artist?: string;
+  /**
+   * The track plays now from another list than the one it is shown in: "Continue from here"
+   * makes this list what plays after it. The row carries it out (`SongRowHandlers.continueFrom`).
+   */
+  continueHere?: boolean;
 };
+
+/** "Continue from here", on the row of the song playing from another list and in its menu. */
+export const continueAction = { id: 'continue', title: 'Continue from here', icon: 'arrow.turn.down.right' } as const satisfies TrackAction;
 
 /** What a track's menu depends on, read by the row that shows it. */
 export type TrackActionState = {
@@ -114,7 +122,7 @@ export function ratingAction(track: Pick<TrackSummary, 'rating'>): TrackAction {
  * needs the server is left out, and hearts wait for it. The result only describes the
  * actions; `useTrackActionRunner` carries one out when it is chosen.
  */
-export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, album, artist }: TrackActionOptions = {}): TrackAction[] {
+export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, album, artist, continueHere = false }: TrackActionOptions = {}): TrackAction[] {
   const { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing = false, ratings = false } = state;
   const online = !offline;
   const available = online && isPlayable(track, viewer);
@@ -127,6 +135,7 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       // What plays for this user downloads: a song the server does not have yet is fetched first.
       : !download && available && { id: 'download', title: 'Download', icon: 'arrow.down.circle' };
   const items: (TrackAction | false)[] = [
+    continueHere && continueAction,
     // The current track can only be resumed; queueing it next would play it twice.
     playable && current === null && { id: 'play', title: 'Play now', icon: 'play.fill' },
     playable && current === 'paused' && { id: 'resume', title: 'Play', icon: 'play.fill' },
@@ -149,11 +158,12 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       page: { page: 'songs', id: similarSongsId('track', track.id) } },
     sharing && online && { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
     // Only what does not play for this user: for someone who may fetch music nothing is wanted.
-    // Added or removed alike, as on web.
-    wantlist && !playable && track.availability !== 'server' && online && (wanted
+    // Added or removed alike, as on web. A blocked song is gray by choice: there is nothing to fetch.
+    wantlist && !playable && track.availability !== 'server' && !isTrackBlocked(track, viewer) && online && (wanted
       ? { id: 'unwant', ...wantFailure === undefined ? { title: 'Remove from wantlist', icon: 'star.slash' } : failed('Couldn’t remove from wantlist') }
       : { id: 'want', ...wantFailure === undefined ? { title: 'Add to wantlist', icon: 'star' } : failed('Couldn’t add to wantlist') }),
     ...trackLinks(track, album, artist),
+    online && { id: track.blocked ? 'unblockTrack' : 'blockTrack', title: trackBlockLabel(track), icon: 'nosign' },
     ...(online ? blockArtistActions(track, viewer, artist) : []),
     // Who wrote, produced and played on it, each opening their page.
     Boolean(track.credits?.length) && { id: 'credits', title: 'Credits', icon: 'person.2', sheet: true,

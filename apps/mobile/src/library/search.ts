@@ -10,41 +10,23 @@ export const searchPlaceholders: Record<SearchFilter, string> = {
 };
 
 /**
- * How long the library's answer waits for the catalog's before it shows alone. The two
- * are ranked together, so a later catalog answer moves rows; most arrive within this,
- * and the last results stay on screen meanwhile.
- */
-export const catalogWaitMs = 700;
-
-/**
  * One ranked list for a search, from the library and catalog answers (either may still be
- * loading): client-core's `mergeSearch`, every kind mixed best first, with the viewer's
- * playlists whose name matches among them.
+ * loading): client-core's `mergeSearch`, every kind mixed best first (songs whose lyrics
+ * match strongly among them, ranked by the server), with the viewer's playlists whose name
+ * matches, then songs found by their credits.
  */
 export function searchItems(
   library: SearchResults | undefined, catalog: SearchResults | undefined, viewer: Viewer | null | undefined,
   query: string, playlists: readonly PlaylistSummary[] = [],
 ): SearchItem[] {
-  const { items, lyricItems, creditItems } = mergeSearch(library, catalog, viewer, { query, playlists: { query, items: playlists } });
+  const { items, creditItems } = mergeSearch(library, catalog, viewer, { query, playlists: { query, items: playlists } });
   const seen = new Set(items.map(searchItemKey));
-  return [...items, ...[...lyricItems, ...creditItems].filter(item => {
+  return [...items, ...creditItems.filter(item => {
     const key = searchItemKey(item);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   })];
-}
-
-/**
- * What to show for the query typed: `full` once the catalog has answered (or failed),
- * `partial` once the library's answer has waited `catalogWaitMs` for it, else `wait`, which
- * keeps the last results on screen.
- */
-export function searchStage({ library, catalog, catalogFailed, waited }: {
-  library: boolean; catalog: boolean; catalogFailed: boolean; waited: boolean;
-}): 'wait' | 'partial' | 'full' {
-  if (catalog || (library && catalogFailed)) return 'full';
-  return library && waited ? 'partial' : 'wait';
 }
 
 type NoticeInput = {
@@ -101,4 +83,26 @@ export const moreFailedText = 'More results didn’t load.';
 export function searchEnd(list: NoticeInput): 'moreFailed' | 'loading' | null {
   if (list.moreFailed && !list.stale && !list.pending && list.retryMore) return 'moreFailed';
   return list.pending && list.items?.length ? 'loading' : null;
+}
+
+/** What `reuseUnchanged` keeps between answers: each item shown by its key, and its contents. */
+export type ShownItems = ReadonlyMap<string, { item: SearchItem; json: string }>;
+
+/**
+ * `items`, with each one that says exactly what the last answer's item of the same key said
+ * replaced by that earlier object. Every answer is new objects, even for a result that did not
+ * change; reusing the earlier ones lets a row that stays on screen skip redrawing. Returns the
+ * items and what to pass as `previous` next time.
+ */
+export function reuseUnchanged(previous: ShownItems, items: readonly SearchItem[]): { items: SearchItem[]; shown: ShownItems } {
+  const shown = new Map<string, { item: SearchItem; json: string }>();
+  const reused = items.map(item => {
+    const key = searchItemKey(item);
+    const json = JSON.stringify(item);
+    const earlier = previous.get(key);
+    const kept = earlier?.json === json ? earlier.item : item;
+    shown.set(key, { item: kept, json });
+    return kept;
+  });
+  return { items: reused, shown };
 }

@@ -1,4 +1,5 @@
 import type { Href } from 'expo-router';
+import type { PagePreview } from '../data/handoff';
 import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type Ref } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useMenuSheet } from '../MenuSheet';
@@ -41,9 +42,11 @@ export type RowAction = { title: string; icon: string; onPress: () => void; dest
 export type CollectionButtonProps = {
   title: string; subtitle: string; cover: ReactElement; size: number; href: Href; dim?: boolean;
   onSelect?: () => void; actions?: readonly RowAction[]; pinned?: boolean;
+  /** The collection's summary, which the page it opens draws its header from at once (`Collection.preview`). */
+  preview?: PagePreview;
 };
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
-export type LinkedButtonProps<T> = Omit<T, 'href'> & { onPress?: () => void };
+export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void };
 export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; onPress: () => void };
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
@@ -111,8 +114,8 @@ export type TileActionProps = LinkedButtonProps<CollectionButtonProps> & { busy?
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
   if ('href' in props && props.href !== undefined) {
-    const { href, ...tile } = props;
-    return <ZoomLink href={href}><TileButton {...tile} /></ZoomLink>;
+    const { href, preview, ...tile } = props;
+    return <ZoomLink href={href} preview={preview}><TileButton {...tile} /></ZoomLink>;
   }
   return <TileButton {...props} />;
 }
@@ -151,8 +154,8 @@ export function CollectionGridRow({ items }: CollectionGridRowProps) {
   </View>;
 }
 
-export function CollectionRow({ href, ...props }: CollectionButtonProps) {
-  return <ZoomLink href={href}><RowButton {...props} /></ZoomLink>;
+export function CollectionRow({ href, preview, ...props }: CollectionButtonProps) {
+  return <ZoomLink href={href} preview={preview}><RowButton {...props} /></ZoomLink>;
 }
 
 function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {

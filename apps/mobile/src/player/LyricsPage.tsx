@@ -1,9 +1,10 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
+import type { TrackSummary } from '@squirmy/contracts';
 import { useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTrackLyrics } from './useTrackLyrics';
 import { secondaryFontScale } from '../fontScale';
-import { useActiveLyricLine, usePlaybackState } from '../playback';
+import { useActiveLyricLine, usePlaybackActions } from '../playback';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { LyricButton } from './Controls';
@@ -17,6 +18,8 @@ import { usePlayerShown } from './visibility';
 export type LyricsHandle = { touchControls: () => void };
 
 export type LyricsProps = {
+  /** The song whose lyrics the page shows: the one playing, held while the page is hidden. */
+  track: TrackSummary | undefined;
   selected: boolean;
   ref?: Ref<LyricsHandle>;
   /** A side pane has its own room, so the transport can stay visible beside it. */
@@ -29,12 +32,12 @@ export type LyricsProps = {
  * Lyrics under Now Playing's transport, which stays up. iOS has its own page, drawn as Apple
  * Music's: `LyricsPage.ios.tsx`.
  */
-export default function LyricsPage({ selected }: LyricsProps) {
+export default function LyricsPage({ track, selected }: LyricsProps) {
   const colors = useColors();
   const styles = useStyles();
   const shown = usePlayerShown();
   const visible = selected && shown;
-  const { track, actions } = usePlaybackState();
+  const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);

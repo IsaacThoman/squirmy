@@ -12,7 +12,7 @@ import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders } from '../../database/schema.js'
 import { jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -32,6 +32,7 @@ import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { sessionsModule } from './index.js'
+import { backgroundSettled } from './service.js'
 
 /**
  * Sessions against the real acquisition module and the mock provider on a local port:
@@ -85,6 +86,10 @@ describe('sessions with on-demand tracks', () => {
   afterEach(async () => {
     // A test that failed half way must not leave the provider lacking songs or failing for the next.
     Object.assign(mock.settings, { has: () => true, fail: false, delayMs: 0 })
+    // Nor may the server still count it failing (acquisition/health.ts): each test starts
+    // from a provider that delivers, as a test that fails it would otherwise depend on
+    // whether the one before ended an outage.
+    await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
     for (const device of devices.splice(0)) {
       device.client.dispose()
       device.socket.disconnect()
@@ -208,8 +213,8 @@ describe('sessions with on-demand tracks', () => {
     await eventually(() => expect(phone.events.filter((event) => event.type === 'playback.unavailable')).toEqual([{ type: 'playback.unavailable', trackId: current!.trackId, kind: 'outage', reason: OUTAGE_REASON }]))
 
     // Nothing more is fetched or said until the user plays again. A request that was
-    // already going out when playback paused may still land.
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    // already going out when playback paused may still land: count once it has.
+    await backgroundSettled()
     const requested = (await jobsFor(album.ids)).length
     await new Promise((resolve) => setTimeout(resolve, 1500))
     expect((await jobsFor(album.ids)).length).toBe(requested)

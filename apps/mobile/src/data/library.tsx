@@ -12,43 +12,59 @@ import { announce, useBriefFailures } from '../inlineFeedback';
 import { heartFailure } from '../library/heart';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
+import { forgetSavedPages } from './cache';
 import { applyChanges } from './changes';
 import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
+import { KeyedValues } from './keyedValues';
 import { findTrack, remembersToDrop, withLikedTrack } from './likePatch';
 import { useRealtime } from './realtime';
 
 type LikeKey = `${LikeEntityType}:${string}`;
 
+/**
+ * What stays the same while the library changes: the stores and the commands. A song row
+ * reads its own heart from `likes`, so a heart, a refusal or a realtime message re-renders
+ * the rows it concerns rather than every reader of the library.
+ */
 type LibraryValue = {
   tracks: TrackStore;
-  /** Hearts changed here (or on another device) since the screens' data was loaded. */
-  likes: ReadonlyMap<LikeKey, boolean>;
+  /** Hearts changed here (or on another device) since the screens' data was loaded, by `type:id`. */
+  likes: KeyedValues<boolean>;
   /**
    * The heart, the one way to save to or remove from the library. It shows at once, and the
    * heart itself is the confirmation; a refusal sets it back and shows on the heart for a few
-   * seconds (`likeFailures`). `title` names the item there.
+   * seconds (`useLikeFailure`). `title` names the item there.
    */
   setLiked: (type: LikeEntityType, id: string, liked: boolean, title?: string) => void;
-  /** Hearts the server just refused, by `type:id`: the value it would not take. */
-  likeFailures: ReadonlyMap<string, boolean>;
-  /** Whether the item is on the wantlist: as changed here, else as the server lists it (or says so itself, `fromServer`). */
-  isWanted: (id: string, fromServer?: boolean) => boolean;
   /**
    * Adds the item to the wantlist or takes it off, the same both ways as on web. It shows at
-   * once; a refusal sets it back and shows on the control for a few seconds (`wantFailures`).
+   * once; a refusal sets it back and shows on the control for a few seconds (`useWantFailure`).
    */
   setWanted: (type: WantEntityType, id: string, wanted: boolean, title: string) => void;
-  /** Wantlist changes the server just refused, by id: the value it would not take. */
-  wantFailures: ReadonlyMap<string, boolean>;
-  /** Playlist edits the server just refused, by playlist id: what the playlist's page says, for a few seconds. */
-  playlistFailures: ReadonlyMap<string, string>;
   /** Shows `message` on the playlist's page and announces it; null takes it away, as the next edit does. */
   failPlaylist: (id: string, message: string | null) => void;
   /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
   setArtistBlocked: (id: string, blocked: boolean, name?: string) => Promise<void>;
+  /**
+   * Blocks or unblocks a song for this user: it stays listed, grayed out and skipped. Shows at
+   * once wherever the song is (lists, pages, the queue), and goes back if the server refuses.
+   */
+  setTrackBlocked: (id: string, blocked: boolean, title?: string) => Promise<void>;
+};
+
+type Wants = {
+  /** Whether the item is on the wantlist: as changed here, else as the server lists it (or says so itself, `fromServer`). */
+  isWanted: (id: string, fromServer?: boolean) => boolean;
+  /** Wantlist changes the server just refused, by id: the value it would not take. */
+  failures: ReadonlyMap<string, boolean>;
 };
 
 const LibraryContext = createContext<LibraryValue | null>(null);
+/** Hearts the server just refused, by `type:id`: the value it would not take. */
+const LikeFailuresContext = createContext<ReadonlyMap<string, boolean>>(new Map());
+const WantsContext = createContext<Wants>({ isWanted: (_id, fromServer = false) => fromServer, failures: new Map() });
+/** Playlist edits the server just refused, by playlist id: what the playlist's page says, for a few seconds. */
+const PlaylistFailuresContext = createContext<ReadonlyMap<string, string>>(new Map());
 
 const noSummaries = () => Promise.reject(new Error('Signed out'));
 const likedTracksKey = [...queryKeys.likes(), 'track'];
@@ -103,15 +119,11 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     expectEcho([type, id]);
     return liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id);
   }) : null, [account, api, expectEcho]);
-  const [likes, setLikes] = useState<ReadonlyMap<LikeKey, boolean>>(new Map());
-  useEffect(() => setLikes(new Map(queue?.pending.map(like => [`${like.type}:${like.id}`, like.liked] as const))), [queue]);
+  const [likes] = useState(() => new KeyedValues<boolean>());
+  useEffect(() => likes.replace(queue?.pending.map(like => [`${like.type}:${like.id}`, like.liked] as const) ?? []), [likes, queue]);
 
-  const remember = useCallback((key: LikeKey, liked: boolean | undefined) => setLikes(current => {
-    const next = new Map(current);
-    if (liked === undefined) next.delete(key);
-    else next.set(key, liked);
-    return next;
-  }), []);
+  // Forgetting a heart that is not remembered, or remembering the one that is, changes nothing and tells no one.
+  const remember = useCallback((key: LikeKey, liked: boolean | undefined) => likes.set(key, liked), [likes]);
 
   // Another device changed a like: the pages refetch on their own, so only the cached
   // track summaries (queue rows, Now Playing) need the new value, and what this device
@@ -213,6 +225,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   // Changes made here, shown until the server's list has them.
   const [wantChanges, setWantChanges] = useState<ReadonlyMap<string, boolean>>(new Map());
   const changeWant = useCallback((id: string, wanted: boolean | undefined) => setWantChanges(current => {
+    if (wanted === undefined ? !current.has(id) : current.get(id) === wanted) return current;
     const next = new Map(current);
     if (wanted === undefined) next.delete(id);
     else next.set(id, wanted);
@@ -281,20 +294,44 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     }
   }, [api, queryClient]);
 
-  const value: LibraryValue = useMemo<LibraryValue>(() => ({
-    tracks,
-    likes,
-    setLiked,
-    likeFailures,
-    isWanted: (id, fromServer = false) => wantChanges.get(id) ?? (fromServer || wantedIds.has(id)),
-    setWanted,
-    wantFailures,
-    playlistFailures,
-    failPlaylist,
-    setArtistBlocked,
-  }), [failPlaylist, likeFailures, likes, playlistFailures, setArtistBlocked, setLiked, setWanted, tracks, wantChanges, wantFailures, wantedIds]);
+  // The same `patch` change the server then sends every device, so the song grays where it is.
+  const setTrackBlocked = useCallback(async (id: string, blocked: boolean, title?: string) => {
+    if (!api) return;
+    const show = (value: boolean) => {
+      const plan = planChanges([{ kind: 'patch', entity: 'track', id, fields: { blocked: value } }]);
+      applyChanges(queryClient, plan, { own: true });
+      tracks.patch(plan.patches);
+    };
+    show(blocked);
+    try {
+      if (blocked) await api.userdata.blockTrack(id);
+      else await api.userdata.unblockTrack(id);
+    } catch {
+      show(!blocked);
+      announce(blocked ? `Couldn’t block ${title ? `“${title}”` : 'this song'}. Try again.` : `Couldn’t unblock ${title ? `“${title}”` : 'this song'}. Try again.`);
+    } finally {
+      // Station and mix pictures leave blocked songs out.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
+    }
+  }, [api, queryClient, tracks]);
 
-  return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
+  const value = useMemo<LibraryValue>(() => ({
+    tracks, likes, setLiked, setWanted, failPlaylist, setArtistBlocked, setTrackBlocked,
+  }), [failPlaylist, likes, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
+  const wantState = useMemo<Wants>(() => ({
+    isWanted: (id, fromServer = false) => wantChanges.get(id) ?? (fromServer || wantedIds.has(id)),
+    failures: wantFailures,
+  }), [wantChanges, wantFailures, wantedIds]);
+
+  return (
+    <LibraryContext.Provider value={value}>
+      <LikeFailuresContext.Provider value={likeFailures}>
+        <WantsContext.Provider value={wantState}>
+          <PlaylistFailuresContext.Provider value={playlistFailures}>{children}</PlaylistFailuresContext.Provider>
+        </WantsContext.Provider>
+      </LikeFailuresContext.Provider>
+    </LibraryContext.Provider>
+  );
 }
 
 function likeStorage(account: string) {
@@ -324,45 +361,47 @@ export function useTrack(trackId: string | null | undefined, albumId: string | n
  */
 export function useLiked(type: LikeEntityType, id: string | undefined, liked: boolean | undefined): boolean {
   const { likes } = useLibrary();
-  return (id ? likes.get(`${type}:${id}`) : undefined) ?? liked ?? false;
+  const changed = useSyncExternalStore(likes.subscribe, () => id ? likes.get(`${type}:${id}`) : undefined);
+  return changed ?? liked ?? false;
 }
 
 /** Hearts changed here or on another device since the screens' data was loaded, by `type:id`. */
 export function useLikeChanges(): ReadonlyMap<string, boolean> {
-  return useLibrary().likes;
+  const { likes } = useLibrary();
+  return useSyncExternalStore(likes.subscribe, likes.all);
 }
 
 /** The change to the item's heart that the server just refused, if any: the value it would not take. */
 export function useLikeFailure(type: LikeEntityType, id: string | undefined): boolean | undefined {
-  const { likeFailures } = useLibrary();
+  const likeFailures = useContext(LikeFailuresContext);
   return id ? likeFailures.get(`${type}:${id}`) : undefined;
 }
 
 /** Every heart change the server just refused, by `type:id`, for a list that builds its menus from what it already read. */
 export function useLikeFailures(): ReadonlyMap<string, boolean> {
-  return useLibrary().likeFailures;
+  return useContext(LikeFailuresContext);
 }
 
 /** The wantlist change the server just refused for the item, if any: the value it would not take. */
 export function useWantFailure(id: string | undefined): boolean | undefined {
-  const { wantFailures } = useLibrary();
-  return id ? wantFailures.get(id) : undefined;
+  const { failures } = useContext(WantsContext);
+  return id ? failures.get(id) : undefined;
 }
 
 /** What the playlist's page says about an edit the server just refused, for a few seconds. */
 export function usePlaylistFailure(id: string | undefined): string | undefined {
-  const { playlistFailures } = useLibrary();
+  const playlistFailures = useContext(PlaylistFailuresContext);
   return id ? playlistFailures.get(id) : undefined;
 }
 
 export function useLibraryActions() {
-  const { setLiked, setWanted, setArtistBlocked } = useLibrary();
-  return { setLiked, setWanted, setArtistBlocked };
+  const { setLiked, setWanted, setArtistBlocked, setTrackBlocked } = useLibrary();
+  return { setLiked, setWanted, setArtistBlocked, setTrackBlocked };
 }
 
 /** Whether the item is on the wantlist; `fromServer` is what its own page says, if anything. */
 export function useWanted(id: string | undefined, fromServer?: boolean): boolean {
-  const { isWanted } = useLibrary();
+  const { isWanted } = useContext(WantsContext);
   return id ? isWanted(id, fromServer) : false;
 }
 
@@ -414,6 +453,8 @@ export function usePlaylistActions() {
     onMutate: id => failPlaylist(id, null),
     onSuccess: (_ok, id) => {
       queryClient.removeQueries({ queryKey: queryKeys.playlist(id) });
+      // Nor does its saved page come back when something opens it again.
+      forgetSavedPages(key => key[0] === queryKeys.playlist(id)[0] && key[1] === id);
       void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
     },

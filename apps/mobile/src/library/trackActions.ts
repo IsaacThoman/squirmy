@@ -21,7 +21,7 @@ import { reportQueued } from './queued';
 import { shareLink } from './shareLink';
 import { radioStartingNotice, trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
 
-export { trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
+export { continueAction, trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
 
 /** Radios started from a song's menu, which closes before the radio arrives. */
 const radioStarts = createStartGuard();
@@ -64,15 +64,15 @@ export function useTrackActionRunner(inSheet = false) {
   const { close } = usePlayerTransition();
   const api = useSignedInApi();
   const actions = usePlaybackActions();
-  const { setLiked, setWanted, setArtistBlocked } = useLibraryActions();
+  const { setLiked, setWanted, setArtistBlocked, setTrackBlocked } = useLibraryActions();
   const manager = useDownloadManager();
   const serverUrl = useServerUrl();
   const setRating = useSetRating();
-  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating });
-  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, manager, close, serverUrl, setRating };
+  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating });
+  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating };
 
   const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist }: TrackActionOptions = {}) => {
-    const { api, actions, setLiked, setWanted, setArtistBlocked, manager, serverUrl, setRating } = live.current;
+    const { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, serverUrl, setRating } = live.current;
     switch (action.id) {
       case 'play': return actions.playNow(track);
       case 'resume': return actions.play();
@@ -103,6 +103,8 @@ export function useTrackActionRunner(inSheet = false) {
       case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }) : undefined;
       case 'want': return setWanted('track', track.id, true, track.title);
       case 'unwant': return setWanted('track', track.id, false, track.title);
+      case 'blockTrack': return void setTrackBlocked(track.id, true, track.title);
+      case 'unblockTrack': return void setTrackBlocked(track.id, false, track.title);
       case 'blockArtist':
         return action.artistRef ? void setArtistBlocked(action.artistRef.id, true, action.artistRef.name) : undefined;
       case 'unblockArtist':

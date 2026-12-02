@@ -1,6 +1,7 @@
 import Darwin
 import ExpoModulesCore
 import QuartzCore
+import UIKit
 
 /**
  * Instruments for bench builds (`EXPO_PUBLIC_SQUIRMY_BENCH=1`). Nothing here runs until
@@ -23,6 +24,29 @@ public class BenchModule: Module {
       guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return 0 }
       let start = info.kp_proc.p_starttime
       return Double(start.tv_sec) * 1000 + Double(start.tv_usec) / 1000
+    }
+
+    /**
+     * What the results were measured on: the model, the screen, its fastest refresh rate, and
+     * what makes a phone slower than usual (heat, Low Power Mode). Read at the start and end of
+     * each scenario, as heat builds up over a run.
+     */
+    Function("device") { () -> [String: Any] in
+      var system = utsname()
+      uname(&system)
+      let model = withUnsafeBytes(of: system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+      let screen = UIScreen.main
+      var info: [String: Any] = [
+        "model": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? model,
+        "simulator": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil,
+        "screen": ["width": screen.bounds.width, "height": screen.bounds.height, "scale": screen.scale],
+        "maxFps": screen.maximumFramesPerSecond,
+        "thermal": thermalStateName(ProcessInfo.processInfo.thermalState),
+      ]
+      #if os(iOS)
+      info["lowPower"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+      #endif
+      return info
     }
 
     /** Starts the frame monitor and the image counter. Nothing runs before this call. */
@@ -90,6 +114,16 @@ public class BenchModule: Module {
   }
 }
 
+private func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+  switch state {
+  case .nominal: return "nominal"
+  case .fair: return "fair"
+  case .serious: return "serious"
+  case .critical: return "critical"
+  @unknown default: return "unknown"
+  }
+}
+
 /** The main thread's port, taken on the main thread when the monitors start. */
 private var mainThread: thread_act_t = 0
 
@@ -124,12 +158,26 @@ private final class FrameMonitor: NSObject {
   private var expected: [Double] = []
   private var stamps = [Double](repeating: 0, count: 1200)
   private var stampCount = 0
+  /**
+   * The window's first view controller transition (a push, a sheet): the first frame on which
+   * one was under way, the first frame after it ended, and its worst frame interval. A push's
+   * transition starts once the new screen is mounted, so its first frame is the first the user
+   * sees move after a tap.
+   */
+  private var transitionStart: CFTimeInterval = 0
+  private var transitionEnd: CFTimeInterval = 0
+  private var transitionWorst: Double = 0
 
   func start() {
     DispatchQueue.main.async {
       guard self.link == nil else { return }
       mainThread = mach_thread_self()
       let link = CADisplayLink(target: self, selector: #selector(self.tick(_:)))
+      // At the display's fastest rate (120 Hz on ProMotion), always: left to itself the link
+      // follows what the screen shows (down to 10 Hz when still), and a late frame at 120 Hz
+      // (8.3 ms) would hide inside a slow interval.
+      let fastest = Float(UIScreen.main.maximumFramesPerSecond)
+      link.preferredFrameRateRange = CAFrameRateRange(minimum: fastest, maximum: fastest, preferred: fastest)
       link.add(to: .main, forMode: .common)
       self.link = link
     }
@@ -140,13 +188,49 @@ private final class FrameMonitor: NSObject {
     intervals.removeAll(keepingCapacity: true)
     expected.removeAll(keepingCapacity: true)
     windowStart = CACurrentMediaTime()
+    transitionStart = 0
+    transitionEnd = 0
+    transitionWorst = 0
     lock.unlock()
+  }
+
+  /** Whether a view controller transition is under way in the key window: a few dozen controllers to look through. */
+  private func transitionUnderWay() -> Bool {
+    for scene in UIApplication.shared.connectedScenes {
+      guard let scene = scene as? UIWindowScene else { continue }
+      for window in scene.windows where window.isKeyWindow {
+        if inTransition(window.rootViewController) { return true }
+      }
+    }
+    return false
+  }
+
+  private func inTransition(_ controller: UIViewController?) -> Bool {
+    guard let controller else { return false }
+    if let navigation = controller as? UINavigationController, navigation.transitionCoordinator != nil { return true }
+    if controller.children.contains(where: { inTransition($0) }) { return true }
+    if let presented = controller.presentedViewController, presented.presentingViewController === controller {
+      return presented.transitionCoordinator != nil || inTransition(presented)
+    }
+    return false
   }
 
   @objc private func tick(_ link: CADisplayLink) {
     let now = link.timestamp
     let duration = link.targetTimestamp - link.timestamp
+    // Only until the window's first transition has ended: after that the walk is not needed.
+    let watching = windowStart > 0 && transitionEnd == 0
+    let moving = watching && transitionUnderWay()
     lock.lock()
+    if watching && now > windowStart {
+      if moving && transitionStart == 0 {
+        transitionStart = now
+      } else if moving && last > 0 {
+        transitionWorst = max(transitionWorst, (now - last) * 1000)
+      } else if !moving && transitionStart > 0 {
+        transitionEnd = now
+      }
+    }
     stamps[stampCount % stamps.count] = now * 1000
     stampCount += 1
     if last > 0 && now > windowStart {
@@ -168,9 +252,12 @@ private final class FrameMonitor: NSObject {
     let values = intervals
     let targets = expected
     let start = windowStart
+    let transition: [String: Double] = transitionStart > 0 ? [
+      "startAt": transitionStart * 1000, "endAt": transitionEnd * 1000, "worstMs": transitionWorst,
+    ] : [:]
     lock.unlock()
     let elapsed = (CACurrentMediaTime() - start) * 1000
-    guard !values.isEmpty else { return ["frames": 0, "elapsedMs": elapsed] }
+    guard !values.isEmpty else { return ["frames": 0, "elapsedMs": elapsed, "transition": transition] }
     let frame = targets.sorted()[targets.count / 2]
     var hitches = 0
     var hitchMs = 0.0
@@ -205,6 +292,7 @@ private final class FrameMonitor: NSObject {
       "p95Ms": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))],
       "p99Ms": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))],
       "histogram": histogram,
+      "transition": transition,
     ]
   }
 }

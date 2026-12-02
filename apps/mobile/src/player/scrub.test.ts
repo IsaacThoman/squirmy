@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { reachedEnd, rubberBand, scrubPoint, seekLanded, startScrub, stretchLimit } from './scrub';
+import { moveScrub, reachedEnd, releaseScrub, rubberBand, scrubPoint, scrubStep, seekLanded, startScrub as begin, stretchLimit } from './scrub';
+
+/** A drag carried from move to move, as the slider's UI thread carries it. */
+function startScrub(start: number, width: number, maximum: number) {
+  let scrub = begin(start, width, maximum);
+  return {
+    move(translation: number) {
+      const moved = moveScrub(scrub, translation);
+      scrub = moved.scrub;
+      return moved.point;
+    },
+    release: (canceled?: boolean) => releaseScrub(scrub, canceled),
+  };
+}
 
 describe('scrubPoint', () => {
   it('moves the value by how far the finger moves, from where it was', () => {
@@ -98,6 +111,15 @@ describe('startScrub', () => {
 
   it('does not report the end it started at', () => {
     expect(startScrub(0, 300, 100).move(-30).reachedEnd).toBe(false);
+  });
+});
+
+describe('scrubStep', () => {
+  it('changes only when either time beside the scrubber would', () => {
+    expect(scrubStep(12_100, 90_500, 1000)).toBe(scrubStep(12_400, 90_500, 1000));
+    // 12.5 s in, the time left goes from 1:19 to 1:18 with the elapsed time still 0:12.
+    expect(scrubStep(12_400, 90_500, 1000)).not.toBe(scrubStep(12_600, 90_500, 1000));
+    expect(scrubStep(12_900, 90_500, 1000)).not.toBe(scrubStep(13_000, 90_500, 1000));
   });
 });
 

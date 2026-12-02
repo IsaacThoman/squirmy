@@ -1,5 +1,5 @@
 import {
-  ArtistReleasesQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
+  ArtistReleasesQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
   VersionPickRequest, VersionPickType,
   type Lyrics, type Ok, type TrackSummariesResponse, type TrackSummary, type TrackVersions,
 } from '@squirmy/contracts'
@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
+import { genreRecommendations } from './genre-picks.js'
 import { home } from './home.js'
 import { listLibraryItems } from './library-items.js'
 import { listLibraryAlbums, listLibraryArtists, listLibraryGenres, listLibraryTracks } from './library.js'
@@ -23,11 +24,25 @@ const PickParams = z.object({ type: VersionPickType, id: Id })
 // key roots drops it. Track and album summaries carry availability, artwork and likes.
 const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants']
 const lists: CacheTag[] = ['library', 'album', 'artist', 'track', 'search', 'likes']
+// Recommended albums leave out the library's, and change with it; not with each play, as Home does.
+const recommended: CacheTag[] = ['library', 'likes']
 // All also lists the playlists.
 const items: CacheTag[] = [...lists, 'playlists']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']
 // Top tracks are ranked by plays.
 const artistPage: CacheTag[] = ['artist', 'album', 'track', 'library', 'search', 'likes', 'history']
+
+/** Whether a detail page may be cached: not while it is still being filled in. */
+const finished = (page: unknown) => !(page as { detailPending?: true }).detailPending
+
+/** The URL without its `wait` parameter, which changes when the answer comes, not what it is. */
+function withoutWait(url: string): string {
+  const [path, query = ''] = url.split('?', 2) as [string, string?]
+  const params = new URLSearchParams(query)
+  params.delete('wait')
+  const rest = params.toString()
+  return rest ? `${path}?${rest}` : path
+}
 
 export async function catalogRoutes(app: FastifyInstance) {
   app.addHook('onRequest', async (request) => {
@@ -59,6 +74,11 @@ export async function catalogRoutes(app: FastifyInstance) {
     const query = PageQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: lists }, () => listLibraryGenres(userId, query))
   })
+  app.get('/genres/recommended', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { genre } = GenreRecommendationsQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: recommended }, () => genreRecommendations(userId, genre))
+  })
 
   // The server's music: the same lists over the collection alone, nobody's saves, with the
   // per-viewer fields (`inLibrary`) still the viewer's.
@@ -84,10 +104,14 @@ export async function catalogRoutes(app: FastifyInstance) {
     return cachedRead(request, reply, { userId, tags: everything, rewarm: true }, () => home(userId, query))
   })
 
+  // A page still being filled in is not cached, so a hit is always a finished page and a
+  // `wait` (which does not change the answer, only when it comes) shares its entry.
   app.get('/artists/:id', async (request, reply) => {
     const userId = requireUser(request).id
     const { id } = IdParams.parse(request.params)
-    return cachedRead(request, reply, { userId, tags: artistPage }, () => artistDetail(userId, id))
+    const { wait } = DetailQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: artistPage, url: withoutWait(request.url), keep: finished },
+      () => artistDetail(userId, id, { waitMs: wait }))
   })
   app.get('/artists/:id/releases', async (request, reply) => {
     const userId = requireUser(request).id
@@ -98,7 +122,9 @@ export async function catalogRoutes(app: FastifyInstance) {
   app.get('/albums/:id', async (request, reply) => {
     const userId = requireUser(request).id
     const { id } = IdParams.parse(request.params)
-    return cachedRead(request, reply, { userId, tags: albumPage }, () => albumDetail(userId, id))
+    const { wait } = DetailQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: albumPage, url: withoutWait(request.url), keep: finished },
+      () => albumDetail(userId, id, { waitMs: wait }))
   })
   app.get('/tracks/:id', async (request): Promise<TrackSummary> =>
     trackDetail(requireUser(request).id, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId))

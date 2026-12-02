@@ -10,14 +10,15 @@ export const QUEUE_OPS_LIMITS = { inline: 256, permute: 2000, bytes: 64 * 1024 }
 export type QueueOpsLimits = typeof QUEUE_OPS_LIMITS
 
 /** Lists in the order `diffQueue` writes them, so a ref can name an entry an earlier list inlined. */
-const LISTS = ['queue', 'history', 'autoplayQueue', 'playedInCycle', 'playOrder'] as const satisfies readonly QueueListName[]
-const ENTRY_LISTS = ['queue', 'history', 'autoplayQueue', 'playedInCycle'] as const
+const LISTS = ['manual', 'queue', 'history', 'autoplayQueue', 'playedInCycle', 'playOrder'] as const satisfies readonly QueueListName[]
+const ENTRY_LISTS = ['manual', 'queue', 'history', 'autoplayQueue', 'playedInCycle'] as const
 
 type Item = QueueEntry | string
 
 /** The lengths `session:queueOps` carries for checking. */
 export function queueLengths(queue: SessionQueue): QueueLengths {
   return {
+    manual: queue.manual.length,
     queue: queue.queue.length,
     history: queue.history.length,
     autoplayQueue: queue.autoplayQueue.length,

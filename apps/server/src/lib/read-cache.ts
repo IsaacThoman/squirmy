@@ -40,7 +40,8 @@ type Compute = () => Promise<unknown>
 type Entry = {
   userId: string
   tags: readonly CacheTag[]
-  artistId?: string
+  /** The artist or album whose page (or artist's releases) this is. */
+  owner?: string
   /** The ids the body names, so a catalog change is checked without scanning every body. */
   ids: ReadonlySet<string>
   body: string
@@ -67,7 +68,10 @@ function maxBytes() {
 }
 
 const generationOf = (userId: string) => `${globalGeneration}:${userGenerations.get(userId) ?? 0}`
-const artistRead = /\|\/api\/v1\/artists\/([^/?]+)(\/releases)?(?:\?|$)/
+const pageRead = /\|\/api\/v1\/(?:artists|albums)\/([^/?]+)(\/releases)?(?:\?|$)/
+/** Roots of entity keys (`['album', id]`): an invalidation of one drops only the reads that show it. */
+const entityRoots = new Set(['album', 'artist', 'track'])
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const quotedId = /"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/g
 const idsIn = (body: string): ReadonlySet<string> => new Set(Array.from(body.matchAll(quotedId), (match) => match[1]!))
 
@@ -90,7 +94,7 @@ function store(key: string, entry: Entry) {
   }
 }
 
-async function load(key: string, userId: string, tags: readonly CacheTag[], compute: Compute, rewarm: boolean) {
+async function load(key: string, userId: string, tags: readonly CacheTag[], compute: Compute, rewarm: boolean, keep?: (result: unknown) => boolean) {
   const generation = generationOf(userId)
   const flightKey = `${generation}|${key}`
   const existing = inFlight.get(flightKey)
@@ -100,13 +104,13 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
     const result = await compute()
     const body = JSON.stringify(result)
     const etag = weakEtag(body)
-    const artist = artistRead.exec(key)
-    // Artist detail supplies the resolved id when the URL named a redirect.
-    const artistId = artist && !artist[2] ? (result as { id: string }).id : artist?.[1]
+    const page = pageRead.exec(key)
+    // A detail page supplies the resolved id when the URL named a redirect.
+    const owner = page && !page[2] ? (result as { id: string }).id : page?.[1]
     const ids = idsIn(body)
-    if (generationOf(userId) === generation && !showsCatalogChanges(ids, artistId, catalogChanges)) {
+    if (generationOf(userId) === generation && !showsCatalogChanges(ids, owner, catalogChanges) && (keep?.(result) ?? true)) {
       const now = Date.now()
-      store(key, { userId, tags, artistId, ids, body, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
+      store(key, { userId, tags, owner, ids, body, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
     }
     return { body, etag }
   })().finally(() => inFlight.delete(flightKey))
@@ -121,6 +125,10 @@ export type CachedRead = {
   tags: readonly CacheTag[]
   /** Compute it again in the background after an invalidation, when it was read recently. */
   rewarm?: boolean
+  /** The request's URL with options that do not change the answer left out (`wait`). Defaults to the URL. */
+  url?: string
+  /** Whether an answer may be stored. A page still being filled in (`detailPending`) is not: the next read has more. */
+  keep?: (result: unknown) => boolean
 }
 
 /**
@@ -130,7 +138,7 @@ export type CachedRead = {
  */
 export async function cachedRead(request: FastifyRequest, reply: FastifyReply, read: CachedRead, compute: Compute) {
   if (maxBytes() === 0) return compute()
-  const key = `${read.userId}|${request.url}`
+  const key = `${read.userId}|${read.url ?? request.url}`
   const now = Date.now()
   const hit = entries.get(key)
   let answer: { body: string; etag: string }
@@ -140,7 +148,7 @@ export async function cachedRead(request: FastifyRequest, reply: FastifyReply, r
     hit.readAt = now
     answer = hit
   } else {
-    answer = await load(key, read.userId, read.tags, compute, read.rewarm ?? false)
+    answer = await load(key, read.userId, read.tags, compute, read.rewarm ?? false, read.keep)
   }
   return reply.header('etag', answer.etag).type('application/json; charset=utf-8').send(answer.body)
 }
@@ -159,8 +167,8 @@ function scheduleRewarm(key: string, entry: Entry) {
   }, rewarmDelayMs).unref())
 }
 
-function showsCatalogChanges(ids: ReadonlySet<string>, artistId: string | undefined, { entities, discographies }: CatalogStubChanges) {
-  if (artistId && discographies.has(artistId)) return true
+function showsCatalogChanges(ids: ReadonlySet<string>, owner: string | undefined, { entities, discographies }: CatalogStubChanges) {
+  if (owner && discographies.has(owner)) return true
   const [fewer, more] = entities.size <= ids.size ? [entities, ids] : [ids, entities]
   for (const id of fewer) if (more.has(id)) return true
   return false
@@ -175,7 +183,7 @@ export function dropCatalogStubReads(changes: CatalogStubChanges) {
     for (const id of discographies) catalogChanges.discographies.add(id)
   }
   for (const [key, entry] of entries) {
-    if (!showsCatalogChanges(entry.ids, entry.artistId, changes)) continue
+    if (!showsCatalogChanges(entry.ids, entry.owner, changes)) continue
     remove(key)
     scheduleRewarm(key, entry)
   }
@@ -185,22 +193,57 @@ export function dropCatalogStubReads(changes: CatalogStubChanges) {
  * Drops the cached reads an invalidation makes stale. Called by `realtime` for every
  * `invalidate(target, keys)`, in the process that sent it and in the API process that
  * receives the NOTIFY.
+ *
+ * A key root (`['library']`, `['album']`) drops every read that depends on it. An entity's
+ * key (`['album', id]`, `['artist', id]`, `['track', id]`) drops only the reads that show
+ * the entity (its id is in the body) or are its page, and `related` names more entities
+ * whose own pages are dropped: the realtime module adds the artists and editions whose
+ * pages list an album that changed (`realtime/related.ts`), since a page listing it for the
+ * first time does not show it yet. Enrichment writes albums all day; dropping every
+ * album-tagged read of every user for each one left the cache nearly always cold.
  */
-export function dropCachedReads(target: Target | readonly Target[], keys: readonly (readonly unknown[])[]) {
-  const roots = new Set(keys.map((key) => String(key[0])).filter((root) => !unrelated.has(root)))
-  if (roots.size === 0) return
+export function dropCachedReads(target: Target | readonly Target[], keys: readonly (readonly unknown[])[], related: readonly string[] = []) {
+  const roots = new Set<string>()
+  const shown = new Set<string>()
+  const pages = new Set<string>(related)
+  for (const key of keys) {
+    const root = String(key[0])
+    if (unrelated.has(root)) continue
+    const id = key[1]
+    if (entityRoots.has(root) && typeof id === 'string' && uuid.test(id)) {
+      shown.add(id)
+      pages.add(id)
+    } else roots.add(root)
+  }
+  if (roots.size === 0 && shown.size === 0 && pages.size === 0) return
   const everything = [...roots].some((root) => !known.has(root))
   const targets: readonly Target[] = Array.isArray(target) ? target : [target as Target]
   const global = targets.some((one) => one === 'all' || one === 'admins')
   const users = new Set(targets.flatMap((one) => typeof one === 'object' ? [one.user] : []))
-  if (global) globalGeneration++
-  for (const user of users) userGenerations.set(user, (userGenerations.get(user) ?? 0) + 1)
+  if (roots.size > 0) {
+    if (global) globalGeneration++
+    for (const user of users) userGenerations.set(user, (userGenerations.get(user) ?? 0) + 1)
+  }
+  // A read computing meanwhile is not stored when it shows one of them (any user's: an
+  // entity change is everyone's).
+  if (shown.size + pages.size > 0) {
+    for (const { catalogChanges } of inFlight.values()) {
+      for (const id of shown) catalogChanges.entities.add(id)
+      for (const id of pages) catalogChanges.discographies.add(id)
+    }
+  }
   for (const [key, entry] of entries) {
     if (!global && !users.has(entry.userId)) continue
-    if (!everything && !entry.tags.some((tag) => roots.has(tag))) continue
+    const byRoot = everything || entry.tags.some((tag) => roots.has(tag))
+    if (!byRoot && !(entry.owner && pages.has(entry.owner)) && !showsAny(entry.ids, shown)) continue
     remove(key)
     scheduleRewarm(key, entry)
   }
+}
+
+function showsAny(ids: ReadonlySet<string>, shown: ReadonlySet<string>) {
+  for (const id of shown) if (ids.has(id)) return true
+  return false
 }
 
 /** Forgets everything. Tests use it between cases. */

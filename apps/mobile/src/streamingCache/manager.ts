@@ -125,6 +125,8 @@ export class StreamingCache {
   /** Files whose rows are gone but which the player may still hold, by the track that holds them. */
   private readonly retired = new Map<string, string>();
   private readonly art = new Set<string>();
+  /** Bumped when a cover is kept or dropped, so readers of `artworkUri` can skip the other changes. */
+  private artVersion = 0;
   private readonly artFetches = new Map<string, Promise<string | null>>();
   /** Streams the engine fills that the cache will keep, by stream key. */
   private readonly streams = new Map<string, Stream>();
@@ -175,13 +177,18 @@ export class StreamingCache {
     const others = index.others();
     const othersLost = others.filter(row => onDisk.get(row.file) !== row.bytes);
     if (othersLost.length) index.removeOthers(othersLost);
-    this.foreign = others.filter(row => !othersLost.includes(row));
+    // Sets and maps: a purged cache can lose thousands of rows at once.
+    const othersGone = new Set(othersLost);
+    this.foreign = others.filter(row => !othersGone.has(row));
     if (lost.length) index.remove(lost);
     if (updates.length) index.put(updates);
     for (const name of [...orphans, ...lost.map(row => row.file)]) files.remove(name);
-    const kept = rows.filter(row => !lost.includes(row)).map(row => updates.find(update => keyOf(update) === keyOf(row)) ?? row);
+    const lostRows = new Set(lost);
+    const updated = new Map(updates.map(update => [keyOf(update), update]));
+    const kept = rows.filter(row => !lostRows.has(row)).map(row => updated.get(keyOf(row)) ?? row);
     this.rows = new Map(kept.map(row => [keyOf(row), row]));
-    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphans.includes(name)) this.art.add(name);
+    const orphaned = new Set(orphans);
+    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphaned.has(name)) this.addArt(name);
     this.pruneArt();
     this.stopNetwork = network.subscribe(() => this.pump());
     this.stopStreams = this.ports.streams?.subscribe(report => this.streamEnded(report));
@@ -281,6 +288,19 @@ export class StreamingCache {
       return null;
     }
     return { ...row.descriptor, url: this.ports.files.uri(row.file), expiresAt: farFuture };
+  }
+
+  /** Changes when `artworkUri` may answer differently for some cover. */
+  getArtVersion = (): number => this.artVersion;
+
+  private addArt(name: string): void {
+    if (this.art.has(name)) return;
+    this.art.add(name);
+    this.artVersion += 1;
+  }
+
+  private dropArt(name: string): void {
+    if (this.art.delete(name)) this.artVersion += 1;
   }
 
   /** The kept cover, when one is on the device. */
@@ -625,7 +645,7 @@ export class StreamingCache {
     let fetch = this.artFetches.get(name);
     if (!fetch) {
       fetch = this.ports.files.fetchSmall(url, name).then(() => {
-        this.art.add(name);
+        this.addArt(name);
         return name;
       }, () => null).finally(() => this.artFetches.delete(name));
       this.artFetches.set(name, fetch);
@@ -638,7 +658,7 @@ export class StreamingCache {
     const used = new Set([...this.rows.values(), ...this.jobs.values(), ...this.keeping, ...this.foreign].map(item => item.art));
     for (const name of [...this.art]) {
       if (used.has(name)) continue;
-      this.art.delete(name);
+      this.dropArt(name);
       this.ports.files.remove(name);
     }
   }

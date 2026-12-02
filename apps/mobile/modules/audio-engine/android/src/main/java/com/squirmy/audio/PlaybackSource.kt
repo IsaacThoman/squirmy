@@ -93,10 +93,10 @@ internal class PlaybackRenderers(
   private val gains: ConcurrentHashMap<String, TrackGain>,
 ) : DefaultRenderersFactory(context) {
   override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
-    DefaultAudioSink.Builder(context)
+    MeteredAudioSink(DefaultAudioSink.Builder(context)
       .setEnableFloatOutput(false)
       .setAudioProcessors(arrayOf<AudioProcessor>(dsp))
-      .build()
+      .build())
 
   override fun buildAudioRenderers(
     context: Context,

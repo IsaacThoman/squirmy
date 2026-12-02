@@ -38,6 +38,7 @@ import {
   ArtistDetail,
   ArtistPage,
   type ArtistReleasesQuery,
+  type DetailQuery,
   ArtistSummary,
   type Artwork,
   AuthResponse,
@@ -75,6 +76,8 @@ import {
   DirectoryListing,
   type DirectoryQuery,
   GenrePage,
+  GenreRecommendations,
+  type GenreRecommendationsQuery,
   HistoryPage,
   HistoryImport,
   HistoryImports,
@@ -153,7 +156,7 @@ import {
   ScanRootResponse,
   type SearchFacets,
   type SearchResultKind,
-  SearchResults,
+  SearchResponse,
   ScrobblingStatus,
   ServerSettings,
   SmartPlaylistPreview,
@@ -301,7 +304,7 @@ const DeviceList = page(DeviceInfo)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
-type SearchParams = SearchFacets & { q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
+type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
 type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary }
 
 /**
@@ -394,6 +397,7 @@ export function createApiClient(options: ApiClientOptions) {
 
   const get = <T>(path: string, schema: z.ZodType<T>, query?: Query, options: CallOptions = {}) => request('GET', path, { schema, query, ...options })
   const send = <T>(method: string, path: string, schema: z.ZodType<T>, body?: unknown) => request(method, path, { schema, body })
+  const search = (query: SearchParams, options?: CallOptions) => get('/search', SearchResponse, query, options)
   const id = encodeURIComponent
 
   return {
@@ -520,6 +524,8 @@ export function createApiClient(options: ApiClientOptions) {
       artists: (query: Partial<LibraryQuery> = {}) => get('/library/artists', ArtistPage, query),
       tracks: (query: Partial<LibraryQuery> = {}) => get('/library/tracks', TrackPage, query),
       genres: (query: Partial<PageQuery> = {}) => get('/library/genres', GenrePage, query),
+      /** Albums of a genre picked for the user, none in their library: a genre page's Recommended. */
+      genreRecommendations: (query: GenreRecommendationsQuery) => get('/genres/recommended', GenreRecommendations, query),
       /** The server's albums (its collection), whatever is in the user's library: Home's See all. */
       collectionAlbums: (query: Partial<LibraryQuery> = {}) => get('/collection/albums', AlbumPage, query),
       /** The artists of the server's albums, by name. */
@@ -528,10 +534,12 @@ export function createApiClient(options: ApiClientOptions) {
       collectionTracks: (query: Partial<LibraryQuery> = {}) => get('/collection/tracks', TrackPage, query),
       /** Home's rails, ordered for the time of day in the device's time zone. */
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
-      artist: (artistId: string) => get(`/artists/${id(artistId)}`, ArtistDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      artist: (artistId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/artists/${id(artistId)}`, ArtistDetail, query, options),
       /** One section of an artist page, paged ("See all"). */
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get(`/artists/${id(artistId)}/releases`, AlbumPage, query),
-      album: (albumId: string) => get(`/albums/${id(albumId)}`, AlbumDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      album: (albumId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/albums/${id(albumId)}`, AlbumDetail, query, options),
       track: (trackId: string, query: TrackQuery = {}) => get(`/tracks/${id(trackId)}`, TrackSummary, query),
       lyrics: (trackId: string) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics),
       /** Tempo, key, energy and per-file timing (for transitions); see `TrackSonic`. */
@@ -607,6 +615,8 @@ export function createApiClient(options: ApiClientOptions) {
       blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
       blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
       unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
+      blockTrack: (trackId: string) => send('PUT', `/me/blocked-tracks/${id(trackId)}`, Ok),
+      unblockTrack: (trackId: string) => send('DELETE', `/me/blocked-tracks/${id(trackId)}`, Ok),
     },
     sessions: {
       session: () => get('/me/session', SessionSnapshot),
@@ -616,8 +626,8 @@ export function createApiClient(options: ApiClientOptions) {
       jamPeople: () => get('/jams/people', JamPeople),
     },
     search: {
-      library: (query: SearchParams & { genre?: string }, options?: CallOptions) => get('/search/library', SearchResults, query, options),
-      catalog: (query: SearchParams, options?: CallOptions) => get('/search/catalog', SearchResults, query, options),
+      find: search,
+      library: async (query: Omit<SearchParams, 'catalog'>, options?: CallOptions) => (await search({ ...query, catalog: false }, options)).library,
     },
     integrations: {
       personalWebhooks: () => get('/me/webhooks', Webhook.array()),

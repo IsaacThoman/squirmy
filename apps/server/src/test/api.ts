@@ -1,6 +1,6 @@
-import { ApiErrorBody } from '@squirmy/contracts'
+import { ApiErrorBody, SearchResponse } from '@squirmy/contracts'
 import type { LightMyRequestResponse } from 'fastify'
-import { expect } from 'vitest'
+import { expect, vi } from 'vitest'
 import type { z } from 'zod'
 import { db } from '../database/client.js'
 import { createSession } from '../modules/auth/service.js'
@@ -20,6 +20,15 @@ export async function signIn(input: Parameters<typeof createUser>[0] = {}) {
 export function body<Schema extends z.ZodType>(response: LightMyRequestResponse, schema: Schema, status = 200): z.infer<Schema> {
   expect(response.statusCode, response.body).toBe(status)
   return schema.parse(response.json())
+}
+
+/** Follow a pending catalog answer in tests that assert on the completed result. */
+export function completedSearch(ask: () => Promise<LightMyRequestResponse>) {
+  return vi.waitFor(async () => {
+    const response = body(await ask(), SearchResponse)
+    expect(response.catalogStatus).not.toBe('pending')
+    return response
+  }, { timeout: 5000 })
 }
 
 /** Asserts an error response and returns its stable code. */

@@ -10,7 +10,10 @@
  * prefix (0.7), one typo (0.65: the provider's own first answer to "radiohed" is the band, not
  * a song called that), a later word (0.6) and the artist of an album or song (0.62 to 0.45),
  * to 0.3 for what the search found for reasons of its own (a provider's fuzzy
- * match). Prominence is 0..1: the provider's measure (Deezer fans on a log scale, a song's
+ * match). A song whose lyrics hold the query as a phrase (lyrics.ts) scores 0.75 times the
+ * match's strength: a strong match (0.64 to 0.75) ranks with a title that starts with the
+ * query and above weak title matches, and a title that is what was typed still leads it.
+ * Prominence is 0..1: the provider's measure (Deezer fans on a log scale, a song's
  * rank, the local index's popularity), passed from songs to their album and from artists
  * to their albums and songs, raised for what is in the viewer's library and what they
  * play and like. Unknown prominence falls back to the result's place in its own list,
@@ -42,6 +45,8 @@ export type RankInput = {
   albumTitle?: string | null
   /** An album's type: a single gives way to the song of the same name. */
   albumType?: AlbumType | null
+  /** A song's lyric match strength, 0..1, when its lyrics hold the query strongly enough (lyrics.ts `lyricTier`). */
+  lyricMatch?: number
   /** The result's place in the list it came from. */
   position: number
 }
@@ -79,6 +84,8 @@ export const relevance = {
   /** One letter wrong, missing, extra, or two swapped, from five characters. */
   typo: 0.65,
   artistPartial: 0.45,
+  /** A song's lyrics hold the query as a phrase, times the match's strength. */
+  lyric: 0.75,
   /** Found by the search for reasons of its own, such as a provider's fuzzy match. */
   found: 0.3,
 } as const
@@ -162,7 +169,7 @@ function pairRelevance(query: string, title: string, context: string): number {
   return best
 }
 
-export function matchOf(query: string, item: Pick<RankInput, 'type' | 'name' | 'artistCredit' | 'artistNames' | 'albumTitle'>): { name: number; total: number } {
+export function matchOf(query: string, item: Pick<RankInput, 'type' | 'name' | 'artistCredit' | 'artistNames' | 'albumTitle' | 'lyricMatch'>): { name: number; total: number } {
   const key = queryKey(query)
   const titles = forms(item.name)
   let name = 0
@@ -177,7 +184,7 @@ export function matchOf(query: string, item: Pick<RankInput, 'type' | 'name' | '
     for (const album of forms(item.albumTitle ?? '')) {
       for (const title of titles) name = Math.max(name, pairRelevance(key, title, album))
     }
-    total = Math.max(total, name)
+    total = Math.max(total, name, relevance.lyric * (item.lyricMatch ?? 0))
   }
   return { name, total: total || relevance.found }
 }
