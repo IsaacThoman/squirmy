@@ -38,6 +38,15 @@ export type Collection = {
 
 type Link = (page: Page, id: string) => Href;
 
+/** The built-in lists' covers: a gradient of three colours with the list's symbol on it. */
+export const specialCovers = {
+  liked: { colors: ['#C6B4FA', '#7862B4', '#30274A'], icon: 'heart.fill' },
+  recent: { colors: ['#49665F', '#324747', '#212F3B'], icon: 'clock.arrow.circlepath' },
+  playlist: { colors: ['#6C5A8E', '#47395F', '#272033'], icon: 'music.note.list' },
+  mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
+  radio: { colors: ['#7A5A5E', '#563A3D', '#382325'], icon: 'dot.radiowaves.left.and.right' },
+} as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
+
 export const likedId = 'liked';
 export const recentId = 'recent';
 

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { EdgeFade, edgeStops } from './edgeFade';
+import { scrollEdgeBlur, scrollEdgeReveal } from './edgeStops';
 import type { ScrollEdgeProps } from './ScrollEdge';
 import { useAppearance } from './theme';
 
@@ -32,12 +33,11 @@ export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }:
   const reduce = useReduceTransparency();
   const statusBar = solid > 0;
   const fadeStart = solid * 0.44;
-  const blurHeight = statusBar ? solid * 0.86 : fade * 2 / 3;
-  const reachesEdge = solid - blurHeight + contentGap;
+  const blurHeight = scrollEdgeBlur(solid, fade);
+  const [from, to] = scrollEdgeReveal(solid, fade, contentGap);
   const mask = useMemo(() => edgeStops(fadeStart, blurHeight - fadeStart), [fadeStart, blurHeight]);
   const reveal = useAnimatedStyle(() => ({
-    opacity: scrollOffset && !reduce
-      ? interpolate(scrollOffset.value, [reachesEdge, reachesEdge + 12], [0, 1], Extrapolation.CLAMP) : 1,
+    opacity: scrollOffset && !reduce ? interpolate(scrollOffset.value, [from, to], [0, 1], Extrapolation.CLAMP) : 1,
   }));
   return <Animated.View pointerEvents="none" style={[styles.edge, { height: reduce ? solid + fade : blurHeight }, reveal]}>
     {!reduce && ScrollBlur && <ScrollBlur tint={appearance} intensity={16} gradientMask={mask} style={StyleSheet.absoluteFill} />}

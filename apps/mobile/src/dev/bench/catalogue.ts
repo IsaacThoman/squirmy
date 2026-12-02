@@ -60,7 +60,7 @@ export const catalogue: readonly CatalogueEntry[] = [
 
   // Search
   { name: 'search.type', driver: true, description: 'Type a 12-character query one key at a time: per keystroke to results settled.', conditions: play },
-  { name: 'search.results.fling', driver: true, description: 'Search results for a broad query: fling down five times.', conditions: play },
+  { name: 'search.results.fling', driver: true, description: 'Search results for a broad query: fling down five times, once the test keyboard has switched back to the software one.', conditions: play },
 
   // Player
   { name: 'player.open-close', driver: true, description: 'Tap the mini-player to open Now Playing, settle; swipe it down closed, settle. Three rounds.', conditions: play },

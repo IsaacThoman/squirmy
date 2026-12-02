@@ -25,8 +25,11 @@ export type ListPin = { below?: string; limit: 'section' | 'none'; fades?: boole
 
 export type ListSection = {
   id: string;
-  /** What the rows are: a song of the queue, the song playing, or a song of a list (`song`). */
-  kind: 'queue' | 'nowPlaying' | 'song';
+  /**
+   * What the rows are: a song of the queue, the song playing, or a song of a list (`song`); for the
+   * browse screens a row of a grid's tiles, a rail, a collection's row or a section's title (`BrowseContent`).
+   */
+  kind: 'queue' | 'nowPlaying' | 'song' | BrowseKind;
   /** The id of the section's heading, whose content comes with the rows'. */
   header?: string;
   headerKind?: 'heading' | 'toggles';
@@ -93,6 +96,56 @@ export type ListSong = {
 
 export type ListCover = { uri: string; key?: string; thumbhash?: string };
 
+/** The browse screens' kinds of row (`BrowseCells.swift`). */
+export type BrowseKind = 'tiles' | 'rail' | 'collection' | 'browseTitle' | 'browseNote';
+
+/**
+ * A collection's cover: its artwork, four covers as a mosaic, a built-in list's gradient with its
+ * symbol, or the placeholder `icon`. `mark`: a symbol in a dark circle at its corner (a station).
+ */
+export type CoverArt = {
+  covers?: readonly ListCover[];
+  gradient?: readonly string[];
+  symbol?: string;
+  round?: boolean;
+  radius?: number;
+  icon?: string;
+  mark?: string;
+};
+
+/** A collection as a tile or a row, named by its key. */
+export type TileSpec = {
+  id: string;
+  title: string;
+  subtitle: string;
+  cover: CoverArt;
+  dim?: boolean;
+  pinned?: boolean;
+  /** A long press (and a row's ⋯) opens a menu whose entries come from `onMenuRequest`. */
+  menu?: boolean;
+  /** It opens a page that zooms out of its cover. */
+  zoom?: boolean;
+  disabled?: boolean;
+  /** A station starting: VoiceOver reads its label ("Starting…") again as it changes. */
+  busy?: boolean;
+  label?: string;
+  menuLabel?: string;
+};
+
+/** What a browse row shows; each kind reads its own fields. */
+export type BrowseContent = {
+  /** A grid's row, or a rail's tiles. */
+  tiles?: readonly TileSpec[];
+  /** Each tile's width, or a row's cover's. */
+  size?: number;
+  row?: TileSpec;
+  title?: string;
+  detail?: string;
+  action?: { title: string; label: string; icon?: string };
+  /** Room above a section's title. */
+  top?: number;
+};
+
 /** What a row or heading shows. Each kind reads its own fields. */
 export type ListItem =
   | {
@@ -135,7 +188,8 @@ export type ListItem =
     action?: { id: string; label: string; spoken?: string };
   }
   | { kind: 'toggles'; toggles: readonly { id: string; symbol: string; label: string; active: boolean }[] }
-  | { kind: 'song'; song: ListSong };
+  | { kind: 'song'; song: ListSong }
+  | { kind: BrowseKind; browse: BrowseContent };
 
 /** The palette rows are drawn in (`useColors`), and how far a gray row's cover fades. */
 export type ListTheme = {
@@ -149,7 +203,11 @@ export type ListTheme = {
 
 export type ListAction =
   | { type: 'play' | 'heart' | 'status' | 'continue'; item: string }
-  | { type: 'select' | 'header' | 'toggle' | 'swipe'; item: string; id: string };
+  | { type: 'select' | 'header' | 'toggle' | 'swipe'; item: string; id: string }
+  /** A tile or collection row (`id`, its key) in row `item` was tapped, or a finger landed on it. */
+  | { type: 'open' | 'pressIn'; item: string; id: string }
+  /** A section title's button ("See all"). */
+  | { type: 'action'; item: string };
 
 export type NativeListProps = ViewProps & {
   listId: string;
@@ -175,6 +233,7 @@ export type NativeListProps = ViewProps & {
   onAction: (event: { nativeEvent: ListAction }) => void;
   /** A row dragged to another place in its section: `after` is the row it now follows (null: first). */
   onMove: (event: { nativeEvent: { item: string; section: string; after: string | null; from: number; to: number } }) => void;
+  /** A row's menu, or the song playing's links; in a browse list a tile's or collection row's, `item` its key. */
   onMenuRequest: (event: { nativeEvent: { request: number; item: string; menu: 'row' | 'links' } }) => void;
   /** Rows near the view, by section: `[first, last]` indexes. */
   onVisibleRange: (event: { nativeEvent: { ranges: Record<string, [number, number]> } }) => void;
@@ -189,6 +248,12 @@ type ListsModule = {
   release(listId: string): Promise<void>;
   /** How far `home` is below the top of the list's view right now, or null. */
   homeShift(listId: string): number | null;
+  /** Scrolls the list back to its top, as a tab tapped again does. */
+  scrollToTop(listId: string, animated: boolean): Promise<void>;
+  /** Where a tile's cover is in the window, `[x, y, width, height]`, while it is on screen (the bench's scenarios). */
+  tileFrame(listId: string, tile: string): Promise<[number, number, number, number] | null>;
+  /** The tiles and rows on screen, top to bottom (the bench's scenarios). */
+  visibleTiles(listId: string): Promise<{ tile: string; item: string; frame: [number, number, number, number] }[]>;
 };
 
 type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown } };

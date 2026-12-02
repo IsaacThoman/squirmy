@@ -61,6 +61,16 @@ final class ListCollectionView: UICollectionView {
     if softEdge { topEdgeEffect.style = .soft }
   }
 
+  /**
+   * A drag that starts on a browse tile, row or ⋯ scrolls the list, however long the finger rested
+   * first: UIKit hands a control the touch after a short delay and then leaves it the touch,
+   * where React Native's scroll view (and SwiftUI's) took it back once the finger moved.
+   */
+  override func touchesShouldCancel(in view: UIView) -> Bool {
+    if view is BrowsePressControl || view is RowMenuButton { return true }
+    return super.touchesShouldCancel(in: view)
+  }
+
   override func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
     let began = super.beginInteractiveMovementForItem(at: indexPath)
     if began { moving = true }
@@ -130,6 +140,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
+  /** Where each rail was scrolled to, by its row id, while its cell shows another (`RailCell`). */
+  var railOffsets: [String: CGFloat] = [:]
   /** React Native slots in the list (`ListSlotView`), by name, each in its container among the collection view's subviews. */
   private var slotContainers: [String: ListSlotContainer] = [:]
   /** Slots drawn over the list rather than in it, in containers that cover the list. */
@@ -273,6 +285,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     collectionView.delegate = self
     collectionView.prefetchDataSource = self
     collectionView.allowsSelection = false
+    // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
+    collectionView.keyboardDismissMode = .onDrag
     // A press and hold anywhere on a row that reorders picks it up, as in SwiftUI's List in edit mode.
     hold.addTarget(self, action: #selector(held(_:)))
     hold.minimumPressDuration = 0.5
@@ -349,8 +363,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let heading = UICollectionView.SupplementaryRegistration<HeadingView>(elementKind: PinnedListLayout.headerKind) { _, _, _ in }
     let toggles = UICollectionView.SupplementaryRegistration<TogglesView>(elementKind: PinnedListLayout.headerKind) { _, _, _ in }
 
+    let browse = BrowseRegistrations(list: self)
     dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collectionView) { [weak self] collectionView, indexPath, id in
       let kind = self?.sectionOfItem[id].flatMap { self?.specs[$0]?.kind }
+      if let cell = browse.cell(collectionView, indexPath: indexPath, id: id, kind: kind) { return cell }
       if kind == "nowPlaying" {
         return collectionView.dequeueConfiguredReusableCell(using: nowPlaying, for: indexPath, item: id)
       }
@@ -434,6 +450,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       return
     }
     snapshot = next
+    installBrowseTouches(next)
     specs = Dictionary(next.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var items: [String: String] = [:]
     var diffable = NSDiffableDataSourceSnapshot<String, String>()
@@ -504,7 +521,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
     let changed = Set(ids)
     for cell in collectionView.visibleCells {
-      if let row = cell as? QueueRowCell, changed.contains(row.itemId) {
+      if let id = browseItemId(cell), changed.contains(id) {
+        configureBrowse(cell, id: id)
+      } else if let row = cell as? QueueRowCell, changed.contains(row.itemId) {
         configure(row, id: row.itemId)
       } else if let song = cell as? SongRowCell, changed.contains(song.itemId) {
         configure(song, id: song.itemId)
@@ -530,6 +549,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
    */
   private func listItemsChanged(_ ids: [String]) {
     defer { fitHeight() }
+    browseItemsChanged(ids)
     var visible: [String: SongRowCell] = [:]
     for case let cell as SongRowCell in collectionView.visibleCells { visible[cell.itemId] = cell }
     var relayout: [String] = []
@@ -581,7 +601,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   private func reconfigureVisible() {
     for cell in collectionView.visibleCells {
-      if let row = cell as? QueueRowCell {
+      if let id = browseItemId(cell) {
+        configureBrowse(cell, id: id)
+      } else if let row = cell as? QueueRowCell {
         configure(row, id: row.itemId)
       } else if let song = cell as? SongRowCell {
         configure(song, id: song.itemId)
@@ -629,7 +651,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let content = store?.items[id]
     let kind = sectionOfItem[id].flatMap { specs[$0]?.kind }
     let height: CGFloat
-    if kind == "nowPlaying" {
+    if let browse = browseHeight(kind, content: content, width: width) {
+      height = browse
+    } else if kind == "nowPlaying" {
       height = content.map { ListMetrics.nowHeight($0, category: category) } ?? ListMetrics.nowHeight(ItemContent(kind: "nowPlaying"), category: category)
     } else if kind == "song" {
       height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale).height
@@ -1014,7 +1038,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private func listSection(_ index: Int, _ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
     guard let id = dataSource.sectionIdentifier(for: index), let spec = specs[id] else { return Self.emptySection() }
     let section: NSCollectionLayoutSection
-    if collectionView.numberOfItems(inSection: index) == 0 {
+    if let browse = browseListSection(index, spec, environment) {
+      section = browse
+    } else if collectionView.numberOfItems(inSection: index) == 0 {
       section = Self.emptySection()
     } else {
       var config = UICollectionLayoutListConfiguration(appearance: .plain)
@@ -1181,6 +1207,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       for item in max(0, first)...min(last, count - 1) {
         guard let id = dataSource.itemIdentifier(for: IndexPath(item: item, section: section)) else { continue }
         wanted.insert(id)
+        if let content = store?.items[id], content.browse != nil { wanted.formUnion(prefetchBrowseCovers(content)); continue }
         guard prefetches[id] == nil, let cover = store?.items[id]?.song?.cover ?? store?.items[id]?.cover,
               Artwork.memoryImage(cover) == nil else { continue }
         prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
@@ -1195,8 +1222,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths {
-      guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil,
-            let cover = store?.items[id]?.cover, Artwork.memoryImage(cover) == nil else { continue }
+      guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil, let content = store?.items[id] else { continue }
+      // A row of tiles loads its first cover here and the rest with it (`prefetchBrowseCovers`).
+      prefetchBrowseCovers(content)
+      guard let cover = content.cover, Artwork.memoryImage(cover) == nil else { continue }
       prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
     }
   }
@@ -1217,7 +1246,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
     let content = store?.items[id]
-    if let row = cell as? QueueRowCell, row.itemId != id || row.content != content {
+    if browseItemId(cell) != nil {
+      if browseItemId(cell) != id || browseContent(cell) != content { configureBrowse(cell, id: id) }
+    } else if let row = cell as? QueueRowCell, row.itemId != id || row.content != content {
       configure(row, id: id)
     } else if let song = cell as? SongRowCell {
       if song.itemId != id || song.content != content { configure(song, id: id) }
@@ -1294,6 +1325,255 @@ final class ListModeLayout: UICollectionViewCompositionalLayout {
   override func prepare() {
     super.prepare()
     onPrepare?()
+  }
+}
+
+// MARK: Browse
+
+/** The browse screens' cells (`BrowseCells.swift`), by section kind: `tiles`, `rail`, `collection` and `browseTitle`. */
+final class BrowseRegistrations {
+  static let kinds: Set<String> = ["tiles", "rail", "collection", "browseTitle", "browseNote"]
+  private let tiles: UICollectionView.CellRegistration<TileRowCell, String>
+  private let rail: UICollectionView.CellRegistration<RailCell, String>
+  private let row: UICollectionView.CellRegistration<CollectionRowCell, String>
+  private let title: UICollectionView.CellRegistration<BrowseTitleCell, String>
+  private let note: UICollectionView.CellRegistration<BrowseNoteCell, String>
+
+  init(list: ListView) {
+    tiles = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    rail = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    row = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    title = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    note = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+  }
+
+  func cell(_ collectionView: UICollectionView, indexPath: IndexPath, id: String, kind: String?) -> UICollectionViewCell? {
+    switch kind {
+    case "tiles": return collectionView.dequeueConfiguredReusableCell(using: tiles, for: indexPath, item: id)
+    case "rail": return collectionView.dequeueConfiguredReusableCell(using: rail, for: indexPath, item: id)
+    case "collection": return collectionView.dequeueConfiguredReusableCell(using: row, for: indexPath, item: id)
+    case "browseTitle": return collectionView.dequeueConfiguredReusableCell(using: title, for: indexPath, item: id)
+    case "browseNote": return collectionView.dequeueConfiguredReusableCell(using: note, for: indexPath, item: id)
+    default: return nil
+    }
+  }
+}
+
+extension ListView: BrowseCellDelegate {
+  func browseItemId(_ cell: UICollectionViewCell) -> String? {
+    switch cell {
+    case let cell as TileRowCell: return cell.itemId
+    case let cell as RailCell: return cell.itemId
+    case let cell as CollectionRowCell: return cell.itemId
+    case let cell as BrowseTitleCell: return cell.itemId
+    case let cell as BrowseNoteCell: return cell.itemId
+    default: return nil
+    }
+  }
+
+  func browseContent(_ cell: UICollectionViewCell) -> ItemContent? {
+    switch cell {
+    case let cell as TileRowCell: return cell.content
+    case let cell as RailCell: return cell.content
+    case let cell as CollectionRowCell: return cell.content
+    case let cell as BrowseTitleCell: return cell.content
+    case let cell as BrowseNoteCell: return cell.content
+    default: return nil
+    }
+  }
+
+  func configureBrowse(_ cell: UICollectionViewCell, id: String) {
+    let content = store?.items[id]
+    switch cell {
+    case let cell as TileRowCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as RailCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as CollectionRowCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as BrowseTitleCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as BrowseNoteCell:
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    default: break
+    }
+  }
+
+  /** A browse row's height, worked out from what it shows; nil for the other kinds. */
+  func browseHeight(_ kind: String?, content: ItemContent?, width: CGFloat) -> CGFloat? {
+    let browse = content?.browse ?? BrowseContent()
+    switch kind {
+    case "tiles": return BrowseMetrics.gridRowHeight(browse, category: category)
+    case "rail": return BrowseMetrics.railHeight(browse, width: width, category: category)
+    case "collection":
+      guard let row = browse.row else { return 0 }
+      return BrowseMetrics.rowHeight(row, size: CGFloat(browse.size ?? 50), width: width, category: category)
+    case "browseTitle": return BrowseMetrics.sectionHeight(browse, width: width, category: category)
+    case "browseNote": return BrowseMetrics.noteHeight(browse, width: width, category: category)
+    default: return nil
+    }
+  }
+
+  /**
+   * The covers of a row of tiles or a collection's row, loaded ahead of the scroll; the keys of
+   * those loads (`prefetches`), so they go on while the row stays near the view.
+   */
+  @discardableResult
+  func prefetchBrowseCovers(_ content: ItemContent) -> Set<String> {
+    guard let browse = content.browse else { return [] }
+    // A rail's first few: the rest load as the rail itself scrolls (`RailCell`'s own prefetching).
+    let covers = (browse.tiles ?? []).prefix(8).flatMap { $0.cover.covers ?? [] } + (browse.row?.cover.covers ?? [])
+    var keys = Set<String>()
+    for cover in covers {
+      let key = "cover:" + Artwork.key(cover)
+      keys.insert(key)
+      guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
+      prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
+    }
+    return keys
+  }
+
+  func browseOpen(_ tile: String, in item: String) {
+    onAction(["type": "open", "item": item, "id": tile])
+  }
+
+  func browsePressIn(_ tile: String, in item: String) {
+    onAction(["type": "pressIn", "item": item, "id": tile])
+  }
+
+  func browseRequestMenu(_ tile: String, number: Int) {
+    onMenuRequest(["request": number, "item": tile, "menu": "row"])
+  }
+
+  func browse(_ tile: String, didSelect entry: String) {
+    onAction(["type": "select", "item": tile, "id": entry])
+  }
+
+  func browseAction(_ item: String) {
+    onAction(["type": "action", "item": item])
+  }
+
+  /**
+   * The cover a page opened from `tile` zooms out of and back into: the one in row `item` while it
+   * is on screen, or the tile shown in another row. Nil once it has scrolled away.
+   */
+  func zoomView(_ tile: String, in item: String) -> UIView? {
+    var found: UIView?
+    for cell in collectionView.visibleCells {
+      let view: UIView?
+      switch cell {
+      case let cell as TileRowCell: view = cell.cover(of: tile)
+      case let cell as RailCell: view = cell.cover(of: tile)
+      case let cell as CollectionRowCell: view = cell.content?.browse?.row?.id == tile ? cell.cover : nil
+      default: view = nil
+      }
+      guard let view else { continue }
+      if browseItemId(cell) == item { return view }
+      found = found ?? view
+    }
+    return found
+  }
+
+  /** Where `tile`'s cover is in the window, while it is on screen (for the bench's scenarios). */
+  func windowFrame(_ tile: String) -> CGRect? {
+    guard let view = zoomView(tile, in: ""), let window = view.window else { return nil }
+    return view.convert(view.bounds, to: window)
+  }
+
+  /** The tiles and rows on screen, top to bottom: each one's key, list row and cover's frame in the window. */
+  func visibleTiles() -> [(tile: String, item: String, frame: CGRect)] {
+    guard let window else { return [] }
+    var found: [(String, String, CGRect)] = []
+    for cell in collectionView.visibleCells {
+      var views: [(String, UIView)] = []
+      switch cell {
+      case let cell as TileRowCell: views = (cell.content?.browse?.tiles ?? []).compactMap { tile in cell.cover(of: tile.id).map { (tile.id, $0) } }
+      case let cell as RailCell: views = cell.visibleTiles.compactMap { tile in tile.tile.map { ($0.id, tile.cover) } }
+      case let cell as CollectionRowCell: views = cell.content?.browse?.row.map { [($0.id, cell.cover)] } ?? []
+      default: break
+      }
+      guard let item = browseItemId(cell) else { continue }
+      for (tile, view) in views { found.append((tile, item, view.convert(view.bounds, to: window))) }
+    }
+    return found.sorted { $0.2.minY == $1.2.minY ? $0.2.minX < $1.2.minX : $0.2.minY < $1.2.minY }
+  }
+
+  /**
+   * A browse list hears a finger land on a tile's cover at once (its page starts loading then), as
+   * React Native's scroll view let the React tile hear it. Its cells still get their touches as a
+   * scroll view delays them, so a fling over song rows touches none of them.
+   */
+  fileprivate func installBrowseTouches(_ snapshot: ListSnapshot) {
+    guard snapshot.sections.contains(where: { BrowseRegistrations.kinds.contains($0.kind ?? "") }),
+          !(collectionView.gestureRecognizers ?? []).contains(where: { $0 is TouchDownObserver }) else { return }
+    let observer = TouchDownObserver()
+    observer.onTouchDown = { [weak self] point in self?.browseTouchDown(at: point) }
+    collectionView.addGestureRecognizer(observer)
+  }
+
+  private func browseTouchDown(at point: CGPoint) {
+    // A finger that lands to stop a fling opens nothing.
+    guard !collectionView.isDecelerating, let indexPath = collectionView.indexPathForItem(at: point), let cell = collectionView.cellForItem(at: indexPath) else { return }
+    let local = cell.convert(point, from: collectionView)
+    let target: (tile: String, item: String)?
+    switch cell {
+    case let cell as TileRowCell: target = cell.pressTarget(at: local)
+    case let cell as RailCell: target = cell.pressTarget(at: local)
+    case let cell as CollectionRowCell: target = cell.pressTarget(at: local)
+    default: target = nil
+    }
+    if let target { browsePressIn(target.tile, in: target.item) }
+  }
+
+  /** Back to the top, as a tab tapped again does. */
+  func scrollToTop(animated: Bool) {
+    collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: animated)
+  }
+
+  /**
+   * A section of browse rows in list mode: one group whose rows' frames are worked out here from
+   * their heights (`browseHeight`), as the pinned layout does, so no cell measures itself.
+   */
+  fileprivate func browseListSection(_ index: Int, _ spec: SectionSpec, _ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? {
+    guard BrowseRegistrations.kinds.contains(spec.kind ?? "") else { return nil }
+    let leading = CGFloat(spec.inset ?? 0)
+    let trailing = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
+    let width = max(0, environment.container.effectiveContentSize.width - leading - trailing)
+    // The section's rows as the data source has them (repeated ids dropped), without copying its snapshot.
+    var seen = Set<String>()
+    let ids = spec.items.filter { sectionOfItem[$0] == spec.id && seen.insert($0).inserted }
+    guard !ids.isEmpty else { return nil }
+    var frames: [NSCollectionLayoutGroupCustomItem] = []
+    frames.reserveCapacity(ids.count)
+    var y: CGFloat = 0
+    for id in ids {
+      let height = itemHeight(id, width: width)
+      frames.append(NSCollectionLayoutGroupCustomItem(frame: CGRect(x: 0, y: y, width: width, height: height)))
+      y += height
+    }
+    let group = NSCollectionLayoutGroup.custom(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(max(1, y)))) { _ in frames }
+    let section = NSCollectionLayoutSection(group: group)
+    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
+    return section
+  }
+
+  /** List mode: browse rows on screen whose content changed are drawn again, and laid out again when their height changed. */
+  fileprivate func browseItemsChanged(_ ids: [String]) {
+    var relayout = false
+    let changed = Set(ids)
+    for id in ids where sectionOfItem[id] != nil {
+      guard let kind = sectionOfItem[id].flatMap({ specs[$0]?.kind }), BrowseRegistrations.kinds.contains(kind),
+            let old = heights.removeValue(forKey: id) else { continue }
+      if abs(itemHeight(id, width: old.width) - old.height) > 0.5 { relayout = true }
+    }
+    for cell in collectionView.visibleCells {
+      if let id = browseItemId(cell), changed.contains(id) { configureBrowse(cell, id: id) }
+    }
+    if relayout { collectionView.collectionViewLayout.invalidateLayout() }
   }
 }
 #endif
