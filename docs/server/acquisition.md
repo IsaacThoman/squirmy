@@ -79,7 +79,9 @@ A track a provider could not supply (it found nothing, refused, or delivered the
 - you turn it off and on again, or give it a new address or secret;
 - you press **Retry unavailable tracks (N)** on its card. Use this when you fixed something the provider cannot report, such as its source's settings.
 
-Then its tracks can be checked again when someone opens an album or prepares them for playback. The old records stay, for the history, until they expire. A provider that is only busy or rate limited never makes a track unavailable: the server asks again after a few seconds, longer each time, and the request waits.
+Then its tracks can be checked again when someone opens an album or prepares them for playback. The old records stay, for the history, until they expire.
+
+An album page lists the songs of one edition, and a provider can only supply versions it carries. When MusicBrainz lists a digital release out the same day as the CD, the page shows the digital one, the edition stores sell: a CD can hold versions only it has (a solo take, a demo), which stay gray. Music fetched for an album does not tie its page to the edition it showed then; it chooses again the next time its details are refreshed. A provider that is only busy or rate limited never makes a track unavailable: the server asks again after a few seconds, longer each time, and the request waits.
 
 ### Setting the mode
 

@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, externalIds, httpCache, recordings, releases, releaseTracks } from '../../database/schema.js'
+import { albums, externalIds, httpCache, mediaFiles, recordings, releases, releaseTracks } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
@@ -176,6 +176,24 @@ describe('album detail with owned music and merges', () => {
     await hydrateAlbum(old)
     expect(await albumRow(old)).toMatchObject({ mbid: okComputer, mergedIntoId: null, detailLevel: 2 })
     expect((await canonical(old)).tracks).toHaveLength(12)
+  })
+})
+
+describe('album detail for an album only fetched music is on', () => {
+  useAlbumTests()
+
+  it('lets an album whose only files were fetched take the group’s canonical edition', async () => {
+    // The page showed another edition when its songs were fetched; cache does not hold it there.
+    const fetched = await createAlbum({ title: 'OK Computer', mbid: okComputer, owned: true, source: 'provider:test', tracks: [{ title: 'Airbag', durationMs: 284_400 }] })
+    await db.update(releases).set({ mbid: '0a1b2c3d-0000-4000-8000-000000000002' }).where(eq(releases.id, fetched.releaseId))
+    const result = await hydrateAlbum(fetched.albumId, { force: true })
+    const { release } = await canonical(result!)
+    expect(release.mbid).toBe(okComputerCanonical)
+    // The fetched file moves with the page, so the old edition is no version the server holds.
+    const [file] = await db.select({ releaseId: mediaFiles.releaseId, releaseTrackId: mediaFiles.releaseTrackId }).from(mediaFiles).where(eq(mediaFiles.id, fetched.tracks[0]!.fileId!))
+    expect(file!.releaseId).toBe(release.id)
+    const [track] = await db.select({ title: releaseTracks.title }).from(releaseTracks).where(eq(releaseTracks.id, file!.releaseTrackId!))
+    expect(track!.title).toBe('Airbag')
   })
 })
 

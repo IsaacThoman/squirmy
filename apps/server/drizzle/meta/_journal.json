@@ -379,6 +379,13 @@
       "when": 1796161506302,
       "tag": "0053_library_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796234355584,
+      "tag": "0054_digital_editions",
+      "breakpoints": true
     }
   ]
 }
