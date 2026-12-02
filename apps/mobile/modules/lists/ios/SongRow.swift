@@ -231,41 +231,145 @@ struct SongRowLayout {
   static func symbolImage(_ name: String, points: CGFloat) -> UIImage? {
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: points))
   }
+}
 
-  private static var tinted: [String: UIImage] = [:]
+/**
+ * SF Symbols as plain bitmaps in a colour, drawn once each. A symbol image in a view is resolved
+ * again for the view's traits whenever the view lays out (`UIButton`'s layout did so for every
+ * row as it scrolled in: a sixth of the main thread while a long list was flung).
+ */
+enum SymbolBitmaps {
+  private static var images: [String: UIImage] = [:]
 
-  /** A symbol in a colour, made once: the badge and the download marks repeat down a list. */
-  static func symbolImage(_ name: String, points: CGFloat, color: UIColor) -> UIImage? {
-    let key = "\(name)@\(points)@\(ObjectIdentifier(color).hashValue)"
-    if let image = tinted[key] { return image }
-    guard let image = symbolImage(name, points: points)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
-    if tinted.count > 64 { tinted.removeAll() }
-    tinted[key] = image
+  static func image(_ name: String, points: CGFloat, color: UIColor, scale: CGFloat) -> UIImage? {
+    let key = "\(name)@\(points)@\(scale)@\(ObjectIdentifier(color).hashValue)"
+    if let image = images[key] { return image }
+    guard let symbol = SongRowLayout.symbolImage(name, points: points)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+    let format = UIGraphicsImageRendererFormat.preferred()
+    format.scale = scale
+    let image = UIGraphicsImageRenderer(size: symbol.size, format: format).image { _ in symbol.draw(at: .zero) }
+    if images.count > 128 { images.removeAll() }
+    images[key] = image
     return image
   }
 }
 
-/** The row's leading column: its number, or its cover, and what shows it is the song playing. */
+/**
+ * An SF Symbol to tap, as SwiftUI's plain button drew it (the symbol at a point size, centred in
+ * its frame, dimmed while pressed): one layer showing a bitmap, with no subviews to lay out. With
+ * `menu` it opens that menu on a tap, as a `UIButton` showing its menu as its primary action.
+ */
+final class IconControl: UIControl {
+  var onTap: (() -> Void)?
+  /** Made as the menu opens. */
+  var menu: (() -> UIMenu)? {
+    didSet {
+      isContextMenuInteractionEnabled = menu != nil
+      showsMenuAsPrimaryAction = menu != nil
+    }
+  }
+  private var shown: UIImage?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.contentsGravity = .center
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    addTarget(self, action: #selector(tapped), for: .touchUpInside)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func set(symbol: String, points: CGFloat, color: UIColor, scale: CGFloat) {
+    let image = SymbolBitmaps.image(symbol, points: points, color: color, scale: scale)
+    guard image !== shown else { return }
+    shown = image
+    layer.contents = image?.cgImage
+    layer.contentsScale = image?.scale ?? scale
+  }
+
+  @objc private func tapped() { onTap?() }
+
+  override var isHighlighted: Bool {
+    didSet { if isHighlighted != oldValue { layer.opacity = isHighlighted ? 0.55 : 1 } }
+  }
+
+  override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+    guard let menu else { return nil }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu() }
+  }
+
+  override func accessibilityActivate() -> Bool {
+    guard menu == nil else { return false }
+    onTap?()
+    return true
+  }
+}
+
+/**
+ * The row's leading column: its number, or its cover, and what shows it is the song playing. Each
+ * part is made the first time a row needs it, so a cell scrolling through a long list carries
+ * few views (UIKit works out every view's safe area again as cells move).
+ */
 private final class SongLeadingView: UIView {
-  let number = UILabel()
-  // The corners of `Cover`'s expo-image, which the row drew before (`radii.rowCover`, circular).
-  let cover = ArtworkView(radius: 5, iconPoints: max(14, SongRowLayout.cover * 0.34), continuous: false)
+  private(set) var numberLabel: UILabel?
+  private(set) var coverView: ArtworkView?
   /** Over the cover of the song playing, under its bars. */
-  let shade = UIView()
-  let bars = PlayingBarsLayerView()
-  let spinner = UIActivityIndicatorView(style: .medium)
+  private(set) var shadeView: UIView?
+  private(set) var barsView: PlayingBarsLayerView?
+  private(set) var spinnerView: UIActivityIndicatorView?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     isUserInteractionEnabled = false
-    number.textAlignment = .center
-    shade.backgroundColor = UIColor(white: 0, alpha: 0x59 / 255)
-    shade.layer.cornerRadius = 5
-    spinner.hidesWhenStopped = true
-    for view in [cover, number, shade, bars, spinner] as [UIView] { addSubview(view) }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  var number: UILabel {
+    if let numberLabel { return numberLabel }
+    let label = UILabel()
+    label.textAlignment = .center
+    insertSubview(label, at: 0)
+    numberLabel = label
+    return label
+  }
+
+  var cover: ArtworkView {
+    if let coverView { return coverView }
+    // The corners of `Cover`'s expo-image, which the row drew before (`radii.rowCover`, circular).
+    let view = ArtworkView(radius: 5, iconPoints: max(14, SongRowLayout.cover * 0.34), continuous: false)
+    insertSubview(view, at: 0)
+    coverView = view
+    return view
+  }
+
+  var shade: UIView {
+    if let shadeView { return shadeView }
+    let view = UIView()
+    view.backgroundColor = UIColor(white: 0, alpha: 0x59 / 255)
+    view.layer.cornerRadius = 5
+    if let coverView { insertSubview(view, aboveSubview: coverView) } else { addSubview(view) }
+    shadeView = view
+    return view
+  }
+
+  var bars: PlayingBarsLayerView {
+    if let barsView { return barsView }
+    let view = PlayingBarsLayerView()
+    addSubview(view)
+    barsView = view
+    return view
+  }
+
+  var spinner: UIActivityIndicatorView {
+    if let spinnerView { return spinnerView }
+    let view = UIActivityIndicatorView(style: .medium)
+    view.hidesWhenStopped = true
+    addSubview(view)
+    spinnerView = view
+    return view
+  }
 }
 
 /**
@@ -291,14 +395,14 @@ final class SongRowCell: UICollectionViewListCell {
   private let songArea = UIView()
   private let leading = SongLeadingView()
   private let titleLabel = UILabel()
-  private let badge = UIImageView()
-  private let markView = UIImageView()
+  private var badge: UIImageView?
+  private var markView: UIImageView?
   private let detailLabel = UILabel()
-  private let continueButton = SymbolButton(size: 17)
-  private let heartButton = SymbolButton(size: 18)
-  private let menuButton = SymbolButton(size: 19)
+  private var continueButton: IconControl?
+  private let heartButton = IconControl()
+  private let menuButton = IconControl()
   /** The separator, where the list doesn't draw its own (a list that pins its headings). */
-  private let separator = UIView()
+  private var separator: UIView?
   /** VoiceOver's actions for the row: its swipe actions. */
   private var actions: [UIAccessibilityCustomAction] = []
 
@@ -308,15 +412,13 @@ final class SongRowCell: UICollectionViewListCell {
     preservesSuperviewLayoutMargins = false
     insetsLayoutMarginsFromSafeArea = false
     directionalLayoutMargins = .zero
-    for view in [leading, titleLabel, badge, markView, detailLabel] as [UIView] {
+    for view in [leading, titleLabel, detailLabel] as [UIView] {
       view.isUserInteractionEnabled = false
       songArea.addSubview(view)
     }
     contentView.addSubview(songArea)
-    contentView.addSubview(continueButton)
     contentView.addSubview(heartButton)
     contentView.addSubview(menuButton)
-    contentView.addSubview(separator)
     titleLabel.lineBreakMode = .byTruncatingTail
     detailLabel.lineBreakMode = .byTruncatingTail
     // A tap plays the song, as SwiftUI's `onTapGesture` did: a press that moved (a scroll, a
@@ -324,26 +426,27 @@ final class SongRowCell: UICollectionViewListCell {
     songArea.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     songArea.isAccessibilityElement = true
     songArea.accessibilityTraits = .button
-    menuButton.showsMenuAsPrimaryAction = true
-    menuButton.menu = ListMenus.deferred(item: { [weak self] in self?.itemId ?? "" }, request: { [weak self] id, number in
-      self?.delegate?.cell(id, requestMenu: "row", number: number)
-    }, select: { [weak self] id, entry in
-      self?.delegate?.cell(id, didSelect: entry)
-    })
-    heartButton.addAction(UIAction { [weak self] _ in
+    menuButton.menu = { [weak self] in
+      ListMenus.deferred(item: { self?.itemId ?? "" }, request: { id, number in
+        self?.delegate?.cell(id, requestMenu: "row", number: number)
+      }, select: { id, entry in
+        self?.delegate?.cell(id, didSelect: entry)
+      })
+    }
+    heartButton.onTap = { [weak self] in
       guard let self else { return }
       self.delegate?.cellDidHeart(self.itemId)
-    }, for: .primaryActionTriggered)
-    continueButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      self.delegate?.cellDidContinue(self.itemId)
-    }, for: .primaryActionTriggered)
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   @objc private func tapped() {
     delegate?.cellDidPlay(itemId)
+  }
+
+  private var displayScale: CGFloat {
+    traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
   }
 
   /**
@@ -359,6 +462,7 @@ final class SongRowCell: UICollectionViewListCell {
     self.category = category
     self.covered = covered
     cachedLayout = nil
+    let scale = displayScale
     let song = content?.song
     let unavailable = song?.unavailable == true
     let large = category.isAccessibilityCategory
@@ -367,16 +471,18 @@ final class SongRowCell: UICollectionViewListCell {
     titleLabel.text = song?.title ?? ""
     titleLabel.textColor = unavailable ? colors.fadedTitle : colors.text
     if song?.explicit == true {
-      badge.isHidden = false
-      badge.image = SongRowLayout.symbolImage(SongRowLayout.badgeSymbol, points: SongRowLayout.badgePoints, color: unavailable ? colors.fadedCredit : colors.muted)
+      let view = badge ?? makeSymbolView { badge = $0 }
+      view.isHidden = false
+      view.image = SymbolBitmaps.image(SongRowLayout.badgeSymbol, points: SongRowLayout.badgePoints, color: unavailable ? colors.fadedCredit : colors.muted, scale: scale)
     } else {
-      badge.isHidden = true
+      badge?.isHidden = true
     }
     if let mark = song?.mark {
-      markView.isHidden = false
-      markView.image = SongRowLayout.symbolImage(mark, points: SongRowLayout.markPoints, color: colors.muted)
+      let view = markView ?? makeSymbolView { markView = $0 }
+      view.isHidden = false
+      view.image = SymbolBitmaps.image(mark, points: SongRowLayout.markPoints, color: colors.muted, scale: scale)
     } else {
-      markView.isHidden = true
+      markView?.isHidden = true
     }
     detailLabel.isHidden = song?.detail == nil
     detailLabel.font = SongRowLayout.detailFont(category)
@@ -385,25 +491,45 @@ final class SongRowCell: UICollectionViewListCell {
     detailLabel.textColor = unavailable ? colors.fadedCredit : colors.muted
     configureLeading(song, unavailable: unavailable)
     if let label = song?.continueLabel {
-      continueButton.isHidden = false
-      continueButton.set(symbol: "arrow.turn.down.right", color: colors.muted)
-      continueButton.accessibilityLabel = label
+      let button = continueButton ?? {
+        let button = IconControl()
+        button.onTap = { [weak self] in
+          guard let self else { return }
+          self.delegate?.cellDidContinue(self.itemId)
+        }
+        contentView.addSubview(button)
+        continueButton = button
+        return button
+      }()
+      button.isHidden = false
+      button.set(symbol: "arrow.turn.down.right", points: 17, color: colors.muted, scale: scale)
+      button.accessibilityLabel = label
     } else {
-      continueButton.isHidden = true
+      continueButton?.isHidden = true
     }
     if let heart = song?.heart {
       heartButton.isHidden = false
-      heartButton.set(symbol: heart.icon, color: heart.tone == "danger" ? colors.danger : heart.tone == "accent" ? colors.accent : colors.muted)
+      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == "danger" ? colors.danger : heart.tone == "accent" ? colors.accent : colors.muted, scale: scale)
       heartButton.accessibilityLabel = heart.label
       heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
     } else {
       heartButton.isHidden = true
     }
     menuButton.isHidden = song == nil
-    menuButton.set(symbol: "ellipsis", color: colors.text)
+    menuButton.set(symbol: "ellipsis", points: 19, color: colors.text, scale: scale)
     menuButton.accessibilityLabel = song?.menuLabel
-    separator.backgroundColor = colors.stroke
-    separator.isHidden = !drawsSeparator || song?.separator == false
+    if drawsSeparator {
+      let view = separator ?? {
+        let view = UIView()
+        contentView.addSubview(view)
+        separator = view
+        return view
+      }()
+      view.backgroundColor = colors.stroke
+      view.isHidden = song?.separator == false
+    } else {
+      separator?.isHidden = true
+    }
     songArea.accessibilityLabel = song?.label
     if actions.map(\.name) != swipes.map(\.title) {
       actions = swipes.map { action in
@@ -415,43 +541,63 @@ final class SongRowCell: UICollectionViewListCell {
       }
     }
     songArea.accessibilityCustomActions = actions
-    let wantsHandle = reorders
-    if accessories.isEmpty == wantsHandle {
-      accessories = wantsHandle ? [.reorder(displayed: .whenEditing)] : []
+    if accessories.isEmpty == reorders {
+      accessories = reorders ? [.reorder(displayed: .whenEditing)] : []
     }
     setNeedsLayout()
+  }
+
+  private func makeSymbolView(_ keep: (UIImageView) -> Void) -> UIImageView {
+    let view = UIImageView()
+    view.isUserInteractionEnabled = false
+    songArea.addSubview(view)
+    keep(view)
+    return view
   }
 
   private func configureLeading(_ song: SongContent?, unavailable: Bool) {
     let numbered = song?.number != nil || song?.cover == nil
     let state = song?.state
     leading.alpha = unavailable ? colors.fadedOpacity : 1
-    leading.cover.isHidden = numbered
-    leading.shade.isHidden = numbered || state == nil
-    leading.number.isHidden = !numbered || state != nil
     if numbered {
-      leading.number.font = SongRowLayout.numberFont(category)
-      leading.number.textColor = colors.muted
-      leading.number.text = song?.number
+      leading.coverView?.isHidden = true
+      let number = leading.number
+      number.isHidden = state != nil
+      number.font = SongRowLayout.numberFont(category)
+      number.textColor = colors.muted
+      number.text = song?.number
     } else {
-      leading.cover.apply(colors: colors)
-      leading.cover.setCover(song?.cover)
+      leading.numberLabel?.isHidden = true
+      let cover = leading.cover
+      cover.isHidden = false
+      cover.apply(colors: colors)
+      cover.setCover(song?.cover)
+    }
+    if !numbered && state != nil {
+      leading.shade.isHidden = false
+    } else {
+      leading.shadeView?.isHidden = true
     }
     if state == "loading" {
-      leading.spinner.color = numbered ? colors.nowPlaying : .white
-      leading.spinner.startAnimating()
+      let spinner = leading.spinner
+      spinner.color = numbered ? colors.nowPlaying : .white
+      spinner.startAnimating()
     } else {
-      leading.spinner.stopAnimating()
+      leading.spinnerView?.stopAnimating()
     }
-    leading.bars.isHidden = state != "playing" && state != "paused"
+    if state == "playing" || state == "paused" {
+      leading.bars.isHidden = false
+    } else {
+      leading.barsView?.isHidden = true
+    }
     updateBars()
   }
 
   private func updateBars() {
-    guard let song, !leading.bars.isHidden else { return }
+    guard let song, let bars = leading.barsView, !bars.isHidden else { return }
     let numbered = song.number != nil || song.cover == nil
-    leading.bars.update(moving: song.state == "playing" && !UIAccessibility.isReduceMotionEnabled, covered: covered,
-                        color: numbered ? colors.nowPlaying : .white, scale: 1)
+    bars.update(moving: song.state == "playing" && !UIAccessibility.isReduceMotionEnabled, covered: covered,
+                color: numbered ? colors.nowPlaying : .white, scale: 1)
   }
 
   /** Now Playing covers the list, or has moved away: the bars hold still under it. */
@@ -475,10 +621,6 @@ final class SongRowCell: UICollectionViewListCell {
   private static let editingRoom: CGFloat = 8
   private var editing = false
 
-  private var displayScale: CGFloat {
-    traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
     let bounds = contentView.bounds
@@ -486,22 +628,27 @@ final class SongRowCell: UICollectionViewListCell {
     let layout = rowLayout(width: bounds.width)
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: bounds.height)
     leading.frame = layout.leading
-    for view in [leading.cover, leading.shade] as [UIView] { view.frame = leading.bounds }
-    leading.number.frame = layout.number
-    let barsSize = PlayingBarsLayerView.size()
+    leading.coverView?.frame = leading.bounds
+    leading.shadeView?.frame = leading.bounds
+    leading.numberLabel?.frame = layout.number
     let centre = CGPoint(x: leading.bounds.midX, y: leading.bounds.midY)
-    leading.bars.frame = CGRect(x: SongRowLayout.pixel(centre.x - barsSize.width / 2, scale), y: SongRowLayout.pixel(centre.y - barsSize.height / 2, scale),
-                                width: barsSize.width, height: barsSize.height)
-    leading.spinner.center = centre
+    if let bars = leading.barsView {
+      let size = PlayingBarsLayerView.size()
+      bars.frame = CGRect(x: SongRowLayout.pixel(centre.x - size.width / 2, scale), y: SongRowLayout.pixel(centre.y - size.height / 2, scale),
+                          width: size.width, height: size.height)
+    }
+    leading.spinnerView?.center = centre
     titleLabel.frame = layout.title
-    badge.frame = layout.badge ?? .zero
-    markView.frame = layout.mark ?? .zero
+    badge?.frame = layout.badge ?? .zero
+    markView?.frame = layout.mark ?? .zero
     detailLabel.frame = layout.detail ?? .zero
-    if let frame = layout.continueButton { continueButton.frame = layout.centred(frame, scale: scale) }
+    if let frame = layout.continueButton { continueButton?.frame = layout.centred(frame, scale: scale) }
     heartButton.frame = layout.centred(layout.heart, scale: scale)
     menuButton.frame = layout.centred(layout.menu, scale: scale)
-    let hairline = 1 / scale
-    separator.frame = CGRect(x: layout.separatorX, y: bounds.height - hairline, width: max(0, bounds.width - layout.separatorX), height: hairline)
+    if let separator {
+      let hairline = 1 / scale
+      separator.frame = CGRect(x: layout.separatorX, y: bounds.height - hairline, width: max(0, bounds.width - layout.separatorX), height: hairline)
+    }
   }
 
   /** Whether a point in the cell is on its song (the number or cover and the text), not on one of its buttons. */
@@ -510,7 +657,6 @@ final class SongRowCell: UICollectionViewListCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    // The row's height is worked out from its content (`SongRowLayout`), not by Auto Layout.
     // At the cell's whole width: only at accessibility sizes, where lines wrap, does the width
     // change the height, and a row keeps its height while the reorder handle shows.
     let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
@@ -519,7 +665,7 @@ final class SongRowCell: UICollectionViewListCell {
   }
 
   override var accessibilityElements: [Any]? {
-    get { [songArea, continueButton, heartButton, menuButton].filter { !$0.isHidden } }
+    get { [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden } }
     set {}
   }
 
