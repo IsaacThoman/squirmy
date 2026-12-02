@@ -1,7 +1,7 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { songRows } from './rows';
-import { movedOrder, nearView, playlistMoveIndex, songListItem, songListSnapshot, songRowId, songRowOfId, songRowsAhead, type SongRowState } from './songListItems';
+import { movedOrder, nearRows, nearView, playlistMoveIndex, songListItem, songListSnapshot, songRowId, songRowOfId, songRowsAhead, type SongRowState } from './songListItems';
 
 function track(id: string, extra: Partial<TrackSummary> = {}): TrackSummary {
   return {
@@ -158,5 +158,17 @@ describe('movedOrder', () => {
   it('is null for a row that isn’t there', () => {
     expect(movedOrder(ids, 'x', 'a')).toBeNull();
     expect(movedOrder(ids, 'a', 'x')).toBeNull();
+  });
+});
+
+describe('nearRows', () => {
+  it('is the span nearView counts, within the section', () => {
+    expect(nearRows([100, 124], 1000)).toEqual([100 - songRowsAhead, 124 + songRowsAhead]);
+    expect(nearRows(undefined, 10)).toEqual([0, 9]);
+    expect(nearRows([0, 24], 0)).toEqual([0, -1]);
+    for (const index of [0, 24, 99, 199, 200]) {
+      const [from, to] = nearRows([100, 124], 1000);
+      expect(index >= from && index <= to).toBe(nearView(index, [100, 124]));
+    }
   });
 });

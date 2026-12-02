@@ -66,10 +66,13 @@ function usePrimeStored(tracks: readonly TrackSummary[] | undefined) {
  * nothing more to load. Its query stays disabled meanwhile, so the server's invalidations
  * reach the list through the store's changes rather than a refetch of every page.
  */
-function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined, step?: number): PagedQuery<T> & { all?: readonly T[] } {
+function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined, step?: number): StoredPages<T> {
   // A long list is drawn a part at a time, as the server's pages were: a list of thousands of
   // rows built at once holds the frame that opens it. Playing it takes it whole (`all`).
   const [shown, setShown] = useState(step ?? Infinity);
+  // The page shows the rest once it has opened: a native list laid out whole once never grows
+  // again, where a step added as it scrolls laid out every row again (UIKit's list layout).
+  const showAll = useCallback(() => setShown(Infinity), []);
   const items = useMemo(() => (stored && stored.length > shown ? stored.slice(0, shown) : stored), [shown, stored]);
   const data = useMemo(() => items && { pages: [{ items: items as T[], nextCursor: null }], pageParams: [undefined] }, [items]);
   if (!stored || !items || !data) return query;
@@ -82,8 +85,12 @@ function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefine
     // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
     // square of their length; doubling makes that a handful of steps.
     loadMore: () => { if (more && step) setShown(items.length + Math.max(step, items.length)); },
-  } as PagedQuery<T> & { all?: readonly T[] };
+    showAll,
+  } as StoredPages<T>;
 }
+
+/** `usePagedQuery`'s answer for a list the library store may hold whole: `all` of it, and `showAll` to show it so. */
+type StoredPages<T> = PagedQuery<T> & { all?: readonly T[]; showAll?: () => void };
 
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
 function usePrime() {
