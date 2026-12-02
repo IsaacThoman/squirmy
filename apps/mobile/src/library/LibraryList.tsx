@@ -8,7 +8,8 @@ import { radii } from '../theme';
 import { CollectionGridRow, CollectionRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { libraryRows, reuseRows, type LibraryRow } from './libraryRows';
-import { useSongListItems, type SongListProps } from './SongList';
+import type { SongListProps } from './SongList';
+import { useSongListItems } from './songListRows';
 import { CollectionCover, gutter, SectionTitle, songRowLead, type Collection } from './shared';
 
 /** What a screen can ask of its list. */
