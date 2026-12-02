@@ -1,15 +1,15 @@
 import { useContext, useSyncExternalStore } from 'react';
-import { Alert, Platform } from 'react-native';
+import { Alert } from 'react-native';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { tapFeedback } from '../library/shared';
 import { StreamingCacheContext } from './context';
 import { cacheNote as cacheNoteFor, clearCacheMessage, type CacheDevice } from './model';
 import type { CacheSummary } from './manager';
+import { deviceNoun } from '../thisDevice';
 
 export { limitOptions } from './model';
 
-// tvOS reports its OS as `ios` too.
-const device: CacheDevice = Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'phone';
+const device: CacheDevice = deviceNoun();
 
 export const cacheNote = cacheNoteFor(device);
 

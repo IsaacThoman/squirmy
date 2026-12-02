@@ -8,7 +8,7 @@ By default, Subsonic apps sync **your library**, and only the parts of it with a
 
 - **Albums**: the albums you added to your library in Squirmy (your uploads included), once at least one of their songs has a file, and with the setting on the server's collection (music scanned from your folders, uploaded or imported). An album you added shows only the songs that have arrived so far.
 - **Songs**: the songs you added and the songs of albums you added, when they have a file, and with the setting on the collection's.
-- **Artists**: those credited on the albums or songs above.
+- **Artists**: those credited on the albums or songs above, since Subsonic apps reach albums through their artists. (In Squirmy's own apps an artist is in your library only when you heart it.)
 
 Music the server fetched only because someone played it is not in anyone's library, so it stays out of albums, artists, search, random songs and genres. Once your server streams through a provider, Subsonic apps therefore show fewer albums than they used to: your library, not everything that was ever played. Add an album to your library in Squirmy's web or phone app to see it in Subsonic apps too. Each person sees their own additions; the collection is shared, and searching with a query finds all of it.
 

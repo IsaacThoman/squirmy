@@ -16,22 +16,22 @@ import { storedType } from './entities.js'
 /**
  * Tells the user's devices what a heart or its removal changed about the entity (already
  * redirect-resolved): its `liked`, its own membership (`inLibrary`, and `library` for album
- * pages), and for an album, the membership of its songs and artists.
+ * pages), and for an album, the membership of its songs.
  */
 export async function announceUserChange(userId: string, type: LikeEntityType, id: string) {
   const [row] = await db.select({ id: likes.entityId }).from(likes)
     .where(and(eq(likes.userId, userId), eq(likes.entityType, storedType[type]), eq(likes.entityId, id)))
   const fields: EntityFields = { liked: Boolean(row) }
   const changes: EntityChange[] = []
-  // An album's save also puts its songs (those with a file) and its artists in the library.
-  const held = type === 'album' ? await db.execute<{ kind: 'recording' | 'artist'; id: string }>(sql`
-    select 'artist' as kind, artist_id as id from album_artists where album_id = ${id}
-    union select 'recording', recording_id from media_files where album_id = ${id} and recording_id is not null
-    union select 'recording', rt.recording_id from release_tracks rt join releases rl on rl.id = rt.release_id where rl.album_id = ${id}`) : []
+  // An album's save also puts its songs (those with a file) in the library. Not its artists:
+  // only an artist's own heart does.
+  const held = type === 'album' ? await db.execute<{ id: string }>(sql`
+    select recording_id as id from media_files where album_id = ${id} and recording_id is not null
+    union select rt.recording_id from release_tracks rt join releases rl on rl.id = rt.release_id where rl.album_id = ${id}`) : []
   const state = await membership(userId, {
     albums: type === 'album' ? [id] : [],
-    recordings: type === 'track' ? [id] : held.filter((entity) => entity.kind === 'recording').map((entity) => entity.id),
-    artists: type === 'artist' ? [id] : held.filter((entity) => entity.kind === 'artist').map((entity) => entity.id),
+    recordings: type === 'track' ? [id] : held.map((entity) => entity.id),
+    artists: type === 'artist' ? [id] : [],
   })
   if (type === 'album') fields.library = state.albums.get(id) ?? null
   for (const [recording, inLibrary] of state.recordings) {
