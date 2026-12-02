@@ -154,6 +154,27 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
   return groups;
 }
 
+/** One titled part of a grid page; `title` is left out when the page shows one part alone. */
+export type GridSection<T> = { title?: string; items: readonly T[] };
+
+/** A grid page's list entry: a section's heading, or one row of its tiles. */
+export type GridEntry<T> = { key: string; heading: string; first: boolean } | { key: string; row: T[] };
+
+/**
+ * The entries of a grid page of sections, in order: each non-empty section's heading (when it
+ * has one) and its tiles in rows of `columns`. One list draws them all, so the rows of every
+ * section mount as they scroll into view. Keys carry the section, as a tile can be in two.
+ */
+export function gridSections<T extends { key: string }>(sections: readonly GridSection<T>[], columns: number): GridEntry<T>[] {
+  const entries: GridEntry<T>[] = [];
+  sections.forEach(({ title, items }, index) => {
+    if (!items.length) return;
+    if (title) entries.push({ key: `${index}:heading`, heading: title, first: !entries.length });
+    for (const row of chunk(items, columns)) entries.push({ key: `${index}:${row[0]!.key}`, row });
+  });
+  return entries;
+}
+
 /** What pressing a playable row does, for VoiceOver: the current song pauses or resumes. */
 export function pressVerb(current: 'playing' | 'paused' | null): string {
   return current === 'playing' ? 'Pause' : current === 'paused' ? 'Resume' : 'Play';
