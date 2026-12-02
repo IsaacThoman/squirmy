@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { chunk, endThreshold, nearListEnd, pressVerb, rowsOfTrack, sameRow, songRows } from './rows';
+import { chunk, endThreshold, gridSections, nearListEnd, pressVerb, rowsOfTrack, sameRow, songRows } from './rows';
 
 const track = (id: string, position: number | null = null) => ({ id, position } as TrackSummary);
 
@@ -86,5 +86,25 @@ describe('rowsOfTrack', () => {
     // The list's prop stays the same array while no row plays, so the native list isn't updated for it.
     expect(rowsOfTrack(rows, 'c')).toBe(rowsOfTrack(rows, null));
     expect(rowsOfTrack([], 'a')).toBe(rowsOfTrack(rows, null));
+  });
+});
+
+describe('gridSections', () => {
+  const tile = (key: string) => ({ key });
+
+  it('heads each section and lays its tiles out in rows of the same columns', () => {
+    const entries = gridSections([
+      { title: 'Recommended', items: ['a', 'b', 'c', 'd'].map(tile) },
+      { title: 'In your library', items: ['e', 'f'].map(tile) },
+    ], 3);
+    expect(entries.map(entry => 'heading' in entry ? [entry.heading, entry.first] : entry.row.map(item => item.key))).toEqual([
+      ['Recommended', true], ['a', 'b', 'c'], ['d'], ['In your library', false], ['e', 'f'],
+    ]);
+  });
+
+  it('leaves out an empty section with its heading, and keys tiles by section so one can be in two', () => {
+    const entries = gridSections([{ title: 'Recommended', items: [] }, { title: 'In your library', items: [tile('a')] }, { items: [tile('a')] }], 3);
+    expect(entries.map(entry => 'heading' in entry && entry.first)).toEqual([true, false, false]);
+    expect(new Set(entries.map(entry => entry.key)).size).toBe(entries.length);
   });
 });
