@@ -31,6 +31,8 @@ protocol PinnedListLayoutSource: AnyObject {
   func layoutSections() -> [LayoutSection]
   func itemHeight(_ id: String, width: CGFloat) -> CGFloat
   func headerHeight(_ id: String, width: CGFloat) -> CGFloat
+  /** The height of a section's React Native slot (`SectionSpec.slot`), as React Native laid it out at the list's width. */
+  func slotHeight(_ name: String) -> CGFloat
   /** The row or heading the list rests on: the content is always tall enough to scroll it to the top. */
   var homeId: String? { get }
   var bottomPadding: CGFloat { get }
@@ -38,6 +40,8 @@ protocol PinnedListLayoutSource: AnyObject {
   var clipsRows: Bool { get }
   /** Pinned headings are drawn over the list rather than in it (the soft edge: see `ListView.overlay`). */
   var liftsPinnedHeaders: Bool { get }
+  /** Frames were worked out again (`slotFrames` among them). */
+  func layoutDidPrepare()
 }
 
 /** Invalidation for a scroll step: only the headings and the rows whose cut changes. */
@@ -66,6 +70,8 @@ final class PinnedListLayout: UICollectionViewLayout {
   private var sections: [LayoutSection] = []
   private var itemFrames: [[CGRect]] = []
   private var headerFrames: [CGRect?] = []
+  /** Where each section's slot is laid out, by slot name (in the content, the list's whole width). */
+  private(set) var slotFrames: [String: CGRect] = [:]
   /** Where each section ends: a heading pinned until its section ends is pushed off from here. */
   private var sectionEnds: [CGFloat] = []
   private var headerIndex: [String: Int] = [:]
@@ -92,11 +98,18 @@ final class PinnedListLayout: UICollectionViewLayout {
     headerFrames = []
     sectionEnds = []
     headerIndex = [:]
+    slotFrames = [:]
     homeY = nil
     var y: CGFloat = 0
     for (index, section) in sections.enumerated() {
+      if let slot = section.spec.slot {
+        let height = source.slotHeight(slot)
+        slotFrames[slot] = CGRect(x: 0, y: y, width: width, height: height)
+        y += height
+      }
       let inset = CGFloat(section.spec.inset ?? 0)
-      let rowWidth = max(0, width - inset * 2)
+      let trailingInset = CGFloat(section.spec.insetTrailing ?? section.spec.inset ?? 0)
+      let rowWidth = max(0, width - inset - trailingInset)
       if let header = section.spec.header {
         let height = source.headerHeight(header, width: rowWidth)
         headerFrames.append(CGRect(x: inset, y: y, width: rowWidth, height: height))
@@ -121,6 +134,7 @@ final class PinnedListLayout: UICollectionViewLayout {
     contentHeight = y + source.bottomPadding
     // The list can always scroll `home` to the top, however little comes after it.
     if let homeY { contentHeight = max(contentHeight, homeY + bounds.height) }
+    source.layoutDidPrepare()
   }
 
   override var collectionViewContentSize: CGSize {

@@ -9,9 +9,6 @@ public final class MenusModule: Module {
     ExpoUIView(ActionMenuView.self)
     ExpoUIView(SwipeRowView.self)
 #if os(iOS)
-    ExpoUIView(RecycledRowsView.self)
-    View(RecycledPoolView.self)
-    View(RecycledSlotView.self)
     ExpoUIView(SongRowView.self)
 #endif
   }
@@ -202,7 +199,7 @@ struct SwipeRowView: ExpoSwiftUI.View {
 }
 
 #if !os(tvOS)
-/** A row's swipe actions, from their JSON: `SwipeRowView`'s and a recycled row's (`RecycledRows.swift`). */
+/** A row's swipe actions, from their JSON (`SwipeRowView`'s). */
 struct SwipeButtons: View {
   let json: String
   let select: (String) -> Void

@@ -31,43 +31,6 @@ export type NativeSwipeRowProps = {
 /** A list row whose swipe actions come as data (iOS; the TV draws only the row). Use `SwipeRow` from `src/native/SwipeRow`. */
 export const NativeSwipeRow: ComponentType<NativeSwipeRowProps> = requireNativeView('SquirmyMenus', 'SwipeRowView');
 
-export type NativeRecycledRowsProps = {
-  itemKeys: string[];
-  revision: number;
-  estimatedItemSize: number;
-  moveEnabled: boolean;
-  insetLeading?: number;
-  insetTrailing?: number;
-  separatorTint?: string;
-  /** The keys of the rows without a separator under them. */
-  hiddenSeparators?: readonly string[];
-  leadingFullSwipe?: boolean;
-  trailingFullSwipe?: boolean;
-  onMove: (event: { nativeEvent: { sourceIndices: number[]; destination: number; revision: number } }) => void;
-  onWindowChange: (event: { nativeEvent: { first: number; last: number; revision: number } }) => void;
-  children: ReactNode;
-};
-
-/** The recycled rows of a `List` (iOS). Use `RecycledRows` from `src/native/RecycledRows`. */
-export const NativeRecycledRows: ComponentType<NativeRecycledRowsProps> = requireNativeView('SquirmyMenus', 'RecycledRowsView');
-/** Holds the slots of `NativeRecycledRows`. */
-export const NativeRecycledPool: ComponentType<{ children: ReactNode }> = requireNativeView('SquirmyMenus', 'RecycledPoolView');
-
-export type NativeRecycledSlotProps = {
-  itemKey: string;
-  index: number;
-  revision: number;
-  /** `SwipeEntry[]` as JSON; absent, the edge has no swipe actions. */
-  leading?: string;
-  trailing?: string;
-  onSwipe: (event: { nativeEvent: { id: string } }) => void;
-  /** The row: one Expo UI view. */
-  children: ReactNode;
-};
-
-/** One slot of `NativeRecycledRows`: an item's row and its swipe actions. Use `RecycledRow` from `src/native/RecycledRows`. */
-export const NativeRecycledSlot: ComponentType<NativeRecycledSlotProps> = requireNativeView('SquirmyMenus', 'RecycledSlotView');
-
 export type NativeSongRowProps = {
   /** What VoiceOver reads for the row's button, which plays the song. */
   label: string;
