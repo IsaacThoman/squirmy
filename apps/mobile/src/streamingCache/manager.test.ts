@@ -50,7 +50,7 @@ class MemoryIndex implements CacheIndex {
   private get data() {
     return MemoryIndex.accounts.get(this.account)!;
   }
-  load() {
+  async load() {
     return [...this.data.values()];
   }
   put(rows: readonly CacheRow[]) {
@@ -59,7 +59,7 @@ class MemoryIndex implements CacheIndex {
   remove(rows: readonly Pick<CacheRow, 'trackId' | 'quality'>[]) {
     for (const item of rows) this.data.delete(`${item.trackId}:${item.quality}`);
   }
-  others(): ForeignRow[] {
+  async others(): Promise<ForeignRow[]> {
     return [...MemoryIndex.accounts].filter(([account]) => account !== this.account).flatMap(([account, rows]) => [...rows.values()].map(item => ({
       account, trackId: item.trackId, quality: item.quality, file: item.file, art: item.art, bytes: item.bytes, addedAt: item.addedAt, playedAt: item.playedAt,
     })));
@@ -67,7 +67,7 @@ class MemoryIndex implements CacheIndex {
   removeOthers(rows: readonly ForeignRow[]) {
     for (const item of rows) MemoryIndex.accounts.get(item.account)?.delete(`${item.trackId}:${item.quality}`);
   }
-  referencedFiles() {
+  async referencedFiles() {
     const names = new Set<string>();
     for (const rows of MemoryIndex.accounts.values()) for (const item of rows.values()) for (const name of [item.file, item.art]) if (name) names.add(name);
     return names;
@@ -125,7 +125,7 @@ class FakeFiles implements CacheFiles {
   exists(name: string) {
     return this.disk.has(name);
   }
-  list() {
+  async list() {
     return new Map(this.disk);
   }
   uri(name: string) {
@@ -229,7 +229,7 @@ const outlook = (role: Outlook['role'], current: number | null, ...upcoming: (nu
   role, current: current === null ? null : entry(current), upcoming: upcoming.map(item => typeof item === 'number' ? entry(item) : item),
 });
 
-function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false }: {
+async function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false }: {
   seed?: CacheRow[]; settings?: Partial<CacheSettings>; account?: string; online?: boolean; files?: FakeFiles; downloaded?: (trackId: string) => boolean;
   /** The native engine plays, and keeps what it streams. */
   native?: boolean;
@@ -246,7 +246,7 @@ function setup({ seed = [], settings = {}, account = 'a', online = true, files =
   });
   const changed: number[] = [];
   cache.onFilesChanged(trackId => changed.push(numberOf(trackId)));
-  cache.start();
+  await cache.start();
   cache.setOnline(online);
   const settle = async () => {
     for (let round = 0; round < 5; round += 1) await vi.advanceTimersByTimeAsync(0);
@@ -281,7 +281,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('StreamingCache', () => {
   it('fetches the next two entries, then the stream being played, and records each file', async () => {
-    const { cache, index, files, source, changed, settle } = setup();
+    const { cache, index, files, source, changed, settle } = await setup();
     cache.setOutlook(outlook('active', 1, 2, 3, 4));
     await settle();
     expect(source.describes).toEqual(['2:original', '3:original']);
@@ -311,7 +311,7 @@ describe('StreamingCache', () => {
   });
 
   it('plays a cached track from its file, with the server’s normalization', async () => {
-    const { cache } = setup({ seed: [row(2), row(3, { quality: 'high' })] });
+    const { cache } = await setup({ seed: [row(2), row(3, { quality: 'high' })] });
     expect(cache.playback(id(2), 'original')).toMatchObject({
       url: 'file:///cache/seed-2-original.flac', fileId: id(702), expiresAt: '2100-01-01T00:00:00.000Z', normalization: { trackGainDb: -4, albumGainDb: -5 },
     });
@@ -324,7 +324,7 @@ describe('StreamingCache', () => {
   });
 
   it('keeps the cover of a cached track and removes it with the last track that uses it', async () => {
-    const { cache, files, finish } = setup();
+    const { cache, files, finish } = await setup();
     cache.setOutlook(outlook('active', 1, 2));
     await finish();
     expect(cache.artworkUri(id(800))).toBe(`file:///cache/art-${id(800)}.webp`);
@@ -335,7 +335,7 @@ describe('StreamingCache', () => {
   });
 
   it('forgets the copies of tracks the server now serves another file for, and fetches the near ones again', async () => {
-    const { cache, index, files, source, changed, settle, finish } = setup({ seed: [row(2), row(3), row(9)] });
+    const { cache, index, files, source, changed, settle, finish } = await setup({ seed: [row(2), row(3), row(9)] });
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
     // The stream being played is on its way when the user picks another version of it and of 2.
@@ -356,7 +356,7 @@ describe('StreamingCache', () => {
 
   it('removes the least recently played files once a new one takes it over the limit', async () => {
     const seed = [row(10, { playedAt: 100 }), row(11, { playedAt: 300 }), row(12, { addedAt: 200 })];
-    const { cache, index, files, changed, settle, finish } = setup({ seed, settings: { limitBytes: 3500 } });
+    const { cache, index, files, changed, settle, finish } = await setup({ seed, settings: { limitBytes: 3500 } });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     files.fetches[0]!.complete();
@@ -378,7 +378,7 @@ describe('StreamingCache', () => {
     for (const name of ['seed-50-original.flac', 'seed-51-original.flac']) files.disk.set(name, 1000);
     files.disk.set('art-shared.webp', 10);
     const seed = [row(10, { playedAt: 200, art: 'art-shared.webp' }), row(11, { playedAt: 300 })];
-    const { cache, index, settle } = setup({ seed, files, settings: { limitBytes: 4500 } });
+    const { cache, index, settle } = await setup({ seed, files, settings: { limitBytes: 4500 } });
     // Within the limit together: nothing goes, and the cover both accounts use stays.
     expect(other.tracks()).toEqual([50, 51]);
     expect(files.disk.has('art-shared.webp')).toBe(true);
@@ -393,13 +393,13 @@ describe('StreamingCache', () => {
     expect(files.disk.has('art-shared.webp')).toBe(false);
   });
 
-  it('removes another account’s files when that account is removed, and leaves its own', () => {
+  it('removes another account’s files when that account is removed, and leaves its own', async () => {
     const files = new FakeFiles();
     const other = new MemoryIndex('b');
     other.put([row(50, { art: 'art-other.webp' })]);
     files.disk.set('seed-50-original.flac', 1000);
     files.disk.set('art-other.webp', 10);
-    const { cache, index } = setup({ seed: [row(10)], files });
+    const { cache, index } = await setup({ seed: [row(10)], files });
     cache.forgetAccount('b');
     expect(other.tracks()).toEqual([]);
     expect(index.tracks()).toEqual([10]);
@@ -408,7 +408,7 @@ describe('StreamingCache', () => {
 
   it('evicts at once when the limit is lowered, but never what plays or follows', async () => {
     const seed = [row(1, { playedAt: 1 }), row(2, { playedAt: 2 }), row(3, { playedAt: 900 }), row(4, { playedAt: 800 })];
-    const { cache, index, files, changed, settle } = setup({ seed });
+    const { cache, index, files, changed, settle } = await setup({ seed });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     cache.setSettings({ limitBytes: 3000 });
@@ -424,7 +424,7 @@ describe('StreamingCache', () => {
   });
 
   it('turned off, fetches nothing and lets go of everything as the player does', async () => {
-    const { cache, index, files, settle } = setup({ seed: [row(1), row(2), row(5)] });
+    const { cache, index, files, settle } = await setup({ seed: [row(1), row(2), row(5)] });
     cache.setOutlook(outlook('active', 1, 2, 3, 4));
     await settle();
     expect(files.active().map(fetch => fetch.url)).toEqual([`https://music.test/api/v1/stream/${id(703)}?sig=x`]);
@@ -439,7 +439,7 @@ describe('StreamingCache', () => {
   });
 
   it('stops fetches the queue moved away from and discards what they had', async () => {
-    const { cache, index, files, source, settle, finish } = setup();
+    const { cache, index, files, source, settle, finish } = await setup();
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
     const [second, third] = files.fetches;
@@ -454,6 +454,59 @@ describe('StreamingCache', () => {
     expect(files.audio()).toHaveLength(3);
   });
 
+  it('reads the index off the launch path: nothing plays, fetches or changes from the cache until it has', async () => {
+    const files = new FakeFiles();
+    const index = new MemoryIndex();
+    index.put([row(1), row(2)]);
+    for (const item of [row(1), row(2)]) files.disk.set(item.file, item.bytes);
+    let read: () => void = () => undefined;
+    const load = index.load.bind(index);
+    index.load = () => new Promise(resolve => { read = () => void load().then(resolve); });
+    const source = new FakeSource();
+    const streams = new FakeStreams(files);
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source, downloaded: () => false, settleMs: 0, streams,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    const started = cache.start();
+    let ready = false;
+    void cache.ready.then(() => { ready = true; });
+    cache.setOnline(true);
+    cache.setOutlook(outlook('active', 1, 2, 3));
+    // Asked for before the rows are there, done once they are.
+    cache.forget([id(2)]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(ready).toBe(false);
+    expect(cache.playback(id(1), 'original')).toBeNull();
+    expect(cache.streamKey(entry(4), 'original', descriptorFor(id(4), 'original'))).toBeNull();
+    expect(source.describes).toEqual([]);
+    expect(index.row(2)).toBeDefined();
+
+    read();
+    await started;
+    expect(ready).toBe(true);
+    expect(cache.playback(id(1), 'original')?.url).toBe(`file:///cache/${row(1).file}`);
+    expect(index.row(1)?.playedAt).toBe(Date.now());
+    await vi.advanceTimersByTimeAsync(0);
+    // 3 is fetched once the rows are read, and 2 once it is forgotten.
+    expect(index.row(2)).toBeUndefined();
+    expect(source.describes).toEqual(['3:original', '2:original']);
+    cache.dispose();
+  });
+
+  it('is ready, with nothing in it, when disposed before the index is read', async () => {
+    const index = new MemoryIndex();
+    index.load = () => new Promise(() => undefined);
+    const cache = new StreamingCache({
+      index, files: new FakeFiles(), network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    void cache.start();
+    cache.dispose();
+    await cache.ready;
+    expect(cache.summary()).toEqual({ usedBytes: 0, count: 0 });
+  });
+
   it('waits for the queue to settle before fetching', async () => {
     const files = new FakeFiles();
     const index = new MemoryIndex();
@@ -462,7 +515,7 @@ describe('StreamingCache', () => {
       index, files, network: new FakeNetwork(), source, downloaded: () => false,
       settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
     });
-    cache.start();
+    await cache.start();
     cache.setOnline(true);
     for (const current of [1, 2, 3, 4]) {
       cache.setOutlook(outlook('active', current, current + 1, current + 2));
@@ -475,7 +528,7 @@ describe('StreamingCache', () => {
   });
 
   it('follows the network: the cellular quality on cellular, nothing with Data Saver there', async () => {
-    const { cache, index, files, network, source, settle, finish } = setup();
+    const { cache, index, files, network, source, settle, finish } = await setup();
     network.set('cellular');
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
@@ -499,7 +552,7 @@ describe('StreamingCache', () => {
   });
 
   it('keeps a replaced copy’s file until the player lets go of it', async () => {
-    const { cache, index, files, changed, settle, finish } = setup({ seed: [row(2, { quality: 'high', playedAt: 50 })] });
+    const { cache, index, files, changed, settle, finish } = await setup({ seed: [row(2, { quality: 'high', playedAt: 50 })] });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     await finish();
@@ -514,7 +567,7 @@ describe('StreamingCache', () => {
   });
 
   it('does not fetch downloads, or anything while another device plays', async () => {
-    const { cache, files, source, settle } = setup({ downloaded: trackId => trackId === id(2) });
+    const { cache, files, source, settle } = await setup({ downloaded: trackId => trackId === id(2) });
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
     expect(source.describes).toEqual(['3:original', '1:original']);
@@ -524,7 +577,7 @@ describe('StreamingCache', () => {
   });
 
   it('fetches only while the server is reachable', async () => {
-    const { cache, source, settle } = setup({ online: false });
+    const { cache, source, settle } = await setup({ online: false });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     expect(source.describes).toEqual([]);
@@ -533,7 +586,7 @@ describe('StreamingCache', () => {
     expect(source.describes).toEqual(['2:original', '1:original']);
   });
 
-  it('reconciles with the folder at launch: purged files and strays, keeping other accounts’ files', () => {
+  it('reconciles with the folder at launch: purged files and strays, keeping other accounts’ files', async () => {
     const files = new FakeFiles();
     const other = new MemoryIndex('b');
     other.put([row(50), row(51)]);
@@ -542,7 +595,7 @@ describe('StreamingCache', () => {
     files.disk.set('art-kept.webp', 10);
     files.disk.set('art-stray.webp', 10);
     const seed = [row(1, { art: 'art-kept.webp' }), row(2), row(3), row(4, { art: 'art-gone.webp' })];
-    const { cache, index } = setup({ seed, files: Object.assign(files, {}) });
+    const { cache, index } = await setup({ seed, files: Object.assign(files, {}) });
     // What `setup` put on disk for the seed is undone for two of them, as the system would.
     files.disk.delete('seed-2-original.flac');
     files.disk.set('seed-3-original.flac', 400);
@@ -551,7 +604,7 @@ describe('StreamingCache', () => {
       index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
       settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
     });
-    second.start();
+    await second.start();
     expect(index.tracks()).toEqual([1, 4]);
     expect(second.has(id(2))).toBe(false);
     expect(index.row(4)!.art).toBeNull();
@@ -563,7 +616,7 @@ describe('StreamingCache', () => {
   });
 
   it('forgets a file that vanished while the app ran, the moment it is asked for', async () => {
-    const { cache, index, files, changed } = setup({ seed: [row(2)] });
+    const { cache, index, files, changed } = await setup({ seed: [row(2)] });
     files.disk.delete('seed-2-original.flac');
     expect(cache.playback(id(2), 'original')).toBeNull();
     expect(cache.has(id(2))).toBe(false);
@@ -572,7 +625,7 @@ describe('StreamingCache', () => {
   });
 
   it('asks about a cached file once a day, and fetches again one the server replaced', async () => {
-    const { cache, index, files, source, changed, settle, finish } = setup({ seed: [row(2, { checkedAt: Date.now() - day - 1 }), row(3, { checkedAt: Date.now() - day - 1 })] });
+    const { cache, index, files, source, changed, settle, finish } = await setup({ seed: [row(2, { checkedAt: Date.now() - day - 1 }), row(3, { checkedAt: Date.now() - day - 1 })] });
     source.fileIds.set(id(3), id(999));
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
@@ -587,7 +640,7 @@ describe('StreamingCache', () => {
   });
 
   it('tries a failed fetch again later, and leaves alone a track the server does not have', async () => {
-    const { cache, index, files, source, settle, finish } = setup();
+    const { cache, index, files, source, settle, finish } = await setup();
     source.missing.add(id(3));
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
@@ -607,7 +660,7 @@ describe('StreamingCache', () => {
   });
 
   it('gives up on a track after three failures, until it comes round again', async () => {
-    const { cache, files, source, settle } = setup();
+    const { cache, files, source, settle } = await setup();
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     const tries = () => source.describes.filter(item => item.startsWith('2:')).length;
@@ -626,7 +679,7 @@ describe('StreamingCache', () => {
   });
 
   it('discards a file that arrived short', async () => {
-    const { cache, index, files, settle } = setup();
+    const { cache, index, files, settle } = await setup();
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     files.fetches[0]!.complete(600, 1000);
@@ -636,7 +689,7 @@ describe('StreamingCache', () => {
   });
 
   it('does not fetch a file bigger than the room the limit leaves', async () => {
-    const { cache, index, files, source, settle, finish } = setup({ settings: { limitBytes: 5000 } });
+    const { cache, index, files, source, settle, finish } = await setup({ settings: { limitBytes: 5000 } });
     source.bytes = 9000;
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
@@ -651,7 +704,7 @@ describe('StreamingCache', () => {
 
   it('lets go of a transcode that arrived bigger than its estimate and the room, and does not fetch it again', async () => {
     // A second at 256 kbps is guessed at 32,000 bytes. Once 2 holds 1000, the room left is 33,100.
-    const { cache, index, files, source, settle } = setup({ settings: { limitBytes: 34_100, wifiQuality: 'high' } });
+    const { cache, index, files, source, settle } = await setup({ settings: { limitBytes: 34_100, wifiQuality: 'high' } });
     const fetchOf = (n: number) => files.active().find(fetch => fetch.url.includes(id(700 + n)));
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
@@ -676,9 +729,9 @@ describe('StreamingCache', () => {
 
   it('keeps a cover that another track lets go of while its fetch is finishing', async () => {
     const cover = `art-${id(800)}.webp`;
-    const { cache, index, files, source, settle } = setup({ seed: [row(5, { art: cover, bytes: 5000 })] });
+    const { cache, index, files, source, settle } = await setup({ seed: [row(5, { art: cover, bytes: 5000 })] });
     files.disk.set(cover, 10);
-    cache.start();
+    await cache.start();
     // Between finding the cover and writing the row (a few microtasks), the only other row using the cover goes.
     let dropped = false;
     source.track.mockImplementation(trackId => {
@@ -700,7 +753,7 @@ describe('StreamingCache', () => {
   });
 
   it('after Clear, stops its fetches and fetches nothing until the queue moves on', async () => {
-    const { cache, index, files, source, settle, finish } = setup({ seed: [row(1)] });
+    const { cache, index, files, source, settle, finish } = await setup({ seed: [row(1)] });
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
     const running = files.active();
@@ -717,7 +770,7 @@ describe('StreamingCache', () => {
   });
 
   it('clears everything, sparing only the bytes the player holds until it lets go', async () => {
-    const { cache, index, files, changed, settle } = setup({ seed: [row(1), row(2), row(7), row(8)], online: false });
+    const { cache, index, files, changed, settle } = await setup({ seed: [row(1), row(2), row(7), row(8)], online: false });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     changed.length = 0;
@@ -733,7 +786,7 @@ describe('StreamingCache', () => {
   });
 
   it('tells its readers when it changes, and what is in it', async () => {
-    const { cache, finish } = setup();
+    const { cache, finish } = await setup();
     const listener = vi.fn();
     cache.subscribe(listener);
     const version = cache.getFilesVersion();
@@ -749,7 +802,7 @@ describe('StreamingCache', () => {
 
 describe('StreamingCache with the native engine', () => {
   it('keeps the stream the engine plays instead of fetching it again, and fetches ahead through the engine', async () => {
-    const { cache, index, files, source, streams, settle, play } = setup({ native: true });
+    const { cache, index, files, source, streams, settle, play } = await setup({ native: true });
     cache.setOutlook(outlook('active', 1, 2, 3, 4));
     expect(play(1)).toBe(keyOf(1));
     await settle();
@@ -781,7 +834,7 @@ describe('StreamingCache with the native engine', () => {
   });
 
   it('keeps what plays on cellular too, even at Data Saver, where it fetches nothing ahead', async () => {
-    const { cache, index, network, source, streams, settle, play } = setup({ native: true, settings: { cellularQuality: 'data_saver' } });
+    const { cache, index, network, source, streams, settle, play } = await setup({ native: true, settings: { cellularQuality: 'data_saver' } });
     network.set('cellular');
     cache.setOutlook(outlook('active', 1, 2, 3));
     const key = play(1, 'data_saver')!;
@@ -794,7 +847,7 @@ describe('StreamingCache with the native engine', () => {
   });
 
   it('leaves a fetch of the track that starts playing to finish, since the engine plays that very download', async () => {
-    const { cache, index, streams, settle, play } = setup({ native: true });
+    const { cache, index, streams, settle, play } = await setup({ native: true });
     cache.setOutlook(outlook('active', 1, 2, 3));
     await settle();
     expect(streams.active()).toEqual([keyOf(2), keyOf(3)]);
@@ -810,7 +863,7 @@ describe('StreamingCache with the native engine', () => {
   });
 
   it('cancels a fetch the queue moved away from, and tries again later one the engine gave up', async () => {
-    const { cache, source, streams, settle } = setup({ native: true });
+    const { cache, source, streams, settle } = await setup({ native: true });
     cache.setOutlook(outlook('active', 1, 2));
     await settle();
     streams.drop(keyOf(2));
@@ -825,7 +878,7 @@ describe('StreamingCache with the native engine', () => {
   });
 
   it('deletes a file the engine hands over that it was not asked to keep, or that is bigger than the whole cache', async () => {
-    const { cache, index, files, streams, settle, play } = setup({ native: true, settings: { limitBytes: 5000 } });
+    const { cache, index, files, streams, settle, play } = await setup({ native: true, settings: { limitBytes: 5000 } });
     cache.setOutlook(outlook('active', 1));
     const stranger = streams.complete('somebody-else:original');
     play(1);
@@ -836,25 +889,25 @@ describe('StreamingCache with the native engine', () => {
   });
 
   it('names no stream when it would keep nothing: the cache off or just cleared, or a downloaded track', async () => {
-    const off = setup({ native: true, settings: { limitBytes: 0 } });
+    const off = await setup({ native: true, settings: { limitBytes: 0 } });
     off.cache.setOutlook(outlook('active', 1));
     expect(off.play(1)).toBeNull();
 
-    const cleared = setup({ native: true });
+    const cleared = await setup({ native: true });
     cleared.cache.setOutlook(outlook('active', 1));
     cleared.cache.clear();
     expect(cleared.play(1)).toBeNull();
 
-    const downloaded = setup({ native: true, downloaded: trackId => trackId === id(1) });
+    const downloaded = await setup({ native: true, downloaded: trackId => trackId === id(1) });
     expect(downloaded.play(1)).toBeNull();
     expect(downloaded.play(2)).toBe(keyOf(2));
 
     // The classic player streams by itself: nothing to name.
-    expect(setup().play(1)).toBeNull();
+    expect((await setup()).play(1)).toBeNull();
   });
 
   it('gives its file up to a download of exactly that stream, forgetting it without deleting it', async () => {
-    const { cache, index, files, changed } = setup({ native: true, seed: [row(2), row(3, { quality: 'high' })] });
+    const { cache, index, files, changed } = await setup({ native: true, seed: [row(2), row(3, { quality: 'high' })] });
     cache.setOutlook(outlook('active', 2, 3));
     expect(cache.take(id(2), { fileId: id(999), profile: 'original' })).toBeNull();
     expect(cache.take(id(3), { fileId: id(703), profile: 'original' })).toBeNull();
@@ -868,9 +921,9 @@ describe('StreamingCache with the native engine', () => {
 
   it('plays the native engine’s fragmented MP4 copies only with that engine, and the classic player replaces them', async () => {
     const native = (n: number) => row(n, { quality: 'high', file: `native-${n}.mp4`, descriptor: { ...row(n, { quality: 'high' }).descriptor, profile: 'opus_mp4_192', mime: 'audio/mp4', codec: 'opus' } });
-    expect(setup({ native: true, seed: [native(2)] }).cache.playback(id(2), 'high')?.url).toBe('file:///cache/native-2.mp4');
+    expect((await setup({ native: true, seed: [native(2)] })).cache.playback(id(2), 'high')?.url).toBe('file:///cache/native-2.mp4');
 
-    const { cache, index, files, source, finish, settle } = setup({ seed: [native(2)], settings: { wifiQuality: 'high' } });
+    const { cache, index, files, source, finish, settle } = await setup({ seed: [native(2)], settings: { wifiQuality: 'high' } });
     expect(cache.playback(id(2), 'high')).toBeNull();
     expect(cache.has(id(2))).toBe(false);
     cache.setOutlook(outlook('active', 1, 2));
@@ -884,8 +937,8 @@ describe('StreamingCache with the native engine', () => {
     expect(files.disk.has('native-2.mp4')).toBe(false);
   });
 
-  it('with the classic player, keeps a file it may be playing rather than give it to a download', () => {
-    const { cache } = setup({ seed: [row(2), row(5)] });
+  it('with the classic player, keeps a file it may be playing rather than give it to a download', async () => {
+    const { cache } = await setup({ seed: [row(2), row(5)] });
     cache.setOutlook(outlook('active', 2, 3));
     expect(cache.take(id(2), { fileId: id(702), profile: 'original' })).toBeNull();
     expect(cache.take(id(5), { fileId: id(705), profile: 'original' })?.uri).toBe('file:///cache/seed-5-original.flac');
