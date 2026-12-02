@@ -56,8 +56,8 @@ public final class ListsModule: Module {
     }.runOnQueue(.main)
 
     /** Scrolls the list back to its top, as a tab tapped again does. */
-    AsyncFunction("scrollToTop") { (listId: String) in
-      ListRegistry.shared.existing(listId)?.view?.scrollToTop(animated: true)
+    AsyncFunction("scrollToTop") { (listId: String, animated: Bool) in
+      ListRegistry.shared.existing(listId)?.view?.scrollToTop(animated: animated)
     }.runOnQueue(.main)
 
     View(ListView.self) {

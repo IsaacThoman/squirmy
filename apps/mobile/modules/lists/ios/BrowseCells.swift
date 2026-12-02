@@ -20,10 +20,13 @@ protocol BrowseCellDelegate: AnyObject {
 final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
   weak var delegate: BrowseCellDelegate?
   var tileId = ""
+  /** A tile that takes no touches (an earlier search's result) has no menu either. */
+  var enabled = true
   /** The view lifted while the menu shows. */
   weak var preview: UIView?
 
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+    guard enabled else { return nil }
     let id = tileId
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { [weak self] id, number in
@@ -90,7 +93,12 @@ class BrowsePressControl: UIControl {
   @objc private func tapped() { onTap?() }
   @objc private func landed() { onPressIn?() }
 
+  override var isEnabled: Bool {
+    didSet { accessibilityTraits = isEnabled ? .button : [.button, .notEnabled] }
+  }
+
   override func accessibilityActivate() -> Bool {
+    guard isEnabled else { return false }
     onTap?()
     return true
   }
@@ -201,6 +209,7 @@ final class TileView: BrowsePressControl {
     isEnabled = tile.disabled != true
     accessibilityLabel = tile.label ?? tile.title
     menu.tileId = tile.id
+    menu.enabled = isEnabled
     if tile.menu == true, interaction == nil {
       let interaction = UIContextMenuInteraction(delegate: menu)
       addInteraction(interaction)
@@ -329,6 +338,7 @@ final class CollectionRowCell: UICollectionViewCell {
     // An earlier search's results, faded while the next load, take no touches.
     button.isEnabled = row.disabled != true
     menuButton.isEnabled = row.disabled != true
+    menu.enabled = button.isEnabled
     separator.backgroundColor = BrowseMetrics.separator
     let hasMenu = row.menu == true
     chevron.isHidden = hasMenu
@@ -571,9 +581,9 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
     size = nextSize
     self.colors = colors
     self.category = category
+    if rail.frame != contentView.bounds { rail.frame = contentView.bounds }
     if changed {
-      // The rail's height (`railHeight`); a taller tile's titles draw past the cell's bottom.
-      layout.itemSize = CGSize(width: size, height: BrowseMetrics.railHeight(content?.browse ?? BrowseContent(), width: contentView.bounds.width > 0 ? contentView.bounds.width : UIScreen.main.bounds.width, category: category))
+      updateItemSize()
       rail.reloadData()
     }
     if !sameRail {
@@ -605,9 +615,20 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
     rail.visibleCells.compactMap { ($0 as? RailTileCell)?.tile }
   }
 
+  /** The rail's height (`railHeight`), for its width: a taller tile's titles draw past the cell's bottom. */
+  private func updateItemSize() {
+    let width = contentView.bounds.width > 0 ? contentView.bounds.width : UIScreen.main.bounds.width
+    let next = CGSize(width: size, height: BrowseMetrics.railHeight(content?.browse ?? BrowseContent(), width: width, category: category))
+    if layout.itemSize != next { layout.itemSize = next }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    if rail.frame != contentView.bounds { rail.frame = contentView.bounds }
+    if rail.frame != contentView.bounds {
+      rail.frame = contentView.bounds
+      // Wider (an iPad's window resized), the rail measures more tiles for its height.
+      updateItemSize()
+    }
   }
 
   func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
