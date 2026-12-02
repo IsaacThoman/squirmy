@@ -41,7 +41,7 @@ import {
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { mixMenuEntries } from '@/components/music/mix-menu'
-import { LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
+import { HomeSongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
@@ -168,6 +168,36 @@ function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
               onEnqueue: placement => controls.enqueue(playable, placement),
               playlists: library.playlists,
               onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+            })}
+          />
+        )
+      }}
+    </Loaded>
+  )
+}
+
+/** `/home/:section`: all the songs of a Home song row (Most played, Rediscover), from its See all. */
+export function HomeSongsPage() {
+  const sectionId = useParams().section ?? ''
+  const home = useHome()
+  const controls = usePlayerControls()
+  const library = useLibrary()
+  const viewer = useViewer()
+  return (
+    <Loaded query={home} skeleton={<CollectionSkeleton />}>
+      {data => {
+        const section = data.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId)
+        // Home leaves out a row with nothing in it, so a row that emptied has no page.
+        if (!section) return <NotFoundPage />
+        const playable = section.tracks.filter(track => isPlayable(track, viewer))
+        return (
+          <HomeSongsView
+            key={section.id}
+            section={section}
+            menu={mixMenuEntries({
+              onEnqueue: placement => controls.enqueue(playable, placement),
+              playlists: library.playlists,
+              onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, section.tracks) : library.newPlaylist(section.tracks)),
             })}
           />
         )
