@@ -21,9 +21,9 @@ export function useSongListView(sections: readonly SongPageSection[], { name, he
 }): { listProps: SongListViewProps; menus: React.ReactNode } {
   const colors = useColors();
   const listId = useListId(name);
-  const covered = usePlayerCovers();
   const songSections = useMemo(() => sections.map(({ id, songs }) => ({ id, songs })), [sections]);
   const rows = useNativeSongRows(songSections, { onEndReached });
+  const covered = usePlayerCovers(rows.playingHere);
   // The sections' rows and how they are drawn, not the elements a page made this render.
   const shapes = sections.map(section => `${section.id}:${Boolean(section.heading)}:${section.separatorTrailing ?? 0}:${
     Boolean(section.songs.playlist && section.songs.tracks.length > 1)}`).join('|');
