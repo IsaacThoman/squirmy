@@ -7,7 +7,8 @@ import { isoTime, uuidArray } from '../catalog/sql.js'
 import { trackSummaries, type TrackRef } from '../catalog/summaries.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { playlistTrackRefs } from '../userdata/playlists.js'
-import { changeLimit, currentSeq, readLog } from './log.js'
+import { currentSeq } from './log.js'
+import { changeLimit, readLog } from './read.js'
 import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncPlaylist, uniqueTracks } from './rows.js'
 
 type Entry = NonNullable<Awaited<ReturnType<typeof readLog>>['entries']>[number]
