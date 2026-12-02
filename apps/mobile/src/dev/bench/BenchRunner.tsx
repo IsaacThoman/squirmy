@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import Bench, { type DeviceInfo } from '../../../modules/bench';
 import { useAccount } from '../../account/AccountProvider';
+import { useRealtime } from '../../data/realtime';
 import { findServer } from '../../account/server';
 import { usePlaybackActions, useSessionRuntime } from '../../playback';
 import { usePlayerTransition } from '../../player/transition';
@@ -71,8 +72,9 @@ export function BenchRunner() {
   const actions = usePlaybackActions();
   const session = useSessionRuntime();
   const { close } = usePlayerTransition();
-  const latest = useRef({ account, actions, session, close });
-  latest.current = { account, actions, session, close };
+  const { socket } = useRealtime();
+  const latest = useRef({ account, actions, session, close, socket });
+  latest.current = { account, actions, session, close, socket };
   const started = useRef(false);
   const signingIn = useRef(false);
   // Bumped after a sign-in step that changed something, so the next step runs even when the
@@ -126,6 +128,8 @@ export function BenchRunner() {
     network.ignored = [env.host, env.driver].filter((url): url is string => Boolean(url));
     void runAll(env, host, () => ({
       queryClient, api, actions: latest.current.actions, closePlayer: latest.current.close,
+      // As if the server sent it: the socket's own `invalidate` handlers run.
+      serverInvalidate: keys => latest.current.socket?.listeners('invalidate').forEach(listener => listener({ keys })),
       session: latest.current.session!, host, fixtures: env.fixtures, conditions: [],
     }));
   }, [api, env, queryClient, session, signedIn]);

@@ -41,6 +41,9 @@ export const catalogue: readonly CatalogueEntry[] = [
 
   // Detail pages
   { name: 'detail.album.open', driver: true, description: 'Album (13 songs): open, settle, fling, back.', conditions: open },
+  { name: 'detail.album.tap', driver: true, description: 'The first album of the Library\'s Albums grid, opened with a real tap (the tile hands over its summary and starts the request as the finger lands): open, settle, fling, back.', conditions: open },
+  { name: 'detail.artist.tap', driver: true, description: 'The first artist of the Library\'s Artists, opened with a real tap: open, settle, fling, back.', conditions: open },
+  { name: 'detail.playlist.tap', driver: true, description: 'The first playlist of the Library\'s Playlists, opened with a real tap: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-multidisc.open', driver: true, description: 'Album with 3 discs: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-huge.open', driver: true, description: 'Album with 80 songs: open, settle, fling, back.', conditions: open },
   { name: 'detail.artist.open', driver: true, description: 'Artist with ~75 releases: open, settle, fling down, fling its first rail.', conditions: open },
@@ -51,6 +54,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'detail.playlist-small.open', driver: true, description: 'Playlist of ~40 songs: open, settle, fling, back.', conditions: open },
   { name: 'detail.liked.open', driver: true, description: 'Liked Songs (10,000): open, settle, fling down eight times.', conditions: open },
   { name: 'detail.recent.open', driver: true, description: 'Recently Played: open, settle, fling down five times.', conditions: open },
+  { name: 'detail.album.invalidations', description: 'Album open over the Library tab: the server invalidates the library, Home and the album every half second for 10 s, as a scan does; requests and renders.', conditions: play },
   { name: 'detail.genre.open', driver: true, description: 'A genre from Search: open, settle, fling.', conditions: open },
 
   // Search

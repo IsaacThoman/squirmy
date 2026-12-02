@@ -1,11 +1,11 @@
-import { continuesQuery, keepOrder, mergeSearch, searchItemKey, searchItemsOfKind, searchPageItems, type MergedSearch, type SearchItem } from '@squirmy/client-core'
-import { hasSearchFacets, isCatalogSearchKind, queryKeys, type PlaylistSummary, type SearchFacets, type SearchResultKind, type SearchResults } from '@squirmy/contracts'
+import { continuesQuery, keepOrder, mergeSearch, searchItemKey, searchItemsOfKind, searchPageItems, searchPollMs, type MergedSearch, type SearchItem } from '@squirmy/client-core'
+import { hasSearchFacets, queryKeys, type PlaylistSummary, type SearchFacets, type SearchResultKind, type SearchResponse } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useViewer } from '@/player/on-demand-context'
-import { isNotFound, searchQuery } from './queries'
+import { searchQuery } from './queries'
 import { useApi } from './services'
 
 /**
@@ -25,88 +25,44 @@ export type SearchState = {
   catalogPending: boolean
   /** The catalog could not be searched for what is typed; the library's results stand alone. */
   catalogFailed: boolean
-  /** Neither search could be made. */
+  /** The search could not be made. */
   failed: boolean
-  /** Neither search exists on this server. */
-  unavailable: boolean
-  /** Asks both again, after a failure. */
+  /** Asks again after a failure. */
   retry: () => void
   /** A search is being asked again (after Try again): its failure stays shown until the answer. */
   retrying: boolean
 }
 
-type Answer = { key: string; data: SearchResults | null; failed: boolean }
-
-/**
- * How long the library's answer waits for the catalog's before it shows alone. The two are
- * ranked together, so a catalog answer arriving after the library's moves rows; most arrive
- * within this, and the previous results stay on screen meanwhile.
- */
-export const CATALOG_WAIT_MS = 700
-
-/** The last answer the query gave for the term it was asked, never a placeholder kept from another term. */
 const noFacets: SearchFacets = {}
 const filterKey = ({ quality, decade, liked }: SearchFacets) => `${quality ?? ''}:${decade ?? ''}:${liked ? 'liked' : ''}`
-const answerKey = (term: string, facets: SearchFacets) => `${filterKey(facets)}
-${term}`
 
-function useAnswer(kind: 'library' | 'catalog', term: string, facets: SearchFacets) {
-  const query = useQuery({ ...searchQuery(useApi(), kind, term, facets), placeholderData: keepPreviousData, retry: 1 })
-  const [answer, setAnswer] = useState<Answer | null>(null)
-  const key = answerKey(term, facets)
-  const fresh = term.length > 0 && !query.isPlaceholderData && query.data !== undefined
-  if (fresh && (answer?.key !== key || answer.data !== query.data || answer.failed)) setAnswer({ key, data: query.data, failed: false })
-  const failed = term.length > 0 && query.isError && !query.isFetching
-  if (failed && (answer?.key !== key || !answer.failed)) setAnswer({ key, data: null, failed: true })
-  return { answer, refetch: query.refetch, fetching: query.isFetching }
-}
-
-/**
- * Searches as the user types. The library answers in milliseconds, so it is asked at once on
- * every short pause; the catalog needs the network and waits for a longer one. The two are
- * ranked on one scale (client-core's `mergeSearch`), so the list waits for both, or for
- * `CATALOG_WAIT_MS` after the library's, with the last results kept (faded) meanwhile; a slower
- * catalog answer then joins the list where its rows rank. Results never show under a query
- * they do not answer.
- */
-export function useMergedSearch(typed: string, { catalog: requestCatalog = true, playlists, facets = noFacets }: { catalog?: boolean; playlists?: readonly PlaylistSummary[]; facets?: SearchFacets } = {}): SearchState {
+/** Keep the previous answer faded until the current term answers. */
+export function useMergedSearch(typed: string, { active = true, playlists, facets = noFacets }: { active?: boolean; playlists?: readonly PlaylistSummary[]; facets?: SearchFacets } = {}): SearchState {
   const viewer = useViewer()
-  const withCatalog = requestCatalog && !hasSearchFacets(facets)
   const filters = filterKey(facets)
   const term = typed.trim()
-  // What is in the field when the page opens is asked at once: answers already cached (Back to
-  // the search page) then show on the first frame instead of after the debounce.
-  // What is typed settles before it is trimmed: a space just typed means more is coming, so
-  // "blue " does not ask for "blue" on the way to "blue hour".
-  const library = useAnswer('library', useDebounced(typed, 60, typed).trim(), facets)
-  const catalog = useAnswer('catalog', useDebounced(withCatalog ? typed : '', 250, withCatalog ? typed : '').trim(), facets)
-
-  const exactLibrary = library.answer?.key === answerKey(term, facets) ? library.answer : null
-  const exactCatalog = withCatalog && catalog.answer?.key === answerKey(term, facets) ? catalog.answer : null
-  const catalogPending = withCatalog && !exactCatalog
-  // The library's answer has waited long enough for the catalog's.
-  const [waited, setWaited] = useState<string | null>(null)
-  useEffect(() => {
-    if (!exactLibrary || !catalogPending) return
-    const timer = setTimeout(() => setWaited(exactLibrary.key), CATALOG_WAIT_MS)
-    return () => clearTimeout(timer)
-  }, [exactLibrary, catalogPending])
-
+  // Initial deep links can use cached results immediately. Debounce the raw text before trimming.
+  const asked = useDebounced(typed, 250, typed).trim()
+  const query = useQuery({
+    ...searchQuery(useApi(), asked, facets),
+    enabled: active && asked.length > 0,
+    retry: 1,
+    refetchInterval: ({ state }) => active && asked === term && state.data?.catalogStatus === 'pending' && !state.error && searchPollMs,
+  })
+  const exact = term.length > 0 && asked === term
+  const response = exact ? query.data : undefined
+  const failed = exact && !response && query.isError
+  const catalogPending = response?.catalogStatus === 'pending' && !query.isError
+  const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && query.isError)
+  const withPlaylists = !hasSearchFacets(facets)
   const current = useMemo(() => {
-    if (!term) return null
-    const ready = exactCatalog || (exactLibrary && (!catalogPending || waited === exactLibrary.key))
-    if (!ready) return null
-    const options = { query: term, ...(playlists && withCatalog ? { playlists: { query: term, items: playlists } } : {}) }
+    if (!response) return null
+    const options = { query: term, ...(playlists && withPlaylists ? { playlists: { query: term, items: playlists } } : {}) }
     return {
-      term,
-      filters,
-      complete: !catalogPending,
-      results: mergeSearch(exactLibrary?.data, exactCatalog?.data, viewer, options),
-      catalogFailed: Boolean(exactCatalog?.failed),
-      failed: Boolean(exactLibrary?.failed && (!withCatalog || exactCatalog?.failed)),
-      unavailable: exactLibrary?.data === null && !exactLibrary.failed && (!withCatalog || (exactCatalog?.data === null && !exactCatalog.failed)),
+      term, filters, complete: !catalogPending,
+      results: mergeSearch(response.library, response.catalog, viewer, options),
     }
-  }, [term, exactLibrary, exactCatalog, catalogPending, waited, withCatalog, playlists, viewer, filters])
+  }, [term, response, catalogPending, playlists, viewer, filters, withPlaylists])
 
   // Once both answers are in, a later answer for the same query (refetched after music became
   // playable, or after a play) keeps the rows where they were shown.
@@ -124,21 +80,15 @@ export function useMergedSearch(typed: string, { catalog: requestCatalog = true,
   const [shown, setShown] = useState(steady)
   if (steady && steady !== shown) setShown(steady)
 
-  const retry = useEventCallback(() => {
-    void library.refetch()
-    if (withCatalog) void catalog.refetch()
-  })
-  // Only a failure shown is said to be asked again, so answers in flight otherwise make no new object.
-  const retrying = Boolean(steady && (steady.failed || steady.catalogFailed) && (library.fetching || (withCatalog && catalog.fetching)))
-  // One object per answer, so views can tell new results from a render.
+  const retry = useEventCallback(() => { void query.refetch() })
+  const retrying = (failed || catalogFailed) && query.isFetching
   return useMemo(() => {
-    const base = { catalogPending, retry, retrying: false, catalogFailed: false, failed: false, unavailable: false }
-    if (!term) return { ...base, results: null, stale: false, catalogPending: false }
-    if (steady) return { ...base, results: steady.results, stale: false, catalogFailed: steady.catalogFailed, failed: steady.failed, unavailable: steady.unavailable, retrying }
-    // Only the same search typed on or deleted back stands in, never an unrelated one.
+    const base = { catalogPending, retry, retrying, catalogFailed, failed }
+    if (!term || failed) return { ...base, results: null, stale: false }
+    if (steady) return { ...base, results: steady.results, stale: false }
     if (shown?.results && shown.filters === filters && shown.term !== term && continuesQuery(term, shown.term)) return { ...base, results: { ...shown.results, top: null }, stale: true }
     return { ...base, results: null, stale: false }
-  }, [term, steady, shown, catalogPending, retry, retrying, filters])
+  }, [term, steady, shown, catalogPending, retry, retrying, filters, failed, catalogFailed])
 }
 
 /** Rows per page of one kind; the server answers at most 50. */
@@ -147,7 +97,7 @@ export const SEARCH_PAGE_SIZE = 30
 const lastOffset = 450
 
 /** One page of a filter's results; it says what it answers, since another filter's or term's pages stand in while one loads. */
-type Page = { term: string; kind: SearchResultKind; filters: string; offset: number; library: SearchResults | null; catalog: SearchResults | null; catalogFailed: boolean }
+type Page = SearchResponse & { term: string; kind: SearchResultKind; filters: string; offset: number }
 
 /**
  * One kind's results for a filter, page by page: each page is the library's and the
@@ -161,26 +111,21 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
   const viewer = useViewer()
   const term = useDebounced(typed, 250, typed).trim()
   const filters = filterKey(facets)
-  const withCatalog = kind !== null && isCatalogSearchKind(kind) && !hasSearchFacets(facets)
   const query = useInfiniteQuery({
-    queryKey: [...queryKeys.search(), 'pages', kind, term, filters],
+    queryKey: [...queryKeys.search(), 'combined-pages', kind, term, filters],
     enabled: kind !== null && term.length > 0,
     initialPageParam: 0,
     queryFn: async ({ pageParam: offset, signal }): Promise<Page> => {
       const params = { q: term, limit: SEARCH_PAGE_SIZE, type: kind!, offset, scope: 'server' as const, ...facets }
-      const [library, catalog] = await Promise.allSettled([api.search.library(params, { signal }), withCatalog ? api.search.catalog(params, { signal }) : null])
-      if (library.status === 'rejected' && (catalog.status === 'rejected' || !withCatalog)) throw library.reason
-      const value = (result: PromiseSettledResult<SearchResults | null>) => (result.status === 'fulfilled' ? result.value : null)
-      // A server without search answers 404 for both: an empty page.
-      const missing = (result: PromiseSettledResult<SearchResults | null>) => result.status === 'rejected' && isNotFound(result.reason)
-      return { term, kind: kind!, filters, offset, library: value(library), catalog: value(catalog), catalogFailed: catalog.status === 'rejected' && !missing(catalog) }
+      return { ...await api.search.find(params, { signal }), term, kind: kind!, filters, offset }
     },
     getNextPageParam: (last: Page) => {
       const full = [last.library, last.catalog].some(answer => searchPageItems(answer, kind!).length >= SEARCH_PAGE_SIZE)
       const next = last.offset + SEARCH_PAGE_SIZE
-      return full && next <= lastOffset ? next : undefined
+      return last.catalogStatus !== 'pending' && full && next <= lastOffset ? next : undefined
     },
     placeholderData: keepPreviousData,
+    refetchInterval: ({ state }) => term === typed.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPollMs,
     staleTime: 60_000,
     retry: 1,
   })
@@ -203,6 +148,7 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
   const answered = query.data?.pages[0]
   // Pages kept from another kind or an unrelated term answer nothing that is asked: none stand in.
   const related = answered !== undefined && answered.kind === kind && answered.filters === filters && (answered.term === typed.trim() || continuesQuery(typed.trim(), answered.term))
+  const catalogPending = query.data?.pages.some(page => page.catalogStatus === 'pending') ?? false
   return {
     items: related ? items : null,
     /** The pages shown are another term's, kept while this one's load. */
@@ -218,7 +164,8 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
      */
     moreFailed: query.isFetchNextPageError,
     error: query.error,
-    catalogFailed: query.data?.pages.some(page => page.catalogFailed) ?? false,
+    catalogPending: catalogPending && !query.isError,
+    catalogFailed: (query.data?.pages.some(page => page.catalogStatus === 'failed') ?? false) || (catalogPending && query.isRefetchError),
     retry: () => void query.refetch(),
   }
 }

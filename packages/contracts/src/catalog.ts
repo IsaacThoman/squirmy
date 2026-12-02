@@ -29,8 +29,11 @@ export type TrackAvailability = z.infer<typeof TrackAvailability>
 export const AlbumAvailability = z.enum(['none', 'on_demand', 'partial', 'full'])
 export type AlbumAvailability = z.infer<typeof AlbumAvailability>
 
-/** Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. */
-export const ART_SIZES = [96, 300, 600, 1200] as const
+/**
+ * Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. 160 is for list
+ * rows: a cover of up to 53 points at 3x, a third of the bytes of 300.
+ */
+export const ART_SIZES = [96, 160, 300, 600, 1200] as const
 export type ArtSize = (typeof ART_SIZES)[number]
 
 export const Artwork = z.object({
@@ -293,12 +296,19 @@ export const AlbumDetail = AlbumSummary.extend({
    */
   library: AlbumLibrary.nullable(),
   /**
-   * Other versions of this album: its other editions (a deluxe beside the standard
-   * edition, the standard edition from a deluxe) and its lead artist's other rows of the
-   * same release, at most 20, the standard edition first. The artist page lists each
-   * release once, so these are not in its discography.
+   * Other versions of this album, as its page shows them after the songs: its other editions
+   * (a deluxe beside the standard edition, the standard edition from a deluxe) and its lead
+   * artist's other rows of the same release, at most 20, the standard edition first, then the
+   * lead artist's releases of the same title (a live or remastered record), newest first.
    */
   versions: z.array(AlbumSummary),
+  /**
+   * More by the album's lead artist (`artist`), shown after the versions: each of the artist's
+   * other releases once, by its plainest title, albums and EPs before singles, newest first, at
+   * most 12. Taken from the artist's page as it stands. Null when there are none, and for
+   * Various Artists, whose discography is everyone's compilations.
+   */
+  moreBy: z.object({ artist: ArtistRef, albums: z.array(AlbumSummary) }).nullable(),
   /**
    * The editions of this album the server holds files of, one per quality tier (see
    * `AlbumVersion`), oldest edition first and best tier first within one. Clients show a

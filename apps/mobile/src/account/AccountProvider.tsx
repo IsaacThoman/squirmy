@@ -8,8 +8,9 @@ import {
 import Constants from 'expo-constants';
 import { AppState, Platform } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
+import { clearHandoffs } from '../data/handoff';
 import {
-  cacheMaxAgeMs, detailMaxAgeMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
+  cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
 import { HttpReach } from '../data/reachability';
 import { announce } from '../inlineFeedback';
@@ -37,10 +38,10 @@ export function createQueryClient() {
     defaultOptions: { queries: { retry: 1, staleTime: 30_000, gcTime: cacheMaxAgeMs, refetchOnWindowFocus: false } },
   });
   // Pages of one item pile up as the user browses; they are kept for a shorter time than the lists.
-  for (const root of ['album', 'artist', 'track', 'playlists']) queryClient.setQueryDefaults([root], { gcTime: detailMaxAgeMs });
+  for (const root of ['album', 'artist', 'track', 'playlists']) queryClient.setQueryDefaults([root], { gcTime: detailMemoryMs });
   queryClient.setQueryDefaults(['playlists', 'list'], { gcTime: cacheMaxAgeMs });
-  queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMaxAgeMs });
-  queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMaxAgeMs });
+  queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMemoryMs });
+  queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMemoryMs });
   return queryClient;
 }
 
@@ -198,12 +199,14 @@ export function AccountProvider({ children }: PropsWithChildren) {
     const release = () => {
       saver.current?.flush();
       stopRestoring();
+      clearHandoffs();
       queryClient.clear();
       pagesRead.current = null;
     };
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
     const open = async (user: { id: string }) => {
       stopRestoring();
+      clearHandoffs();
       queryClient.clear();
       pagesRead.current = null;
       if (server) await restoreCache(queryClient, accountKey(server.url, user.id));

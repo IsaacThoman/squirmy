@@ -4,7 +4,7 @@ import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
   type AcquisitionPolicy, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
-  type ScrobblingStatus, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
+  type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
@@ -221,6 +221,12 @@ export type FakeOptions = { status?: Partial<SetupStatus>; user?: User | null }
 /** An API answering from the fixtures, signed in as the fixture admin unless told otherwise. Every method is a mock. */
 export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
   const socket = new FakeSocket()
+  const playlistMatches = (q: string) => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+    return playlistSummaries.filter(playlist => words.every(word => playlist.name.toLowerCase().includes(word)))
+      .map(playlist => ({ ...playlist, ownerId: currentUser.id }))
+  }
+
   const api = {
     sessions: {
       jam: vi.fn(async (jamId: string) => ({ id: jamId, hostName: 'Robin', members: [{ userId: users[0]!.id, name: 'Robin' }], trackId: null })),
@@ -372,14 +378,17 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       importHistory: vi.fn(async (source: HistoryImportSource): Promise<HistoryImport> => ({ ...historyImport, id: '00000000-0000-4000-8900-000000000002', source, status: 'queued', processed: 0, matched: 0, unmatched: 0 })),
     },
     search: {
-      library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => {
-        const answer = searchPage(searchFixtures(params.q).library, params)
-        if (params.type !== 'playlist') return answer
-        // The server searches the playlists the user can see by name.
-        const words = params.q.toLowerCase().split(/\s+/).filter(Boolean)
-        return { ...answer, playlists: playlistSummaries.filter(playlist => words.every(word => playlist.name.toLowerCase().includes(word))).map(playlist => ({ ...playlist, ownerId: currentUser.id })) }
+      find: vi.fn(async (params: SearchParams): Promise<SearchResponse> => {
+        const { library, catalog } = searchFixtures(params.q)
+        return {
+          library: params.type === 'playlist'
+            ? { ...searchPage(library, params), playlists: playlistMatches(params.q) }
+            : searchPage(library, params),
+          catalog: searchPage(catalog, params),
+          catalogStatus: 'ready',
+        }
       }),
-      catalog: vi.fn(async (params: SearchParams) => searchPage(searchFixtures(params.q).catalog, params)),
+      library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => searchPage(searchFixtures(params.q).library, params)),
     },
     scrobble: {
       status: vi.fn(async () => scrobbling),

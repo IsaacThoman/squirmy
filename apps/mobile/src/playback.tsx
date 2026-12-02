@@ -5,7 +5,7 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -18,7 +18,7 @@ import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
-import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
+import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
@@ -32,6 +32,7 @@ import {
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
+import { nextClock, type Clock, type ClockReading } from './player/clock';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -71,7 +72,7 @@ const idleSnapshot = () => idle;
 const noSubscription = () => () => undefined;
 
 const RuntimeContext = createContext<Runtime | null>(null);
-type Availability = ReturnType<typeof useAvailability>;
+type Availability = ReturnType<typeof useAvailabilityNow>;
 /**
  * Which tracks can play, as of the last render, for commands to read as they run. A ref that
  * never changes: holding the session's commands does not re-render a screen each time a file
@@ -102,7 +103,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
-  const availability = useAvailability();
+  // Read when a command runs: following every file the caches keep would re-render the provider each time.
+  const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
   playable.current = availability;
   const { type } = Network.useNetworkState();
@@ -713,7 +715,7 @@ export function usePlaybackState() {
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
   const track = useTrack(current?.trackId, current?.albumId);
-  const { canPlay, viewer } = useAvailability();
+  const { canPlay, viewer } = useAvailabilityNow();
   const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
   const device = runtime?.device;
   const rows = useDeviceRows(device, devices, session.activeDeviceId, session.playing, away);
@@ -946,14 +948,63 @@ export function usePosition(enabled = true): number {
   return usePositionValue(250, enabled, identityPosition);
 }
 
+/**
+ * The current entry's clock, for a view that keeps time itself (the native scrubber), capped
+ * at `durationMs`. It changes only when the clock moves (a seek, a new song, play and pause, a
+ * stall), so nothing re-renders as it ticks. While it moves, the app is on screen and
+ * `enabled`, the position is read again every second and the clock set again only if it has
+ * drifted (`nextClock`): an engine that started late, or buffers without the session saying so.
+ */
+export function usePositionClock(durationMs: number, enabled = true): Clock {
+  const runtime = useContext(RuntimeContext);
+  const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
+  const rate = useSessionValue(({ session }) => session.rate ?? 1);
+  const key = useSessionValue(clockKey);
+  const active = useAppActive();
+  const [clock, setClock] = useState(() => {
+    const at = Date.now();
+    return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
+  });
+  useEffect(() => {
+    let before: ClockReading | undefined;
+    const read = (checking: boolean) => {
+      const reading = { positionMs: runtime?.seeks.position() ?? 0, at: Date.now() };
+      setClock(current => nextClock(current, reading, moving ? rate : 0, durationMs, checking ? before : undefined));
+      before = reading;
+    };
+    read(false);
+    if (!runtime) return;
+    // A seek kept for a song still being fetched moves the position without a session change.
+    const stopSeeks = runtime.seeks.subscribe(() => read(false));
+    if (!enabled || !active || !moving) return stopSeeks;
+    const timer = setInterval(() => read(true), 1000);
+    return () => {
+      stopSeeks();
+      clearInterval(timer);
+    };
+  }, [active, durationMs, enabled, key, moving, rate, runtime]);
+  return clock;
+}
+
+/** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
+function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
+  const { current, positionMs, anchorAt, rate } = session;
+  return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
+}
+
 // Narrow subscriptions. A component that shows one fact about the session reads it here
 // and re-renders only when that fact changes, not on every session broadcast.
 
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
 /** Who added the entry, by name, while the session is in a jam; null otherwise. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
-  const jam = useSessionValue(({ session }) => session.jam);
+  const jam = useJam();
   return jam ? addedByName({ jam }, entry) : null;
+}
+
+/** The listening session the session is in ("Listen together"), which names who added each entry. */
+export function useJam(): JamInfo | undefined {
+  return useSessionValue(({ session }) => session.jam);
 }
 
 function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {
@@ -1016,10 +1067,7 @@ export function useActiveLyricLine(lines: readonly LyricLine[] | undefined, inte
 function usePositionValue(intervalMs: number, enabled: boolean, project: (position: number) => number): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
-  const clock = useSessionValue(({ session, isActiveDevice }) => {
-    const { current, positionMs, anchorAt, rate } = session;
-    return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
-  });
+  const clock = useSessionValue(clockKey);
   const active = useAppActive();
   const [reading, setReading] = useState(() => ({ project, value: project(runtime?.seeks.position() ?? 0) }));
   useEffect(() => {
