@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
 import { albums, artists, assets, likes, lyrics, mediaFiles, recordingArtists, recordings, releaseTracks } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
+import { updateServerSettings } from '../../lib/settings.js'
 import { createAsset } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
@@ -40,7 +41,8 @@ describe('summaries', () => {
     expect(result.map((track) => track.title)).toEqual(['Noon', 'Dawn', 'Dawn', 'Dawn'])
 
     const [noonSummary, dawnSummary, dawnInCompilation, unowned] = result
-    expect(noonSummary).toMatchObject({ liked: true, hasLyrics: false, disc: 2, position: 1, availability: 'server' })
+    // Never looked up: the lyrics route will look.
+    expect(noonSummary).toMatchObject({ liked: true, hasLyrics: null, disc: 2, position: 1, availability: 'server' })
     expect(noonSummary!.album).toEqual({ id: original.albumId, title: 'First Light', artwork: { id: cover.id, color: '#112233', thumbhash: 'AAAA' } })
     expect(dawnSummary).toMatchObject({ liked: false, hasLyrics: true, disc: 1, position: 1, durationMs: dawn!.durationMs })
     expect(dawnSummary!.artists).toEqual([{ id: artist.id, name: 'Mira Vale' }, { id: guest.id, name: 'Lune Park' }])
@@ -48,6 +50,26 @@ describe('summaries', () => {
     expect(dawnInCompilation!.album?.id).toBe(compilation.albumId)
     // Without a context or an owned file, the first release track decides.
     expect(unowned).toMatchObject({ availability: 'none', album: { id: compilation.albumId, artwork: null }, position: 2 })
+  })
+
+  it('tells lyrics the server has none of from lyrics it has not looked up yet', async () => {
+    const user = await createUser()
+    const album = await createAlbum({ tracks: [{ title: 'Found' }, { title: 'Missed' }, { title: 'Unasked' }], owned: true })
+    const [found, missed, unasked] = album.tracks.map((track) => track.recordingId)
+    await db.insert(lyrics).values([
+      { recordingId: found!, synced: '[00:01.00]la', source: 'lrclib' },
+      { recordingId: missed!, source: 'none' },
+    ])
+    const ids = [{ id: found! }, { id: missed! }, { id: unasked! }]
+    expect((await trackSummaries(user.id, ids)).map((track) => track.hasLyrics)).toEqual([true, false, null])
+
+    // With lookups off nothing will look, so a track without lyrics has none.
+    await updateServerSettings({ lrclibEnabled: false })
+    try {
+      expect((await trackSummaries(user.id, ids)).map((track) => track.hasLyrics)).toEqual([true, false, false])
+    } finally {
+      await updateServerSettings({ lrclibEnabled: true })
+    }
   })
 
   it('prefers the album of an owned file over the first release track', async () => {
