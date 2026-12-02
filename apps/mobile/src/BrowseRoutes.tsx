@@ -6,6 +6,7 @@ import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useM
 import { useSharedPagePrefetch } from './data/queries';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
+import { frontScreen } from './frontScreen';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { forgetScreen, ScreenKeyContext, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
