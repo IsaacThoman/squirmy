@@ -442,7 +442,7 @@ export function SearchPage() {
   const term = typed.trim()
   const parsed = SearchFacets.safeParse(Object.fromEntries(params))
   const facets = parsed.success ? parsed.data : {}
-  const all = useMergedSearch(typed, { playlists: library.ownPlaylists, facets })
+  const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
   const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' ? {} : facets)
   const recents = useRecentSearches(user.id)
   const show = (q: string, next: SearchFilter, selected = facets) => {
@@ -460,15 +460,15 @@ export function SearchPage() {
     if (filter === 'all') {
       return {
         items: allItems, creditItems: all.results?.creditItems, stale: all.stale, pending: Boolean(allItems) && !all.stale && all.catalogPending,
-        failed: all.failed, catalogFailed: all.catalogFailed, unavailable: all.unavailable, retry: all.retry, retrying: all.retrying,
+        failed: all.failed, catalogFailed: all.catalogFailed, retry: all.retry, retrying: all.retrying,
       }
     }
     // Until the filter's own first page arrives, the mixed list's rows of that kind stand in. The
     // mixed list has no lyric snippets (its lyric matches are songs), so Lyrics waits for its page.
     const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
     return {
-      items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || (standIn !== null && pages.loading),
-      failed: pages.failed, catalogFailed: pages.catalogFailed, unavailable: false, retry: pages.retry, retrying: pages.loading,
+      items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || pages.catalogPending || (standIn !== null && pages.loading),
+      failed: pages.failed, catalogFailed: pages.catalogFailed, retry: pages.retry, retrying: pages.loading,
       hasMore: pages.hasMore, loadMore: pages.loadMore, moreFailed: pages.moreFailed, moreError: pages.error,
     }
   }, [all, pages, filter])

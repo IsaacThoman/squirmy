@@ -66,7 +66,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('library search performance', () => {
         times.push(`${kind} ${ms.toFixed(1)}`)
       }
       const started = performance.now()
-      const response = await app.inject({ url: `/api/v1/search/library?q=${encodeURIComponent(query)}`, headers: user.headers })
+      const response = await app.inject({ url: `/api/v1/search?catalog=false&q=${encodeURIComponent(query)}`, headers: user.headers })
       expect(response.statusCode).toBe(200)
       report.push(`${JSON.stringify(query).padEnd(48)} ${times.join(' ms, ')} ms; route ${(performance.now() - started).toFixed(1)} ms`)
     }
@@ -113,7 +113,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('library search performance', () => {
       const matches = await lyricMatches(user.id, query, { limit: 10, offset: 0, scope: 'server', facets: {} })
       const scored = performance.now() - started
       const route = performance.now()
-      const response = await app.inject({ url: `/api/v1/search/library?q=${encodeURIComponent(query)}&scope=server`, headers: user.headers })
+      const response = await app.inject({ url: `/api/v1/search?catalog=false&q=${encodeURIComponent(query)}&scope=server`, headers: user.headers })
       expect(response.statusCode).toBe(200)
       report.push(`${JSON.stringify(query).padEnd(40)} candidates ${(plan['Planning Time'] + plan['Execution Time']).toFixed(1)} ms; Lyrics filter ${scored.toFixed(1)} ms; global search route ${(performance.now() - route).toFixed(1)} ms; ${indexed ? 'index' : 'no index'}; first ${matches[0]?.strength.toFixed(2) ?? '-'}`)
       if (query.includes(rare(3907))) expect(matches[0]?.id).toBe(planted!.id)

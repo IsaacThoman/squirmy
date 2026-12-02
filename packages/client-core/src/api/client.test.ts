@@ -117,11 +117,13 @@ describe('createApiClient', () => {
   })
 
   it('passes an abort signal through to fetch', async () => {
-    const fetch = respond(200, { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
+    const library = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] }
+    const fetch = respond(200, { library, catalog: null, catalogStatus: 'ready' })
     const api = createApiClient({ baseUrl: '', fetch })
     const signal = { aborted: false }
-    await api.search.library({ q: 'blue' }, { signal })
-    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search/library?q=blue')
+    await expect(api.search.find({ q: 'blue' }, { signal })).resolves.toMatchObject({ library, catalogStatus: 'ready' })
+    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search?q=blue')
+    expect(fetch).toHaveBeenCalledOnce()
     expect(fetch.mock.calls[0]![1].signal).toBe(signal)
   })
 })

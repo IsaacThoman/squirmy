@@ -159,8 +159,8 @@ export const apiRoutes = {
   'sessions.jam': 'GET /jams/:id',
   'sessions.jamPeople': 'GET /jams/people',
 
-  'search.library': 'GET /search/library',
-  'search.catalog': 'GET /search/catalog',
+  'search.find': 'GET /search',
+  'search.library': 'GET /search',
 
   'sessions.controlPlayback': 'POST /me/session/command',
   'integrations.personalWebhooks': 'GET /me/webhooks',
