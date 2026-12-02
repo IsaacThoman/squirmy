@@ -44,8 +44,7 @@ export const sortKeys = {
 
 /**
  * Which plays count, everywhere plays are counted (Home, history, Subsonic's lists):
- * `listened` is any play but an early skip (Recently played, Jump back in, history,
- * Subsonic `recent`); `completedPlay` one that also passed the scrobble threshold, half
+ * `listened` is any play but an early skip (history, Subsonic `recent`); `completedPlay` one that also passed the scrobble threshold, half
  * the track or four minutes (Most played, top artists, mixes, Rediscover, Subsonic
  * `frequent`). The play row's alias is given.
  */

@@ -1,10 +1,10 @@
-import { HomeResponse, MixDetail, type HomeSection } from '@squirmy/contracts'
+import { HomeResponse, LibraryItemPage, MixDetail, type HomeItem, type HomeSection, type LibraryItem, type PlaybackContext } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, collectionPlays, homePicks, plays, playlistItems, playlists, sonicHints } from '../../database/schema.js'
+import { albums, blockedArtists, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists, sonicHints } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -13,6 +13,7 @@ import { createAsset } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { listMixes, saveMixes } from '../radio/index.js'
+import { recordCollectionPlay } from '../sessions/collection-plays.js'
 import { byTimeOfDay, daypartFit, daypartHours, fitOf } from './home.js'
 import { homePicksDue } from './home-picks.js'
 import { catalogModule } from './index.js'
@@ -142,46 +143,91 @@ describe('personal home', () => {
     }
   })
 
-  it('jumps back into the places played from, newest first, each once', async () => {
+  /** Starts playback from `context` `minutes` ago, as a `playTracks` command does. */
+  const startFrom = (userId: string, context: Omit<PlaybackContext, 'title'>, minutes: number) =>
+    recordCollectionPlay(userId, { title: null, ...context }, Date.now() - minutes * 60_000)
+
+  const describeItem = (item: HomeItem) => {
+    switch (item.kind) {
+      case 'album': return `album ${item.album.title}`
+      case 'artist': return `artist ${item.artist.name}`
+      case 'playlist': return `playlist ${item.playlist.name}`
+      case 'liked': return 'liked'
+      case 'mix': return `mix ${item.mix.name}`
+      case 'radio': return `radio ${item.radio.seed} ${item.radio.title}`
+      case 'station': return `station ${item.station.id}`
+    }
+  }
+  const describeLibraryItem = (item: LibraryItem) => {
+    switch (item.kind) {
+      case 'album': return `album ${item.album.title}`
+      case 'artist': return `artist ${item.artist.name}`
+      case 'playlist': return `playlist ${item.playlist.name}`
+      case 'liked': return 'liked'
+    }
+  }
+
+  it('jumps back into where playback last started, in the Library’s Recently played order, saved or not', async () => {
     const user = await signIn()
     const other = await signIn()
-    const [a, b, c, d] = [await shelf('Place A', 'rock'), await shelf('Place B', 'rock'), await shelf('Place C', 'rock'), await shelf('Place D', 'rock')]
-    const mine = newId()
-    const theirs = newId()
-    await db.insert(playlists).values([{ id: mine, ownerId: user.id, name: 'Mine' }, { id: theirs, ownerId: other.id, name: 'Private' }])
-    await db.insert(playlistItems).values({ id: newId(), playlistId: mine, position: 0, ...b.tracks[0]! })
-    await saveMixes(user.id, [{ label: 'Rock', artistIds: [a.artist.id], tracks: a.tracks.map((track) => ({ id: track.recordingId, albumId: track.albumId, durationMs: 1000 })) }])
-    const [mix] = await listMixes(user.id)
     const u = user.id
-    await play({ userId: u, ...a.tracks[0]!, at: 50 * 60_000, context: ['album', a.albumId] })
-    await play({ userId: u, ...a.tracks[1]!, at: 48 * 60_000, context: ['album', a.albumId] })
-    await play({ userId: u, ...b.tracks[0]!, at: 40 * 60_000, context: ['playlist', mine] })
-    await play({ userId: u, ...b.tracks[1]!, at: 35 * 60_000, context: ['playlist', theirs] })
-    await play({ userId: u, ...c.tracks[0]!, at: 30 * 60_000, context: ['radio', `artist:${c.artist.id}`] })
-    // A radio's songs are the radio's, not their albums'.
-    await play({ userId: u, ...d.tracks[0]!, at: 29 * 60_000, context: ['radio', `artist:${c.artist.id}`] })
-    await play({ userId: u, ...a.tracks[2]!, at: 20 * 60_000, context: ['mix', mix!.mix.id] })
-    await play({ userId: u, ...b.tracks[2]!, at: 10 * 60_000, context: ['search', null] })
-    await play({ userId: u, ...a.tracks[3]!, at: 5 * 60_000, context: ['liked', null] })
-    // An early skip is not a place played from.
-    await play({ userId: u, ...d.tracks[1]!, at: 60_000, skipped: true, context: ['album', d.albumId] })
-    // Adding an album to the library counts as playing it, as in the Library.
-    await db.insert(collectionPlays).values({ userId: u, entityType: 'album', entityId: c.albumId, playedAt: new Date(Date.now() - 2 * 60_000) })
+    const [a, b, c, d, blocked] = [
+      await shelf('Place A', 'rock'), await shelf('Place B', 'rock'), await shelf('Place C', 'rock'), await shelf('Place D', 'rock'), await shelf('Blocked', 'rock'),
+    ]
+    const stub = await createAlbum({ owned: false, title: 'Nothing To Play', tracks: [{ title: 'Unheard' }] })
+    const [mine, theirs, shared, gone] = [newId(), newId(), newId(), newId()]
+    await db.insert(playlists).values([
+      { id: mine, ownerId: u, name: 'Mine' },
+      { id: theirs, ownerId: other.id, name: 'Private' },
+      { id: shared, ownerId: other.id, name: 'Shared' },
+      { id: gone, ownerId: u, name: 'Gone' },
+    ])
+    await db.insert(playlistCollaborators).values({ playlistId: shared, userId: u, canEdit: false })
+    await db.insert(playlistItems).values({ id: newId(), playlistId: mine, position: 0, ...b.tracks[0]! })
+    await saveMixes(u, [{ label: 'Rock', artistIds: [a.artist.id], tracks: a.tracks.map((track) => ({ id: track.recordingId, albumId: track.albumId, durationMs: 1000 })) }])
+    const [mix] = await listMixes(u)
+    await db.insert(blockedArtists).values({ userId: u, artistId: blocked.artist.id })
+
+    await startFrom(u, { type: 'album', id: a.albumId }, 60)
+    await startFrom(u, { type: 'playlist', id: mine }, 55)
+    await startFrom(u, { type: 'playlist', id: gone }, 52)
+    await startFrom(u, { type: 'playlist', id: theirs }, 50)
+    await startFrom(u, { type: 'playlist', id: shared }, 45)
+    await startFrom(u, { type: 'radio', id: `artist:${c.artist.id}` }, 40)
+    await startFrom(u, { type: 'radio', id: `track:${d.tracks[0]!.recordingId}` }, 38)
+    await startFrom(u, { type: 'mix', id: mix!.mix.id }, 30)
+    await startFrom(u, { type: 'album', id: blocked.albumId }, 28)
+    await startFrom(u, { type: 'artist', id: blocked.artist.id }, 27)
+    await startFrom(u, { type: 'radio', id: `track:${blocked.tracks[0]!.recordingId}` }, 26)
+    await startFrom(u, { type: 'album', id: stub.albumId }, 25)
+    await startFrom(u, { type: 'liked', id: null }, 20)
+    await startFrom(u, { type: 'artist', id: b.artist.id }, 15)
+    // Songs started from Search or a song row on Home name no place, whatever album they are on.
+    await startFrom(u, { type: 'search', id: null }, 12)
+    await play({ userId: u, ...d.tracks[1]!, at: 12 * 60_000, context: ['search', null] })
+    await play({ userId: u, ...d.tracks[2]!, at: 11 * 60_000, context: ['other', 'most-played'] })
+    // Saving an album counts as playing it, as in the Library.
+    await db.insert(likes).values({ userId: u, entityType: 'album', entityId: c.albumId })
+    await db.insert(collectionPlays).values({ userId: u, entityType: 'album', entityId: c.albumId, playedAt: new Date(Date.now() - 10 * 60_000) })
+    await db.delete(playlists).where(eq(playlists.id, gone))
 
     const jump = section(await homeOf(user), 'jump-back-in', 'items')
     expect(jump.title).toBe('Jump back in')
-    expect(jump.items.map((item) => {
-      switch (item.kind) {
-        case 'album': return `album ${item.album.title}`
-        case 'artist': return `artist ${item.artist.name}`
-        case 'playlist': return `playlist ${item.playlist.name}`
-        case 'liked': return 'liked'
-        case 'mix': return `mix ${item.mix.name}`
-        case 'radio': return `radio ${item.radio.seed} ${item.radio.title}`
-      }
-    })).toEqual(['album Place C LP', 'liked', 'album Place B LP', 'mix Mix 1 · Rock', 'radio artist Place C', 'playlist Mine', 'album Place A LP'])
+    expect(jump.items.map(describeItem)).toEqual([
+      'album Place C LP', 'artist Place B', 'liked', 'mix Mix 1 · Rock', 'radio track Place D 1', 'radio artist Place C',
+      'playlist Shared', 'playlist Mine', 'album Place A LP',
+    ])
     // A Home mix has no seed.
     expect(jump.items.find((item) => item.kind === 'mix')).toMatchObject({ mix: { seed: null } })
+    // The Library's Recently played is the same order over what the library holds.
+    const library = body(await app.inject({ url: '/api/v1/library/items?sort=played&limit=50', headers: user.headers }), LibraryItemPage)
+    const libraryPlayed = library.items.filter((item) => item.playedAt).map(describeLibraryItem)
+    expect(libraryPlayed).toEqual(['album Place C LP', 'liked', 'playlist Shared', 'playlist Mine'])
+    expect(jump.items.map(describeItem).filter((one) => libraryPlayed.includes(one))).toEqual(libraryPlayed)
+
+    // Starting playback from a place again brings it to the front.
+    await startFrom(u, { type: 'playlist', id: mine }, 0)
+    expect(section(await homeOf(user), 'jump-back-in', 'items').items.map(describeItem).slice(0, 2)).toEqual(['playlist Mine', 'album Place C LP'])
   })
 
   it('jumps back into a Similar songs mix played from', async () => {
@@ -189,7 +235,7 @@ describe('personal home', () => {
     const seed = (await shelf('Similar A', 'rock')).tracks[0]!
     await shelf('Similar B', 'rock')
     const mix = body(await app.inject({ url: `/api/v1/mixes/track/${seed.recordingId}`, headers: user.headers }), MixDetail)
-    await play({ userId: user.id, ...seed, at: 5 * 60_000, context: ['mix', mix.id] })
+    await startFrom(user.id, { type: 'mix', id: mix.id }, 5)
     const jump = section(await homeOf(user), 'jump-back-in', 'items')
     expect(jump.items[0]).toMatchObject({ kind: 'mix', mix: { id: mix.id, name: 'Similar to Similar A 1', seed: { type: 'track', id: seed.recordingId }, trackCount: mix.trackCount } })
   })
@@ -218,6 +264,7 @@ describe('personal home', () => {
       await play({ userId: u, ...forgotten.tracks[2]!, at: 900 * DAY + n * HOUR })
     }
     await play({ userId: u, ...forgotten.tracks[1]!, at: 3 * DAY })
+    await startFrom(u, { type: 'album', id: folk[0]!.albumId }, 60)
 
     // The first Home has no picks yet and queues their run.
     const first = await homeOf(user, `tz=${encodeURIComponent(folkHour)}`)
