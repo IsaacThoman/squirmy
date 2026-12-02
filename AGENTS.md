@@ -31,4 +31,4 @@ Generate fixtures with `apps/server/src/test/audio.ts`. They are short, very qui
 
 ## Mobile
 
-The Expo app is in `apps/mobile`. `ios/` and `android/` are generated and not committed. Patches for `react-native-screens`, `expo-blur`, `@expo/ui` and `expo-modules-core` live in the root `patches/` folder and are applied by the root `postinstall`.
+The Expo app is in `apps/mobile`. `ios/` and `android/` are generated and not committed. Patches for `react-native-screens`, `expo-blur`, `@expo/ui`, `expo-modules-core` and `expo-router` live in the root `patches/` folder and are applied by the root `postinstall`.
