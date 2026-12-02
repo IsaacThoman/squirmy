@@ -52,6 +52,7 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
     baseUrl: serverUrl,
     getToken: () => token,
     client: clientName,
+    validate: __DEV__,
     fetch: reach ? reach.watch(fetch) : fetch,
     onUnauthorized,
   });
