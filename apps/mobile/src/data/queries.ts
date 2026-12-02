@@ -1,5 +1,5 @@
 import { isCatalogSearchKind } from '@squirmy/contracts';
-import { searchPageItems } from '@squirmy/client-core';
+import { lyricsRefetchInterval, searchPageItems } from '@squirmy/client-core';
 import { ApiError } from '@squirmy/client-core';
 import {
   queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
@@ -295,7 +295,9 @@ export type KeptLyrics = { lyrics: Lyrics | null | undefined; keep: (lyrics: Lyr
 /**
  * Synced or plain lyrics, or null when the server has none for the track. Kept lyrics show
  * at once and answer offline, or when the server can't be reached; online the server is
- * asked too, and its answer is kept for next time.
+ * asked too, and its answer is kept for next time. Asked unless the track's summary says there
+ * are none: one whose lyrics were never looked up (`hasLyrics: null`) has the server look, and
+ * while it still is (`pending`) the answer is asked for again and not kept.
  */
 export function useLyrics(track: TrackSummary | undefined, kept?: KeptLyrics) {
   const api = useSignedInApi();
@@ -306,6 +308,7 @@ export function useLyrics(track: TrackSummary | undefined, kept?: KeptLyrics) {
       if (kept?.offline && stored !== undefined) return stored;
       try {
         const lyrics = await api!.catalog.lyrics(track!.id);
+        if (lyrics.pending) return stored ?? lyrics;
         kept?.keep(lyrics);
         return lyrics;
       } catch (error) {
@@ -317,8 +320,9 @@ export function useLyrics(track: TrackSummary | undefined, kept?: KeptLyrics) {
         throw error;
       }
     },
-    enabled: Boolean(api) && Boolean(track?.hasLyrics),
+    enabled: Boolean(api) && Boolean(track) && track?.hasLyrics !== false,
     initialData: stored,
+    refetchInterval: query => lyricsRefetchInterval(query.state.data, query.state.dataUpdateCount),
   });
 }
 

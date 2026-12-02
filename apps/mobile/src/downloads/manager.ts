@@ -747,13 +747,15 @@ export class DownloadManager {
   }
 
   /**
-   * Asks for a downloaded track's lyrics and keeps them with it. A failure leaves them
-   * unasked, for the next sync; a track the server says has none is not asked about.
+   * Asks for a downloaded track's lyrics and keeps them with it. A failure, or lyrics the server
+   * is still looking up, leaves them unasked, for the next sync; a track the server says has none
+   * is not asked about. One whose lyrics were never looked up (`hasLyrics: null`) is: kept as none
+   * from its summary alone, it would say "No lyrics" before the server ever looked.
    */
   private async fetchLyrics(trackId: string): Promise<void> {
     const row = this.rows.get(trackId);
     if (!row?.file || this.disposed) return;
-    if (!row.track.hasLyrics) {
+    if (row.track.hasLyrics === false) {
       if (row.lyrics !== null) this.put([{ ...row, lyrics: null }]);
       return;
     }
@@ -763,6 +765,7 @@ export class DownloadManager {
     } catch {
       return;
     }
+    if (lyrics?.pending) return;
     const current = this.rows.get(trackId);
     if (!current?.file || this.disposed) return;
     this.put([{ ...current, lyrics }]);

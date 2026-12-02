@@ -191,7 +191,7 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
     if (index === watchedRef.current) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} /></View>;
+  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
 
   return (
     <View style={styles.page}

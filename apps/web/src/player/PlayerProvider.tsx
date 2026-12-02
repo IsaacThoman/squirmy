@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, lyricsRefetchInterval, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
@@ -12,6 +12,7 @@ import { apiArtUrl } from '@/lib/artwork'
 import { artistBlocked, explicitBlocked, isPlayable } from '@/lib/catalog'
 import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
+import { playerLyrics } from '@/lib/lyrics'
 import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
@@ -268,11 +269,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     enabled: Boolean(current) && !offline,
   })
   const track = current && (fresh.data?.id === current.trackId ? fresh.data : stored)
+  // Asked for unless the server said the track has none: a track whose lyrics were never looked
+  // up (`hasLyrics: null`) has the server look, and a 404 is its answer that there are none.
   const lyrics = useQuery({
     queryKey: queryKeys.lyrics(track?.id ?? ''),
-    queryFn: () => api.catalog.lyrics(track!.id),
-    enabled: Boolean(track?.hasLyrics) && !offline,
+    queryFn: () => api.catalog.lyrics(track!.id).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) return null
+      throw error
+    }),
+    enabled: Boolean(track) && track?.hasLyrics !== false && !offline,
     staleTime: Infinity,
+    refetchInterval: query => lyricsRefetchInterval(query.state.data, query.state.dataUpdateCount),
+  })
+  const shownLyrics = playerLyrics({
+    hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: local?.lyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
   })
 
 
@@ -534,10 +544,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     thisDeviceId,
     activeDeviceId: session.activeDeviceId,
     away: snapshot.away,
-    lyrics: lyrics.data ?? local?.lyrics ?? null,
-    // "No lyrics" only once the server said so: before the answer, or after a failure, they may
-    // exist. A retry after a failure shows as loading again.
-    lyricsStatus: !track?.hasLyrics ? 'none' : lyrics.data || local?.lyrics ? 'ready' : offline ? 'none' : lyrics.error && !lyrics.isFetching ? 'failed' : 'loading',
+    lyrics: shownLyrics.lyrics,
+    lyricsStatus: shownLyrics.status,
     retryLyrics: () => void lyrics.refetch(),
     detached: snapshot.detached,
     canDetach: snapshot.canDetach,

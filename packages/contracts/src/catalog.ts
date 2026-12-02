@@ -139,7 +139,12 @@ export const TrackSummary = z.object({
   explicit: z.boolean().nullable(),
   credits: z.array(TrackCredit).optional(),
   works: z.array(TrackWork).optional(),
-  hasLyrics: z.boolean(),
+  /**
+   * True when the server has lyrics for the track, false when it has none (it looked, or
+   * lyric lookups are off), and null when it has not looked yet: `GET /tracks/:id/lyrics`
+   * looks them up, so a client asks it and shows the lyrics as loading meanwhile.
+   */
+  hasLyrics: z.boolean().nullable(),
   /**
    * True when the track is in the viewer's library: a collection file links it, the viewer
    * saved (hearted) it, or the viewer saved the album a present file of it belongs to.
@@ -414,6 +419,12 @@ export const Lyrics = z.object({
    * have them. Empty without synced lyrics.
    */
   lines: z.array(LyricLine),
+  /**
+   * The lookup is still running: nothing is known yet (no text, no lines), and not that the
+   * track has none. An invalidation of `queryKeys.lyrics` follows when it ends, whatever it
+   * found; clients show the lyrics as loading and ask again meanwhile (`lyricsRefetchInterval`).
+   */
+  pending: z.literal(true).optional(),
 })
 export type Lyrics = z.infer<typeof Lyrics>
 
