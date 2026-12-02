@@ -30,11 +30,22 @@ export type FrameStats = {
 
 export type CpuTimes = { mainMs: number; jsMs: number; processMs: number };
 
+/** What a run was measured on (`thermal`: nominal, fair, serious or critical). */
+export type DeviceInfo = {
+  model: string;
+  simulator: boolean;
+  screen: { width: number; height: number; scale: number };
+  maxFps: number;
+  thermal: string;
+  lowPower?: boolean;
+};
+
 export type ImageStats = { started: number; finished: number; firstFinishedAt: number };
 
 type BenchModule = {
   environment(): Record<string, string>;
   processStart(): number;
+  device(): DeviceInfo;
   start(): void;
   resetFrames(): void;
   readFrames(): FrameStats;

@@ -18,6 +18,7 @@ vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
   ensureArtistDetail: vi.fn(async () => {}),
   ensureLyrics: vi.fn(async () => {}),
+  warmAlbums: vi.fn(async () => {}),
 }))
 
 /** The releases an artist page lists under one section. */
@@ -54,7 +55,7 @@ describe('catalog pages', () => {
     await updateServerSettings({ wantlistEnabled: true })
     const detail = body(await get(`/albums/${album.albumId}`), AlbumDetail)
     await updateServerSettings({ wantlistEnabled: false })
-    expect(ensureAlbumDetail).toHaveBeenCalledWith(album.albumId)
+    expect(ensureAlbumDetail).toHaveBeenCalledWith(album.albumId, { waitMs: undefined })
     expect(detail).toMatchObject({
       title: 'Two Sides', availability: 'partial', trackCount: 3, ownedTrackCount: 2, liked: true, wanted: true,
       genres: ['Ambient'], description: 'Quiet.', releaseDate: '2024', label: null,
@@ -158,7 +159,7 @@ describe('catalog pages', () => {
     await db.update(recordings).set({ mergedIntoId: winner.tracks[0]!.recordingId }).where(eq(recordings.id, loser.tracks[0]!.recordingId))
 
     expect(body(await get(`/albums/${loser.albumId}`), AlbumDetail).id).toBe(winner.albumId)
-    expect(ensureAlbumDetail).toHaveBeenCalledWith(winner.albumId)
+    expect(ensureAlbumDetail).toHaveBeenCalledWith(winner.albumId, { waitMs: undefined })
     expect(body(await get(`/artists/${loserArtist.id}`), ArtistDetail).id).toBe(winner.artist.id)
     expect(body(await get(`/tracks/${loser.tracks[0]!.recordingId}`), TrackSummary).id).toBe(winner.tracks[0]!.recordingId)
   })
@@ -182,7 +183,7 @@ describe('catalog pages', () => {
     for (let index = 0; index < 5; index++) await createPlay({ userId: user.id, recordingId: newer.tracks[1]!.recordingId, completed: false })
 
     const detail = body(await get(`/artists/${artist.id}`), ArtistDetail)
-    expect(ensureArtistDetail).toHaveBeenCalledWith(artist.id)
+    expect(ensureArtistDetail).toHaveBeenCalledWith(artist.id, { waitMs: undefined })
     expect(detail).toMatchObject({ name: 'Orla', inLibrary: true, bio: 'Sings.', genres: ['Folk'], liked: false, similar: [] })
     expect(detail.image?.color).toBe('#abcdef')
     expect(releases(detail, 'album').map((album) => album.title)).toEqual(['Newer', 'Older'])
