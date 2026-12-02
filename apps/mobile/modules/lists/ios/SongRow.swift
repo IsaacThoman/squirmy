@@ -246,7 +246,7 @@ enum SymbolBitmaps {
    * on the pixel grid, as SwiftUI places an `Image` in its frame: drawn half a pixel off, it blurs.
    */
   static func image(_ name: String, points: CGFloat, color: UIColor, scale: CGFloat, canvas: CGSize? = nil) -> UIImage? {
-    let key = "\(name)@\(points)@\(scale)@\(ObjectIdentifier(color).hashValue)@\(canvas.map { "\($0.width)x\($0.height)" } ?? "")"
+    let key = "\(name)@\(points)@\(scale)@\(colorKey(color))@\(canvas.map { "\($0.width)x\($0.height)" } ?? "")"
     if let image = images[key] { return image }
     guard let symbol = SongRowLayout.symbolImage(name, points: points)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
     let size = canvas ?? symbol.size
@@ -257,6 +257,17 @@ enum SymbolBitmaps {
     if images.count > 128 { images.removeAll() }
     images[key] = image
     return image
+  }
+
+  /**
+   * A colour by its value, not its object: a theme's colours are made anew for each list, and a
+   * new one can take the address of one freed, which would bring back that one's bitmaps.
+   */
+  private static func colorKey(_ color: UIColor) -> String {
+    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+    guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color.description }
+    let byte = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
+    return String(byte(red) << 24 | byte(green) << 16 | byte(blue) << 8 | byte(alpha), radix: 16)
   }
 }
 
@@ -629,6 +640,9 @@ final class SongRowCell: UICollectionViewListCell {
     let bounds = contentView.bounds
     let scale = displayScale
     let layout = rowLayout(width: bounds.width)
+    // The reorder handle came or went after the row was measured, and its text wraps differently
+    // at the width left: the list measures it again.
+    if editing, category.isAccessibilityCategory, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: bounds.height)
     leading.frame = layout.leading
     leading.coverView?.frame = leading.bounds
@@ -661,12 +675,24 @@ final class SongRowCell: UICollectionViewListCell {
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-    // At the cell's whole width: only at accessibility sizes, where lines wrap, does the width
-    // change the height, and a row keeps its height while the reorder handle shows.
     let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
-    attributes.size.height = rowLayout(width: attributes.size.width).height
+    measuring = true
+    defer { measuring = false }
+    attributes.size.height = rowLayout(width: contentWidth(cellWidth: attributes.size.width)).height
     return attributes
   }
+
+  /**
+   * The width the row's content is laid out at: the cell's, less the reorder handle's room while
+   * the list is editing. Only at accessibility sizes, where lines wrap, does it change the height.
+   */
+  private func contentWidth(cellWidth: CGFloat) -> CGFloat {
+    guard configurationState.isEditing, !accessories.isEmpty else { return cellWidth }
+    layoutIfNeeded()
+    return max(0, cellWidth - max(0, bounds.width - contentView.bounds.width))
+  }
+
+  private var measuring = false
 
   override var accessibilityElements: [Any]? {
     get { [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden } }

@@ -133,6 +133,17 @@ export function nearView(index: number, range: readonly [number, number] | undef
 }
 
 /**
+ * A section's row ids with `item` moved to just after `after` (null: to the top), as the list
+ * shows them once a row is dropped there. Null when either row isn't in it.
+ */
+export function movedOrder(ids: readonly string[], item: string, after: string | null): string[] | null {
+  if (!ids.includes(item) || (after !== null && !ids.includes(after))) return null;
+  const rest = ids.filter(id => id !== item);
+  rest.splice(after === null ? 0 : rest.indexOf(after) + 1, 0, item);
+  return rest;
+}
+
+/**
  * Where a playlist row dragged after `after` (null: to the top) lands, as `SongListProps.playlist.onMove`
  * takes it: its index in the list once moved. Null when nothing moves or a row isn't there.
  */
