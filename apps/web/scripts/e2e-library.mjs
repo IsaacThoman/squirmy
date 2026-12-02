@@ -194,7 +194,10 @@ await step('no separate library button is left', async () => {
 })
 
 /** Catalog results for a query, as the server rates them for this user. */
-const catalog = async q => get(`/search/catalog?q=${encodeURIComponent(q)}&limit=20`)
+const catalog = async q => {
+  const found = await until(() => get(`/search?q=${encodeURIComponent(q)}&limit=20`), value => value.catalogStatus !== 'pending')
+  return found.catalog
+}
 const query = 'Boards of Canada'
 let picked = null
 
@@ -397,7 +400,7 @@ await step('a failed playlist list keeps the rest of the Library', async () => {
 
 await step('a failed library search says so and recovers', async () => {
   await openLibrary('albums')
-  let restore = await outage('/api/v1/search/library')
+  let restore = await outage('/api/v1/search')
   await searchBox().fill('Blue')
   const failed = heading('Couldn’t search your library')
   check('the search says it failed, though the list had loaded', await shows(failed, 20_000))
@@ -405,7 +408,7 @@ await step('a failed library search says so and recovers', async () => {
   await restore()
   await button('Try again').click()
   check('Try again shows the matches', await shows(main().getByRole('list', { name: 'Albums' }).getByRole('link', { name: 'Blue Hour', exact: true }), 10_000))
-  restore = await outage('/api/v1/search/library')
+  restore = await outage('/api/v1/search')
   await searchBox().fill('Slow')
   await failed.waitFor({ timeout: 20_000 })
   await searchBox().fill('')
@@ -419,7 +422,7 @@ await step('a search keeps to the genre chosen', async () => {
   if (!genre) throw new Error('Blue Hour has no genre')
   await page.goto(`${base}/library?${new URLSearchParams({ filter: 'albums', genre })}`)
   await heading('Library').waitFor()
-  const asked = page.waitForRequest(request => request.url().includes('/search/library?') && new URL(request.url()).searchParams.get('genre') === genre)
+  const asked = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/search' && new URL(request.url()).searchParams.get('genre') === genre)
   await searchBox().fill('Blue')
   check('the library search asks for the genre', await asked.then(() => true, () => false), genre)
   check('and finds the album of that genre', await shows(main().getByRole('list', { name: 'Albums' }).getByRole('link', { name: 'Blue Hour', exact: true }), 10_000))

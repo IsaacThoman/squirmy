@@ -10,13 +10,6 @@ export const searchPlaceholders: Record<SearchFilter, string> = {
 };
 
 /**
- * How long the library's answer waits for the catalog's before it shows alone. The two
- * are ranked together, so a later catalog answer moves rows; most arrive within this,
- * and the last results stay on screen meanwhile.
- */
-export const catalogWaitMs = 700;
-
-/**
  * One ranked list for a search, from the library and catalog answers (either may still be
  * loading): client-core's `mergeSearch`, every kind mixed best first (songs whose lyrics
  * match strongly among them, ranked by the server), with the viewer's playlists whose name
@@ -34,20 +27,6 @@ export function searchItems(
     seen.add(key);
     return true;
   })];
-}
-
-/**
- * What to show for the query typed: `full` once both the library and the catalog have
- * answered (either may have failed), `partial` once the library's answer has waited
- * `catalogWaitMs` for the catalog's, else `wait`, which keeps the last results on screen.
- * The catalog's answer alone is never shown, though it often comes first: the library's
- * (the server's own music, ranked among it) would replace the whole list a moment later.
- */
-export function searchStage({ library, catalog, catalogFailed, waited }: {
-  library: boolean; catalog: boolean; catalogFailed: boolean; waited: boolean;
-}): 'wait' | 'partial' | 'full' {
-  if (library && (catalog || catalogFailed)) return 'full';
-  return library && waited ? 'partial' : 'wait';
 }
 
 type NoticeInput = {
