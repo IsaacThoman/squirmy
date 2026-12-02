@@ -7,8 +7,9 @@
  * they turned on `libraryIncludesServerMusic` (`collectionCounts`). An album is in it when
  * the user saved it, or a collection file is linked to it and the collection counts; a
  * track when the user saved it, a present file of it belongs to an album the user saved,
- * or a collection file links it and the collection counts; an artist when the user saved
- * it or it is credited on a library album. Saving is the heart (`likes`). Every query here
+ * or a collection file links it and the collection counts; an artist when the user hearted
+ * it, or the collection counts and it is credited on a collection album (a saved album or
+ * liked song never brings its artists in). Saving is the heart (`likes`). Every query here
  * takes `userId: null` for the server's music: the collection alone, nobody's saves. Genres
  * match case-insensitively; a track has the genres of its present files' albums.
  *
@@ -57,11 +58,17 @@ const SMALL_LIBRARY = 2000
  */
 const withSaves = (userId: Members, query: (userId: string) => SQL): SQL => (userId ? sql`union all ${query(userId)}` : sql``)
 
+/** Ids of the albums linked to a collection file, when the collection counts (duplicates possible). */
+function collectionAlbumIds(userId: Members): SQL {
+  return sql`
+    select collected.album_id from media_files collected
+    where collected.album_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId)}`
+}
+
 /** Ids of the albums in the library: saved, or linked to a collection file that counts (duplicates possible). */
 export function libraryAlbumIds(userId: Members): SQL {
   return sql`
-    select collected.album_id from media_files collected
-    where collected.album_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId)}
+    ${collectionAlbumIds(userId)}
     ${withSaves(userId, (user) => sql`select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'album'`)}`
 }
 
@@ -92,10 +99,15 @@ export function albumIsMember(album: string, userId: Members): SQL {
   )`
 }
 
-/** Condition: the artist is saved or credited on a library album. See `albumIsMember`. */
+/**
+ * Condition: the artist is in the library: hearted, or credited on a collection album when
+ * the collection counts. A saved album or a liked song does not bring its artists in. See
+ * `albumIsMember` for the shape.
+ */
 export function artistIsMember(artist: string, userId: Members): SQL {
   return sql`exists (
-    select 1 from album_artists aa where aa.artist_id = ${sql.raw(artist)} and ${albumIsMember('aa.album_id', userId)}
+    select 1 from album_artists aa join media_files collected on collected.album_id = aa.album_id
+    where aa.artist_id = ${sql.raw(artist)} and ${collectionFile('collected')} and ${collectionCounts(userId)}
     ${withSaves(userId, (user) => sql`
       select 1 from likes own where own.user_id = ${user} and own.entity_type = 'artist' and own.entity_id = ${sql.raw(artist)}`)}
   )`
@@ -455,6 +467,17 @@ export async function listLibraryTracks(userId: Members, query: LibraryQuery, vi
   return toPage(ordering, rows, query.limit, await trackSummaries(viewer, refs))
 }
 
+/**
+ * Ids of the artists in the library (duplicates possible): the user's hearted artists, and
+ * those credited on a collection album when the collection counts. For a `small` library,
+ * read as a set rather than probed per artist (`artistIsMember`).
+ */
+export function libraryArtistIds(userId: Members): SQL {
+  return sql`
+    select aa.artist_id from album_artists aa where aa.album_id = any(array(${collectionAlbumIds(userId)}))
+    ${withSaves(userId, (user) => sql`select own.entity_id from likes own where own.user_id = ${user} and own.entity_type = 'artist'`)}`
+}
+
 const artistOrdering: Ordering = {
   name: 'artists:name',
   keys: [
@@ -465,11 +488,7 @@ const artistOrdering: Ordering = {
 
 /** The query behind `GET /library/artists`, returning `limit + 1` rows. Exported for EXPLAIN in tests. */
 export function libraryArtistsQuery(userId: Members, query: PageQuery, shape: LibraryShape): SQL {
-  // An artist the user saved with the heart is in the library whatever albums it has.
-  const own = (user: string) => sql`select own.entity_id from likes own where own.user_id = ${user} and own.entity_type = 'artist'`
-  const member = shape === 'small'
-    ? sql`ar.id = any(array(select aa.artist_id from album_artists aa where aa.album_id = any(array(${libraryAlbumIds(userId)})) ${withSaves(userId, own)}))`
-    : artistIsMember('ar.id', userId)
+  const member = shape === 'small' ? sql`ar.id = any(array(${libraryArtistIds(userId)}))` : artistIsMember('ar.id', userId)
   return sql`
     select ar.id, ${cursorKeys(artistOrdering)}
     from artists ar
@@ -480,9 +499,10 @@ export function libraryArtistsQuery(userId: Members, query: PageQuery, shape: Li
 
 /**
  * One page of the library's artists, by name ignoring a leading article: the artists the
- * user saved and those credited on their library albums (with null, the artists of the
- * server's albums), summarized for the viewer. The list has this one order and no genre
- * filter. Artists only featured on a track are not library artists.
+ * user hearted, and those credited on the server's albums when the collection counts (with
+ * null, the artists of the server's albums alone), summarized for the viewer. The list has
+ * this one order and no genre filter. Saving an album or liking a song does not add its
+ * artists, and artists only featured on a track are never library artists.
  */
 export async function listLibraryArtists(userId: Members, query: PageQuery, viewerId: string | null = userId): Promise<ArtistPage> {
   const rows = await db.execute<IdRow>(libraryArtistsQuery(userId, query, await libraryShape(userId, 'albums')))
