@@ -5,7 +5,7 @@ import { awaitsTrackList } from './catalog'
 import { codecsFor } from './codecs'
 import { claimTabDevice, deviceName } from './device'
 import { formatDate, formatDuration, formatRelative, formatTotalDuration } from './format'
-import { activeLine, parseLrc } from './lyrics'
+import { activeLine, parseLrc, playerLyrics } from './lyrics'
 import { dropIndex, moveItem } from './reorder'
 
 describe('format', () => {
@@ -38,6 +38,31 @@ describe('format', () => {
 })
 
 describe('lyrics', () => {
+  describe('playerLyrics', () => {
+    const found = { trackId: 't', synced: null, plain: 'Kettle on the stove', instrumental: false, source: 'lrclib', lines: [] }
+    const pending = { ...found, plain: null, pending: true as const }
+    const base = { hasLyrics: null, answer: undefined, kept: undefined, offline: false, failed: false }
+
+    it('loads rather than saying none while the lyrics were never looked up, or are being looked up', () => {
+      expect(playerLyrics(base)).toEqual({ lyrics: null, status: 'loading' })
+      expect(playerLyrics({ ...base, answer: pending })).toEqual({ lyrics: null, status: 'loading' })
+      // The track's summary is not in yet.
+      expect(playerLyrics({ ...base, hasLyrics: undefined })).toEqual({ lyrics: null, status: 'loading' })
+    })
+
+    it('says none once the server did, and offline without a downloaded copy', () => {
+      expect(playerLyrics({ ...base, answer: null }).status).toBe('none')
+      expect(playerLyrics({ ...base, hasLyrics: false }).status).toBe('none')
+      expect(playerLyrics({ ...base, hasLyrics: true, offline: true }).status).toBe('none')
+    })
+
+    it('shows the answer or the downloaded copy, and a failure as one', () => {
+      expect(playerLyrics({ ...base, answer: found })).toEqual({ lyrics: found, status: 'ready' })
+      expect(playerLyrics({ ...base, offline: true, kept: found })).toEqual({ lyrics: found, status: 'ready' })
+      expect(playerLyrics({ ...base, hasLyrics: true, failed: true }).status).toBe('failed')
+    })
+  })
+
   it('parses LRC and finds the line being sung', () => {
     const lines = parseLrc('[00:12.50] Second\n[00:01.00]First\nno stamp\n[01:00.00][01:30.00]Chorus')
     expect(lines.map(line => line.text)).toEqual(['First', 'Second', 'Chorus', 'Chorus'])
