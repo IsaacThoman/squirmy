@@ -53,6 +53,9 @@ function nodeNative(): NativeWebSockets {
 }
 
 describe('the WebSocket on SquirmyWebSocket', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   it('opens, sends and receives text and binary, and closes once, as a browser WebSocket does', () => {
     const native = new FakeNative();
     const NativeSocket = webSocketOn(native as unknown as NativeWebSockets);
@@ -65,6 +68,7 @@ describe('the WebSocket on SquirmyWebSocket', () => {
     expect(() => socket.send('early')).toThrow();
 
     native.emit('open', { id: 1, protocol: '' });
+    vi.runAllTimers();
     expect(socket.readyState).toBe(1);
     socket.send('2probe');
     socket.send(new Uint8Array([1, 2, 255]));
@@ -73,6 +77,7 @@ describe('the WebSocket on SquirmyWebSocket', () => {
     native.emit('message', { id: 1, binary: 'AQL/' });
     // Another socket's events are not this one's.
     native.emit('message', { id: 2, data: 'not mine' });
+    vi.runAllTimers();
     expect(events[0]).toBe('open');
     expect(events[1]).toBe('3probe');
     expect([...new Uint8Array(events[2] as ArrayBuffer)]).toEqual([1, 2, 255]);
@@ -84,6 +89,7 @@ describe('the WebSocket on SquirmyWebSocket', () => {
     expect(native.calls.filter(call => call[0] === 'close')).toEqual([['close', 1, 1000, '']]);
     native.emit('close', { id: 1, code: 1000, reason: '', clean: true });
     native.emit('close', { id: 1, code: 1000, reason: '', clean: true });
+    vi.runAllTimers();
     expect(events.slice(3)).toEqual([['close', 1000, true]]);
     expect(socket.readyState).toBe(3);
   });
@@ -97,7 +103,25 @@ describe('the WebSocket on SquirmyWebSocket', () => {
     socket.onclose = event => events.push(`close ${event.code}`);
     native.emit('error', { id: 1, message: 'refused' });
     native.emit('close', { id: 1, code: 1006, reason: 'refused', clean: false });
+    vi.runAllTimers();
     expect(events).toEqual(['error refused', 'close 1006']);
+  });
+
+  it('hands on the events that arrive together in one later task, in order', () => {
+    const native = new FakeNative();
+    const NativeSocket = webSocketOn(native as unknown as NativeWebSockets);
+    const socket = new NativeSocket('wss://music.test/socket.io/');
+    const events: string[] = [];
+    socket.onopen = () => events.push('open');
+    socket.onmessage = event => events.push(String(event.data));
+    native.emit('open', { id: 1, protocol: '' });
+    native.emit('message', { id: 1, data: 'hello' });
+    native.emit('message', { id: 1, data: 'queue' });
+    native.emit('message', { id: 1, data: 'state' });
+    expect(events).toEqual([]);
+    vi.advanceTimersByTime(0);
+    expect(events).toEqual(['open', 'hello', 'queue', 'state']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
