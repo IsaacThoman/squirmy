@@ -88,7 +88,7 @@ From **Made for you** to **Most played**, the rows that hold what you usually pl
 
 Before you type, **Recently viewed** shows results you opened or played from Search. Use **×** beside a result to remove it, or **Clear all** to clear the list. A browse-by-genre tile opens that genre's page: a **Recommended** row of albums of the genre that are new to you (not in your library and not played), mostly by artists like the ones you play in it whom you haven't heard yet, then your own albums of the genre (**See all** opens them in your library). Only albums you can play are picked, which includes music the server fetches when you play it if you're allowed to request music. With neither, the page says what it is for. Recently viewed results are kept in this browser for your account.
 
-Album, artist, playlist and mix pages show a **Back to** breadcrumb when opened from another browsing page. **Back to Search** restores the same query, filters, and scroll position.
+Album, artist, playlist (Liked Songs too) and mix pages show a **Back to** breadcrumb when opened from another browsing page. **Back to Search** restores the same query, filters, and scroll position.
 
 ### Search and commands
 
