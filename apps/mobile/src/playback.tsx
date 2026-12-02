@@ -189,8 +189,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
-          resolvePlayback: entry =>
-            resolvePlayback(entry, abr.quality, {
+          resolvePlayback: async entry => {
+            // Downloads and the streaming cache read their indexes off the JavaScript thread at
+            // launch; a song started meanwhile still plays from its file.
+            await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
+            return resolvePlayback(entry, abr.quality, {
               downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
               cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
@@ -200,7 +203,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
                   // The native engine keeps what it streams, under the key the cache gives the stream.
                   .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
               },
-            }, live.current.offline),
+            }, live.current.offline);
+          },
         },
       });
       const updateStreamQuality = () => {
