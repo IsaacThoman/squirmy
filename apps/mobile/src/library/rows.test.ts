@@ -26,6 +26,17 @@ describe('songRows', () => {
   });
 });
 
+describe('songRows from a row on', () => {
+  it('builds only the rows from there, as the whole list would', () => {
+    const tracks = [track('a', 1), track('b', 2), track('c', 3)];
+    const whole = songRows({ tracks, numbered: true });
+    const tail = songRows({ tracks, numbered: true }, 2);
+    expect(tail).toHaveLength(1);
+    expect(tail[0]).toEqual(whole[2]);
+    expect(songRows({ tracks }, 1).map(row => [row.key, row.index])).toEqual([['b:1', 1], ['c:2', 2]]);
+  });
+});
+
 describe('sameRow', () => {
   it('compares what a row shows, not the object', () => {
     const tracks = [track('a')];

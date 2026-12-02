@@ -35,9 +35,9 @@ type SectionRows = { id: string; listSection: string; noSwipes: boolean; rows: r
 /**
  * Song rows for a native list (`modules/lists`, `song` rows): their ids by section, what the rows
  * near the view show, and what the list's events do to them. Only rows near the view (what the
- * list last reported, and `songRowsAhead` either side) are built and sent, and a row is built
- * again only when its song or its state (heart, availability, download, the song playing) changed,
- * so a heart toggled sends that one row. Menus are worked out only as they open, from the song's
+ * list last reported, and `songRowsAhead` either side) are built, sent and held by the list, and
+ * one is built again (and sent) when its song or its state (heart, availability, download, the
+ * song playing) changed, so a heart toggled sends that one row. Menus are worked out only as they open, from the song's
  * state then, by a component mounted for that one render (`menus`).
  *
  * `listSection` maps a section to the id the list's snapshot gives it.
@@ -114,8 +114,9 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
         seen.add(id);
       });
     }
-    // Rows far from the view keep what they last showed natively; their entries here go.
-    for (const id of cache.keys()) if (!seen.has(id) && !byId.has(id)) cache.delete(id);
+    // Rows far from the view are dropped here as the list drops them (`useListData` says so): what
+    // the list holds is what is kept up to date, and as much however far a long list is scrolled.
+    for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
     return next;
   }, [byId, ranges, shaped, stateOf]);
 
@@ -256,12 +257,16 @@ function useSectionRows(sections: readonly NativeSongSection[], listSection: (id
     if (known && known.inputs.length === inputs.length && known.inputs.every((value, index) => value === inputs[index])) {
       return { id, listSection: listSection(id), noSwipes, rows: known.rows, ids: known.ids };
     }
-    const rows = songRows({
+    // A page added at the end (the same songs, and more after them) builds only the new rows.
+    const from = known && grewByPage(known.inputs, inputs) ? known.rows.length : 0;
+    const added = songRows({
       tracks: songs.tracks, numbered: songs.numbered, album: songs.album, artist: songs.artist, kind: songs.kind, addedByNames: songs.addedByNames,
       forceUnavailable: songs.forceUnavailable, context: songs.context, opens: Boolean(songs.onUnavailable),
       playlist: songs.playlist && { id: songs.playlist.id, itemIds: songs.playlist.itemIds },
-    });
-    const ids = rows.map(row => songRowId(id, row.key));
+    }, from);
+    const addedIds = added.map(row => songRowId(id, row.key));
+    const rows = from ? known!.rows.concat(added) : added;
+    const ids = from ? known!.ids.concat(addedIds) : addedIds;
     cache.current.set(id, { inputs, rows, ids });
     return { id, listSection: listSection(id), noSwipes, rows, ids };
   });
@@ -273,6 +278,23 @@ function useSectionRows(sections: readonly NativeSongSection[], listSection: (id
   });
   if (!same) previous.current = next;
   return previous.current;
+}
+
+/** `rowInputs` indexes of the arrays a page adds to: the songs, who added each, the playlist's item ids. */
+const pagedInputs = [0, 6, 10];
+
+/** Whether `next` is `before` with a page added: the same in all else, and those arrays the same up to where `before`'s end. */
+function grewByPage(before: readonly unknown[], next: readonly unknown[]): boolean {
+  if (before.length !== next.length) return false;
+  return next.every((value, index) => {
+    if (value === before[index]) return true;
+    if (!pagedInputs.includes(index)) return false;
+    const old = before[index] as readonly unknown[] | undefined;
+    const now = value as readonly unknown[] | undefined;
+    if (!old || !now || now.length <= old.length) return false;
+    for (let item = 0; item < old.length; item++) if (now[item] !== old[item]) return false;
+    return true;
+  }) && (next[0] as readonly unknown[]).length > (before[0] as readonly unknown[]).length;
 }
 
 /** What a section's rows are made from: pages make their props on every render, so the rows follow their parts. */
@@ -293,7 +315,7 @@ function sameRanges(a: Ranges, b: Ranges): boolean {
 }
 
 /**
- * A song row's menu, worked out as it opens from the song's state now (as `SongRow`'s menu was):
+ * A song row's menu, worked out as it opens from the song's state now (as the SwiftUI row's was):
  * mounted for the one render that answers, then gone.
  */
 function SongRowMenu({ request, row, options, perform, onAnswer }: {
