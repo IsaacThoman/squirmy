@@ -30,8 +30,12 @@
     mounts: {},
     trackComponents: true,
     roots: [],
+    // The window's commits, in order: when each happened and what it mounted and rendered, so
+    // a push's step can count what was drawn before its transition started.
+    commitLog: [],
     reset: function () {
       stats.commits = 0;
+      stats.commitLog = [];
       stats.renderMs = 0;
       stats.worstRenderMs = 0;
       stats.renders = {};
@@ -126,6 +130,7 @@
       stats.recent.push(signature);
       if (stats.recent.length > 8) stats.recent.shift();
       if (!repeat && (stats.mounted > mounted || stats.rendered - rendered > stats.smallCommit)) stats.lastContentCommitAt = now;
+      if (stats.commitLog.length < 500) stats.commitLog.push({ at: now, mounts: stats.mounted - mounted, renders: stats.rendered - rendered });
     },
   };
   global.__squirmyBenchReact = stats;

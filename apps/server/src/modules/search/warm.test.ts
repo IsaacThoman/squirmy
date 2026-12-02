@@ -1,8 +1,7 @@
-import { SearchResults } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { body, signIn } from '../../test/api.js'
+import { completedSearch, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
@@ -46,7 +45,8 @@ describe('warming catalog search albums', () => {
   it('fetches the top album and the first albums without a track list in the background, two at a time', async () => {
     // A catalog album that already has its track list.
     const complete = await createAlbum({ title: 'OK Computer', artist: await createArtist({ name: 'Radiohead' }), tracks: [{ title: 'Airbag' }] })
-    const results = body(await app.inject({ url: '/api/v1/search/catalog?q=Radiohead+OK+Computer&limit=5', headers: user.headers }), SearchResults)
+    const { catalog } = await completedSearch(() => app.inject({ url: '/api/v1/search?q=Radiohead+OK+Computer&limit=5', headers: user.headers }))
+    const results = catalog!
     expect(results.albums.map((album) => album.id)).toContain(complete.albumId)
     const stubs = results.albums.filter((album) => album.trackCount === 0).map((album) => album.id)
     expect(stubs).toHaveLength(4)

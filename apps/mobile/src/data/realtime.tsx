@@ -14,6 +14,8 @@ import { Echoes } from './echoes';
 import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
 import { refreshAfterReconnect } from './reconnect';
+import { ChangeRefetch } from './refetchThrottle';
+import { isShownQuery } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
@@ -66,7 +68,8 @@ const batchMs = 100;
 
 /**
  * One socket.io connection while signed in, authenticated with the session token.
- * `invalidate` messages refresh the matching queries (collected for `batchMs`), and
+ * `invalidate` messages refresh the matching queries on screen (collected for `batchMs`, then
+ * at most once every few seconds each, see `ChangeRefetch`), and
  * `changes` patch the entities they name where they are cached; a reconnect refreshes what is on
  * screen, since messages may have been missed meanwhile. The connection is renewed when the app returns from being suspended and when
  * the network changes, since iOS drops sockets silently in both cases. While it stays
@@ -116,9 +119,10 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
+    const changes = new ChangeRefetch(queryClient, isShownQuery);
     const batch = new RealtimeBatch<'own' | 'others'>(({ keys }) => {
       for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
-      for (const queryKey of keys.get('others') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'active' });
+      changes.changed(keys.get('others') ?? []);
     }, batchMs);
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
     let lastHeard = Date.now();
@@ -148,6 +152,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       heard();
       if (link.everConnected) {
         batch.clear();
+        changes.clear();
         void refreshAfterReconnect(queryClient);
       }
       link = { ...link, connected: true, everConnected: true };
@@ -231,6 +236,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       setOffline(false);
       answers();
       batch.clear();
+      changes.clear();
       stopCarPlay();
       parking.dispose();
       presence.current = null;

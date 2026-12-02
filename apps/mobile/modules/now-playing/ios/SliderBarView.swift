@@ -12,9 +12,18 @@ import UIKit
  * `value` gets there. `active` is true while a finger drags; `stretch` is how far the track is
  * pulled past an end, in points on screen, negative to the left. When `stretch` returns to 0
  * the track springs back.
+ *
+ * As the scrubber, it keeps time itself: given a `clock`, it shows the clock's position in
+ * place of `value`, moving it on a timer about a pixel at a time while `running` (Now Playing
+ * open), so React draws nothing as the song plays. It is then the accessibility element
+ * (JavaScript gives it the label, the adjustable role and the actions) and says the time
+ * played as its value, read from the clock when VoiceOver asks.
  */
 class SliderBarView: ExpoView {
   let slider = BarSlider()
+  private lazy var ticker = ClockTicker(view: self, tolerance: 0.1) { [weak self] in
+    self?.tick()
+  }
 
   var tint: UIColor? {
     didSet { style() }
@@ -23,10 +32,24 @@ class SliderBarView: ExpoView {
     didSet { style() }
   }
   var value: Float = 0 {
-    didSet { slider.value = held ?? value }
+    didSet { show() }
   }
   var held: Float? {
-    didSet { slider.value = held ?? value }
+    didSet {
+      if held != oldValue {
+        ticker.restart()
+      }
+    }
+  }
+  var clock: PlaybackClock? {
+    didSet {
+      if clock != oldValue {
+        ticker.restart()
+      }
+    }
+  }
+  var running = true {
+    didSet { ticker.allowed = running }
   }
   var active = false {
     didSet {
@@ -61,6 +84,43 @@ class SliderBarView: ExpoView {
     super.layoutSubviews()
     place(springing: false)
     style()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    ticker.restart()
+  }
+
+  override var accessibilityValue: String? {
+    get {
+      guard let clock else {
+        return super.accessibilityValue
+      }
+      return PlaybackClock.elapsedText(clock.position())
+    }
+    set { super.accessibilityValue = newValue }
+  }
+
+  private func show() {
+    slider.value = held ?? clock?.fraction() ?? value
+  }
+
+  /**
+   * Shows where the bar is, and how long until it has moved a pixel while the clock moves it, but
+   * no sooner than a quarter of a second: as often as React once moved it, which costs the main
+   * thread less than following every pixel of a short song.
+   */
+  private func tick() -> TimeInterval? {
+    show()
+    guard held == nil, let clock, clock.moving, clock.durationMs > 0 else {
+      return nil
+    }
+    let position = clock.position()
+    guard position < clock.durationMs else {
+      return nil
+    }
+    let pixels = max(1, bounds.width * (window?.screen.scale ?? 3))
+    return min(1, max(0.25, clock.secondsUntil(position + clock.durationMs / pixels, from: position)))
   }
 
   /** The slider fills the view, and reaches past the side it is pulled toward. */
