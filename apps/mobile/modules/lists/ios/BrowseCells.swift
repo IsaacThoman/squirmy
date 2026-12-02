@@ -288,10 +288,11 @@ final class TileRowCell: UICollectionViewCell {
 
   /** The tile whose cover is at `point`, if it opens a page: a finger landing there starts loading it. */
   func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
-    for view in tiles where !view.isHidden && view.tile?.zoom == true && view.cover.bounds.contains(view.cover.convert(point, from: self)) {
-      return view.tile.map { ($0.id, itemId) }
+    let hit = tiles.first { view in
+      guard !view.isHidden, let tile = view.tile, tile.zoom == true, tile.disabled != true else { return false }
+      return view.cover.bounds.contains(view.cover.convert(point, from: self))
     }
-    return nil
+    return hit?.tile.map { ($0.id, itemId) }
   }
 
   override func layoutSubviews() {
@@ -418,7 +419,7 @@ final class CollectionRowCell: UICollectionViewCell {
 
   /** This row's collection, when `point` is on its cover and it opens a page. */
   func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
-    guard let row = content?.browse?.row, row.zoom == true, cover.bounds.contains(cover.convert(point, from: self)) else { return nil }
+    guard let row = content?.browse?.row, row.zoom == true, row.disabled != true, cover.bounds.contains(cover.convert(point, from: self)) else { return nil }
     return (row.id, itemId)
   }
 
@@ -681,7 +682,7 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   /** The tile whose cover is at `point`, if it opens a page. */
   func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
     guard !rail.isDecelerating, let indexPath = rail.indexPathForItem(at: rail.convert(point, from: self)),
-          let cell = rail.cellForItem(at: indexPath) as? RailTileCell, let tile = cell.tile.tile, tile.zoom == true,
+          let cell = rail.cellForItem(at: indexPath) as? RailTileCell, let tile = cell.tile.tile, tile.zoom == true, tile.disabled != true,
           cell.tile.cover.bounds.contains(cell.tile.cover.convert(point, from: self)) else { return nil }
     return (tile.id, itemId)
   }
