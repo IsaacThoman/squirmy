@@ -6,6 +6,7 @@ import { closeSheet } from './closeSheet';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { EmptyState, gutter } from './library/shared';
 import { SheetAction, SheetFrame, SheetNote } from './SheetUI';
+import { useFloatingNav } from './tabChrome';
 import { createThemedStyles } from './theme';
 
 /**
@@ -32,12 +33,16 @@ export function PageError({ error, retry }: ErrorBoundaryProps) {
   const router = useRouter();
   const navigation = useNavigation();
   const { top } = useSafeAreaInsets();
+  const floatingNav = useFloatingNav(8);
   useLogged('A page', error);
   // The page's own stack: the router's root state may not have the page in it yet when the
   // error is in the page's first render, and would say there is nothing to go back to.
   const back = navigation.canGoBack();
   return <View style={[styles.page, { paddingTop: top + 8 }]}>
-    {back && <View style={styles.nav}><BrowseBackButton onPress={() => router.back()} /></View>}
+    {/* In the tab bar's row on iPad, as on the pages; above the message everywhere else. */}
+    {back && <View style={[styles.nav, floatingNav.inTabBar && [styles.inTabBar, { top: floatingNav.top }]]}>
+      <BrowseBackButton onPress={() => router.back()} />
+    </View>}
     <EmptyState icon="exclamationmark.triangle" title="Something went wrong"
       description={back ? 'This page hit an error. Try again, or go back.' : 'This page hit an error. Try again.'}
       action={{ title: 'Try again', onPress: () => void retry() }} />
@@ -95,4 +100,5 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   centered: { justifyContent: 'center' },
   nav: { paddingHorizontal: gutter, alignItems: 'flex-start' },
+  inTabBar: { position: 'absolute', left: 0, zIndex: 2 },
 }));

@@ -49,6 +49,7 @@ import { usePlaybackActions } from './playback';
 import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
+import { useFloatingNav } from './tabChrome';
 
 
 export type BrowseProps = {
@@ -187,6 +188,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const collectionDim = useMadeOnce(useCollectionDim());
   const { offline } = useRealtime();
   const { top } = useSafeAreaInsets();
+  const floatingNav = useFloatingNav(8);
   const contentGap = 12;
   const { width, fontScale } = useWindowDimensions();
   const actions = usePlaybackActions();
@@ -293,8 +295,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const title = server ? 'On this server' : currentFolder?.name ?? category;
   const scrollToTop = () => list.current?.scrollToTop(false);
   const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
-  // A pushed page keeps the top for its floating back button, as the other pages do.
-  const contentTop = top + (onBack ? backButtonSpace : contentGap);
+  // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in the tab bar's row.
+  const contentTop = top + (onBack && !floatingNav.inTabBar ? backButtonSpace : contentGap);
 
   const newPlaylist = () => {
     tapFeedback();
@@ -363,7 +365,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: top + 8 }]}><BrowseBackButton onPress={onBack} /></View>}
+    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><BrowseBackButton onPress={onBack} /></View>}
   </View>;
 }
 
