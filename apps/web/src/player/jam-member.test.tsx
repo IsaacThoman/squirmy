@@ -27,7 +27,7 @@ function memberOf(queuePolicy: JamInfo['queuePolicy']): JamInfo {
   }
 }
 
-/** The album playing, then this user following Sam's jam; the first song coming up is this user's, the rest Sam's. */
+/** The album playing, then this user following Sam's jam, its songs queued by hand: the first this user's, the rest Sam's. */
 async function joinJam(queuePolicy: JamInfo['queuePolicy']) {
   const fake = fakeServices()
   renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fake.services)
@@ -37,7 +37,8 @@ async function joinJam(queuePolicy: JamInfo['queuePolicy']) {
   act(() => fake.socket.serverSet((session: Session) => ({
     ...session,
     jam: memberOf(queuePolicy),
-    queue: session.queue.map((entry, index) => ({ ...entry, addedBy: index === 0 ? currentUser.id : HOST.id })),
+    manual: session.queue.map((entry, index) => ({ ...entry, addedBy: index === 0 ? currentUser.id : HOST.id })),
+    queue: [],
   })))
   const player = screen.getByRole('region', { name: 'Player' })
   await waitFor(() => expect(within(player).getByRole('button', { name: 'Next' })).toBeDisabled())
@@ -50,7 +51,7 @@ const sent = (socket: FakeSocket) => socket.commands.map(command => command.type
 async function openQueue() {
   await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
   const panel = await screen.findByRole('complementary', { name: 'Queue' })
-  return { panel, next: within(panel).getByRole('region', { name: /Continue Playing|Up Next/ }) }
+  return { panel, next: within(panel).getByRole('region', { name: 'Next in queue' }) }
 }
 
 /** jsdom's drag events carry no pointer position; this gives one. */
@@ -121,8 +122,8 @@ describe('a member of someone’s jam', () => {
     const bar = within(panel).getByRole('toolbar', { name: 'Selected songs' })
     expect(within(bar).queryByRole('button', { name: 'Move to top' })).toBeNull()
     await userEvent.click(within(bar).getByRole('button', { name: 'Remove the song you added' }))
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(mine!.id))
-    expect(socket.session.queue.map(entry => entry.trackId)).toContain(theirs!.id)
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).not.toContain(mine!.id))
+    expect(socket.session.manual.map(entry => entry.trackId)).toContain(theirs!.id)
     expect(socket.commands).toEqual([expect.objectContaining({ type: 'removeFromQueue' })])
   })
 
@@ -139,14 +140,14 @@ describe('a member of someone’s jam', () => {
   it('adds dropped songs at the end of the queue for everyone when the jam lets everyone add', async () => {
     const { socket } = await joinJam('everyone')
     const { next } = await openQueue()
-    const before = socket.session.queue.map(entry => entry.trackId)
+    const before = socket.session.manual.map(entry => entry.trackId)
     const amber = track('amber')
     const transfer = dataTransfer()
     startTrackDrag({ dataTransfer: transfer }, { tracks: [amber], list: null, index: 0 })
     // Dropped between the first two songs, it still goes at the end: moving songs is the host's.
     expect(fireEvent(next, at(createEvent.dragOver(next, { dataTransfer: transfer }), 60))).toBe(false)
     fireEvent(next, at(createEvent.drop(next, { dataTransfer: transfer }), 60))
-    await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).toEqual([...before, amber.id]))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([...before, amber.id]))
     expect(sent(socket)).toEqual(['enqueue'])
     expect(await within(screen.getByRole('region', { name: 'Player' })).findByText(`Added “${amber.title}” for everyone`)).toBeInTheDocument()
   })

@@ -1,5 +1,5 @@
 import { albumPresentation, canFetch, searchContext, searchFilters, searchItemKey, type SearchFilter, type SearchItem } from '@squirmy/client-core';
-import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaylistSummary, StationSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackContext, PlaylistSummary, StationSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -110,8 +110,9 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu, st
     {section.kind === 'playlists' && <CollectionRail items={items} />}
     {(section.kind === 'stations' || section.kind === 'items') && <CollectionRail items={items} stations={stations} />}
     {section.kind === 'tracks' && <View style={styles.trackList}>
-      <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)}
-        onPlay={start => actions.playTracks(section.tracks, { start, context: { type: 'other', id: section.id, title: section.title } })} />
+      <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={{ type: 'other', id: section.id, title: section.title }}
+        onPlay={start => actions.playTracks(section.tracks, { start, context: { type: 'other', id: section.id, title: section.title } })}
+        onContinue={start => actions.continueFrom(section.tracks, start, { type: 'other', id: section.id, title: section.title })} />
     </View>}
   </View>;
 });
@@ -217,6 +218,8 @@ const librarySections = [{ options: libraryCategories }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
 
 const libraryRowKey = (row: LibraryRow) => row.key;
+/** Where the Library's Songs play from. */
+const songsContext: PlaybackContext = { type: 'other', id: null, title: 'Songs' };
 
 /** The space a pushed page keeps over its title for the floating back button (`albumNavSize` on the other pages). */
 const backButtonSpace = 8 + 44;
@@ -329,8 +332,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     return filtering ? songs.items.filter(track => matches(query, track.title, track.artistCredit, track.album?.title ?? '')) : songs.items;
   }, [category, filtering, matched, query, searching, showSongs, songs.items]);
   const songItems = useSongListItems({
-    tracks, onTrackMenu: track => onTrackMenu(track),
-    onPlay: start => actions.playTracks(tracks, { start, context: { type: 'other', id: null, title: 'Songs' } }),
+    tracks, onTrackMenu: track => onTrackMenu(track), context: songsContext,
+    onPlay: start => actions.playTracks(tracks, { start, context: songsContext }),
   });
   const empty = !items.length && !tracks.length;
   // The Library always lists Liked Songs, so only the server's music can be empty here.

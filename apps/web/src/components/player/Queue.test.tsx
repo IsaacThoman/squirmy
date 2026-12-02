@@ -130,7 +130,7 @@ describe('SortableQueue', () => {
 
 describe('QueueContent', () => {
   it('fades the artwork of history rows, never their words', () => {
-    const state = { current: null, playing: false, waiting: false, queue: [], history: items, autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off' } as unknown as PlayerState
+    const state = { current: null, playing: false, waiting: false, manual: [], queue: [], history: items, autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off' } as unknown as PlayerState
     const player = { state, controls: new Proxy({}, { get: () => vi.fn() }) as PlayerControls } satisfies Player
     renderWithApp(<QueueContent player={player} />)
     const title = screen.getByText('Amber')
@@ -138,36 +138,52 @@ describe('QueueContent', () => {
   })
 
   const queueState = (overrides: Partial<PlayerState>) => ({
-    current: null, playing: false, waiting: false, queue: [], history: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off', context: null, outage: null, ...overrides,
+    current: null, playing: false, waiting: false, manual: [], queue: [], history: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off', context: null, outage: null, ...overrides,
   }) as unknown as PlayerState
   const render = (state: PlayerState, props: { modes?: boolean } = {}) => {
     const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
     renderWithApp(<QueueContent player={{ state, controls }} {...props} />)
   }
 
-  it('lists the history first, oldest at the top, then the song playing, then up next and autoplay, as the iOS app does', () => {
+  it('lists the history first, oldest at the top, then the song playing, the songs queued by hand, the rest and autoplay', () => {
     const [first, second, third] = items
-    render(queueState({ history: [first, second], current: third, queue: [{ ...first, entry: { ...first.entry, id: 'q0' } }] }))
+    render(queueState({
+      context: { type: 'album', id: 'a1', title: 'Night Drives' },
+      history: [first, second],
+      current: third,
+      manual: [{ ...second, entry: { ...second.entry, id: 'm0' } }],
+      queue: [{ ...first, entry: { ...first.entry, id: 'q0' } }],
+    }))
     const headings = screen.getAllByRole('heading').map(heading => heading.textContent)
-    expect(headings).toEqual(['Queue', 'History', 'Up Next', 'Autoplay'])
+    expect(headings).toEqual(['Queue', 'History', 'Next in queue', 'Next from: Night Drives', 'Autoplay'])
     const titles = screen.getAllByText(/^(Soft Signal|Amber|Passing Glass)$/).map(node => node.textContent)
-    expect(titles).toEqual(['Soft Signal', 'Amber', 'Passing Glass', 'Soft Signal'])
+    expect(titles).toEqual(['Soft Signal', 'Amber', 'Passing Glass', 'Amber', 'Soft Signal'])
     const history = screen.getByRole('heading', { name: 'History' })
     const playing = screen.getByRole('region', { name: 'Now playing' })
     expect(history.compareDocumentPosition(playing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('says “Continue Playing” and where the songs are from while all of them come from what is playing', () => {
+  it('names where the rest comes from, and shows Next in queue only while songs were queued by hand', () => {
     render(queueState({ context: { type: 'album', id: 'a1', title: 'Night Drives' }, queue: items }))
-    expect(screen.getByRole('heading', { name: 'Continue Playing' })).toBeInTheDocument()
-    expect(screen.getByText('From Night Drives')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Next from: Night Drives' })).toBeInTheDocument()
+    expect(screen.getByText('3 songs')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Next in queue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear queue' })).toBeNull()
   })
 
-  it('says “Up Next” and how many songs once some were queued by hand', () => {
-    const queued = items.map((item, index) => ({ ...item, entry: { ...item.entry, queued: index === 0 } }))
-    render(queueState({ context: { type: 'album', id: 'a1', title: 'Night Drives' }, queue: queued }))
-    expect(screen.getByRole('heading', { name: 'Up Next' })).toBeInTheDocument()
-    expect(screen.getByText('3 songs')).toBeInTheDocument()
+  it('clears only the songs queued by hand', () => {
+    const clearQueue = vi.fn()
+    const controls = new Proxy({}, { get: (_, key) => (key === 'clearQueue' ? clearQueue : vi.fn()) }) as PlayerControls
+    renderWithApp(<QueueContent player={{ state: queueState({ manual: items.slice(0, 1), queue: items.slice(1) }), controls }} />)
+    expect(screen.getByRole('heading', { name: 'Next in queue' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Next up' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear queue' }))
+    expect(clearQueue).toHaveBeenCalledOnce()
+  })
+
+  it('says where songs added to the queue go while it is empty', () => {
+    render(queueState({}))
+    expect(screen.getByText('Songs you add to the queue appear here.')).toBeInTheDocument()
   })
 
   it('has Autoplay among the toggles', () => {
@@ -186,7 +202,7 @@ describe('QueueContent', () => {
     const [first, second, third] = items
     render(queueState({ context: { type: 'album', id: 'a1', title: 'Night Drives' }, history: [first], current: second, queue: [third] }))
     const viewport = document.querySelector<HTMLElement>('[data-radix-scroll-area-viewport]')!
-    const next = screen.getByRole('region', { name: 'Continue Playing' })
+    const next = screen.getByRole('region', { name: 'Next from: Night Drives' })
     const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
     const real = Element.prototype.getBoundingClientRect
     // Scrolled into Up next: its heading is above the view's top, some of its songs still in view.
@@ -198,10 +214,10 @@ describe('QueueContent', () => {
     }
     try {
       fireEvent.scroll(viewport)
-      const bar = await screen.findByText('From Night Drives', { selector: '[aria-hidden] p' })
+      const bar = await screen.findByText('Next from: Night Drives', { selector: '[aria-hidden] p' })
       expect(bar).toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Queue' })).toHaveClass('opacity-0')
-      expect(screen.queryAllByRole('heading', { name: 'Continue Playing' })).toHaveLength(1)
+      expect(screen.queryAllByRole('heading', { name: 'Next from: Night Drives' })).toHaveLength(1)
     } finally {
       Element.prototype.getBoundingClientRect = real
     }

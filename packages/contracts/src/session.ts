@@ -48,7 +48,7 @@ export type EntryFailure = z.infer<typeof EntryFailure>
 
 export const QueueEntry = z.object({
   /**
-   * Assigned by the reducer as `<commandId>.<n>`. Unique among `current`, `queue`,
+   * Assigned by the reducer as `<commandId>.<n>`. Unique among `current`, `manual`, `queue`,
    * `autoplayQueue` and `history`. A repeated track gets a fresh id each time it plays.
    */
   id: z.string(),
@@ -56,12 +56,6 @@ export const QueueEntry = z.object({
   albumId: Id.nullable(),
   durationMs: z.number().int().nonnegative(),
   state: QueueEntryState,
-  /**
-   * Added with `enqueue` (Play next, Add to queue) rather than from what `playTracks`
-   * started. Such an entry keeps its place when the queue is shuffled or jumped past, and
-   * a repeat-all cycle leaves it out. Absent on every other entry.
-   */
-  queued: z.boolean().optional(),
   /**
    * In a listening session ("Listen together"), the user who added the entry. The server
    * sets it on the entries it makes while a jam is on; clients never send it. Absent
@@ -239,6 +233,12 @@ export const SessionState = z.object({
   repeat: RepeatMode,
   autoplay: z.boolean(),
   context: PlaybackContext.nullable(),
+  /**
+   * The current entry was added by hand: it came from `manual`. When it ends it goes to
+   * `history` only, never behind in `playedInCycle`, so neither `previous` nor repeat all
+   * comes back to it, and `previous` puts it back at the front of `manual`.
+   */
+  fromManual: z.boolean(),
   /** Per-device volume, 0..1, keyed by device id. */
   volumes: z.record(z.string(), z.number().min(0).max(1)),
   /** Absent while no sleep timer is set. See "Sleep timer". */
@@ -250,7 +250,16 @@ export type SessionState = z.infer<typeof SessionState>
 
 /** The large, rarely changing half. Sent only when `queueVersion` changes. */
 export const SessionQueue = z.object({
-  /** Up next, in play order. */
+  /**
+   * Next in queue: the songs the user added by hand (`enqueue`: Play next, Add to queue),
+   * in play order. They play before the rest of `queue`, keep their order when the session
+   * is shuffled, and are never repeated. `playTracks` and `continueFrom` keep them.
+   */
+  manual: z.array(QueueEntry),
+  /**
+   * Next from the context: the rest of what `playTracks` (or `continueFrom`) started, in
+   * play order, after `manual`.
+   */
   queue: z.array(QueueEntry),
   /** Most recent last. Bounded. */
   history: z.array(QueueEntry),
@@ -258,15 +267,16 @@ export const SessionQueue = z.object({
   autoplayQueue: z.array(QueueEntry),
   /**
    * While shuffled, entry ids in their original collection order, kept so shuffle can be
-   * undone: every entry of the queue, and the current entry and those behind it when they
-   * came from the same collection. Ids of entries no longer in the session may linger.
+   * undone: every entry of `queue`, and the current entry and those behind it when they
+   * came from the same collection. `manual` entries are never in it. Ids of entries no longer in the session may linger.
    * Empty while not shuffled.
    */
   playOrder: z.array(z.string()),
   /**
    * What lies behind the current entry in the current repeat-all cycle, oldest first:
-   * entries played, and those of the collection the session started after or skipped
-   * past. `previous` steps back through it, and repeat all plays it again. Bounded.
+   * entries of the context played, and those the session started after or skipped past.
+   * `manual` entries never come here. `previous` steps back through it, and repeat all plays
+   * it again. Bounded.
    */
   playedInCycle: z.array(QueueEntry),
 })
@@ -318,7 +328,7 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshot>
  * does not fit the list, or the lengths afterwards differ from `lengths`, it asks for the
  * whole queue with `session:sync` and keeps applying `session:state` meanwhile.
  */
-export const QueueListName = z.enum(['queue', 'history', 'autoplayQueue', 'playOrder', 'playedInCycle'])
+export const QueueListName = z.enum(['manual', 'queue', 'history', 'autoplayQueue', 'playOrder', 'playedInCycle'])
 export type QueueListName = z.infer<typeof QueueListName>
 
 /** An entry the client already holds, by id. */
@@ -339,8 +349,9 @@ export const QueueOp = z.discriminatedUnion('op', [
 ])
 export type QueueOp = z.infer<typeof QueueOp>
 
-/** The lengths of the five lists, for checking a diff. */
+/** The lengths of the six lists, for checking a diff. */
 export const QueueLengths = z.object({
+  manual: index,
   queue: index,
   history: index,
   autoplayQueue: index,
@@ -370,14 +381,14 @@ export const SessionSyncAck = z.union([
 ])
 export type SessionSyncAck = z.infer<typeof SessionSyncAck>
 
-/** Most tracks one `playTracks` or `enqueue` carries. */
+/** Most tracks one `playTracks`, `continueFrom` or `enqueue` carries. */
 export const COMMAND_TRACK_LIMIT = 5000
 
 /**
- * Most entries `queue` grows to. The session lives in the server's memory and is sent
- * whole on every queue change, so it has to stay small enough to copy and send often.
- * `enqueue` past it is refused (`queue_full`); `previous` may still put the few entries
- * of `history` back in front of a full queue.
+ * Most entries `manual` and `queue` hold together. The session lives in the server's memory
+ * and is sent whole on large queue changes, so it has to stay small enough to copy and send
+ * often. `enqueue` past it is refused (`queue_full`); `previous` may still put an entry back
+ * in front of a full queue.
  */
 export const QUEUE_LIMIT = 10_000
 
@@ -387,23 +398,29 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  * Commands any of the user's clients may send. Semantics, as implemented by
  * `reduceSession` in client-core:
  *
- * - `play`: resume; from 0 when paused at the end. With no current entry, starts the
- *   queue (or the autoplay queue).
- * - `next`: start the next playable entry: the queue, then a new repeat-all cycle (of
- *   `playedInCycle` and the current entry, without `queued` ones), then the autoplay queue
- *   (when `autoplay`). With none, pause at the end of the current one.
+ * The queue plays in this order: `manual` (Next in queue), then `queue` (Next from the
+ * context), then a new repeat-all cycle of the context, then the autoplay queue. Shuffle and
+ * repeat all apply to the context only.
+ *
+ * - `play`: resume; from 0 when paused at the end. With no current entry, starts what plays
+ *   next (as `next`).
+ * - `next`: start the next playable entry: `manual`, then `queue`, then a new repeat-all
+ *   cycle (of `playedInCycle` and the current entry unless it is `fromManual`), then the
+ *   autoplay queue (when `autoplay`). With none, pause at the end of the current one.
  * - `previous`: restart the current entry when 3 s or more in (or with nothing behind it
  *   in `playedInCycle`); otherwise step back to the last playable entry there, putting the
- *   current entry back at the front of the queue. It never goes back past the `playTracks`
- *   that started the cycle, into what played before. With `restart: false` it never
- *   restarts: it steps back however far in, and does nothing with nothing to step back to
- *   (a swipe on the mini-player, which shows the song it goes back to).
- * - `setShuffle`: on shuffles the collection's entries still to come with `seed`: those
- *   of the queue, and those behind the current one that were skipped rather than played
- *   (not in `history`). `queued` entries keep their places. The collection order is kept
- *   in `playOrder`. Off restores that order around the current entry: entries that come
- *   before it go behind it, unplayed, and the rest stay queued.
- * - `playTracks`: replace the queue with `tracks` and start playing. `startIndex` indexes
+ *   current entry back at the front of `manual` when it is `fromManual`, else of `queue`.
+ *   It never goes back past the `playTracks` that started the cycle, into what played
+ *   before. With `restart: false` it never restarts: it steps back however far in, and does
+ *   nothing with nothing to step back to (a swipe on the mini-player, which shows the song
+ *   it goes back to).
+ * - `setShuffle`: on shuffles the context's entries still to come with `seed`: those of
+ *   `queue`, and those behind the current one that were skipped rather than played (not in
+ *   `history`). `manual` keeps its order. The context order is kept in `playOrder`. Off
+ *   restores that order around the current entry: entries that come before it go behind
+ *   it, unplayed, and the rest stay in `queue`.
+ * - `playTracks`: replace the context with `tracks` and start playing; `manual` is kept, so
+ *   what the user queued plays right after the started track. `startIndex` indexes
  *   `tracks`; when omitted, the first track, or with shuffle the first of the shuffled
  *   order. Without shuffle the tracks before the start go behind it in `playedInCycle`,
  *   so `previous` and repeat all reach them; with shuffle every other track is queued.
@@ -413,15 +430,25 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   the list as a whole (a header's Play or Shuffle, a card's Play, a radio), so playback moves
  *   on to the next song that plays, as streaming apps skip a grayed-out first song. Left out, it
  *   is `collection`.
- * - `enqueue`: `next` inserts before the queue, `last` appends. The entries are `queued`.
- *   Changes nothing when the queue would grow past `QUEUE_LIMIT`.
- * - `playQueueEntry`: play an entry of the queue or the autoplay queue now, as streaming
- *   apps do: what lies between the current entry and it is skipped. Skipped entries of the
- *   queue go behind the current one in `playedInCycle`, unplayed, except `queued` ones,
- *   which stay at the front of the queue; skipped suggestions of the autoplay queue are
- *   dropped.
- * - `moveInQueue`: move an entry within its list (queue or autoplay queue). With shuffle
- *   on, the queue's new order becomes the order shuffle-off restores.
+ * - `continueFrom`: make `tracks` the context without touching playback, for the song that
+ *   plays now seen in another list ("Continue from here"). `tracks[index]` must be the
+ *   current entry's track; the current entry, its position and play state stay. The tracks
+ *   after it become `queue` and those before it go behind it in `playedInCycle`; while
+ *   shuffled, every other track is queued, shuffled with `seed`, as `playTracks` does.
+ *   `manual` is kept and the autoplay queue emptied.
+ * - `enqueue`: adds to `manual`: `next` at its front (Play next), `last` at its end (Add to
+ *   queue), so either plays before the rest of the context. Changes nothing when `manual`
+ *   and `queue` would grow past `QUEUE_LIMIT`.
+ * - `playQueueEntry`: play an entry of `manual`, `queue` or the autoplay queue now, as
+ *   streaming apps do. One of `manual` leaves it and the rest stay. Past one of `queue`,
+ *   the entries before it go behind the current one in `playedInCycle`, unplayed, and
+ *   `manual` stays. Past a suggestion, `queue` goes behind the same way and the
+ *   suggestions before it are dropped.
+ * - `removeFromQueue`: remove an entry of `manual`, `queue` or the autoplay queue.
+ * - `moveInQueue`: move an entry within its own list (`manual`, `queue` or the autoplay
+ *   queue); `toIndex` indexes that list. With shuffle on, `queue`'s new order becomes the
+ *   order shuffle-off restores.
+ * - `clearQueue`: empty `manual`.
  * - `undo`: see "Undo" below. The reducer leaves the session as it is, and the server's
  *   answer brings the change.
  */
@@ -446,6 +473,13 @@ export const SessionCommand = z.discriminatedUnion('type', [
     startedFrom: z.enum(['song', 'collection']).optional(),
     // Make the sending device the output in the same operation as starting the new queue.
     playHere: z.literal(true).optional(),
+  }),
+  z.object({
+    type: z.literal('continueFrom'),
+    tracks: seeds,
+    index: z.number().int().min(0),
+    seed: z.number().int(),
+    context: PlaybackContext,
   }),
   z.object({ type: z.literal('enqueue'), tracks: seeds, placement: z.enum(['next', 'last']) }),
   z.object({ type: z.literal('playQueueEntry'), entryId: z.string(), playHere: z.literal(true).optional() }),
@@ -484,16 +518,16 @@ export type SessionCommand = z.infer<typeof SessionCommand>
  * for `UNDO_KEEP_MS`: `removeFromQueue`, `enqueue`, `moveInQueue` and `clearQueue`. `undo`
  * names one by the `commandId` it was sent with, from any device of the session:
  *
- * - `removeFromQueue`: the entry goes back after the entry that was before it (by id; at the
- *   front when that one has gone), and into `playOrder` the same way while shuffled.
- * - `enqueue`: the entries it added that are still in the queue are removed.
- * - `moveInQueue`: the entry moves back after the entry that was before it.
- * - `clearQueue`: the entries go back in front of what was queued since, and while shuffled
- *   their `playOrder`.
+ * - `removeFromQueue`: the entry goes back into its list after the entry that was before it
+ *   (by id; at the front when that one has gone), and into `playOrder` the same way while
+ *   shuffled.
+ * - `enqueue`: the entries it added that are still in `manual` are removed.
+ * - `moveInQueue`: the entry moves back after the entry that was before it in its list.
+ * - `clearQueue`: the entries go back in front of what was added to `manual` since.
  *
  * Undo works by ids, so later edits from any device do not break it. An undo is applied as
  * an ordinary change (versions move on, the queue goes out as usual) and removes its edit
- * from the stack. `playTracks`, Subsonic's `savePlayQueue`, attaching with `bringQueue` and
+ * from the stack. `playTracks`, `continueFrom`, Subsonic's `savePlayQueue`, attaching with `bringQueue` and
  * joining a jam empty the stack. In a jam only the host undoes (see "Listen together"). Errors: `nothing_to_undo` (the edit is not kept, or nothing of it is
  * left to undo), `queue_full`.
  */
