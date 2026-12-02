@@ -1,6 +1,7 @@
 import { uuid } from 'expo';
 import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import * as Network from 'expo-network';
+import { fileSizes } from '../../modules/folders';
 import type { DownloadFiles, DownloadNetwork, Transfer } from './manager';
 import type { NetworkKind } from './model';
 
@@ -47,7 +48,8 @@ export function downloadFiles(): DownloadFiles {
       const target = file(name);
       if (target.exists) target.delete();
     },
-    list: () => new Map(directory.list().flatMap(entry => entry instanceof File ? [[entry.name, Number(entry.size)] as const] : [])),
+    list: async () => await fileSizes(directory.uri)
+      ?? new Map(directory.list().flatMap(entry => entry instanceof File ? [[entry.name, Number(entry.size)] as const] : [])),
     uri: name => file(name).uri,
     newName: extension => `${uuid.v4()}.${extension}`,
     // From the streaming cache's folder: a rename on the same volume, which a player reading the file does not notice.
