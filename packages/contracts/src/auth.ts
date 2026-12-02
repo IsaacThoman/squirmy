@@ -64,14 +64,14 @@ export const SetupStatus = z.object({
 export type SetupStatus = z.infer<typeof SetupStatus>
 
 /**
- * Identifies the calling install. `id` is generated once per install and kept. `speaker` is a
- * headless Squirmy Connect speaker (`apps/speaker`); clients that do not know a kind show it
- * as they show `other`.
+ * Identifies the calling install. `id` is generated once per install and kept. `ios` is the
+ * iPhone app and `ipad` the same app on an iPad. `speaker` is a headless Squirmy Connect speaker
+ * (`apps/speaker`); clients that do not know a kind show it as they show `other`.
  */
 export const ClientDevice = z.object({
   id: z.string().min(8).max(80),
   name: z.string().min(1).max(80),
-  kind: z.enum(['ios', 'android', 'tv', 'web', 'desktop', 'speaker', 'other']),
+  kind: z.enum(['ios', 'ipad', 'android', 'tv', 'web', 'desktop', 'speaker', 'other']),
 })
 export type ClientDevice = z.infer<typeof ClientDevice>
 

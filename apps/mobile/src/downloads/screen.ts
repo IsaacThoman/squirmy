@@ -1,7 +1,7 @@
 import { formatBytes, GIGABYTE, plural, UNAVAILABLE_LABEL } from '@squirmy/client-core';
 import type { StreamQuality } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
-import { Alert, Platform } from 'react-native';
+import { Alert } from 'react-native';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { albumCollection, artistCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
 import { usePageLinks } from '../library/links';
@@ -9,6 +9,7 @@ import { tapFeedback } from '../library/shared';
 import { useDownloadActions, useDownloadManager, useDownloadsSummary } from './DownloadsProvider';
 import { freeSpace } from './files';
 import { downloadStatus, songPage, songsId, type CollectionRow } from './model';
+import { deviceNoun } from '../thisDevice';
 
 export const downloadQualityOptions: readonly { value: StreamQuality; label: string }[] = [
   { value: 'original', label: 'Original' },
@@ -25,7 +26,7 @@ export const downloadQualityNote = 'Original keeps each file as it is when this 
 export const wifiNote = 'Downloads wait for Wi-Fi instead of using cellular data.';
 export const capNote = 'New downloads wait once this much is used.';
 
-const device = Platform.OS === 'ios' ? 'iPhone' : 'phone';
+const device = deviceNoun();
 
 /** One downloaded collection or song as the Downloads screen lists it. `remove` asks first; a swipe uses `removeNow`. */
 export type DownloadItem = {
