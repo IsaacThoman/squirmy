@@ -61,6 +61,16 @@ final class ListCollectionView: UICollectionView {
     if softEdge { topEdgeEffect.style = .soft }
   }
 
+  /**
+   * A drag that starts on a browse tile, row or ⋯ scrolls the list, however long the finger rested
+   * first: UIKit hands a control the touch after a short delay and then leaves it the touch,
+   * where React Native's scroll view (and SwiftUI's) took it back once the finger moved.
+   */
+  override func touchesShouldCancel(in view: UIView) -> Bool {
+    if view is BrowsePressControl || view is RowMenuButton { return true }
+    return super.touchesShouldCancel(in: view)
+  }
+
   override func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
     let began = super.beginInteractiveMovementForItem(at: indexPath)
     if began { moving = true }
