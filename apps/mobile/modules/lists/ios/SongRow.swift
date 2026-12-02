@@ -102,8 +102,8 @@ struct SongRowLayout {
     let detailHeight = detailText.map { large ? Self.wrappedHeight($0, font: detailFont, width: detailRoom, lines: 3, scale: scale) : Self.line(detailFont, scale) } ?? 0
     let detailRow = max(detailHeight, markSize?.height ?? 0)
     let block = titleHeight + (hasDetail ? Self.lineGap + detailRow : 0)
-    let content = max(leadingSize.height, block)
-    let songHeight = max(Self.minHeight, content) + (large ? Self.largePadding * 2 : 0)
+    let contentHeight = max(leadingSize.height, block)
+    let songHeight = max(Self.minHeight, contentHeight) + (large ? Self.largePadding * 2 : 0)
     height = max(Self.minHeight, songHeight)
     let mid = height / 2
     leading = CGRect(x: lead, y: Self.pixel(mid - leadingSize.height / 2, scale), width: leadingSize.width, height: leadingSize.height)
