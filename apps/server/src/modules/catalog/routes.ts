@@ -128,7 +128,8 @@ export async function catalogRoutes(app: FastifyInstance) {
   })
   app.get('/tracks/:id', async (request): Promise<TrackSummary> =>
     trackDetail(requireUser(request).id, IdParams.parse(request.params).id, TrackQuery.parse(request.query).albumId))
-  app.get('/tracks/:id/lyrics', async (request): Promise<Lyrics> => trackLyrics(IdParams.parse(request.params).id))
+  app.get('/tracks/:id/lyrics', async (request): Promise<Lyrics> =>
+    trackLyrics(IdParams.parse(request.params).id, { waitMs: DetailQuery.parse(request.query).wait }))
   app.get('/tracks/:id/versions', async (request): Promise<TrackVersions> => {
     const { id } = IdParams.parse(request.params)
     const query = TrackVersionsQuery.parse(request.query)

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { availableLyricAlternates, parseLrc, shownLyricAlternates, stripWordStamps, withLyricAlternates, wordProgress } from './lyrics.js'
+import type { Lyrics } from '@squirmy/contracts'
+import {
+  availableLyricAlternates, lyricsAnswer, parseLrc, shownLyricAlternates,
+  stripWordStamps, withLyricAlternates, wordProgress,
+} from './lyrics.js'
 
 describe('parseLrc', () => {
   it('reads timed lines in order, with repeated stamps, tags and gaps', () => {
@@ -112,3 +116,27 @@ describe('alternate lyrics', () => {
     ])
   })
 })
+
+describe('lyricsAnswer', () => {
+  const found: Lyrics = { trackId: 't', synced: null, plain: 'la la', instrumental: false, source: 'lrclib', lines: [] }
+  const pending: Lyrics = { trackId: 't', synced: null, plain: null, instrumental: false, source: 'lrclib', lines: [], pending: true }
+
+  it('says none only once the server or a kept copy did', () => {
+    expect(lyricsAnswer(true, null)).toBe('none')
+    expect(lyricsAnswer(null, null)).toBe('none')
+    expect(lyricsAnswer(false, undefined)).toBe('none')
+  })
+
+  it('waits while the lyrics were never looked up, are being looked up, or the track is not in yet', () => {
+    expect(lyricsAnswer(null, undefined)).toBe('unknown')
+    expect(lyricsAnswer(true, undefined)).toBe('unknown')
+    expect(lyricsAnswer(undefined, undefined)).toBe('unknown')
+    expect(lyricsAnswer(null, pending)).toBe('unknown')
+  })
+
+  it('has lyrics once an answer brings them', () => {
+    expect(lyricsAnswer(null, found)).toBe('ready')
+    expect(lyricsAnswer(false, found)).toBe('ready')
+  })
+})
+
