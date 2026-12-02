@@ -357,10 +357,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       // Tiles keyed by column, as their rows are by place (`libraryRows`): a tile shows the next item rather than being drawn again.
       case 'tiles': return <CollectionGridRow items={row.items.map((item, column) => ({
         id: String(column), title: item.title, subtitle: item.subtitle, size,
-        cover: <CollectionCover item={item} size={size} />, href: item.href, dim: item.dim, pinned: item.pinned, actions: collectionActions(item),
+        cover: <CollectionCover item={item} size={size} />, href: item.href, preview: item.preview, dim: item.dim, pinned: item.pinned, actions: collectionActions(item),
       }))} />;
       case 'row': return <CollectionRow title={row.item.title} subtitle={row.item.subtitle} size={50} dim={row.item.dim} pinned={row.item.pinned}
-        cover={<CollectionCover item={row.item} size={50} radius={radii.rowCover} />} href={row.item.href} actions={collectionActions(row.item)} />;
+        cover={<CollectionCover item={row.item} size={50} radius={radii.rowCover} />} href={row.item.href} preview={row.item.preview} actions={collectionActions(row.item)} />;
     }
   }, [collectionActions, renderSong, size, styles]);
   const title = server ? 'On this server' : currentFolder?.name ?? category;
@@ -517,7 +517,7 @@ const ResultContent = memo(function ResultContent({ row, radioFailed, context }:
   }
   const item = context.collectionDim(resultCollection(row.item, context.link));
   // The size of a song row's cover, so titles line up down the mixed list.
-  return <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href}
+  return <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href} preview={item.preview}
     cover={<CollectionCover item={item} size={resultCover} radius={item.round ? resultCover / 2 : 8} />}
     onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item, radioFailed)} />;
 }, (a, b) => a.radioFailed === b.radioFailed && a.context === b.context && sameResult(a.row, b.row));

@@ -2,7 +2,7 @@ import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client
 import type { AlbumSummary, Artwork, StationSummary } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
@@ -175,8 +175,20 @@ function RailGap() {
  * those near the screen: an artist with thousands of releases mounted them all and froze.
  * A long press on a tile shows its menu.
  */
-export function CollectionRail({ items, size: baseSize = 131, stations }: { items: readonly RailItem[]; size?: number; stations?: StationPlayback }) {
+export function CollectionRail({ items, size: baseSize = 131, stations, onVisible }: {
+  items: readonly RailItem[]; size?: number; stations?: StationPlayback;
+  /** Told which tiles are on screen whenever that changes, as the rail is drawn and scrolled. */
+  onVisible?: (items: readonly Collection[]) => void;
+}) {
   const styles = useStyles();
+  // A list takes one viewability handler for its life: it reaches the latest `onVisible` through a ref.
+  const visible = useRef(onVisible);
+  visible.current = onVisible;
+  const [viewability] = useState(() => onVisible ? {
+    viewabilityConfig: { itemVisiblePercentThreshold: 50 },
+    onViewableItemsChanged: ({ viewableItems }: { viewableItems: { item: RailItem | null }[] }) =>
+      visible.current?.(viewableItems.flatMap(token => token.item && !('preset' in token.item) ? [token.item] : [])),
+  } : undefined);
   const { width, fontScale } = useWindowDimensions();
   const size = railTileSize(baseSize, width, fontScale);
   const collectionDim = useCollectionDim();
@@ -185,11 +197,11 @@ export function CollectionRail({ items, size: baseSize = 131, stations }: { item
   const renderItem = useCallback(({ item }: { item: RailItem }) => {
     if ('preset' in item) return stations ? <StationTile station={item} size={size} playback={stations} /> : null;
     return <CollectionTile title={item.title} subtitle={item.subtitle} size={size}
-      dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} actions={actionsFor(item)} />;
+      dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} preview={item.preview} actions={actionsFor(item)} />;
   }, [actionsFor, size, stations]);
   return <FlatList horizontal data={data} renderItem={renderItem} keyExtractor={railKey} ItemSeparatorComponent={RailGap}
     initialNumToRender={4} maxToRenderPerBatch={4} windowSize={3} showsHorizontalScrollIndicator={false}
-    contentContainerStyle={styles.railContent} />;
+    contentContainerStyle={styles.railContent} {...viewability} />;
 }
 
 function StationTile({ station, size, playback }: { station: StationSummary; size: number; playback: StationPlayback }) {

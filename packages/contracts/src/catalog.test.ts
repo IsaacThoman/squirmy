@@ -10,7 +10,7 @@ const album = {
   id, mbid: null, title: 'Album', artistCredit: 'Test', artists: [], year: null, type: 'album', artwork: null,
   availability: 'partial', trackCount: 2, ownedTrackCount: 1, releaseDate: null, genres: [], description: null,
   label: null, durationMs: 0, discs: [{ disc: 1, title: null, tracks: [track] }], liked: false, wanted: false,
-  library: null, versions: [], ownedVersions: [], versionId: null,
+  library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
 }
 
 describe('library membership on catalog items', () => {
