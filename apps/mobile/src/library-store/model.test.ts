@@ -57,6 +57,22 @@ describe('LibraryIndex', () => {
     expect(items[0]!.kind === 'playlist' && 'items' in items[0].playlist).toBe(false);
   });
 
+  it('keeps rows the server sends again unchanged, and the Library items made from them', () => {
+    const { index, one } = filled();
+    const items = index.libraryItems('recent')!;
+    const page = index.album(id('al1'))!;
+    index.takeDirty();
+    expect(index.absorbAlbum({ ...page, discs: page.discs.map(disc => ({ ...disc, tracks: disc.tracks.map(track => ({ ...track })) })) })).toBe(true);
+    expect(index.album(id('al1'))).toBe(page);
+    expect(index.takeDirty().albums.size).toBe(0);
+    index.patch(planChanges([{ kind: 'patch', entity: 'album', id: id('al1'), fields: { liked: false } }]));
+    const next = index.libraryItems('recent')!;
+    expect(next).not.toBe(items);
+    expect(next[0]).toBe(items[0]);
+    expect(next[1]).not.toBe(items[1]);
+    expect(index.tracks.get(syncTrackKey(one))).toBe(one);
+  });
+
   it('patches every row of a recording and moves it in and out of Liked Songs', () => {
     const { index, one } = filled();
     const before = index.album(id('al1'));
