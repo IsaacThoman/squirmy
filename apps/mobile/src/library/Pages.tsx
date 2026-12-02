@@ -1161,10 +1161,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   section: { marginTop: 28 },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
-  // On the grid's gutters already. A later section's heading sits as far under the row above
-  // it (whose own margin takes 19) as a page's sections do.
+  // On the grid's gutters already. A later section's heading keeps the gap a page's sections
+  // have: the row above it leaves 19 of its own, and a little more under its text.
   gridHeading: { marginHorizontal: 0 },
-  gridHeadingAfter: { marginTop: 15 },
+  gridHeadingAfter: { marginTop: 10 },
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
