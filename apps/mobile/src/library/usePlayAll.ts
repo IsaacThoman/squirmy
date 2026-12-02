@@ -7,8 +7,11 @@ import { playAllFailure } from './failures';
 import { loadRest, maxPlayed } from './loadAll';
 import { useStartGuard } from './pending';
 
-/** A list loaded page by page as it scrolls, as `usePagedQuery` returns it. */
-type PagedList<T> = { items: readonly T[]; hasNextPage: boolean; data?: { pages: readonly Page<T>[] } };
+/**
+ * A list loaded page by page as it scrolls, as `usePagedQuery` returns it. `all`: the whole
+ * list, when the phone holds it (the library store) and only draws part of it.
+ */
+type PagedList<T> = { items: readonly T[]; hasNextPage: boolean; data?: { pages: readonly Page<T>[] }; all?: readonly T[] };
 
 export type PlayAllSource<T> = {
   list: PagedList<T>;
@@ -36,6 +39,7 @@ export function usePlayAll<T>({ list, fetchPage, tracksOf, limit = () => maxPlay
 
   const run = (start: number | undefined, shuffle: boolean, play: (tracks: TrackSummary[]) => void) => {
     if (starts.pending(key)) return;
+    if (list.all) return play(tracksOf(list.all).slice(0, limit(start ?? 0)));
     const cursor = list.data?.pages.at(-1)?.nextCursor;
     if (!list.hasNextPage || !cursor || !api) return play(tracksOf(list.items));
     setMode(shuffle ? 'shuffle' : 'play');
