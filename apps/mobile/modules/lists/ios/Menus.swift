@@ -12,15 +12,20 @@ enum ListMenus {
   private static var nextRequest = 1
 
   /**
-   * A menu that asks for its entries as it opens: `request` sends the request number to
-   * JavaScript, which answers with `provideMenu`; `select` gets the id of the entry chosen.
+   * A menu that asks for its entries as it opens. `item` names the row the menu is for, read
+   * once as it opens: a recycled cell may show another row by the time an entry is picked, and
+   * the entry still acts on the row the menu was opened on. `request` sends that row and the
+   * request number to JavaScript, which answers with `provideMenu`; `select` gets the row and the
+   * id of the entry chosen.
    */
-  static func deferred(request: @escaping (Int) -> Void, select: @escaping (String) -> Void) -> UIMenu {
+  static func deferred(item: @escaping () -> String, request: @escaping (String, Int) -> Void,
+                       select: @escaping (String, String) -> Void) -> UIMenu {
     let element = UIDeferredMenuElement.uncached { completion in
       let number = nextRequest
       nextRequest += 1
-      pending[number] = (completion, select)
-      request(number)
+      let id = item()
+      pending[number] = (completion, { entry in select(id, entry) })
+      request(id, number)
       // A menu JavaScript never answers (it was busy, or the row went away) closes empty rather than spin.
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
         pending.removeValue(forKey: number)?.completion([])

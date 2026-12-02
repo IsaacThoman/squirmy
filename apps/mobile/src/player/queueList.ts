@@ -169,3 +169,18 @@ function queueItem(input: QueueListInput, entry: QueueEntry, track: TrackSummary
     ...position ? { actions: queuePlacementEntries(position).map(({ id, title: name }) => ({ id, title: name })) } : {},
   };
 }
+
+/**
+ * Where a dragged entry goes in its list, given the entry it now follows (null: first): the
+ * index for `moveInQueue`, worked out against the list as it is now. Null when there is nothing
+ * to do: the entry or its neighbour has left the list (the next snapshot puts the row back), or
+ * the entry is already there.
+ */
+export function queueMoveIndex(entries: readonly Pick<QueueEntry, 'id'>[], entryId: string, afterId: string | null): number | null {
+  const from = entries.findIndex(entry => entry.id === entryId);
+  if (from < 0) return null;
+  const others = entries.filter(entry => entry.id !== entryId);
+  const index = afterId === null ? 0 : others.findIndex(entry => entry.id === afterId) + 1;
+  if (afterId !== null && index === 0) return null;
+  return index === from ? null : index;
+}
