@@ -1,5 +1,6 @@
 import { queryKeys } from '@squirmy/contracts';
 import { router, type Href } from 'expo-router';
+import { Lists } from '../../../modules/lists';
 import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
 import { releasesId, songsId } from '../../library/pageIds';
@@ -20,6 +21,18 @@ async function detail(ctx: Ctx, href: Href, forget: string[], { flings = 4, tab 
   await ctx.idle();
   await ctx.open(href, { forget });
   if (flings) await ctx.fling('fling', { count: flings });
+  await ctx.back();
+}
+
+/**
+ * A long list flung far down: forty flings, each before the last has stopped, so the list goes
+ * thousands of rows in. What paging in and holding that many rows costs (the fling phase's memory).
+ */
+async function deep(ctx: Ctx, href: Href, forget: string[]) {
+  ctx.tab('library');
+  await ctx.idle();
+  await ctx.open(href, { forget });
+  await ctx.fling('fling', { count: 40, pauseMs: 450 });
   await ctx.back();
 }
 
@@ -96,8 +109,22 @@ async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', k
   await ctx.back();
 }
 
+/** The tiles on screen in the native list named `name` (iOS), top to bottom; null where there is none. */
+async function nativeTiles(ctx: Ctx, name: string) {
+  const listId = ctx.find.nativeListId(name);
+  if (!listId || !Lists) return null;
+  return (await Lists.visibleTiles(listId)).map(({ tile, item, frame: [x, y, width, height] }) => ({ tile, item, rect: { x, y, width, height } }));
+}
+
 /** The first tile on screen that opens a page of `kind`: its id and the centre of its cover. */
 async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
+  // In the native list every tile of a category is of its kind, but for the built-in lists.
+  const native = await nativeTiles(ctx, 'library');
+  if (native) {
+    const hit = native.find(({ tile }) => tile !== 'liked' && tile !== 'recent');
+    if (!hit) throw new Error(`No ${kind} tile on screen`);
+    return { id: hit.tile, at: { x: hit.rect.x + hit.rect.width / 2, y: hit.rect.y + hit.rect.height / 2 } };
+  }
   const sources = await ctx.find.findComponent('ZoomSource');
   for (const { fiber, rect } of sources.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)) {
     for (let node = fiber.return; node; node = node.return) {
@@ -113,6 +140,9 @@ async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
   }
   throw new Error(`No ${kind} tile on screen`);
 }
+
+/** A return to the app commits a few times with nothing to render; a loop commits thousands. */
+const maxEmptyCommitsOnResume = 200;
 
 export const scenarios: Record<string, Scenario> = {
   // Launch: BenchRunner measures it from the process start; nothing more to do.
@@ -134,6 +164,15 @@ export const scenarios: Record<string, Scenario> = {
   },
 
   'home.rail.fling': async ctx => {
+    // The native Home: its first rail's covers, flung across their middle.
+    const native = await nativeTiles(ctx, 'home');
+    const first = native?.find(({ item }) => item.startsWith('rail:'));
+    if (first) {
+      const y = first.rect.y + first.rect.height / 2;
+      ctx.notes.railY = y;
+      await ctx.fling('fling', { direction: 'left', count: 4, at: { x: ctx.screen.width / 2, y } });
+      return;
+    }
     const tiles = await ctx.find.findAll(/./);
     // The first rail: a row of tiles below the page title, found as the first text with a sibling to its right.
     const rail = tiles.find(({ rect }) => rect.y > 150 && tiles.some(other => Math.abs(other.rect.y - rect.y) < 2 && other.rect.x > rect.x + 100));
@@ -193,6 +232,21 @@ export const scenarios: Record<string, Scenario> = {
   'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),
   'detail.album-huge.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumHuge')), [ctx.fixture('albumHuge')], { flings: 6 }),
+  'detail.album-huge.resume': async ctx => {
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'album', ctx.fixture('albumHuge')), { forget: [ctx.fixture('albumHuge')] });
+    await ctx.fling('fling', { count: 2 });
+    const resume = await ctx.measure('resume', async () => {
+      await ctx.gesture({ kind: 'background', seconds: 3 });
+      await wait(6000);
+    });
+    // Store changes reaching the frozen screens once kept React retrying them for seconds after a return.
+    if (resume.react.emptyCommits > maxEmptyCommitsOnResume) {
+      throw new Error(`${resume.react.emptyCommits} commits that rendered nothing after the return: something on a frozen screen keeps updating`);
+    }
+    await ctx.back();
+  },
   'detail.album.invalidations': async ctx => {
     const albumId = ctx.fixture('album');
     ctx.tab('library');
@@ -233,6 +287,8 @@ export const scenarios: Record<string, Scenario> = {
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
   'detail.liked.open': ctx => detail(ctx, page('library', 'playlist', likedId), ['likes', likedId], { flings: 8 }),
+  'detail.liked.deep': ctx => deep(ctx, page('library', 'playlist', likedId), ['likes', likedId]),
+  'detail.playlist-big.deep': ctx => deep(ctx, page('library', 'playlist', ctx.fixture('playlistBig')), [ctx.fixture('playlistBig')]),
   'player.toggle.fling': async ctx => {
     ctx.tab('library');
     await ctx.idle();
@@ -285,6 +341,10 @@ export const scenarios: Record<string, Scenario> = {
     await ctx.tap(await searchField(ctx));
     await ctx.gesture({ kind: 'type', text: 'love', perCharSeconds: 0.05 });
     await ctx.idle(600);
+    // XCUITest types as a hardware keyboard, and about 2.5 s after the last key UIKit switches back
+    // to the software keyboard, rebuilding it (50–100 ms on the main thread). A person typing never
+    // sees that, so it happens before the flings are measured.
+    await wait(3500);
     // Above the keyboard; the first fling also puts it away, as it does for a person.
     const { width, height } = ctx.screen;
     await ctx.fling('fling', { count: 5, at: { x: width / 2, y: height * 0.38 }, distance: height * 0.3 });

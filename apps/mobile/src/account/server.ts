@@ -126,7 +126,8 @@ async function probe(url: string, fetchImpl: FetchLike, signal: AbortSignal): Pr
     return response;
   };
   try {
-    const status = await createApiClient({ baseUrl: url, fetch: tracked, client: clientName }).auth.setupStatus();
+    // The probe uses the response shape to decide whether this address runs Squirmy.
+    const status = await createApiClient({ baseUrl: url, fetch: tracked, client: clientName, validate: true }).auth.setupStatus();
     const root = reachedRoot(url, responseUrl);
     if (status.needsSetup) {
       return { error: new ConnectError('needsSetup', `${status.serverName} isn’t set up yet. Create the first account in a browser, then come back.`, root, status.version) };

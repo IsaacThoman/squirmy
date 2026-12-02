@@ -7,13 +7,6 @@ public final class MenusModule: Module {
     Name("SquirmyMenus")
 
     ExpoUIView(ActionMenuView.self)
-    ExpoUIView(SwipeRowView.self)
-#if os(iOS)
-    ExpoUIView(RecycledRowsView.self)
-    View(RecycledPoolView.self)
-    View(RecycledSlotView.self)
-    ExpoUIView(SongRowView.self)
-#endif
   }
 }
 
@@ -141,87 +134,3 @@ struct MenuEntries: View {
     }
   }
 }
-
-/** A swipe action: an icon-only button in `tint`, or red when `destructive`. */
-struct SwipeEntry: Decodable {
-  let id: String
-  let title: String
-  let icon: String
-  let tint: String?
-  let destructive: Bool?
-}
-
-final class SwipeRowProps: UIBaseViewProps {
-  /** The leading edge's actions as JSON (`SwipeEntry[]`); without it the edge has none. */
-  @Field var leading: String?
-  @Field var trailing: String?
-  @Field var leadingFullSwipe: Bool = true
-  @Field var trailingFullSwipe: Bool = true
-  /** Sends the `id` of the action chosen. */
-  var onSelect = EventDispatcher()
-}
-
-/**
- * A list row with swipe actions given as data, as Expo UI's `SwipeActions` with icon-only
- * buttons, but one view where that made a view per button and per edge for every row.
- */
-struct SwipeRowView: ExpoSwiftUI.View {
-  @ObservedObject var props: SwipeRowProps
-
-  init(props: SwipeRowProps) {
-    self.props = props
-  }
-
-  var body: some View {
-    // The child itself, as Expo UI's `SwipeActions` draws it.
-    if let child = props.children?.first {
-      let view: any View = child.childView
-      rowContent(AnyView(view))
-    }
-  }
-
-  @ViewBuilder
-  private func rowContent(_ content: AnyView) -> some View {
-#if os(tvOS)
-    content
-#else
-    let select: (String) -> Void = { id in props.onSelect(["id": id]) }
-    if let leading = props.leading, let trailing = props.trailing {
-      content
-        .swipeActions(edge: .leading, allowsFullSwipe: props.leadingFullSwipe) { SwipeButtons(json: leading, select: select) }
-        .swipeActions(edge: .trailing, allowsFullSwipe: props.trailingFullSwipe) { SwipeButtons(json: trailing, select: select) }
-    } else if let leading = props.leading {
-      content.swipeActions(edge: .leading, allowsFullSwipe: props.leadingFullSwipe) { SwipeButtons(json: leading, select: select) }
-    } else if let trailing = props.trailing {
-      content.swipeActions(edge: .trailing, allowsFullSwipe: props.trailingFullSwipe) { SwipeButtons(json: trailing, select: select) }
-    } else {
-      content
-    }
-#endif
-  }
-}
-
-#if !os(tvOS)
-/** A row's swipe actions, from their JSON: `SwipeRowView`'s and a recycled row's (`RecycledRows.swift`). */
-struct SwipeButtons: View {
-  let json: String
-  let select: (String) -> Void
-
-  var body: some View {
-    let entries = (try? JSONDecoder().decode([SwipeEntry].self, from: Data(json.utf8))) ?? []
-    ForEach(entries, id: \.id) { entry in
-      let button = SwiftUI.Button(entry.title, systemImage: entry.icon, role: entry.destructive == true ? .destructive : nil) {
-        select(entry.id)
-      }
-      .labelStyle(.iconOnly)
-      // Converted as Expo UI's `tint` modifier converts its colour.
-      if let tint = entry.tint.flatMap({ try? Color.convert(from: $0) }) {
-        button.tint(AnyShapeStyle(tint))
-      } else {
-        button
-      }
-    }
-  }
-}
-
-#endif

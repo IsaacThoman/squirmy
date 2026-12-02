@@ -48,8 +48,10 @@ final class ListRegistry {
     shifts.withLock { _ = $0.removeValue(forKey: listId) }
   }
 
-  func setSnapshot(_ listId: String, _ snapshot: ListSnapshot) {
+  func setSnapshot(_ listId: String, _ sent: ListSnapshot) {
     let store = store(listId)
+    // Sections whose ids didn't change come without them, and a page's ids as an append.
+    let snapshot = sent.resolved(after: store.snapshot)
     store.snapshot = snapshot
     store.view?.apply(snapshot: snapshot)
   }
@@ -62,10 +64,17 @@ final class ListRegistry {
       store.retired.remove(id)
       changed.append(id)
     }
+    // A long list sends content only for the rows near the view and drops the rest as the view
+    // moves on: they go here too, so the list holds only rows kept up to date (one held longer
+    // would show what it showed then), and no more of them however far it is scrolled. While a
+    // row is carried they wait, as a snapshot held back for the drop may still show them.
+    let moving = store.view?.isMovingRows == true
     for id in update.removed ?? [] where store.items[id] != nil {
-      store.retired.insert(id)
+      if moving { store.retired.insert(id) } else { store.items.removeValue(forKey: id) }
     }
-    if store.view == nil || store.view?.isMovingRows == false {
+    // Every row id of a long list is thousands of strings: the set is made only when there is
+    // something to forget.
+    if !store.retired.isEmpty, store.view == nil || store.view?.isMovingRows == false {
       store.purgeRetired(keeping: Set(store.snapshot?.sections.flatMap { [$0.header].compactMap { $0 } + $0.items } ?? []))
     }
     if !changed.isEmpty { store.view?.itemsChanged(changed) }

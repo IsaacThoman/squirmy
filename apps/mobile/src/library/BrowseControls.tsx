@@ -1,3 +1,4 @@
+import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
 import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type Ref } from 'react';
@@ -47,7 +48,8 @@ export type CollectionButtonProps = {
 };
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
 export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void };
-export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; onPress: () => void };
+/** `cover` is drawn by React Native; iOS draws `artwork` natively. */
+export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void };
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
 /** `columns`: two, or one when large text needs the width. */
