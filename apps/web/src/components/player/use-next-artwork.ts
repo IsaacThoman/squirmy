@@ -8,9 +8,9 @@ const barSize: ArtSize = 96
 const nowPlayingSize: ArtSize = 1200
 
 /** The cover that comes after the current one: the next in the queue, or Autoplay's when the queue is done. */
-export function nextArtwork(state: Pick<PlayerState, 'current' | 'queue' | 'autoplayQueue'>): Artwork | null {
+export function nextArtwork(state: Pick<PlayerState, 'current' | 'manual' | 'queue' | 'autoplayQueue'>): Artwork | null {
   const current = state.current?.track.album?.artwork?.id
-  const next = [...state.queue, ...state.autoplayQueue].find(item => item.track.album?.artwork)?.track.album?.artwork ?? null
+  const next = [...state.manual, ...state.queue, ...state.autoplayQueue].find(item => item.track.album?.artwork)?.track.album?.artwork ?? null
   return next && next.id !== current ? next : null
 }
 
@@ -18,7 +18,7 @@ export function nextArtwork(state: Pick<PlayerState, 'current' | 'queue' | 'auto
  * Loads the next song's cover into the browser's cache before the song starts, at the sizes the
  * player shows it, so the crossfade to it starts at once rather than after a download.
  */
-export function usePreloadNextArtwork(state: Pick<PlayerState, 'current' | 'queue' | 'autoplayQueue'>, nowPlayingOpen: boolean) {
+export function usePreloadNextArtwork(state: Pick<PlayerState, 'current' | 'manual' | 'queue' | 'autoplayQueue'>, nowPlayingOpen: boolean) {
   const artUrl = useArtUrl()
   const artwork = nextArtwork(state)
   const id = artwork?.id ?? null

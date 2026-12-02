@@ -35,9 +35,14 @@ final class SongRowProps: UIBaseViewProps {
   @Field var heartLabel: String = ""
   @Field var heartSelected: Bool = false
   @Field var heartColor: Color?
+  /** "Continue from here", left of the heart; no button without it. */
+  @Field var continueLabel: String?
+  @Field var continueIcon: String = "arrow.turn.down.right"
+  @Field var continueColor: Color?
   /** The row was tapped. */
   var onPlay = EventDispatcher()
   var onHeart = EventDispatcher()
+  var onContinue = EventDispatcher()
   /** Sends the `id` of the menu entry chosen. */
   var onSelect = EventDispatcher()
 }
@@ -65,6 +70,18 @@ struct SongRowView: ExpoSwiftUI.View {
         .accessibilityLabel(props.label)
         .buttonStyle(TapOnlyButtonStyle())
         .contextMenu { MenuEntries(json: props.entries, select: select) }
+      if let continueLabel = props.continueLabel {
+        SwiftUI.Button(action: { props.onContinue() }) {
+          Image(systemName: props.continueIcon)
+            .frame(width: 38, height: 44)
+            .contentShape(Rectangle())
+            .font(.system(size: 17))
+            .foreground(props.continueColor)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(continueLabel)
+        .help(continueLabel)
+      }
       SwiftUI.Button(action: { props.onHeart() }) {
         Image(systemName: props.heartIcon)
           .frame(width: 38, height: 44)

@@ -128,6 +128,8 @@ export class StreamingCache {
   /** Files whose rows are gone but which the player may still hold, by the track that holds them. */
   private readonly retired = new Map<string, string>();
   private readonly art = new Set<string>();
+  /** Bumped when a cover is kept or dropped, so readers of `artworkUri` can skip the other changes. */
+  private artVersion = 0;
   private readonly artFetches = new Map<string, Promise<string | null>>();
   /** Streams the engine fills that the cache will keep, by stream key. */
   private readonly streams = new Map<string, Stream>();
@@ -201,7 +203,7 @@ export class StreamingCache {
       const kept = rows.filter(row => !lostRows.has(row)).map(row => updated.get(keyOf(row)) ?? row);
       this.rows = new Map(kept.map(row => [keyOf(row), row]));
       const orphaned = new Set(orphans);
-      for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphaned.has(name)) this.art.add(name);
+      for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphaned.has(name)) this.addArt(name);
       this.loaded = true;
       this.pruneArt();
       this.stopNetwork = network.subscribe(() => this.pump());
@@ -212,7 +214,7 @@ export class StreamingCache {
       // What can play with no connection changed, from nothing to what the index holds. Readers
       // see the cache from the start, empty until now, so only an index with something in it is
       // news: an empty one re-renders nothing.
-      if (this.rows.size) {
+      if (this.rows.size || this.art.size) {
         this.filesVersion += 1;
         this.changed();
       }
@@ -316,6 +318,19 @@ export class StreamingCache {
       return null;
     }
     return { ...row.descriptor, url: this.ports.files.uri(row.file), expiresAt: farFuture };
+  }
+
+  /** Changes when `artworkUri` may answer differently for some cover. */
+  getArtVersion = (): number => this.artVersion;
+
+  private addArt(name: string): void {
+    if (this.art.has(name)) return;
+    this.art.add(name);
+    this.artVersion += 1;
+  }
+
+  private dropArt(name: string): void {
+    if (this.art.delete(name)) this.artVersion += 1;
   }
 
   /** The kept cover, when one is on the device. */
@@ -675,7 +690,7 @@ export class StreamingCache {
     let fetch = this.artFetches.get(name);
     if (!fetch) {
       fetch = this.ports.files.fetchSmall(url, name).then(() => {
-        this.art.add(name);
+        this.addArt(name);
         return name;
       }, () => null).finally(() => this.artFetches.delete(name));
       this.artFetches.set(name, fetch);
@@ -688,7 +703,7 @@ export class StreamingCache {
     const used = new Set([...this.rows.values(), ...this.jobs.values(), ...this.keeping, ...this.foreign].map(item => item.art));
     for (const name of [...this.art]) {
       if (used.has(name)) continue;
-      this.art.delete(name);
+      this.dropArt(name);
       this.ports.files.remove(name);
     }
   }

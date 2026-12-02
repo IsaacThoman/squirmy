@@ -1,4 +1,4 @@
-import { reduceSession, type Session } from '@squirmy/client-core'
+import { queuedCount, reduceSession, type Session } from '@squirmy/client-core'
 import { QUEUE_LIMIT, type QueueEntry, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
 
 /**
@@ -8,17 +8,22 @@ import { QUEUE_LIMIT, type QueueEntry, type SessionCommand, UNDO_KEEP_MS, UNDO_L
  */
 export type UndoStep = { commandId: string; at: number } & (
   /** `after`: the id of the entry before it in `list` (null: it was first), and in `playOrder` while shuffled. */
-  | { type: 'removeFromQueue'; list: 'queue' | 'autoplayQueue'; entry: QueueEntry; after: string | null; orderAfter: string | null | undefined }
+  | { type: 'removeFromQueue'; list: EditedList; entry: QueueEntry; after: string | null; orderAfter: string | null | undefined }
   | { type: 'enqueue'; ids: string[] }
-  | { type: 'moveInQueue'; list: 'queue' | 'autoplayQueue'; entryId: string; after: string | null }
-  | { type: 'clearQueue'; entries: QueueEntry[]; playOrder: string[] }
+  | { type: 'moveInQueue'; list: EditedList; entryId: string; after: string | null }
+  /** The entries `manual` held. */
+  | { type: 'clearQueue'; entries: QueueEntry[] }
 )
+
+/** The lists a queue edit can change. */
+type EditedList = 'manual' | 'queue' | 'autoplayQueue'
+const EDITED_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies readonly EditedList[]
 
 /** The step that undoes `command`, which turned `before` into `after`; null for a command that cannot be undone. */
 export function undoStepFor(command: SessionCommand, commandId: string, before: Session, after: Session, at: number): UndoStep | null {
   switch (command.type) {
     case 'removeFromQueue': {
-      for (const list of ['queue', 'autoplayQueue'] as const) {
+      for (const list of EDITED_LISTS) {
         const index = before[list].findIndex(entry => entry.id === command.entryId)
         if (index < 0) continue
         const order = before.playOrder.indexOf(command.entryId)
@@ -28,19 +33,19 @@ export function undoStepFor(command: SessionCommand, commandId: string, before: 
       return null
     }
     case 'enqueue': {
-      const had = new Set(before.queue.map(entry => entry.id))
-      const ids = after.queue.filter(entry => !had.has(entry.id)).map(entry => entry.id)
+      const had = new Set(before.manual.map(entry => entry.id))
+      const ids = after.manual.filter(entry => !had.has(entry.id)).map(entry => entry.id)
       return ids.length ? { type: 'enqueue', commandId, at, ids } : null
     }
     case 'moveInQueue': {
-      for (const list of ['queue', 'autoplayQueue'] as const) {
+      for (const list of EDITED_LISTS) {
         const index = before[list].findIndex(entry => entry.id === command.entryId)
         if (index >= 0) return { type: 'moveInQueue', commandId, at, list, entryId: command.entryId, after: before[list][index - 1]?.id ?? null }
       }
       return null
     }
     case 'clearQueue':
-      return before.queue.length ? { type: 'clearQueue', commandId, at, entries: before.queue, playOrder: before.playOrder } : null
+      return before.manual.length ? { type: 'clearQueue', commandId, at, entries: before.manual } : null
     default:
       return null
   }
@@ -67,15 +72,15 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
     case 'removeFromQueue': {
       if (holds(session, step.entry.id)) return 'nothing_to_undo'
       const list = session[step.list]
-      if (step.list === 'queue' && list.length >= QUEUE_LIMIT) return 'queue_full'
-      const playOrder = session.shuffle && step.orderAfter !== undefined ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id) : session.playOrder
+      if (step.list !== 'autoplayQueue' && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
+      const playOrder = step.list === 'queue' && session.shuffle && step.orderAfter !== undefined ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id) : session.playOrder
       return { ...session, [step.list]: insertAfter(list, step.after, step.entry, entry => entry.id), playOrder }
     }
     case 'enqueue': {
       const ids = new Set(step.ids)
-      const queue = session.queue.filter(entry => !ids.has(entry.id))
-      if (queue.length === session.queue.length) return 'nothing_to_undo'
-      return { ...session, queue, playOrder: session.playOrder.filter(id => !ids.has(id)) }
+      const manual = session.manual.filter(entry => !ids.has(entry.id))
+      if (manual.length === session.manual.length) return 'nothing_to_undo'
+      return { ...session, manual }
     }
     case 'moveInQueue': {
       const list = session[step.list]
@@ -91,10 +96,8 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
     case 'clearQueue': {
       const entries = step.entries.filter(entry => !holds(session, entry.id))
       if (!entries.length) return 'nothing_to_undo'
-      if (session.queue.length + entries.length > QUEUE_LIMIT) return 'queue_full'
-      const back = new Set(step.playOrder)
-      const playOrder = session.shuffle ? [...step.playOrder, ...session.playOrder.filter(id => !back.has(id))] : session.playOrder
-      return { ...session, queue: [...entries, ...session.queue], playOrder }
+      if (queuedCount(session) + entries.length > QUEUE_LIMIT) return 'queue_full'
+      return { ...session, manual: [...entries, ...session.manual] }
     }
   }
 }
@@ -102,7 +105,7 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
 /** Whether the session holds an entry with this id anywhere. */
 function holds(session: Session, id: string): boolean {
   return session.current?.id === id
-    || [session.queue, session.autoplayQueue, session.history, session.playedInCycle].some(list => list.some(entry => entry.id === id))
+    || [session.manual, session.queue, session.autoplayQueue, session.history, session.playedInCycle].some(list => list.some(entry => entry.id === id))
 }
 
 /** `list` with `item` right after the item keyed `after`; at the front when that is null or gone. */

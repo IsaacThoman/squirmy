@@ -1,6 +1,7 @@
 import Darwin
 import ExpoModulesCore
 import QuartzCore
+import UIKit
 
 /**
  * Instruments for bench builds (`EXPO_PUBLIC_SQUIRMY_BENCH=1`). Nothing here runs until
@@ -23,6 +24,29 @@ public class BenchModule: Module {
       guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return 0 }
       let start = info.kp_proc.p_starttime
       return Double(start.tv_sec) * 1000 + Double(start.tv_usec) / 1000
+    }
+
+    /**
+     * What the results were measured on: the model, the screen, its fastest refresh rate, and
+     * what makes a phone slower than usual (heat, Low Power Mode). Read at the start and end of
+     * each scenario, as heat builds up over a run.
+     */
+    Function("device") { () -> [String: Any] in
+      var system = utsname()
+      uname(&system)
+      let model = withUnsafeBytes(of: system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+      let screen = UIScreen.main
+      var info: [String: Any] = [
+        "model": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? model,
+        "simulator": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] != nil,
+        "screen": ["width": screen.bounds.width, "height": screen.bounds.height, "scale": screen.scale],
+        "maxFps": screen.maximumFramesPerSecond,
+        "thermal": thermalStateName(ProcessInfo.processInfo.thermalState),
+      ]
+      #if os(iOS)
+      info["lowPower"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+      #endif
+      return info
     }
 
     /** Starts the frame monitor and the image counter. Nothing runs before this call. */
@@ -90,6 +114,16 @@ public class BenchModule: Module {
   }
 }
 
+private func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+  switch state {
+  case .nominal: return "nominal"
+  case .fair: return "fair"
+  case .serious: return "serious"
+  case .critical: return "critical"
+  @unknown default: return "unknown"
+  }
+}
+
 /** The main thread's port, taken on the main thread when the monitors start. */
 private var mainThread: thread_act_t = 0
 
@@ -130,6 +164,11 @@ private final class FrameMonitor: NSObject {
       guard self.link == nil else { return }
       mainThread = mach_thread_self()
       let link = CADisplayLink(target: self, selector: #selector(self.tick(_:)))
+      // At the display's fastest rate (120 Hz on ProMotion), always: left to itself the link
+      // follows what the screen shows (down to 10 Hz when still), and a late frame at 120 Hz
+      // (8.3 ms) would hide inside a slow interval.
+      let fastest = Float(UIScreen.main.maximumFramesPerSecond)
+      link.preferredFrameRateRange = CAFrameRateRange(minimum: fastest, maximum: fastest, preferred: fastest)
       link.add(to: .main, forMode: .common)
       self.link = link
     }
