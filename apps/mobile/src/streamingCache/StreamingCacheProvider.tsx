@@ -81,7 +81,9 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
         },
         downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
       });
-      next.start();
+      // The index is read off the JavaScript thread; until it is, the cache holds nothing and
+      // playback waits for it (`ready`).
+      next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
       setCache(next);
       return () => {
         next.dispose();
@@ -114,7 +116,12 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
 
   // Cached tracks show in the queue with no connection.
   useEffect(() => {
-    if (cache) tracks.prime(cache.tracks());
+    if (!cache) return;
+    let current = true;
+    void cache.ready.then(() => {
+      if (current) tracks.prime(cache.tracks());
+    });
+    return () => { current = false; };
   }, [cache, tracks]);
 
   useEffect(() => {

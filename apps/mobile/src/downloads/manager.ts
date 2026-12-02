@@ -9,9 +9,13 @@ import {
   type NetworkKind, type TrackDownload, type WaitReason,
 } from './model';
 
-/** The index of downloads, for one account. Writes are synchronous so a row and its file change together. */
+/**
+ * The index of downloads, for one account. What is read at launch is read asynchronously,
+ * off the JavaScript thread; writes are synchronous so a row and its file change together.
+ */
 export type DownloadIndex = {
-  load(): { downloads: DownloadRow[]; collections: CollectionRow[] };
+  /** The account's rows, with every file any account's rows use (`referencedFiles`). */
+  load(): Promise<{ downloads: DownloadRow[]; collections: CollectionRow[]; referenced: Set<string> }>;
   putDownloads(rows: readonly DownloadRow[]): void;
   removeDownloads(trackIds: readonly string[]): void;
   putCollection(row: CollectionRow): void;
@@ -37,8 +41,8 @@ export type DownloadFiles = {
   /** Fetches a small file, such as a cover, in one go. */
   fetch(url: string, name: string): Promise<void>;
   remove(name: string): void;
-  /** Every file in the folder, with its size. */
-  list(): Map<string, number>;
+  /** Every file in the folder, with its size, read off the JavaScript thread. */
+  list(): Promise<Map<string, number>>;
   uri(name: string): string;
   /** A name no other file has or will have. */
   newName(extension: string): string;
@@ -149,6 +153,14 @@ export class DownloadManager {
   private filesVersion = 0;
   private online = false;
   private disposed = false;
+  /** The index has been read; until then there are no downloads, and nothing starts. */
+  private loaded = false;
+  private markReady: () => void = () => undefined;
+  /**
+   * Settles once `start` has read the index (or the manager was disposed first). Until then
+   * no download plays, so playback waits for it before choosing where a song plays from.
+   */
+  readonly ready = new Promise<void>(resolve => { this.markReady = resolve; });
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private progressTimer: ReturnType<typeof setTimeout> | undefined;
   private syncing: Promise<void> | null = null;
@@ -171,31 +183,44 @@ export class DownloadManager {
     return this.ports.now?.() ?? Date.now();
   }
 
-  /** Loads the index, reconciles it with the folder, and starts what is queued. */
-  start(): void {
+  /**
+   * Loads the index, reconciles it with the folder, and starts what is queued. Both are read
+   * off the JavaScript thread, so launch does not wait for them.
+   */
+  async start(): Promise<void> {
     const { index, files, network } = this.ports;
-    const { downloads, collections } = index.load();
-    this.rows = new Map(downloads.map(row => [row.trackId, row]));
-    this.usedBytes = 0;
-    for (const row of this.rows.values()) this.usedBytes += fileBytes(row);
-    this.collections = new Map(collections.map(row => [row.id, row]));
-    const onDisk = files.list();
-    const { orphans, updates } = reconcile(downloads, onDisk, index.referencedFiles());
-    if (updates.length) this.put(updates);
-    for (const name of orphans) files.remove(name);
-    const orphanNames = new Set(orphans);
-    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.addArt(name);
-    this.stopNetwork = network.subscribe(() => {
-      this.changed();
+    try {
+      const [{ downloads, collections, referenced }, onDisk] = await Promise.all([index.load(), files.list()]);
+      if (this.disposed) return;
+      this.rows = new Map(downloads.map(row => [row.trackId, row]));
+      this.usedBytes = 0;
+      for (const row of this.rows.values()) this.usedBytes += fileBytes(row);
+      this.collections = new Map(collections.map(row => [row.id, row]));
+      const { orphans, updates } = reconcile(downloads, onDisk, referenced);
+      if (updates.length) this.put(updates);
+      for (const name of orphans) files.remove(name);
+      const orphanNames = new Set(orphans);
+      for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.addArt(name);
+      this.loaded = true;
+      this.stopNetwork = network.subscribe(() => {
+        this.changed();
+        this.pump();
+      });
+      // Readers see the manager from the start, empty until now: only downloads are news.
+      if (this.rows.size || this.collections.size || this.art.size) {
+        this.changed();
+        this.filesChanged();
+      }
       this.pump();
-    });
-    this.changed();
-    this.pump();
+    } finally {
+      this.markReady();
+    }
   }
 
   /** Stops the transfers. They start again from the index next time. */
   dispose(): void {
     this.disposed = true;
+    this.markReady();
     this.stopNetwork?.();
     clearTimeout(this.retryTimer);
     clearTimeout(this.progressTimer);
@@ -331,6 +356,7 @@ export class DownloadManager {
    * there offline and follow the server's latest. Nothing for a track that is not downloaded.
    */
   keepLyrics(trackId: string, lyrics: Lyrics | null): void {
+    if (this.afterLoad(() => this.keepLyrics(trackId, lyrics))) return;
     const row = this.rows.get(trackId);
     if (!row?.file || JSON.stringify(row.lyrics) === JSON.stringify(lyrics)) return;
     this.put([{ ...row, lyrics }]);
@@ -363,6 +389,7 @@ export class DownloadManager {
    * Every track is listed, so the rest count as not available rather than vanish.
    */
   addCollection(meta: CollectionMeta, tracks: readonly TrackSummary[]): void {
+    if (this.afterLoad(() => this.addCollection(meta, tracks))) return;
     const { canFetch } = this.ports.options;
     const wanted = tracks.filter(track => track.availability === 'server' || this.isDownloaded(track.id)
       || (canFetch && track.availability === 'on_demand'));
@@ -380,6 +407,7 @@ export class DownloadManager {
 
   /** Reads the owned discography before saving it, so a failed lookup can be retried. */
   async addArtist(id: string): Promise<boolean> {
+    await this.ready;
     const key = artistCollectionId(id);
     if (this.collections.has(key)) return true;
     const { artist, tracks } = await this.ports.source.collection('artist', id);
@@ -400,6 +428,7 @@ export class DownloadManager {
 
   /** Downloads one track on its own. */
   addTrack(track: TrackSummary): void {
+    if (this.afterLoad(() => this.addTrack(track))) return;
     const songs = this.collections.get(songsId);
     this.ensureRows([track]);
     this.putCollection({
@@ -410,6 +439,7 @@ export class DownloadManager {
   }
 
   removeCollection(id: string): void {
+    if (this.afterLoad(() => this.removeCollection(id))) return;
     if (!this.collections.has(id)) return;
     this.collections.delete(id);
     this.artistSyncs.delete(id);
@@ -420,6 +450,7 @@ export class DownloadManager {
 
   /** Removes a track downloaded on its own. Tracks of a downloaded album or playlist stay with it. */
   removeTrack(trackId: string): void {
+    if (this.afterLoad(() => this.removeTrack(trackId))) return;
     const songs = this.collections.get(songsId);
     if (!songs?.trackIds.includes(trackId)) return;
     const trackIds = songs.trackIds.filter(id => id !== trackId);
@@ -434,6 +465,7 @@ export class DownloadManager {
 
   /** Every download of this account, files and rows. */
   removeAll(): void {
+    if (this.afterLoad(() => this.removeAll())) return;
     for (const id of [...this.collections.keys()]) this.ports.index.removeCollection(id);
     this.collections.clear();
     this.artistSyncs.clear();
@@ -443,6 +475,7 @@ export class DownloadManager {
 
   /** Queues failed downloads again, and asks the server again for the songs it could not get. */
   retry(): void {
+    if (this.afterLoad(() => this.retry())) return;
     const { canFetch } = this.ports.options;
     this.put([...this.rows.values()].flatMap((row): DownloadRow[] => {
       if (row.state === 'failed') return [{ ...row, state: 'queued', attempts: 0, retryAt: null, error: null }];
@@ -459,6 +492,7 @@ export class DownloadManager {
 
   /** Asks the server about tracks it was getting, e.g. after an `invalidate` named them; the ones it has start downloading. */
   async refreshTracks(trackIds: readonly string[]): Promise<void> {
+    await this.ready;
     if (!this.online || this.disposed) return;
     const waiting = trackIds.flatMap(id => {
       const row = this.rows.get(id);
@@ -481,8 +515,9 @@ export class DownloadManager {
    * Brings downloaded collections in step with the server, flags tracks it no longer has,
    * and re-downloads files it replaced. Runs once at a time; does nothing offline.
    */
-  sync(): Promise<void> {
-    if (!this.online || this.disposed) return Promise.resolve();
+  async sync(): Promise<void> {
+    await this.ready;
+    if (!this.online || this.disposed || !this.loaded) return;
     this.syncing ??= (async () => {
       for (const collection of [...this.collections.values()]) {
         if (collection.kind !== 'songs') await this.syncCollection(collection);
@@ -499,6 +534,7 @@ export class DownloadManager {
 
   /** Re-reads the downloaded collections whose server data changed, e.g. after an `invalidate`. */
   async syncKinds(kinds: readonly CollectionKind[]): Promise<void> {
+    await this.ready;
     if (!this.online || this.disposed) return;
     for (const collection of [...this.collections.values()]) {
       if (kinds.includes(collection.kind) && collection.kind !== 'songs') await this.syncCollection(collection);
@@ -507,6 +543,18 @@ export class DownloadManager {
   }
 
   // Internals
+
+  /**
+   * Puts off a change asked for before the index was read, when the rows it changes are not
+   * there yet. True when it was put off.
+   */
+  private afterLoad(change: () => void): boolean {
+    if (this.loaded) return false;
+    void this.ready.then(() => {
+      if (this.loaded && !this.disposed) change();
+    });
+    return true;
+  }
 
   private wait(): WaitReason | null {
     const { wifiOnly, capBytes, otherBytes } = this.ports.options;
@@ -600,7 +648,7 @@ export class DownloadManager {
   }
 
   private pump(): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.loaded) return;
     const wait = this.wait();
     // Asking the server to get a song is a small request: only a connection is needed.
     if (wait !== 'offline') void this.runFetches();
