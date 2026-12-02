@@ -1,4 +1,4 @@
-import type { TrackSummary } from '@squirmy/contracts'
+import type { PlaybackContext, TrackSummary } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -13,7 +13,7 @@ import { TrackRow } from './TrackList'
 const requester: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
 
-type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; wanted?: boolean; track?: TrackSummary }
+type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; wanted?: boolean; track?: TrackSummary; context?: PlaybackContext; onContinue?: (index: number) => void }
 
 /** The fixture player's commands, with play and pause going to `onTogglePlay`. */
 function TogglePlay({ onTogglePlay, children }: { onTogglePlay?: () => void; children: ReactNode }) {
@@ -146,6 +146,44 @@ describe('TrackRow', () => {
     expect(within(row).getByRole('img', { name: 'Playing' })).toBeInTheDocument()
     await userEvent.click(within(row).getByRole('button', { name: 'Pause Night Swimming' }))
     expect(onTogglePlay).toHaveBeenCalled()
+  })
+
+  describe('the song playing, in another list', () => {
+    const album: PlaybackContext = { type: 'album', id: 'album-1', title: 'Blue Hour' }
+    const playing = (context: NowPlaying['context']): NowPlaying => ({ trackId: track('night-swimming').id, playing: true, loading: false, context })
+
+    it('starts this list from it rather than pausing, and offers to continue from here', async () => {
+      const onTogglePlay = vi.fn()
+      const onContinue = vi.fn()
+      const { row, onPlay } = renderRow('night-swimming', { nowPlaying: playing({ type: 'liked', id: null }), onTogglePlay, context: album, onContinue })
+      // Still marked as the song playing.
+      expect(row).toHaveAttribute('aria-current', 'true')
+      await userEvent.click(within(row).getByRole('button', { name: 'Play Night Swimming' }))
+      fireEvent.doubleClick(within(row).getByText('Night Swimming'))
+      expect(onPlay).toHaveBeenCalledTimes(2)
+      expect(onTogglePlay).not.toHaveBeenCalled()
+      // Left of the heart.
+      const button = within(row).getByRole('button', { name: 'Continue from here' })
+      expect(button.compareDocumentPosition(within(row).getByRole('button', { name: /library/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      await userEvent.click(button)
+      expect(onContinue).toHaveBeenCalledWith(0)
+      expect(await menuItems('Night Swimming')).toContain('Continue from here')
+    })
+
+    it('pauses as before in the list it plays from, with nothing to continue from', async () => {
+      const onTogglePlay = vi.fn()
+      const { row, onPlay } = renderRow('night-swimming', { nowPlaying: playing({ type: 'album', id: 'album-1' }), onTogglePlay, context: album, onContinue: vi.fn() })
+      await userEvent.click(within(row).getByRole('button', { name: 'Pause Night Swimming' }))
+      expect(onTogglePlay).toHaveBeenCalled()
+      expect(onPlay).not.toHaveBeenCalled()
+      expect(within(row).queryByRole('button', { name: 'Continue from here' })).toBeNull()
+      expect(await menuItems('Night Swimming')).not.toContain('Continue from here')
+    })
+
+    it('offers nothing on other songs, or in a list that names no context', () => {
+      renderRow('soft-signal', { nowPlaying: playing({ type: 'liked', id: null }), context: album, onContinue: vi.fn() })
+      expect(screen.queryByRole('button', { name: 'Continue from here' })).toBeNull()
+    })
   })
 
   it('shows the current song its fetch failed for as unavailable, not as current', () => {

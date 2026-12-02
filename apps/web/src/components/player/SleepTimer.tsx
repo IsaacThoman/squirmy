@@ -27,6 +27,7 @@ function useSleepTimerLine(state: PlayerState): { label: string; spoken: string 
     sleepTimer: timer,
     rate: state.rate,
     current: state.current?.entry ?? null,
+    manual: state.manual.map(item => item.entry),
     queue: state.queue.map(item => item.entry),
     repeat: state.repeat,
     context: state.context,

@@ -37,16 +37,17 @@ const entry = (id: string): QueueEntry => ({ id, trackId: `track-${id}`, albumId
 
 describe('upcomingArtworkEntries', () => {
   it('takes the next two in Up next and the one Previous returns to', () => {
-    const queue = { history: [entry('h1'), entry('h2')], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] };
+    const queue = { history: [entry('h1'), entry('h2')], manual: [], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] };
     expect(upcomingArtworkEntries(queue).map(item => item.id)).toEqual(['q1', 'q2', 'h2']);
+    expect(upcomingArtworkEntries({ ...queue, manual: [entry('m1')] }).map(item => item.id)).toEqual(['m1', 'q1', 'h2']);
   });
 
   it('runs on into the Autoplay suggestions when Up next is short', () => {
-    const queue = { history: [], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
+    const queue = { history: [], manual: [], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
     expect(upcomingArtworkEntries(queue).map(item => item.id)).toEqual(['q1', 'a1']);
   });
 
   it('is empty with nothing either side', () => {
-    expect(upcomingArtworkEntries({ history: [], queue: [], autoplayQueue: [] })).toEqual([]);
+    expect(upcomingArtworkEntries({ history: [], manual: [], queue: [], autoplayQueue: [] })).toEqual([]);
   });
 });
