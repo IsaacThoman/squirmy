@@ -96,7 +96,7 @@ export function LeanBack({ player, onExit, onNavigate, onInfo }: LeanBackProps) 
         )}
       >
         <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item || hostControls(player.state)} className="mx-auto max-w-5xl" center={<FormatPill format={streamFormat(state.signal)} onOpen={onInfo} />} />
-        <div ref={row} data-own-keys="" onKeyDown={onRowKeyDown} className="relative mx-auto mt-2 flex max-w-5xl items-center justify-center">
+        <div ref={row} data-own-keys="" onKeyDown={onRowKeyDown} className="relative mx-auto mt-3 flex max-w-5xl items-center justify-center">
           <TransportButtons player={player} large disabled={!item || hostControls(player.state)} />
           <div className="absolute inset-y-0 right-0 flex items-center">
             <IconButton label="Exit full screen" size="lg" onClick={onExit} className="size-11 text-foreground"><Minimize2 /></IconButton>
