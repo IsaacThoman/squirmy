@@ -10,6 +10,10 @@ protocol ListCellDelegate: AnyObject {
   func cellDidStatusAction(_ id: String)
   /** The row was picked up by its reorder handle, or put down. */
   func cell(_ id: String, reordering: Bool)
+  /** "Continue from here" on a song row. */
+  func cellDidContinue(_ id: String)
+  /** A swipe action, chosen through VoiceOver's actions. */
+  func cell(_ id: String, didSwipe action: String)
 }
 
 /**

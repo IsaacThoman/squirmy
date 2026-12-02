@@ -33,8 +33,12 @@
     // The window's commits, in order: when each happened and what it mounted and rendered, so
     // a push's step can count what was drawn before its transition started.
     commitLog: [],
+    // Commits that rendered and mounted nothing: React retrying a frozen screen's Suspense
+    // boundary, or updates that came to nothing. Thousands of them are a loop.
+    emptyCommits: 0,
     reset: function () {
       stats.commits = 0;
+      stats.emptyCommits = 0;
       stats.commitLog = [];
       stats.renderMs = 0;
       stats.worstRenderMs = 0;
@@ -130,6 +134,7 @@
       stats.recent.push(signature);
       if (stats.recent.length > 8) stats.recent.shift();
       if (!repeat && (stats.mounted > mounted || stats.rendered - rendered > stats.smallCommit)) stats.lastContentCommitAt = now;
+      if (stats.mounted === mounted && stats.rendered === rendered) stats.emptyCommits++;
       if (stats.commitLog.length < 500) stats.commitLog.push({ at: now, mounts: stats.mounted - mounted, renders: stats.rendered - rendered });
     },
   };

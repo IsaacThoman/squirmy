@@ -1,6 +1,20 @@
 /** How long a scroll edge is, past the status bar, as it fades out. */
 export const scrollEdgeFade = 14;
 
+/** How tall a scroll edge's blur is: most of the status bar, or two thirds of the fade under a pinned header. */
+export function scrollEdgeBlur(solid: number, fade: number): number {
+  return solid > 0 ? solid * 0.86 : fade * 2 / 3;
+}
+
+/**
+ * The scroll offsets over which a scroll edge shows (iOS): from where the content first reaches
+ * the bottom of its blur, 12 points on. Before that the content stands clear of it.
+ */
+export function scrollEdgeReveal(solid: number, fade: number, contentGap = 0): [number, number] {
+  const reachesEdge = solid - scrollEdgeBlur(solid, fade) + contentGap;
+  return [reachesEdge, reachesEdge + 12];
+}
+
 /**
  * Alpha stops, evenly spaced from the top of an edge `solid + fade` tall: fully on over `solid`,
  * then easing out to nothing. Evenly spaced because SwiftUI's gradient takes colors only.

@@ -85,12 +85,13 @@ final class ArtworkView: UIView {
     didSet { imageView.isHidden = imageHidden; iconView.alpha = imageHidden ? 0 : 1 }
   }
 
-  init(radius: CGFloat, iconPoints: CGFloat) {
+  /** `continuous`: the corners' curve; React Native's (and expo-image's) `borderRadius` is circular. */
+  init(radius: CGFloat, iconPoints: CGFloat, continuous: Bool = true) {
     self.iconPoints = iconPoints
     super.init(frame: .zero)
     clipsToBounds = true
     layer.cornerRadius = radius
-    layer.cornerCurve = .continuous
+    layer.cornerCurve = continuous ? .continuous : .circular
     imageView.contentMode = .scaleAspectFill
     imageView.clipsToBounds = true
     // Drawn smaller than it was decoded (an original from expo-image's cache): mipmaps keep it sharp.

@@ -37,6 +37,12 @@ final class EdgeOverlayView: UIView {
 
 /** The collection view, which turns the system's top edge effect back on for the soft edge (the app hides it everywhere). */
 final class ListCollectionView: UICollectionView {
+  /**
+   * The list lays nothing out by the safe area (its content insets are its own), and a cell's
+   * views would otherwise each work out their safe area again whenever the cell moves.
+   */
+  override var safeAreaInsets: UIEdgeInsets { .zero }
+
   var softEdge = false {
     didSet { if softEdge != oldValue { updateEdgeEffect() } }
   }
@@ -53,6 +59,16 @@ final class ListCollectionView: UICollectionView {
     guard #available(iOS 26.0, *), window != nil else { return }
     topEdgeEffect.isHidden = !softEdge
     if softEdge { topEdgeEffect.style = .soft }
+  }
+
+  /**
+   * A drag that starts on a browse tile, row or ⋯ scrolls the list, however long the finger rested
+   * first: UIKit hands a control the touch after a short delay and then leaves it the touch,
+   * where React Native's scroll view (and SwiftUI's) took it back once the finger moved.
+   */
+  override func touchesShouldCancel(in view: UIView) -> Bool {
+    if view is BrowsePressControl || view is RowMenuButton { return true }
+    return super.touchesShouldCancel(in: view)
   }
 
   override func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
@@ -90,7 +106,7 @@ final class ListCollectionView: UICollectionView {
  * came to rest (`onRest`).
  */
 final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, PinnedListLayoutSource,
-  ListCellDelegate, ListHeaderDelegate {
+  ListCellDelegate, ListHeaderDelegate, ListSlotOwner {
   let onAction = EventDispatcher()
   let onMove = EventDispatcher()
   let onMenuRequest = EventDispatcher()
@@ -98,8 +114,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   let onRest = EventDispatcher()
 
   private let layout = PinnedListLayout()
+  /** The layout in list mode (`layoutMode`), made when it is first chosen. */
+  private var listLayout: ListModeLayout?
   private let collectionView: ListCollectionView
   private var dataSource: UICollectionViewDiffableDataSource<String, String>!
+  /** A press and hold on a row that reorders picks it up (pinned mode: the queue). */
+  private let hold = UILongPressGestureRecognizer()
   private var store: ListRegistry.Store?
   private var snapshot: ListSnapshot?
   private var specs: [String: SectionSpec] = [:]
@@ -113,11 +133,20 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** The list has been put on `home` once; from then on it keeps its place as the data changes. */
   private var placed = false
   private var lastRanges: [String: [Int]] = [:]
+  /** Where the list was when the rows near the view were last looked up (list mode). */
+  private var rangesOffset: CGFloat = -.greatestFiniteMagnitude
   /** Covers loading ahead of the scroll, by row id. */
   private var prefetches: [String: SDWebImageCombinedOperation] = [:]
   /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
+  /** Where each rail was scrolled to, by its row id, while its cell shows another (`RailCell`). */
+  var railOffsets: [String: CGFloat] = [:]
+  /** React Native slots in the list (`ListSlotView`), by name, each in its container among the collection view's subviews. */
+  private var slotContainers: [String: ListSlotContainer] = [:]
+  /** Slots drawn over the list rather than in it, in containers that cover the list. */
+  private var overlaySlots: [ListSlotContainer] = []
+  static let slotKind = "slot"
 
   var listId: String? {
     didSet {
@@ -136,6 +165,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       guard theme != oldValue else { return }
       colors = ListColors(theme)
       reconfigureVisible()
+      // The list's separators take the theme's colour.
+      if isListMode { collectionView.collectionViewLayout.invalidateLayout() }
     }
   }
 
@@ -159,6 +190,82 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
   }
 
+  /**
+   * `pinned` (the default): headings that pin and rows cut under them (`PinnedListLayout`), the
+   * queue's. `list`: the system's list (a compositional list layout, as SwiftUI's `List` is),
+   * with its separators, swipe actions and reorder handles, for pages of songs.
+   */
+  var layoutMode = "pinned" {
+    didSet {
+      guard layoutMode != oldValue else { return }
+      if layoutMode == "list" {
+        let listLayout = self.listLayout ?? makeListLayout()
+        self.listLayout = listLayout
+        collectionView.setCollectionViewLayout(listLayout, animated: false)
+        hold.isEnabled = false
+        // UIKit prepares cells ahead of the scroll in what it takes for idle time, and in the list
+        // layout each one is measured too: on a phone a batch of them ran past the frame (most of
+        // the long frames of a flung list). Cells come as they scroll in, and covers are loaded
+        // ahead from the rows near the view (`preloadCovers`).
+        collectionView.isPrefetchingEnabled = false
+      } else {
+        collectionView.setCollectionViewLayout(layout, animated: false)
+        hold.isEnabled = true
+        collectionView.isPrefetchingEnabled = true
+      }
+      if let snapshot { apply(snapshot: snapshot) }
+    }
+  }
+
+  private var isListMode: Bool { layoutMode == "list" }
+
+  /** Rows of sections that reorder show their handles, and can be dragged by them (list mode). */
+  var editing = false {
+    didSet {
+      guard editing != oldValue else { return }
+      collectionView.isEditing = editing
+    }
+  }
+
+  /** Now Playing covers the list: the playing bars hold still. */
+  var covered = false {
+    didSet {
+      guard covered != oldValue else { return }
+      for case let cell as SongRowCell in collectionView.visibleCells { cell.setCovered(covered) }
+    }
+  }
+
+  /** The list scrolls (false: a short list inside a page that scrolls, as tall as its rows). */
+  var scrollEnabled = true {
+    didSet { collectionView.isScrollEnabled = scrollEnabled }
+  }
+
+  /**
+   * The list is as tall as its rows and slots (a short list inside a page that scrolls): it tells
+   * React Native its height, worked out from its rows' content as the list itself lays them out.
+   */
+  var fitsContent = false {
+    didSet { if fitsContent != oldValue { fitHeight() } }
+  }
+  private var fittedHeight: CGFloat = -1
+
+  private func fitHeight() {
+    guard fitsContent, let snapshot, bounds.width > 0 else { return }
+    let scale = displayScale
+    var height = CGFloat(snapshot.bottomPadding ?? 0)
+    for section in snapshot.sections {
+      if let slot = section.slot { height += slotHeight(slot) }
+      let width = bounds.width - CGFloat(section.inset ?? 0) - CGFloat(section.insetTrailing ?? section.inset ?? 0)
+      for item in section.items where sectionOfItem[item] == section.id {
+        height += SongRowLayout(store?.items[item]?.song, width: width, category: category, scale: scale).height
+      }
+    }
+    height = ceil(height * scale) / scale
+    guard abs(height - fittedHeight) > 0.1 else { return }
+    fittedHeight = height
+    setShadowNodeSize(-1, height: Float(height))
+  }
+
   /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
   var nowPlayingArtworkShown = true {
     didSet {
@@ -178,8 +285,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     collectionView.delegate = self
     collectionView.prefetchDataSource = self
     collectionView.allowsSelection = false
+    // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
+    collectionView.keyboardDismissMode = .onDrag
     // A press and hold anywhere on a row that reorders picks it up, as in SwiftUI's List in edit mode.
-    let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+    hold.addTarget(self, action: #selector(held(_:)))
     hold.minimumPressDuration = 0.5
     collectionView.addGestureRecognizer(hold)
     collectionView.onMovingEnded = { [weak self] in
@@ -207,6 +316,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       overlay.frame = bounds
       placeIfNeeded()
     }
+    for container in overlaySlots {
+      container.frame = bounds
+      bringSubviewToFront(container)
+    }
+    revealOverlays()
+    fitHeight()
   }
 
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
@@ -215,8 +330,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     guard next != category else { return }
     category = next
     heights.removeAll()
-    layout.invalidateLayout()
     reconfigureVisible()
+    if isListMode {
+      // Every row is measured again at the new text size; under a carried row, once it is down.
+      if isMoving { remeasureWhenDropped = true } else { remeasureRows() }
+    } else {
+      layout.invalidateLayout()
+    }
   }
 
   // MARK: Data
@@ -234,17 +354,29 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
       cell.artworkHidden = !self.nowPlayingArtworkShown
     }
+    let songRow = UICollectionView.CellRegistration<SongRowCell, String> { [weak self] cell, _, id in
+      guard let self else { return }
+      cell.delegate = self
+      self.configure(cell, id: id)
+    }
+    let slotSpacer = UICollectionView.SupplementaryRegistration<ListSlotSpacer>(elementKind: Self.slotKind) { _, _, _ in }
     let heading = UICollectionView.SupplementaryRegistration<HeadingView>(elementKind: PinnedListLayout.headerKind) { _, _, _ in }
     let toggles = UICollectionView.SupplementaryRegistration<TogglesView>(elementKind: PinnedListLayout.headerKind) { _, _, _ in }
 
+    let browse = BrowseRegistrations(list: self)
     dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collectionView) { [weak self] collectionView, indexPath, id in
       let kind = self?.sectionOfItem[id].flatMap { self?.specs[$0]?.kind }
+      if let cell = browse.cell(collectionView, indexPath: indexPath, id: id, kind: kind) { return cell }
       if kind == "nowPlaying" {
         return collectionView.dequeueConfiguredReusableCell(using: nowPlaying, for: indexPath, item: id)
       }
+      if kind == "song" {
+        return collectionView.dequeueConfiguredReusableCell(using: songRow, for: indexPath, item: id)
+      }
       return collectionView.dequeueConfiguredReusableCell(using: queueRow, for: indexPath, item: id)
     }
-    dataSource.supplementaryViewProvider = { [weak self] collectionView, _, indexPath in
+    dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
+      if kind == Self.slotKind { return collectionView.dequeueConfiguredReusableSupplementary(using: slotSpacer, for: indexPath) }
       guard let self, let sectionId = self.dataSource.sectionIdentifier(for: indexPath.section),
             let spec = self.specs[sectionId], let header = spec.header else { return nil }
       let content = self.store?.items[header]
@@ -291,7 +423,23 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.isMoving else { return }
       self.applyPendingSnapshot()
+      if self.remeasureWhenDropped {
+        self.remeasureWhenDropped = false
+        self.remeasureRows()
+      }
     }
+  }
+
+  /** The text size changed while a row was carried: the rows are measured again once it is down. */
+  private var remeasureWhenDropped = false
+
+  /** List mode: every row measured again (another text size). */
+  private func remeasureRows() {
+    guard let listLayout else { return }
+    var diffable = dataSource.snapshot()
+    diffable.reconfigureItems(diffable.itemIdentifiers)
+    dataSource.apply(diffable, animatingDifferences: false)
+    listLayout.invalidateLayout()
   }
 
   func apply(snapshot next: ListSnapshot) {
@@ -302,6 +450,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       return
     }
     snapshot = next
+    installBrowseTouches(next)
     specs = Dictionary(next.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var items: [String: String] = [:]
     var diffable = NSDiffableDataSourceSnapshot<String, String>()
@@ -323,11 +472,19 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
     // Rows added or taken away above the view (a song finishes and joins the history) leave
     // the view where it was relative to `home`, as the page kept its place on the song playing.
-    let homeBefore = layout.homeY
+    let homeBefore = isListMode ? nil : layout.homeY
     let offsetFromHome = placed ? homeBefore.map { collectionView.contentOffset.y - $0 } : nil
+    if isListMode {
+      collectionView.contentInset.bottom = CGFloat(next.bottomPadding ?? 0)
+      // Rows whose content changed while their section was another shape are drawn again.
+      diffable.reconfigureItems(pendingReconfigure.filter { items[$0] != nil })
+      pendingReconfigure.removeAll()
+    }
     dataSource.apply(diffable, animatingDifferences: false)
-    store?.purgeRetired(keeping: Set(items.keys).union(headers))
-    layout.invalidateLayout()
+    // A set of every row id of a long list is made only when rows wait to be forgotten (they did while a row was carried).
+    if let store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
+    // The data source has the list's own layout lay out what changed; the pinned layout lays out everything again.
+    if !isListMode { layout.invalidateLayout() }
     collectionView.layoutIfNeeded()
     // A section that gains or loses its second row gains or loses its reorder handles; headings
     // are supplementary views, which the data source does not reconfigure.
@@ -338,7 +495,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     placeIfNeeded()
     reportVisibleRange(force: true)
     updateOverlay()
+    positionSlots()
+    fitHeight()
   }
+
+  /** Rows to draw again with the next snapshot (list mode). */
+  private var pendingReconfigure = Set<String>()
 
   private func applyPendingSnapshot() {
     guard let pending = pendingSnapshot else { return }
@@ -348,6 +510,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   /** Content for these rows and headings arrived or changed: redraw the ones on screen, and lay out again if one's height changed. */
   func itemsChanged(_ ids: [String]) {
+    if isListMode {
+      listItemsChanged(ids)
+      return
+    }
     var relayout = false
     for id in ids where sectionOfItem[id] != nil || isHeader(id) {
       guard let old = heights.removeValue(forKey: id) else { continue }
@@ -356,8 +522,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
     let changed = Set(ids)
     for cell in collectionView.visibleCells {
-      if let row = cell as? QueueRowCell, changed.contains(row.itemId) {
+      if let id = browseItemId(cell), changed.contains(id) {
+        configureBrowse(cell, id: id)
+      } else if let row = cell as? QueueRowCell, changed.contains(row.itemId) {
         configure(row, id: row.itemId)
+      } else if let song = cell as? SongRowCell, changed.contains(song.itemId) {
+        configure(song, id: song.itemId)
       } else if let now = cell as? NowPlayingCell, changed.contains(now.itemId) {
         now.configure(id: now.itemId, content: store?.items[now.itemId], colors: colors, category: category)
       }
@@ -373,6 +543,49 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     placeIfNeeded()
   }
 
+  /**
+   * List mode: rows on screen whose content changed are drawn again in place; a row whose height
+   * or separator changed (the song playing hides its separator) is reconfigured through the data
+   * source, so the list measures it and lays its separator out again.
+   */
+  private func listItemsChanged(_ ids: [String]) {
+    defer { fitHeight() }
+    browseItemsChanged(ids)
+    var visible: [String: SongRowCell] = [:]
+    for case let cell as SongRowCell in collectionView.visibleCells { visible[cell.itemId] = cell }
+    var relayout: [String] = []
+    let width = collectionView.bounds.width
+    for id in ids where sectionOfItem[id] != nil {
+      guard let cell = visible[id] else { continue }
+      let before = cell.content?.song
+      configure(cell, id: id)
+      let after = store?.items[id]?.song
+      if before?.separator != after?.separator
+        || SongRowLayout(before, width: width, category: category, scale: displayScale).height != SongRowLayout(after, width: width, category: category, scale: displayScale).height {
+        relayout.append(id)
+      }
+    }
+    if ids.contains(where: isHeader) { reconfigureVisibleHeaders() }
+    guard !relayout.isEmpty else { return }
+    if isMoving {
+      pendingReconfigure.formUnion(relayout)
+      return
+    }
+    var diffable = dataSource.snapshot()
+    diffable.reconfigureItems(relayout)
+    dataSource.apply(diffable, animatingDifferences: false)
+  }
+
+  private func configure(_ cell: SongRowCell, id: String) {
+    let section = sectionOfItem[id].flatMap { specs[$0] }
+    let content = store?.items[id]
+    // The row's actions for VoiceOver: each swipe once, though Play next is on both edges.
+    var named = Set<String>()
+    let swipes = ((content?.song?.leading ?? []) + (content?.song?.trailing ?? [])).filter { named.insert($0).inserted }
+    cell.configure(id: id, content: content, colors: colors, reorders: section?.reorder == true, category: category, covered: covered,
+                   separatorTrailing: CGFloat(section?.separatorTrailing ?? 0), swipes: swipes.compactMap { snapshot?.swipes?[$0] })
+  }
+
   private func isHeader(_ id: String) -> Bool {
     snapshot?.sections.contains { $0.header == id } ?? false
   }
@@ -384,8 +597,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   private func reconfigureVisible() {
     for cell in collectionView.visibleCells {
-      if let row = cell as? QueueRowCell {
+      if let id = browseItemId(cell) {
+        configureBrowse(cell, id: id)
+      } else if let row = cell as? QueueRowCell {
         configure(row, id: row.itemId)
+      } else if let song = cell as? SongRowCell {
+        configure(song, id: song.itemId)
       } else if let now = cell as? NowPlayingCell {
         now.configure(id: now.itemId, content: store?.items[now.itemId], colors: colors, category: category)
       }
@@ -419,7 +636,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   func layoutSections() -> [LayoutSection] {
     let current = dataSource.snapshot()
     return current.sectionIdentifiers.map { id in
-      LayoutSection(spec: specs[id] ?? SectionSpec(id: id, header: nil, items: [], inset: nil, reorder: nil, clip: nil, pin: nil, kind: nil, headerKind: nil),
+      LayoutSection(spec: specs[id] ?? SectionSpec(id: id, header: nil, items: [], inset: nil, insetTrailing: nil, separatorTrailing: nil, reorder: nil, clip: nil,
+                                                    pin: nil, kind: nil, headerKind: nil, slot: nil),
                     items: current.itemIdentifiers(inSection: id))
     }
   }
@@ -429,8 +647,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let content = store?.items[id]
     let kind = sectionOfItem[id].flatMap { specs[$0]?.kind }
     let height: CGFloat
-    if kind == "nowPlaying" {
+    if let browse = browseHeight(kind, content: content, width: width) {
+      height = browse
+    } else if kind == "nowPlaying" {
       height = content.map { ListMetrics.nowHeight($0, category: category) } ?? ListMetrics.nowHeight(ItemContent(kind: "nowPlaying"), category: category)
+    } else if kind == "song" {
+      height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale).height
     } else {
       height = ListMetrics.rowHeight(content ?? ItemContent(kind: "queue"), width: width - reorderWidth(id), category: category)
     }
@@ -449,6 +671,14 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private func reorderWidth(_ id: String) -> CGFloat {
     guard let section = sectionOfItem[id], specs[section]?.reorder == true else { return 0 }
     return 44
+  }
+
+  func slotHeight(_ name: String) -> CGFloat {
+    slotContainers[name]?.slot.bounds.height ?? 0
+  }
+
+  func layoutDidPrepare() {
+    positionSlots()
   }
 
   var homeId: String? { snapshot?.home }
@@ -487,9 +717,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    recordShift()
+    if !isListMode { recordShift() }
     reportVisibleRange(force: false)
     if collectionView.softEdge { updateOverlay() }
+    revealOverlays()
   }
 
   /**
@@ -657,13 +888,221 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let top = collectionView.contentOffset.y - viewport
     let chunk = 25
     var ranges: [String: [Int]] = [:]
-    for (section, first, last) in layout.itemRanges(from: top, to: top + viewport * 3) {
+    if isListMode {
+      // The rows near the view change once the list has moved by a row: looked up then, not every frame.
+      let offset = collectionView.contentOffset.y
+      guard force || abs(offset - rangesOffset) >= SongRowLayout.minHeight / 2 else { return }
+      rangesOffset = offset
+    }
+    let near = isListMode ? listItemRanges() : layout.itemRanges(from: top, to: top + viewport * 3)
+    for (section, first, last) in near {
       guard let id = dataSource.sectionIdentifier(for: section) else { continue }
       ranges[id] = [first / chunk * chunk, (last / chunk + 1) * chunk - 1]
     }
     guard force || ranges != lastRanges else { return }
     lastRanges = ranges
+    if isListMode { preloadCovers(near) }
     onVisibleRange(["ranges": ranges])
+  }
+
+  /**
+   * List mode: the rows on screen and as many again on either side, by section. The list lays
+   * out only what it shows, so the rows a screen away are counted rather than looked up.
+   */
+  private func listItemRanges() -> [(Int, Int, Int)] {
+    var bounds: [Int: (Int, Int)] = [:]
+    for indexPath in collectionView.indexPathsForVisibleItems {
+      let known = bounds[indexPath.section]
+      bounds[indexPath.section] = (min(known?.0 ?? indexPath.item, indexPath.item), max(known?.1 ?? indexPath.item, indexPath.item))
+    }
+    let screen = max(8, Int(collectionView.bounds.height / SongRowLayout.minHeight) + 1)
+    return bounds.map { section, range in
+      let count = collectionView.numberOfItems(inSection: section)
+      return (section, max(0, range.0 - screen), min(max(0, count - 1), range.1 + screen))
+    }.sorted { $0.0 < $1.0 }
+  }
+
+  // MARK: Slots
+
+  override func mountChildComponentView(_ childComponentView: UIView, index: Int) {
+    guard let slot = childComponentView as? ListSlotView else {
+      super.mountChildComponentView(childComponentView, index: index)
+      return
+    }
+    slot.owner = self
+    if slot.overlay {
+      let container = ListSlotContainer(slot: slot)
+      container.frame = bounds
+      overlaySlots.append(container)
+      addSubview(container)
+      revealOverlays()
+      return
+    }
+    let container = ListSlotContainer(slot: slot)
+    slotContainers[slot.name] = container
+    collectionView.insertSubview(container, at: 0)
+    slotDidResize(slot)
+  }
+
+  override func unmountChildComponentView(_ childComponentView: UIView, index: Int) {
+    guard let slot = childComponentView as? ListSlotView else {
+      super.unmountChildComponentView(childComponentView, index: index)
+      return
+    }
+    slot.owner = nil
+    if let index = overlaySlots.firstIndex(where: { $0.slot === slot }) {
+      overlaySlots.remove(at: index).removeFromSuperview()
+    }
+    if let (name, container) = slotContainers.first(where: { $0.value.slot === slot }) {
+      slotContainers.removeValue(forKey: name)
+      container.removeFromSuperview()
+    }
+    slot.removeFromSuperview()
+  }
+
+  /** A slot was laid out at another size (or renamed): the list leaves it the room it now takes. */
+  func slotDidResize(_ slot: ListSlotView) {
+    guard !slot.overlay else { return }
+    // Renamed: filed under its new name.
+    if let (name, container) = slotContainers.first(where: { $0.value.slot === slot }), name != slot.name {
+      slotContainers.removeValue(forKey: name)
+      slotContainers[slot.name] = container
+    }
+    guard snapshot?.sections.contains(where: { $0.slot == slot.name }) == true else { return }
+    // The content offset stays as it is: content under a header that grows moves down with it.
+    collectionView.collectionViewLayout.invalidateLayout()
+    setNeedsLayout()
+    fitHeight()
+  }
+
+  /** Puts each slot's container where the layout leaves room for it. */
+  private func positionSlots() {
+    guard !slotContainers.isEmpty, let snapshot else { return }
+    var frames: [String: CGRect] = [:]
+    if isListMode {
+      for (index, section) in snapshot.sections.enumerated() {
+        guard let slot = section.slot, index < collectionView.numberOfSections,
+              let attributes = collectionView.collectionViewLayout.layoutAttributesForSupplementaryView(
+                ofKind: Self.slotKind, at: IndexPath(item: 0, section: index)) else { continue }
+        frames[slot] = attributes.frame
+      }
+    } else {
+      frames = layout.slotFrames
+    }
+    for (name, container) in slotContainers {
+      if let frame = frames[name] {
+        container.isHidden = false
+        if container.frame != frame { container.frame = frame }
+      } else {
+        container.isHidden = true
+      }
+    }
+  }
+
+  private func revealOverlays() {
+    let offset = collectionView.contentOffset.y
+    for container in overlaySlots {
+      let alpha = container.slot.revealAlpha(offset)
+      if container.alpha != alpha { container.alpha = alpha }
+    }
+  }
+
+  func slotDidChangeReveal(_ slot: ListSlotView) {
+    revealOverlays()
+  }
+
+  // MARK: List mode
+
+  private func makeListLayout() -> ListModeLayout {
+    let layout = ListModeLayout { [weak self] index, environment in
+      self?.listSection(index, environment) ?? Self.emptySection()
+    }
+    layout.onPrepare = { [weak self] in self?.positionSlots() }
+    return layout
+  }
+
+  private static func emptySection() -> NSCollectionLayoutSection {
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1))
+    return NSCollectionLayoutSection(group: .vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)]))
+  }
+
+  /**
+   * A section of the list in list mode: the system's plain list (separators under the title,
+   * swipe actions, the reorder handle while editing), inset from the edges, with the section's
+   * slot above its rows at the list's whole width. A section without rows is its slot alone.
+   */
+  private func listSection(_ index: Int, _ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+    guard let id = dataSource.sectionIdentifier(for: index), let spec = specs[id] else { return Self.emptySection() }
+    let section: NSCollectionLayoutSection
+    if let browse = browseListSection(index, spec, environment) {
+      section = browse
+    } else if collectionView.numberOfItems(inSection: index) == 0 {
+      section = Self.emptySection()
+    } else {
+      var config = UICollectionLayoutListConfiguration(appearance: .plain)
+      config.backgroundColor = .clear
+      config.headerMode = .none
+      config.footerMode = .none
+      config.headerTopPadding = 0
+      // Song rows draw their own separators, as the list's would be (a hairline under the title):
+      // the list makes a decoration view of each separator as its row scrolls in, a cost every
+      // frame of a fling.
+      config.showsSeparators = false
+      let leadingInset = CGFloat(spec.inset ?? 0)
+      let trailingInset = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
+      config.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeConfiguration(indexPath, edge: "leading") }
+      config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeConfiguration(indexPath, edge: "trailing") }
+      section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+      section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: leadingInset, bottom: 0, trailing: trailingInset)
+    }
+    if let slot = spec.slot {
+      let height = max(1, slotHeight(slot))
+      let item = NSCollectionLayoutBoundarySupplementaryItem(
+        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+        elementKind: Self.slotKind, alignment: .top)
+      item.pinToVisibleBounds = false
+      section.supplementaryContentInsetsReference = .none
+      section.boundarySupplementaryItems = [item]
+    }
+    return section
+  }
+
+  private var displayScale: CGFloat {
+    traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+  }
+
+  /** A row's swipe actions on one edge, from the snapshot's catalogue (`swipes`), nearest the edge first. */
+  private func swipeConfiguration(_ indexPath: IndexPath, edge: String) -> UISwipeActionsConfiguration? {
+    guard !collectionView.isEditing, let id = dataSource.itemIdentifier(for: indexPath), let song = store?.items[id]?.song else { return nil }
+    let ids = (edge == "leading" ? song.leading : song.trailing) ?? []
+    let actions = ids.compactMap { snapshot?.swipes?[$0] }.map { spec -> UIContextualAction in
+      // Icon only, as SwiftUI's `.labelStyle(.iconOnly)` drew them; VoiceOver has the titles as the row's actions.
+      let action = UIContextualAction(style: spec.destructive == true ? .destructive : .normal, title: nil) { [weak self] _, _, done in
+        self?.onAction(["type": "swipe", "item": id, "id": spec.id])
+        done(true)
+      }
+      action.image = UIImage(systemName: spec.icon)
+      if let tint = spec.tint { action.backgroundColor = UIColor(hex: tint) }
+      return action
+    }
+    guard !actions.isEmpty else { return nil }
+    let configuration = UISwipeActionsConfiguration(actions: actions)
+    configuration.performsFirstActionWithFullSwipe = snapshot?.fullSwipe?.contains(edge) == true
+    return configuration
+  }
+
+  /** A song row's context menu, from a press and hold on its song (not its buttons): the entries of its ⋯, built as it opens. */
+  func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+    guard !collectionView.isEditing, indexPaths.count == 1, let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath),
+          store?.items[id]?.song != nil, let cell = collectionView.cellForItem(at: indexPath) as? SongRowCell,
+          cell.songContains(cell.convert(point, from: collectionView)) else { return nil }
+    return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+      ListMenus.deferred(item: { id }, request: { id, number in
+        self?.onMenuRequest(["request": number, "item": id, "menu": "row"])
+      }, select: { id, entry in
+        self?.onAction(["type": "select", "item": id, "id": entry])
+      })
+    }
   }
 
   // MARK: Reordering
@@ -730,7 +1169,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       let order = dataSource.snapshot()
       snapshot = ListSnapshot(
         sections: current.sections.map { spec in spec.with(items: order.indexOfSection(spec.id) != nil ? order.itemIdentifiers(inSection: spec.id) : spec.items) },
-        home: current.home, snapsToHome: current.snapsToHome, bottomPadding: current.bottomPadding)
+        home: current.home, snapsToHome: current.snapsToHome, bottomPadding: current.bottomPadding, swipes: current.swipes, fullSwipe: current.fullSwipe)
     }
     // A snapshot that came during the drag has the order from before it; JavaScript sends a new
     // one for the move (`onMove`), with whatever else changed meanwhile.
@@ -749,10 +1188,40 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   // MARK: Prefetching covers
 
+  /** The rows whose covers were last loaded ahead (list mode), so a scroll step asks only when they change. */
+  private var preloaded: [[Int]] = []
+
+  /** List mode: the covers of the rows near the view (a screen either side), loaded ahead of the scroll. */
+  private func preloadCovers(_ near: [(Int, Int, Int)]) {
+    let key = near.map { [$0.0, $0.1, $0.2] }
+    guard key != preloaded else { return }
+    preloaded = key
+    var wanted = Set<String>()
+    for (section, first, last) in near where section < collectionView.numberOfSections {
+      let count = collectionView.numberOfItems(inSection: section)
+      guard count > 0, first <= last else { continue }
+      for item in max(0, first)...min(last, count - 1) {
+        guard let id = dataSource.itemIdentifier(for: IndexPath(item: item, section: section)) else { continue }
+        wanted.insert(id)
+        if let content = store?.items[id], content.browse != nil { wanted.formUnion(prefetchBrowseCovers(content)); continue }
+        guard prefetches[id] == nil, let cover = store?.items[id]?.song?.cover ?? store?.items[id]?.cover,
+              Artwork.memoryImage(cover) == nil else { continue }
+        prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
+      }
+    }
+    // Loads for rows the view has left behind stop.
+    for (id, operation) in prefetches where !wanted.contains(id) {
+      operation.cancel()
+      prefetches.removeValue(forKey: id)
+    }
+  }
+
   func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths {
-      guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil,
-            let cover = store?.items[id]?.cover, Artwork.memoryImage(cover) == nil else { continue }
+      guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil, let content = store?.items[id] else { continue }
+      // A row of tiles loads its first cover here and the rest with it (`prefetchBrowseCovers`).
+      prefetchBrowseCovers(content)
+      guard let cover = content.cover, Artwork.memoryImage(cover) == nil else { continue }
       prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
     }
   }
@@ -773,8 +1242,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
     let content = store?.items[id]
-    if let row = cell as? QueueRowCell, row.itemId != id || row.content != content {
+    if browseItemId(cell) != nil {
+      if browseItemId(cell) != id || browseContent(cell) != content { configureBrowse(cell, id: id) }
+    } else if let row = cell as? QueueRowCell, row.itemId != id || row.content != content {
       configure(row, id: id)
+    } else if let song = cell as? SongRowCell {
+      if song.itemId != id || song.content != content { configure(song, id: id) }
+      song.setCovered(covered)
     } else if let now = cell as? NowPlayingCell {
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
       now.artworkHidden = !nowPlayingArtworkShown
@@ -814,6 +1288,14 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     onAction(["type": "status", "item": id])
   }
 
+  func cellDidContinue(_ id: String) {
+    onAction(["type": "continue", "item": id])
+  }
+
+  func cell(_ id: String, didSwipe action: String) {
+    onAction(["type": "swipe", "item": id, "id": action])
+  }
+
   func header(_ id: String, didAct action: String) {
     onAction(["type": "header", "item": id, "id": action])
   }
@@ -825,7 +1307,269 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
 extension SectionSpec {
   func with(items: [String]) -> SectionSpec {
-    SectionSpec(id: id, header: header, items: items, inset: inset, reorder: reorder, clip: clip, pin: pin, kind: kind, headerKind: headerKind)
+    SectionSpec(id: id, header: header, items: items, inset: inset, insetTrailing: insetTrailing, separatorTrailing: separatorTrailing, reorder: reorder,
+                clip: clip, pin: pin, kind: kind, headerKind: headerKind, slot: slot)
+  }
+}
+#endif
+
+#if os(iOS)
+/** The list's layout in list mode: a compositional list that tells the list when it has laid out (to place its slots). */
+final class ListModeLayout: UICollectionViewCompositionalLayout {
+  var onPrepare: (() -> Void)?
+
+  override func prepare() {
+    super.prepare()
+    onPrepare?()
+  }
+}
+
+// MARK: Browse
+
+/** The browse screens' cells (`BrowseCells.swift`), by section kind: `tiles`, `rail`, `collection` and `browseTitle`. */
+final class BrowseRegistrations {
+  static let kinds: Set<String> = ["tiles", "rail", "collection", "browseTitle", "browseNote"]
+  private let tiles: UICollectionView.CellRegistration<TileRowCell, String>
+  private let rail: UICollectionView.CellRegistration<RailCell, String>
+  private let row: UICollectionView.CellRegistration<CollectionRowCell, String>
+  private let title: UICollectionView.CellRegistration<BrowseTitleCell, String>
+  private let note: UICollectionView.CellRegistration<BrowseNoteCell, String>
+
+  init(list: ListView) {
+    tiles = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    rail = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    row = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    title = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+    note = .init { [weak list] cell, _, id in list?.configureBrowse(cell, id: id) }
+  }
+
+  func cell(_ collectionView: UICollectionView, indexPath: IndexPath, id: String, kind: String?) -> UICollectionViewCell? {
+    switch kind {
+    case "tiles": return collectionView.dequeueConfiguredReusableCell(using: tiles, for: indexPath, item: id)
+    case "rail": return collectionView.dequeueConfiguredReusableCell(using: rail, for: indexPath, item: id)
+    case "collection": return collectionView.dequeueConfiguredReusableCell(using: row, for: indexPath, item: id)
+    case "browseTitle": return collectionView.dequeueConfiguredReusableCell(using: title, for: indexPath, item: id)
+    case "browseNote": return collectionView.dequeueConfiguredReusableCell(using: note, for: indexPath, item: id)
+    default: return nil
+    }
+  }
+}
+
+extension ListView: BrowseCellDelegate {
+  func browseItemId(_ cell: UICollectionViewCell) -> String? {
+    switch cell {
+    case let cell as TileRowCell: return cell.itemId
+    case let cell as RailCell: return cell.itemId
+    case let cell as CollectionRowCell: return cell.itemId
+    case let cell as BrowseTitleCell: return cell.itemId
+    case let cell as BrowseNoteCell: return cell.itemId
+    default: return nil
+    }
+  }
+
+  func browseContent(_ cell: UICollectionViewCell) -> ItemContent? {
+    switch cell {
+    case let cell as TileRowCell: return cell.content
+    case let cell as RailCell: return cell.content
+    case let cell as CollectionRowCell: return cell.content
+    case let cell as BrowseTitleCell: return cell.content
+    case let cell as BrowseNoteCell: return cell.content
+    default: return nil
+    }
+  }
+
+  func configureBrowse(_ cell: UICollectionViewCell, id: String) {
+    let content = store?.items[id]
+    switch cell {
+    case let cell as TileRowCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as RailCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as CollectionRowCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as BrowseTitleCell:
+      cell.delegate = self
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    case let cell as BrowseNoteCell:
+      cell.configure(id: id, content: content, colors: colors, category: category)
+    default: break
+    }
+  }
+
+  /** A browse row's height, worked out from what it shows; nil for the other kinds. */
+  func browseHeight(_ kind: String?, content: ItemContent?, width: CGFloat) -> CGFloat? {
+    let browse = content?.browse ?? BrowseContent()
+    switch kind {
+    case "tiles": return BrowseMetrics.gridRowHeight(browse, category: category)
+    case "rail": return BrowseMetrics.railHeight(browse, width: width, category: category)
+    case "collection":
+      guard let row = browse.row else { return 0 }
+      return BrowseMetrics.rowHeight(row, size: CGFloat(browse.size ?? 50), width: width, category: category)
+    case "browseTitle": return BrowseMetrics.sectionHeight(browse, width: width, category: category)
+    case "browseNote": return BrowseMetrics.noteHeight(browse, width: width, category: category)
+    default: return nil
+    }
+  }
+
+  /**
+   * The covers of a row of tiles or a collection's row, loaded ahead of the scroll; the keys of
+   * those loads (`prefetches`), so they go on while the row stays near the view.
+   */
+  @discardableResult
+  func prefetchBrowseCovers(_ content: ItemContent) -> Set<String> {
+    guard let browse = content.browse else { return [] }
+    // A rail's first few: the rest load as the rail itself scrolls (`RailCell`'s own prefetching).
+    let covers = (browse.tiles ?? []).prefix(8).flatMap { $0.cover.covers ?? [] } + (browse.row?.cover.covers ?? [])
+    var keys = Set<String>()
+    for cover in covers {
+      let key = "cover:" + Artwork.key(cover)
+      keys.insert(key)
+      guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
+      prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
+    }
+    return keys
+  }
+
+  func browseOpen(_ tile: String, in item: String) {
+    onAction(["type": "open", "item": item, "id": tile])
+  }
+
+  func browsePressIn(_ tile: String, in item: String) {
+    onAction(["type": "pressIn", "item": item, "id": tile])
+  }
+
+  func browseRequestMenu(_ tile: String, number: Int) {
+    onMenuRequest(["request": number, "item": tile, "menu": "row"])
+  }
+
+  func browse(_ tile: String, didSelect entry: String) {
+    onAction(["type": "select", "item": tile, "id": entry])
+  }
+
+  func browseAction(_ item: String) {
+    onAction(["type": "action", "item": item])
+  }
+
+  /**
+   * The cover a page opened from `tile` zooms out of and back into: the one in row `item` while it
+   * is on screen, or the tile shown in another row. Nil once it has scrolled away.
+   */
+  func zoomView(_ tile: String, in item: String) -> UIView? {
+    var found: UIView?
+    for cell in collectionView.visibleCells {
+      let view: UIView?
+      switch cell {
+      case let cell as TileRowCell: view = cell.cover(of: tile)
+      case let cell as RailCell: view = cell.cover(of: tile)
+      case let cell as CollectionRowCell: view = cell.content?.browse?.row?.id == tile ? cell.cover : nil
+      default: view = nil
+      }
+      guard let view else { continue }
+      if browseItemId(cell) == item { return view }
+      found = found ?? view
+    }
+    return found
+  }
+
+  /** Where `tile`'s cover is in the window, while it is on screen (for the bench's scenarios). */
+  func windowFrame(_ tile: String) -> CGRect? {
+    guard let view = zoomView(tile, in: ""), let window = view.window else { return nil }
+    return view.convert(view.bounds, to: window)
+  }
+
+  /** The tiles and rows on screen, top to bottom: each one's key, list row and cover's frame in the window. */
+  func visibleTiles() -> [(tile: String, item: String, frame: CGRect)] {
+    guard let window else { return [] }
+    var found: [(String, String, CGRect)] = []
+    for cell in collectionView.visibleCells {
+      var views: [(String, UIView)] = []
+      switch cell {
+      case let cell as TileRowCell: views = (cell.content?.browse?.tiles ?? []).compactMap { tile in cell.cover(of: tile.id).map { (tile.id, $0) } }
+      case let cell as RailCell: views = cell.visibleTiles.compactMap { tile in tile.tile.map { ($0.id, tile.cover) } }
+      case let cell as CollectionRowCell: views = cell.content?.browse?.row.map { [($0.id, cell.cover)] } ?? []
+      default: break
+      }
+      guard let item = browseItemId(cell) else { continue }
+      for (tile, view) in views { found.append((tile, item, view.convert(view.bounds, to: window))) }
+    }
+    return found.sorted { $0.2.minY == $1.2.minY ? $0.2.minX < $1.2.minX : $0.2.minY < $1.2.minY }
+  }
+
+  /**
+   * A browse list hears a finger land on a tile's cover at once (its page starts loading then), as
+   * React Native's scroll view let the React tile hear it. Its cells still get their touches as a
+   * scroll view delays them, so a fling over song rows touches none of them.
+   */
+  fileprivate func installBrowseTouches(_ snapshot: ListSnapshot) {
+    guard snapshot.sections.contains(where: { BrowseRegistrations.kinds.contains($0.kind ?? "") }),
+          !(collectionView.gestureRecognizers ?? []).contains(where: { $0 is TouchDownObserver }) else { return }
+    let observer = TouchDownObserver()
+    observer.onTouchDown = { [weak self] point in self?.browseTouchDown(at: point) }
+    collectionView.addGestureRecognizer(observer)
+  }
+
+  private func browseTouchDown(at point: CGPoint) {
+    // A finger that lands to stop a fling opens nothing.
+    guard !collectionView.isDecelerating, let indexPath = collectionView.indexPathForItem(at: point), let cell = collectionView.cellForItem(at: indexPath) else { return }
+    let local = cell.convert(point, from: collectionView)
+    let target: (tile: String, item: String)?
+    switch cell {
+    case let cell as TileRowCell: target = cell.pressTarget(at: local)
+    case let cell as RailCell: target = cell.pressTarget(at: local)
+    case let cell as CollectionRowCell: target = cell.pressTarget(at: local)
+    default: target = nil
+    }
+    if let target { browsePressIn(target.tile, in: target.item) }
+  }
+
+  /** Back to the top, as a tab tapped again does. */
+  func scrollToTop(animated: Bool) {
+    collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: animated)
+  }
+
+  /**
+   * A section of browse rows in list mode: one group whose rows' frames are worked out here from
+   * their heights (`browseHeight`), as the pinned layout does, so no cell measures itself.
+   */
+  fileprivate func browseListSection(_ index: Int, _ spec: SectionSpec, _ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? {
+    guard BrowseRegistrations.kinds.contains(spec.kind ?? "") else { return nil }
+    let leading = CGFloat(spec.inset ?? 0)
+    let trailing = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
+    let width = max(0, environment.container.effectiveContentSize.width - leading - trailing)
+    // The section's rows as the data source has them (repeated ids dropped), without copying its snapshot.
+    var seen = Set<String>()
+    let ids = spec.items.filter { sectionOfItem[$0] == spec.id && seen.insert($0).inserted }
+    guard !ids.isEmpty else { return nil }
+    var frames: [NSCollectionLayoutGroupCustomItem] = []
+    frames.reserveCapacity(ids.count)
+    var y: CGFloat = 0
+    for id in ids {
+      let height = itemHeight(id, width: width)
+      frames.append(NSCollectionLayoutGroupCustomItem(frame: CGRect(x: 0, y: y, width: width, height: height)))
+      y += height
+    }
+    let group = NSCollectionLayoutGroup.custom(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(max(1, y)))) { _ in frames }
+    let section = NSCollectionLayoutSection(group: group)
+    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
+    return section
+  }
+
+  /** List mode: browse rows on screen whose content changed are drawn again, and laid out again when their height changed. */
+  fileprivate func browseItemsChanged(_ ids: [String]) {
+    var relayout = false
+    let changed = Set(ids)
+    for id in ids where sectionOfItem[id] != nil {
+      guard let kind = sectionOfItem[id].flatMap({ specs[$0]?.kind }), BrowseRegistrations.kinds.contains(kind),
+            let old = heights.removeValue(forKey: id) else { continue }
+      if abs(itemHeight(id, width: old.width) - old.height) > 0.5 { relayout = true }
+    }
+    for cell in collectionView.visibleCells {
+      if let id = browseItemId(cell), changed.contains(id) { configureBrowse(cell, id: id) }
+    }
+    if relayout { collectionView.collectionViewLayout.invalidateLayout() }
   }
 }
 #endif

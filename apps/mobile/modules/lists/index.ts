@@ -1,5 +1,5 @@
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import type { ViewProps } from 'react-native';
 
 /** A menu entry as the native list reads it: `MenuEntry` (`src/native/menuEntries.ts`) with a subtitle, and inline sections. */
@@ -25,8 +25,11 @@ export type ListPin = { below?: string; limit: 'section' | 'none'; fades?: boole
 
 export type ListSection = {
   id: string;
-  /** What the rows are: a song of the queue, or the song playing. */
-  kind: 'queue' | 'nowPlaying';
+  /**
+   * What the rows are: a song of the queue, the song playing, or a song of a list (`song`); for the
+   * browse screens a row of a grid's tiles, a rail, a collection's row or a section's title (`BrowseContent`).
+   */
+  kind: 'queue' | 'nowPlaying' | 'song' | BrowseKind;
   /** The id of the section's heading, whose content comes with the rows'. */
   header?: string;
   headerKind?: 'heading' | 'toggles';
@@ -34,7 +37,13 @@ export type ListSection = {
   items: readonly string[];
   /** How far rows and the heading stand in from the edges, in points. */
   inset?: number;
-  /** Rows can be dragged to another place in the section. */
+  /** How far they stand in from the trailing edge, where it differs. */
+  insetTrailing?: number;
+  /** How far before a row's trailing edge its separator ends (list mode). */
+  separatorTrailing?: number;
+  /** The `ListSlot` of this name is drawn at the start of the section, above its heading and rows, at the list's width. */
+  slot?: string;
+  /** Rows can be dragged to another place in the section (in list mode, while the list is `editing`). */
   reorder?: boolean;
   /** Rows are cut off under the section's pinned heading (in the `clip` header mode). */
   clip?: boolean;
@@ -48,9 +57,94 @@ export type ListSnapshot = {
   /** Let go between them, the list settles on `home` or a screen above it. */
   snapsToHome?: boolean;
   bottomPadding?: number;
+  /** The swipe actions song rows name (`leading`, `trailing`), by id. */
+  swipes?: Readonly<Record<string, ListSwipe>>;
+  /** The edges whose first action runs on a full swipe. */
+  fullSwipe?: readonly ('leading' | 'trailing')[];
+};
+
+/** A swipe action: an SF Symbol drawn alone on `tint` (red when `destructive`); `title` is what VoiceOver reads. */
+export type ListSwipe = { id: string; title: string; icon: string; tint?: string; destructive?: boolean };
+
+/** What a song row shows (`SongRowCell`). */
+export type ListSong = {
+  title: string;
+  explicit?: boolean;
+  /** The second line: the credit, who added it, or that it is still loading. */
+  detail?: string;
+  /** An SF Symbol before the second line: the download's state. */
+  mark?: string;
+  /** The track's number, in place of the cover. */
+  number?: string;
+  cover?: ListCover;
+  /** The song playing: the bars (`playing`, `paused`) or a spinner (`loading`) in place of the number or over the cover. */
+  state?: 'playing' | 'paused' | 'loading';
+  /** It can't play here: gray, its number or cover faded. */
+  unavailable?: boolean;
+  heart?: { icon: string; label: string; selected: boolean; tone?: 'accent' | 'danger' };
+  /** "Continue from here", left of the heart: what VoiceOver reads for it. */
+  continueLabel?: string;
+  /** What VoiceOver reads for the row, which plays the song. */
+  label: string;
+  menuLabel?: string;
+  /** Swipe actions by id (`ListSnapshot.swipes`), nearest the edge first. */
+  leading?: readonly string[];
+  trailing?: readonly string[];
+  /** False: no separator under the row (the song playing). */
+  separator?: boolean;
 };
 
 export type ListCover = { uri: string; key?: string; thumbhash?: string };
+
+/** The browse screens' kinds of row (`BrowseCells.swift`). */
+export type BrowseKind = 'tiles' | 'rail' | 'collection' | 'browseTitle' | 'browseNote';
+
+/**
+ * A collection's cover: its artwork, four covers as a mosaic, a built-in list's gradient with its
+ * symbol, or the placeholder `icon`. `mark`: a symbol in a dark circle at its corner (a station).
+ */
+export type CoverArt = {
+  covers?: readonly ListCover[];
+  gradient?: readonly string[];
+  symbol?: string;
+  round?: boolean;
+  radius?: number;
+  icon?: string;
+  mark?: string;
+};
+
+/** A collection as a tile or a row, named by its key. */
+export type TileSpec = {
+  id: string;
+  title: string;
+  subtitle: string;
+  cover: CoverArt;
+  dim?: boolean;
+  pinned?: boolean;
+  /** A long press (and a row's ⋯) opens a menu whose entries come from `onMenuRequest`. */
+  menu?: boolean;
+  /** It opens a page that zooms out of its cover. */
+  zoom?: boolean;
+  disabled?: boolean;
+  /** A station starting: VoiceOver reads its label ("Starting…") again as it changes. */
+  busy?: boolean;
+  label?: string;
+  menuLabel?: string;
+};
+
+/** What a browse row shows; each kind reads its own fields. */
+export type BrowseContent = {
+  /** A grid's row, or a rail's tiles. */
+  tiles?: readonly TileSpec[];
+  /** Each tile's width, or a row's cover's. */
+  size?: number;
+  row?: TileSpec;
+  title?: string;
+  detail?: string;
+  action?: { title: string; label: string; icon?: string };
+  /** Room above a section's title. */
+  top?: number;
+};
 
 /** What a row or heading shows. Each kind reads its own fields. */
 export type ListItem =
@@ -93,17 +187,27 @@ export type ListItem =
     symbolTone?: 'quiet';
     action?: { id: string; label: string; spoken?: string };
   }
-  | { kind: 'toggles'; toggles: readonly { id: string; symbol: string; label: string; active: boolean }[] };
+  | { kind: 'toggles'; toggles: readonly { id: string; symbol: string; label: string; active: boolean }[] }
+  | { kind: 'song'; song: ListSong }
+  | { kind: BrowseKind; browse: BrowseContent };
 
 /** The palette rows are drawn in (`useColors`), and how far a gray row's cover fades. */
 export type ListTheme = {
   text: string; muted: string; quiet: string; accent: string; onAccent: string; danger: string;
   chip: string; surface: string; fadedTitle: string; fadedCredit: string; fadedOpacity: number;
+  /** Separators. */
+  stroke?: string;
+  /** The playing bars beside a numbered row. */
+  nowPlaying?: string;
 };
 
 export type ListAction =
-  | { type: 'play' | 'heart' | 'status'; item: string }
-  | { type: 'select' | 'header' | 'toggle'; item: string; id: string };
+  | { type: 'play' | 'heart' | 'status' | 'continue'; item: string }
+  | { type: 'select' | 'header' | 'toggle' | 'swipe'; item: string; id: string }
+  /** A tile or collection row (`id`, its key) in row `item` was tapped, or a finger landed on it. */
+  | { type: 'open' | 'pressIn'; item: string; id: string }
+  /** A section title's button ("See all"). */
+  | { type: 'action'; item: string };
 
 export type NativeListProps = ViewProps & {
   listId: string;
@@ -114,9 +218,22 @@ export type NativeListProps = ViewProps & {
   homeRequest: number;
   /** The song playing's artwork shows; hidden while the player's own flies to or from it. */
   nowPlayingArtworkShown?: boolean;
+  /** `pinned` (the queue's headings that pin) or `list`: the system's list, with its separators, swipe actions and reorder handles. */
+  layoutMode?: 'pinned' | 'list';
+  /** Rows of sections that `reorder` show their handles (list mode). */
+  editing?: boolean;
+  /** Now Playing covers the list: the playing bars hold still. */
+  covered?: boolean;
+  /** False for a short list inside a page that scrolls. */
+  scrollEnabled?: boolean;
+  /** As tall as its rows: the list sets its own height (a short list inside a page that scrolls). */
+  fitsContent?: boolean;
+  /** `ListSlot`s: React Native content the list draws where its sections say. */
+  children?: ReactNode;
   onAction: (event: { nativeEvent: ListAction }) => void;
   /** A row dragged to another place in its section: `after` is the row it now follows (null: first). */
   onMove: (event: { nativeEvent: { item: string; section: string; after: string | null; from: number; to: number } }) => void;
+  /** A row's menu, or the song playing's links; in a browse list a tile's or collection row's, `item` its key. */
   onMenuRequest: (event: { nativeEvent: { request: number; item: string; menu: 'row' | 'links' } }) => void;
   /** Rows near the view, by section: `[first, last]` indexes. */
   onVisibleRange: (event: { nativeEvent: { ranges: Record<string, [number, number]> } }) => void;
@@ -125,12 +242,22 @@ export type NativeListProps = ViewProps & {
 };
 
 type ListsModule = {
+  /**
+   * A `ListSnapshot` as JSON. A section may leave out `items` (the ids it had in the last
+   * snapshot) or send only `append`, the ids added after them; `useListData` does so.
+   */
   setSnapshot(listId: string, json: string): Promise<void>;
   updateItems(listId: string, json: string): Promise<void>;
   provideMenu(request: number, json: string): Promise<void>;
   release(listId: string): Promise<void>;
   /** How far `home` is below the top of the list's view right now, or null. */
   homeShift(listId: string): number | null;
+  /** Scrolls the list back to its top, as a tab tapped again does. */
+  scrollToTop(listId: string, animated: boolean): Promise<void>;
+  /** Where a tile's cover is in the window, `[x, y, width, height]`, while it is on screen (the bench's scenarios). */
+  tileFrame(listId: string, tile: string): Promise<[number, number, number, number] | null>;
+  /** The tiles and rows on screen, top to bottom (the bench's scenarios). */
+  visibleTiles(listId: string): Promise<{ tile: string; item: string; frame: [number, number, number, number] }[]>;
 };
 
 type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown } };
@@ -143,3 +270,21 @@ export const NativeList: ComponentType<NativeListProps> | null = Lists?.setSnaps
   && (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyLists')
   ? requireNativeView<NativeListProps>('SquirmyLists')
   : null;
+
+export type ListSlotProps = ViewProps & {
+  /** The section whose `slot` names it draws it at its start. */
+  name: string;
+  /** Drawn over the list, still while it scrolls, rather than in it. */
+  overlay?: boolean;
+  /** An overlay fades in as the list scrolls from the first offset to the second. */
+  reveal?: readonly [number, number];
+  children?: ReactNode;
+};
+
+const NativeListSlot: ComponentType<ListSlotProps> | null = NativeList ? requireNativeView<ListSlotProps>('SquirmyLists', 'ListSlotView') : null;
+
+/**
+ * React Native content inside a `NativeList`, as one of its children: a page's header, a heading,
+ * a footer (where a section's `slot` names it), or an `overlay`. Laid out at the list's width.
+ */
+export const ListSlot: ComponentType<ListSlotProps> | null = NativeListSlot;

@@ -8,21 +8,37 @@ import UIKit
  * a change of one row's text sends that row and not the order of five hundred.
  */
 struct ListSnapshot: Decodable, Equatable {
-  let sections: [SectionSpec]
+  var sections: [SectionSpec]
   /** The row or header the list rests on and goes back to (`homeRequest`); the top when absent. */
   let home: String?
   /** Let go between the two, the list settles on `home` or a screen above it (Apple Music's queue). */
   let snapsToHome: Bool?
   let bottomPadding: Double?
+  /** The swipe actions rows name (`SongContent.leading`, `trailing`), by id. */
+  let swipes: [String: SwipeSpec]?
+  /** Which edges run their first action on a full swipe: `leading`, `trailing`. */
+  let fullSwipe: [String]?
 }
 
 struct SectionSpec: Decodable, Equatable {
   let id: String
   /** The id of the section's heading, whose content comes as an item; none without one. */
   let header: String?
-  let items: [String]
+  /**
+   * The section's row ids. JavaScript leaves them out when they are the ones it sent last, and
+   * sends only the ids a page added at the end (`appended`): a long list's thousands of ids go
+   * out once. `ListRegistry` fills them in from the snapshot before (`ListSnapshot.resolved`).
+   */
+  var items: [String]
+  /** Whether `items` came; without it, the ids are the last snapshot's, and `appended` after them. */
+  var sentItems = true
+  var appended: [String]?
   /** How far the section's rows and heading stand in from the list's edges. */
   let inset: Double?
+  /** How far they stand in from the trailing edge, where it differs (rows that end on the page's gutter). */
+  let insetTrailing: Double?
+  /** How far before a row's trailing edge its separator ends (list mode). */
+  let separatorTrailing: Double?
   /** Rows can be dragged to another place in the section (not out of it). */
   let reorder: Bool?
   /** Rows are cut off at the bottom of this section's pinned heading rather than show through it. */
@@ -32,6 +48,55 @@ struct SectionSpec: Decodable, Equatable {
   let kind: String?
   /** What the heading is: `heading` or `toggles`. */
   let headerKind: String?
+  /**
+   * React Native content (the `ListSlot` of this name) drawn at the start of the section, above
+   * its heading and rows: a page's header, a heading of its own, a footer.
+   */
+  let slot: String?
+}
+
+extension SectionSpec {
+  private enum CodingKeys: String, CodingKey {
+    case id, header, items, append, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let items = try container.decodeIfPresent([String].self, forKey: .items)
+    self.init(
+      id: try container.decode(String.self, forKey: .id),
+      header: try container.decodeIfPresent(String.self, forKey: .header),
+      items: items ?? [],
+      sentItems: items != nil,
+      appended: try container.decodeIfPresent([String].self, forKey: .append),
+      inset: try container.decodeIfPresent(Double.self, forKey: .inset),
+      insetTrailing: try container.decodeIfPresent(Double.self, forKey: .insetTrailing),
+      separatorTrailing: try container.decodeIfPresent(Double.self, forKey: .separatorTrailing),
+      reorder: try container.decodeIfPresent(Bool.self, forKey: .reorder),
+      clip: try container.decodeIfPresent(Bool.self, forKey: .clip),
+      pin: try container.decodeIfPresent(PinSpec.self, forKey: .pin),
+      kind: try container.decodeIfPresent(String.self, forKey: .kind),
+      headerKind: try container.decodeIfPresent(String.self, forKey: .headerKind),
+      slot: try container.decodeIfPresent(String.self, forKey: .slot))
+  }
+}
+
+extension ListSnapshot {
+  /** The snapshot with every section's ids filled in: those left out are `previous`'s, with what was appended after them. */
+  func resolved(after previous: ListSnapshot?) -> ListSnapshot {
+    guard sections.contains(where: { !$0.sentItems }) else { return self }
+    let before = Dictionary((previous?.sections ?? []).map { ($0.id, $0.items) }, uniquingKeysWith: { first, _ in first })
+    var copy = self
+    copy.sections = sections.map { section in
+      guard !section.sentItems else { return section }
+      var filled = section
+      filled.items = (before[section.id] ?? []) + (section.appended ?? [])
+      filled.sentItems = true
+      filled.appended = nil
+      return filled
+    }
+    return copy
+  }
 }
 
 /**
@@ -134,6 +199,49 @@ struct ItemContent: Decodable, Equatable {
 
   // toggles
   var toggles: [ToggleSpec]?
+
+  /** A row of the browse screens: tiles, a rail, a collection's row or a section's title (`BrowseContent`). */
+  var browse: BrowseContent?
+
+  // song
+  var song: SongContent?
+}
+
+/** A swipe action: an SF Symbol drawn alone on `tint` (red when `destructive`); `title` is what VoiceOver reads. */
+struct SwipeSpec: Decodable, Equatable {
+  let id: String
+  let title: String
+  let icon: String
+  let tint: String?
+  let destructive: Bool?
+}
+
+/** What a song row shows (`song` rows): `SongRowCell`. */
+struct SongContent: Decodable, Equatable {
+  let title: String
+  let explicit: Bool?
+  /** The second line: the credit, who added it, or that it is still loading. */
+  let detail: String?
+  /** An SF Symbol before the second line: the download's state. */
+  let mark: String?
+  /** The track's number, in place of a cover (an album's list). */
+  let number: String?
+  let cover: CoverSpec?
+  /** The song playing: `playing` or `paused` (the bars) or `loading` (a spinner), in place of the number or over the cover. */
+  let state: String?
+  /** It can't play here: gray, its number or cover faded. */
+  let unavailable: Bool?
+  let heart: HeartSpec?
+  /** "Continue from here", left of the heart: what VoiceOver reads for it. */
+  let continueLabel: String?
+  /** What VoiceOver reads for the row's button, which plays the song. */
+  let label: String
+  let menuLabel: String?
+  /** The swipe actions of each edge, by id (`ListSnapshot.swipes`), nearest the edge first. */
+  let leading: [String]?
+  let trailing: [String]?
+  /** No separator under the row: the song playing. */
+  let separator: Bool?
 }
 
 struct ItemsUpdate: Decodable {
@@ -154,6 +262,8 @@ struct ListTheme: Decodable, Equatable {
   var fadedTitle = "#FFFFFF99"
   var fadedCredit = "#FFFFFF8F"
   var fadedOpacity = 0.42
+  var stroke = "#FFFFFF22"
+  var nowPlaying = "#CBC1FF"
 
   init() {}
 
@@ -171,10 +281,12 @@ struct ListTheme: Decodable, Equatable {
     fadedTitle = try container.decodeIfPresent(String.self, forKey: .fadedTitle) ?? fallback.fadedTitle
     fadedCredit = try container.decodeIfPresent(String.self, forKey: .fadedCredit) ?? fallback.fadedCredit
     fadedOpacity = try container.decodeIfPresent(Double.self, forKey: .fadedOpacity) ?? fallback.fadedOpacity
+    stroke = try container.decodeIfPresent(String.self, forKey: .stroke) ?? fallback.stroke
+    nowPlaying = try container.decodeIfPresent(String.self, forKey: .nowPlaying) ?? fallback.nowPlaying
   }
 
   private enum CodingKeys: String, CodingKey {
-    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity
+    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying
   }
 }
 
@@ -191,6 +303,8 @@ struct ListColors {
   let fadedTitle: UIColor
   let fadedCredit: UIColor
   let fadedOpacity: CGFloat
+  let stroke: UIColor
+  let nowPlaying: UIColor
 
   init(_ theme: ListTheme) {
     text = UIColor(hex: theme.text)
@@ -204,6 +318,8 @@ struct ListColors {
     fadedTitle = UIColor(hex: theme.fadedTitle)
     fadedCredit = UIColor(hex: theme.fadedCredit)
     fadedOpacity = CGFloat(theme.fadedOpacity)
+    stroke = UIColor(hex: theme.stroke)
+    nowPlaying = UIColor(hex: theme.nowPlaying)
   }
 
   func title(_ tone: String?) -> UIColor {
