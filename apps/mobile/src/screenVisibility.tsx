@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient } from '@tanstack/react-query';
-import { createContext, use, useEffect } from 'react';
+import { createContext, use, useEffect, useMemo } from 'react';
 
 /**
  * Which browse screen a component is on (its route key), or null outside the browse stacks:
@@ -7,6 +7,60 @@ import { createContext, use, useEffect } from 'react';
  * it re-renders nothing.
  */
 export const ScreenKeyContext = createContext<string | null>(null);
+
+type Subscribe = (listener: () => void) => () => void;
+
+/** Whether a browse screen is shown (in front, in the selected tab), followed by its components' store subscriptions. */
+export type ScreenShown = { shown: boolean; readonly followers: Set<() => void> };
+
+/** The browse screen's `ScreenShown` around a component, or null outside the browse stacks. It is one object for the screen's life. */
+export const ScreenShownContext = createContext<ScreenShown | null>(null);
+
+export function createScreenShown(shown: boolean): ScreenShown {
+  return { shown, followers: new Set() };
+}
+
+/** The screen came to the front or went behind another: its subscriptions follow (`useShownSubscription`). */
+export function setScreenShown(screen: ScreenShown, shown: boolean): void {
+  if (screen.shown === shown) return;
+  screen.shown = shown;
+  for (const follow of [...screen.followers]) follow();
+}
+
+/**
+ * `subscribe` for `useSyncExternalStore`, held only while the browse screen around the
+ * component is shown. A screen behind another is frozen (`BrowseStack`): its components don't
+ * render, so the value `useSyncExternalStore` last rendered stays as it was, and once the store
+ * has moved on, each later change of it schedules another render that can't happen. Those
+ * updates keep React retrying the frozen screen, which can run for seconds. Shown again, the
+ * subscription comes back and the component looks at the store once. Outside the browse
+ * stacks it is `subscribe` itself.
+ */
+export function useShownSubscription(subscribe: Subscribe): Subscribe {
+  const screen = use(ScreenShownContext);
+  return useMemo(() => (screen ? whileShown(subscribe, screen) : subscribe), [screen, subscribe]);
+}
+
+export function whileShown(subscribe: Subscribe, screen: ScreenShown): Subscribe {
+  return listener => {
+    let release = screen.shown ? subscribe(listener) : null;
+    const follow = () => {
+      if (screen.shown && !release) {
+        release = subscribe(listener);
+        // What changed while the screen was behind.
+        listener();
+      } else if (!screen.shown && release) {
+        release();
+        release = null;
+      }
+    };
+    screen.followers.add(follow);
+    return () => {
+      screen.followers.delete(follow);
+      release?.();
+    };
+  };
+}
 
 /** The queries each browse screen shows, by query hash, and which screens are in front. */
 const owners = new Map<string, Map<string | null, number>>();

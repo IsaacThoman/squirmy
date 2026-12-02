@@ -46,6 +46,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'detail.playlist.tap', driver: true, description: 'The first playlist of the Library\'s Playlists, opened with a real tap: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-multidisc.open', driver: true, description: 'Album with 3 discs: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-huge.open', driver: true, description: 'Album with 80 songs: open, settle, fling, back.', conditions: open },
+  { name: 'detail.album-huge.resume', driver: true, description: 'Album with 80 songs, behind it the Library tab frozen: fling, then the Home button for 3 s and back. Fails on a loop of empty commits after the return (a frozen screen kept updating).', conditions: open },
   { name: 'detail.artist.open', driver: true, description: 'Artist with ~75 releases: open, settle, fling down, fling its first rail.', conditions: open },
   { name: 'detail.releases.open', driver: true, description: 'An artist\'s releases "See all": open, settle, fling.', conditions: open },
   { name: 'detail.songs.open', driver: true, description: 'An artist\'s top songs "See all": open, settle, fling.', conditions: open },

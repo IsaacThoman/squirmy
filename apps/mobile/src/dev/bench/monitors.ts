@@ -17,6 +17,8 @@ type ReactStats = {
   roots: unknown[];
   /** The window's commits: when each happened (`performance.now()`), what it mounted and rendered. */
   commitLog: { at: number; mounts: number; renders: number }[];
+  /** The window's commits that rendered and mounted nothing. */
+  emptyCommits: number;
   reset(): void;
 };
 
@@ -178,6 +180,8 @@ export type Metrics = {
   cpu: { mainMs: number; jsMs: number; processMs: number };
   react: {
     commits: number; renderMs?: number; worstRenderMs?: number; renders: Record<string, number>; mounts: Record<string, number>; totalRenders: number; totalMounts: number;
+    /** Commits that rendered and mounted nothing (a frozen screen's Suspense retries, updates that came to nothing). */
+    emptyCommits: number;
     /** The window's commits: when each happened from the window's start, what it mounted and rendered. */
     commitLog?: { atMs: number; mounts: number; renders: number }[];
   };
@@ -220,6 +224,7 @@ export class Window {
       },
       react: {
         commits: react?.commits ?? 0,
+        emptyCommits: react?.emptyCommits ?? 0,
         ...(react && react.renderMs > 0 ? { renderMs: round(react.renderMs), worstRenderMs: round(react.worstRenderMs) } : {}),
         totalRenders: sum(renders),
         totalMounts: sum(mounts),
