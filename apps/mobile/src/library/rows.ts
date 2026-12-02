@@ -78,8 +78,10 @@ export function songRows({ tracks, numbered, playlist, album, artist, kind, adde
   playlist?: Pick<NonNullable<SongListProps['playlist']>, 'id' | 'itemIds'>;
   /** The list has `onUnavailable`. */
   opens?: boolean;
-}): SongRowItem[] {
-  return tracks.map((track, index) => {
+}, from = 0): SongRowItem[] {
+  // From `from` on: the rows before it are a list's already (a page added at its end).
+  return tracks.slice(from).map((track, at) => {
+    const index = from + at;
     const itemId = playlist?.itemIds[index];
     return {
       key: itemId ?? `${track.id}:${index}`,
