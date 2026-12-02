@@ -175,3 +175,25 @@ export function wordProgress(words: readonly TimedWord[], positionMs: number): {
   const length = word.endMs - word.startMs
   return { index, fraction: length > 0 ? (positionMs - word.startMs) / length : 1 }
 }
+
+/**
+ * How long lyrics the server is still looking up (`Lyrics.pending`) are followed with `wait`
+ * (`followPendingDetail`): a lookup that takes longer has stalled (a provider timing out
+ * again and again), and its invalidation still brings the answer when it lands.
+ */
+export const LYRICS_FOLLOW_MS = 2 * 60_000
+
+/**
+ * What is known of a track's lyrics: `ready` with an answer that has them (or says the song is
+ * instrumental), `none` once the server or a kept copy said there are none, and `unknown` while
+ * nothing has (the track's summary or the answer is on its way, or the server is still looking).
+ * Only `none` may say "No lyrics": a song whose lyrics were never looked up has `hasLyrics: null`.
+ *
+ * @param hasLyrics the track's `hasLyrics`; undefined while its summary is not in.
+ * @param lyrics the answer: null for none (a 404, or a kept copy of one), undefined before one.
+ */
+export function lyricsAnswer(hasLyrics: boolean | null | undefined, lyrics: Lyrics | null | undefined): 'ready' | 'none' | 'unknown' {
+  if (lyrics && !lyrics.pending) return 'ready'
+  if (lyrics === null || (hasLyrics === false && lyrics === undefined)) return 'none'
+  return 'unknown'
+}

@@ -17,7 +17,7 @@ import { sectionOf, standingRows } from './pages.js'
 vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => {}),
   ensureArtistDetail: vi.fn(async () => {}),
-  ensureLyrics: vi.fn(async () => {}),
+  ensureLyrics: vi.fn(async () => true),
   warmAlbums: vi.fn(async () => {}),
 }))
 

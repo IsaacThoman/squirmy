@@ -546,17 +546,44 @@ export async function trackDetail(userId: string, id: string, albumId?: string):
   return track
 }
 
-/** Stored lyrics, looked up first when the track has none yet. 404 `lyrics_not_found` when none are stored or the lookup found none. */
-export async function storedTrackLyrics(id: string): Promise<Omit<Lyrics, 'lines'>> {
-  const recordingId = await resolveOrThrow('recordings', id, 'track')
-  await ensureLyrics(recordingId)
-  const [row] = await db.execute<Lyrics>(sql`
-    select recording_id as "trackId", synced, plain, translation, romanized, instrumental, source from lyrics
-    where recording_id = ${recordingId} and (synced is not null or plain is not null or instrumental)`)
-  if (!row) throw notFound('No lyrics for this track', 'lyrics_not_found')
-  return row
+type StoredLyrics = Omit<Lyrics, 'lines' | 'pending'>
+
+/**
+ * Stored lyrics, looked up first when the track has none yet: null when there are none, or
+ * `pending` when the lookup is still running once the budget (or the client's `wait`) is spent.
+ */
+async function lookedUpLyrics(recordingId: string, options: DetailOptions = {}): Promise<StoredLyrics | null | 'pending'> {
+  const settled = await ensureLyrics(recordingId, options)
+  const [row] = await db.execute<StoredLyrics & { known: boolean }>(sql`
+    select recording_id as "trackId", synced, plain, translation, romanized, instrumental, source,
+      synced is not null or plain is not null or instrumental as known
+    from lyrics where recording_id = ${recordingId}`)
+  if (row?.known) {
+    const { known: _known, ...lyrics } = row
+    return lyrics
+  }
+  // A run that has not ended has not found nothing yet; only a row written for an earlier
+  // lookup (a `none` marker being checked again) is an answer of its own.
+  return settled || row ? null : 'pending'
 }
 
-export async function trackLyrics(id: string): Promise<Lyrics> {
-  return servedLyrics(await storedTrackLyrics(id))
+/** Stored lyrics, looked up first when the track has none yet (Subsonic). 404 `lyrics_not_found` when there are none, or not yet. */
+export async function storedTrackLyrics(id: string): Promise<StoredLyrics> {
+  const lyrics = await lookedUpLyrics(await resolveOrThrow('recordings', id, 'track'))
+  if (!lyrics || lyrics === 'pending') throw notFound('No lyrics for this track', 'lyrics_not_found')
+  return lyrics
+}
+
+/**
+ * A track's lyrics, `pending` while they are still being looked up (`Lyrics.pending`); with
+ * `waitMs` it holds on the lookup (`ensureLyrics`). 404 `lyrics_not_found` when there are none.
+ */
+export async function trackLyrics(id: string, options: DetailOptions = {}): Promise<Lyrics> {
+  const recordingId = await resolveOrThrow('recordings', id, 'track')
+  const lyrics = await lookedUpLyrics(recordingId, options)
+  if (lyrics === 'pending') {
+    return { trackId: recordingId, synced: null, plain: null, instrumental: false, source: 'lrclib', lines: [], pending: true }
+  }
+  if (!lyrics) throw notFound('No lyrics for this track', 'lyrics_not_found')
+  return servedLyrics(lyrics)
 }
