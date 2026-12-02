@@ -48,8 +48,10 @@ final class ListRegistry {
     shifts.withLock { _ = $0.removeValue(forKey: listId) }
   }
 
-  func setSnapshot(_ listId: String, _ snapshot: ListSnapshot) {
+  func setSnapshot(_ listId: String, _ sent: ListSnapshot) {
     let store = store(listId)
+    // Sections whose ids didn't change come without them, and a page's ids as an append.
+    let snapshot = sent.resolved(after: store.snapshot)
     store.snapshot = snapshot
     store.view?.apply(snapshot: snapshot)
   }
