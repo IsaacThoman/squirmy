@@ -62,11 +62,13 @@ final class ListRegistry {
       store.retired.remove(id)
       changed.append(id)
     }
+    // A long list sends content only for the rows near the view and drops the rest as the view
+    // moves on: they go here too, so the list holds only rows kept up to date (one held longer
+    // would show what it showed then), and no more of them however far it is scrolled. While a
+    // row is carried they wait, as a snapshot held back for the drop may still show them.
+    let moving = store.view?.isMovingRows == true
     for id in update.removed ?? [] where store.items[id] != nil {
-      // A row the list still has keeps what it shows: a long list sends content only for the rows
-      // near the view, and drops the rest as the view moves on.
-      if store.view?.isListed(id) == true { continue }
-      store.retired.insert(id)
+      if moving { store.retired.insert(id) } else { store.items.removeValue(forKey: id) }
     }
     // Every row id of a long list is thousands of strings: the set is made only when there is
     // something to forget.
