@@ -1,5 +1,6 @@
 import {
   ActivityResponse,
+  SyncChanges, SyncChangesQuery, SyncRows, SyncRowsRequest, SyncSnapshotPage, SyncSnapshotQuery, SyncTracks, SyncTracksRequest,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -301,6 +302,15 @@ export type CallOptions = { signal?: AbortSignalLike }
 type Input<T extends z.ZodType> = z.input<T>
 
 const DeviceList = page(DeviceInfo)
+
+/**
+ * A snapshot page with its frame and the Library's order checked and its rows taken as the
+ * server's own: a page carries thousands of rows (19 MB of them for a large library), and
+ * checking each cost a phone about as much as reading the JSON, for a read made once.
+ */
+const SyncSnapshotFrame = SyncSnapshotPage.extend({
+  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
+}).transform((page) => page as SyncSnapshotPage)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
@@ -479,6 +489,12 @@ export function createApiClient(options: ApiClientOptions) {
       directories: (query: DirectoryQuery = {}) => get('/admin/fs', DirectoryListing, query),
       /** How much the provider cache holds against its limit. */
       acquisitionUsage: () => get('/admin/acquisition/usage', AcquisitionUsage),
+    },
+    sync: {
+      snapshot: (query: SyncSnapshotQuery = {}, options?: CallOptions) => get('/sync/snapshot', SyncSnapshotFrame, SyncSnapshotQuery.parse(query), options),
+      changes: (query: SyncChangesQuery, options?: CallOptions) => get('/sync/changes', SyncChanges, SyncChangesQuery.parse(query), options),
+      tracks: (body: SyncTracksRequest) => send('POST', '/sync/tracks', SyncTracks, SyncTracksRequest.parse(body)),
+      rows: (body: Input<typeof SyncRowsRequest>) => send('POST', '/sync/rows', SyncRows, SyncRowsRequest.parse(body)),
     },
     library: {
       roots: () => get('/admin/library/roots', LibraryRootList),

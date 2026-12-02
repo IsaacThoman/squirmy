@@ -1,6 +1,7 @@
 import { dehydrate, type Query, type QueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
 import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
+import { libraryStoreOf } from '../library-store/registry';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
 import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, type SavedQueries } from './cacheFormat';
 
@@ -156,7 +157,10 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   /** `withPages` false leaves the saved pages: their index is not read yet. */
   const write = (withPages = true) => {
     const timestamp = Date.now();
-    const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery })), saveLimits, serialise);
+    // A page the library store keeps is saved there, and read from there first.
+    const store = libraryStoreOf(queryClient);
+    const saving = (query: Query) => shouldDehydrateQuery(query) && !store?.covers(query.queryKey);
+    const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
     const writes: Promise<unknown>[] = [Storage.setItemAsync(listsKey(buster), encodeSaved({ buster, timestamp }, lists))];
     const account = saved;
     if (withPages && account?.buster === buster) writes.push(writePages(account, pages, emptiedPages(queryClient), timestamp));
