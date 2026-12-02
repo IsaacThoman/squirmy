@@ -61,21 +61,8 @@ struct SongRowLayout {
     let large = category.isAccessibilityCategory
     let titleFont = Self.titleFont(category)
     let detailFont = Self.detailFont(category)
-    let numbered = content?.number != nil || content?.cover == nil
-    lead = numbered ? Self.numberLead : Self.coverLead
-    // The number's column fits what it holds now: the number, or the bars or the spinner in its place.
-    var leadingSize: CGSize
-    if numbered {
-      let inside: CGFloat
-      switch content?.state {
-      case "loading": inside = Self.spinnerSize
-      case "playing", "paused": inside = PlayingBarsLayerView.size().width
-      default: inside = Self.textWidth(content?.number ?? "", font: Self.numberFont(category), scale: scale)
-      }
-      leadingSize = CGSize(width: max(Self.numberColumn, inside), height: Self.line(Self.numberFont(category), scale))
-    } else {
-      leadingSize = CGSize(width: Self.cover, height: Self.cover)
-    }
+    lead = Self.lead(content)
+    let leadingSize = Self.leadingSize(content, category: category, scale: scale)
     var trailing = width - trailingRoom - Self.menuWidth
     menu = CGRect(x: trailing, y: 0, width: Self.menuWidth, height: Self.buttonHeight)
     trailing -= Self.heartWidth
@@ -93,7 +80,8 @@ struct SongRowLayout {
     let titleRoom = max(0, textWidth - (badgeSize.map { $0.width + Self.badgeGap } ?? 0))
     let titleText = content?.title ?? ""
     let titleHeight = large ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: 4, scale: scale) : Self.line(titleFont, scale)
-    let titleWidth = min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
+    // The title's own width places the badge after it; without one the label takes the room.
+    let titleWidth = badgeSize == nil ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
     // The second line: the download's mark, 3 pt, then the text.
     let markSize = content?.mark.map { Self.symbolSize($0, points: Self.markPoints) }
     let detailText = content?.detail
@@ -107,7 +95,7 @@ struct SongRowLayout {
     height = max(Self.minHeight, songHeight)
     let mid = height / 2
     leading = CGRect(x: lead, y: Self.pixel(mid - leadingSize.height / 2, scale), width: leadingSize.width, height: leadingSize.height)
-    let numberWidth = Self.textWidth(content?.number ?? "", font: Self.numberFont(category), scale: scale)
+    let numberWidth = Self.numberWidth(content?.number ?? "", category: category, scale: scale)
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
     let top = Self.pixel(mid - block / 2, scale)
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
@@ -139,6 +127,38 @@ struct SongRowLayout {
     separatorX = textX
   }
 
+  static func lead(_ content: SongContent?) -> CGFloat {
+    content?.number != nil || content?.cover == nil ? numberLead : coverLead
+  }
+
+  /** The number's or the cover's column: a number's fits what it holds now, the number or the bars or the spinner in its place. */
+  static func leadingSize(_ content: SongContent?, category: UIContentSizeCategory, scale: CGFloat) -> CGSize {
+    guard content?.number != nil || content?.cover == nil else { return CGSize(width: cover, height: cover) }
+    let inside: CGFloat
+    switch content?.state {
+    case "loading": inside = spinnerSize
+    case "playing", "paused": inside = PlayingBarsLayerView.size().width
+    default: inside = numberWidth(content?.number ?? "", category: category, scale: scale)
+    }
+    return CGSize(width: max(numberColumn, inside), height: line(numberFont(category), scale))
+  }
+
+  /** Where the title starts, and the separator under it, without laying the rest of the row out. */
+  static func textX(_ content: SongContent?, category: UIContentSizeCategory, scale: CGFloat) -> CGFloat {
+    lead(content) + leadingSize(content, category: category, scale: scale).width + gap
+  }
+
+  private static var numberWidths: [String: CGFloat] = [:]
+
+  /** A track number's width; the same few numbers come back on every row of every album. */
+  static func numberWidth(_ number: String, category: UIContentSizeCategory, scale: CGFloat) -> CGFloat {
+    let key = "\(category.rawValue)|\(scale)|\(number)"
+    if let known = numberWidths[key] { return known }
+    let width = textWidth(number, font: numberFont(category), scale: scale)
+    numberWidths[key] = width
+    return width
+  }
+
   func centred(_ frame: CGRect, scale: CGFloat) -> CGRect {
     CGRect(x: frame.minX, y: Self.pixel((height - frame.height) / 2, scale), width: frame.width, height: frame.height)
   }
@@ -147,13 +167,23 @@ struct SongRowLayout {
 
   static let spinnerSize: CGFloat = 20
 
-  static func titleFont(_ category: UIContentSizeCategory) -> UIFont { ListMetrics.font(.body, category) }
-  static func detailFont(_ category: UIContentSizeCategory) -> UIFont { ListMetrics.font(.subheadline, category) }
+  /** Fonts by text size: every row of a list asks for the same few, as it is laid out and as it is drawn. */
+  private static var fonts: [String: UIFont] = [:]
+
+  private static func cachedFont(_ name: String, _ category: UIContentSizeCategory, _ make: () -> UIFont) -> UIFont {
+    let key = "\(name)|\(category.rawValue)"
+    if let font = fonts[key] { return font }
+    let font = make()
+    fonts[key] = font
+    return font
+  }
+
+  static func titleFont(_ category: UIContentSizeCategory) -> UIFont { cachedFont("title", category) { ListMetrics.font(.body, category) } }
+  static func detailFont(_ category: UIContentSizeCategory) -> UIFont { cachedFont("detail", category) { ListMetrics.font(.subheadline, category) } }
 
   /** The body font with figures of one width, as SwiftUI's `monospacedDigit()`. */
   static func numberFont(_ category: UIContentSizeCategory) -> UIFont {
-    let body = titleFont(category)
-    return UIFont.monospacedDigitSystemFont(ofSize: body.pointSize, weight: .regular)
+    cachedFont("number", category) { UIFont.monospacedDigitSystemFont(ofSize: titleFont(category).pointSize, weight: .regular) }
   }
 
   /** A line of text's height, as SwiftUI lays it out: the font's line height on the pixel grid. */
@@ -200,6 +230,18 @@ struct SongRowLayout {
 
   static func symbolImage(_ name: String, points: CGFloat) -> UIImage? {
     UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: points))
+  }
+
+  private static var tinted: [String: UIImage] = [:]
+
+  /** A symbol in a colour, made once: the badge and the download marks repeat down a list. */
+  static func symbolImage(_ name: String, points: CGFloat, color: UIColor) -> UIImage? {
+    let key = "\(name)@\(points)@\(ObjectIdentifier(color).hashValue)"
+    if let image = tinted[key] { return image }
+    guard let image = symbolImage(name, points: points)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+    if tinted.count > 64 { tinted.removeAll() }
+    tinted[key] = image
+    return image
   }
 }
 
@@ -326,14 +368,13 @@ final class SongRowCell: UICollectionViewListCell {
     titleLabel.textColor = unavailable ? colors.fadedTitle : colors.text
     if song?.explicit == true {
       badge.isHidden = false
-      badge.image = SongRowLayout.symbolImage(SongRowLayout.badgeSymbol, points: SongRowLayout.badgePoints)?
-        .withTintColor(unavailable ? colors.fadedCredit : colors.muted, renderingMode: .alwaysOriginal)
+      badge.image = SongRowLayout.symbolImage(SongRowLayout.badgeSymbol, points: SongRowLayout.badgePoints, color: unavailable ? colors.fadedCredit : colors.muted)
     } else {
       badge.isHidden = true
     }
     if let mark = song?.mark {
       markView.isHidden = false
-      markView.image = SongRowLayout.symbolImage(mark, points: SongRowLayout.markPoints)?.withTintColor(colors.muted, renderingMode: .alwaysOriginal)
+      markView.image = SongRowLayout.symbolImage(mark, points: SongRowLayout.markPoints, color: colors.muted)
     } else {
       markView.isHidden = true
     }
@@ -473,7 +514,7 @@ final class SongRowCell: UICollectionViewListCell {
     // At the cell's whole width: only at accessibility sizes, where lines wrap, does the width
     // change the height, and a row keeps its height while the reorder handle shows.
     let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
-    attributes.size.height = SongRowLayout(song, width: attributes.size.width, category: category, scale: displayScale).height
+    attributes.size.height = rowLayout(width: attributes.size.width).height
     return attributes
   }
 
