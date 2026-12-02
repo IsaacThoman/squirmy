@@ -40,6 +40,7 @@ export function sessionSaver(account: string, client: SessionClient, tracks: Tra
 function summariesOf(state: SessionState, queue: SessionQueue, tracks: TrackStore): TrackSummary[] {
   const entries = [
     ...state.current ? [state.current] : [],
+    ...queue.manual.slice(0, keptAhead),
     ...queue.queue.slice(0, keptAhead),
     ...queue.autoplayQueue.slice(0, keptAhead),
     ...queue.history.slice(-keptBehind),

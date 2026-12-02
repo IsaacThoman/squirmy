@@ -46,8 +46,8 @@ function ConnectedController() {
   const currentTrackId = playingHere ? current?.trackId : undefined;
   const { tabs, page } = useCarPlayBrowse({ enabled, limits: car, route: top?.route ?? null, currentTrackId });
   const [queueOffset, setQueueOffset] = useState(0);
-  const upcoming = useMemo(() => session.autoplay ? [...queue.queue, ...queue.autoplayQueue] : queue.queue,
-    [queue.queue, queue.autoplayQueue, session.autoplay]);
+  const upcoming = useMemo(() => [...queue.manual, ...queue.queue, ...(session.autoplay ? queue.autoplayQueue : [])],
+    [queue.manual, queue.queue, queue.autoplayQueue, session.autoplay]);
   const upNext = useCarPlayQueue({
     enabled: enabled && top?.id === queueId, limits: car, current, entries: upcoming,
     offset: queueOffset, onPage: setQueueOffset,

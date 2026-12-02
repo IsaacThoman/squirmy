@@ -15,6 +15,6 @@ export function versionPicker(userId: string, trackId: string): string {
   if (jam?.role !== 'member') return userId
   const host = loadedRecord(jam.hostUserId)?.session
   if (host?.jam?.role !== 'host' || host.jam.id !== jam.id) return userId
-  const holds = [host.current, ...host.queue, ...host.autoplayQueue, ...host.history].some((entry) => entry?.trackId === trackId)
+  const holds = [host.current, ...host.manual, ...host.queue, ...host.autoplayQueue, ...host.history].some((entry) => entry?.trackId === trackId)
   return holds ? jam.hostUserId : userId
 }

@@ -190,10 +190,10 @@ export function nextRepeat(mode: RepeatMode): RepeatMode {
   return repeatCycle[mode];
 }
 
-type Entries = Pick<SessionState, 'current'> & Pick<SessionQueue, 'queue' | 'history' | 'autoplayQueue'>;
+type Entries = Pick<SessionState, 'current'> & Pick<SessionQueue, 'manual' | 'queue' | 'history' | 'autoplayQueue'>;
 
 function allEntries(session: Entries): QueueEntry[] {
-  return [...(session.current ? [session.current] : []), ...session.queue, ...session.autoplayQueue, ...session.history];
+  return [...(session.current ? [session.current] : []), ...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history];
 }
 
 /**
@@ -227,30 +227,38 @@ export function findEntry(session: Entries, entryId: string): QueueEntry | undef
 
 /**
  * Where playback goes offline when the current entry can't be streamed: the first
- * downloaded, ready entry that `next` would reach (Up Next, then autoplay suggestions
- * when autoplay is on). Null when there is none.
+ * downloaded, ready entry that `next` would reach (Next in queue, the rest of the context,
+ * then autoplay suggestions when autoplay is on). Null when there is none.
  */
 export function nextDownloaded(
-  session: Pick<SessionState, 'autoplay'> & Pick<SessionQueue, 'queue' | 'autoplayQueue'>,
+  session: Pick<SessionState, 'autoplay'> & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue'>,
   isDownloaded: (trackId: string) => boolean,
 ): QueueEntry | null {
-  const candidates = session.autoplay ? [...session.queue, ...session.autoplayQueue] : session.queue;
+  const upcoming = [...session.manual, ...session.queue];
+  const candidates = session.autoplay ? [...upcoming, ...session.autoplayQueue] : upcoming;
   return candidates.find(entry => entry.state === 'ready' && !entry.blocked && isDownloaded(entry.trackId)) ?? null;
 }
 
-export { upNextDetail, upNextTitle } from '@squirmy/client-core';
+export { MANUAL_QUEUE_TITLE, nextFromTitle } from '@squirmy/client-core';
 
-/** Where a row of Up next (or of the autoplay suggestions) sits, for what its menu offers. */
-export type QueuePosition = { index: number; total: number; autoplay: boolean };
+/**
+ * Where a row of the queue sits, for what its menu offers: its list (Next in queue, the rest of
+ * the context, the autoplay suggestions), and its place and that list's length.
+ */
+export type QueuePosition = { index: number; total: number; list: QueueList };
+export type QueueList = 'manual' | 'context' | 'autoplay';
+
+/** A row not of Next in queue joins it with Play next and Add to queue, leaving its own list. */
+export const joinsQueue = (list: QueueList) => list !== 'manual';
 
 /** What a queued row's menu action does to the entry itself; null for an action that is not about its place. */
 export type QueuedEntryCommand = 'playEntry' | 'promote' | 'moveToEnd' | null;
 
 /**
  * A queued row's menu moves the entry, as its swipe does, instead of queueing the song a second
- * time: Play now plays the entry where it is, Play next moves it to the front of Up next, and
- * Add to queue (Move to end) to its end. An autoplay suggestion is copied into the queue and
- * leaves the suggestions, as its swipe does.
+ * time: Play now plays the entry where it is, Play next moves it to the front of Next in queue,
+ * and Add to queue (Move to end) to its end. A song of the context or an autoplay suggestion
+ * moves into Next in queue and leaves its own list.
  */
 export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
   switch (actionId) {
@@ -262,14 +270,14 @@ export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
 }
 
 /**
- * A queued row's menu: an Up next entry, already in the queue, offers Move to end in place of
- * Add to queue, and leaves out a move that would keep it where it is (Play next on the first
- * row, Move to end on the last). Autoplay suggestions keep the usual titles: they join the queue.
+ * A queued row's menu: an entry of Next in queue offers Move to end in place of Add to queue,
+ * and leaves out a move that would keep it where it is (Play next on the first row, Move to end
+ * on the last). The other lists' rows keep the usual titles: they join Next in queue.
  */
 export function queuedEntryActions<T extends { id: string; title: string }>(
-  actions: readonly T[], { index, total, autoplay }: QueuePosition,
+  actions: readonly T[], { index, total, list }: QueuePosition,
 ): T[] {
-  if (autoplay) return [...actions];
+  if (joinsQueue(list)) return [...actions];
   return actions.flatMap(action => {
     if (action.id === 'next') return index > 0 ? [action] : [];
     if (action.id === 'last') return index + 1 < total ? [{ ...action, title: 'Move to end' }] : [];
