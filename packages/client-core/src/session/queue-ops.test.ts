@@ -6,7 +6,7 @@ import { type AnySessionCommand, createInitialSession, HISTORY_LIMIT, reduceSess
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const seed = (n: number, extra: Partial<QueueSeed> = {}): QueueSeed => ({ trackId: track(n), albumId: track(999), durationMs: 200_000, ...extra })
 const seeds = (count: number, from = 1) => Array.from({ length: count }, (_, i) => seed(from + i))
-const LISTS = ['queue', 'history', 'autoplayQueue', 'playOrder', 'playedInCycle'] as const
+const LISTS = ['manual', 'queue', 'history', 'autoplayQueue', 'playOrder', 'playedInCycle'] as const
 const UNLIMITED = { inline: Infinity, permute: Infinity, bytes: Infinity }
 
 let serial = 0
@@ -47,7 +47,7 @@ describe('diffQueue and applyQueueOps', () => {
       state: random() < 0.2 ? 'preparing' : 'ready',
       durationMs: random() < 0.1 ? 0 : 1000 + int(300_000),
     }))
-    const entryIds = [...session.queue, ...session.autoplayQueue, ...(session.current ? [session.current] : [])].map(entry => entry.id)
+    const entryIds = [...session.manual, ...session.queue, ...session.autoplayQueue, ...(session.current ? [session.current] : [])].map(entry => entry.id)
     const anEntry = () => (entryIds.length && random() < 0.95 ? pick(entryIds) : 'missing')
     const current = () => session.current?.id ?? 'missing'
     const commands: [weight: number, make: () => AnySessionCommand][] = [
@@ -59,6 +59,12 @@ describe('diffQueue and applyQueueOps', () => {
       [1, () => ({ type: 'setRepeat', value: pick(['off', 'all', 'one'] as const) })],
       [1, () => ({ type: 'setAutoplay', value: random() < 0.5 })],
       [1, () => ({ type: 'playTracks', tracks: someSeeds(80), seed: int(1e9), shuffle: random() < 0.3, ...(random() < 0.5 ? { startIndex: int(60) } : {}) })],
+      [1, () => {
+        const tracks = someSeeds(30)
+        const index = int(tracks.length)
+        if (session.current) tracks[index] = seed(Number(session.current.trackId.slice(-12)))
+        return { type: 'continueFrom', tracks, index, seed: int(1e9), context: { type: 'album', id: 'a', title: 'A' } }
+      }],
       [3, () => ({ type: 'enqueue', tracks: someSeeds(6), placement: pick(['next', 'last'] as const) })],
       [2, () => ({ type: 'playQueueEntry', entryId: anEntry() })],
       [2, () => ({ type: 'removeFromQueue', entryId: anEntry() })],
@@ -123,6 +129,19 @@ describe('diffQueue and applyQueueOps', () => {
     // The skipped entries move behind the current one by id; only the entry that was playing is written out.
     expect(JSON.stringify(ops)).toContain(`{"ref":"${id}"}`)
     expect(ops!.flatMap(op => (op.op === 'splice' ? op.insert : [])).filter(item => typeof item === 'object' && !('ref' in item))).toHaveLength(1)
+  })
+
+  it('carries the songs queued by hand as their own list', () => {
+    const session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(10), seed: 1 }, 0)
+    const added = run(session, { type: 'enqueue', tracks: seeds(2, 50), placement: 'last' })
+    const first = roundTrip(session, added)
+    expect(first.applied).toEqual(first.after)
+    expect(first.ops!.map(op => op.list)).toEqual(['manual'])
+    const played = run(added, { type: 'next' })
+    const second = roundTrip(added, played)
+    expect(second.applied).toEqual(second.after)
+    expect(second.applied!.queue).toBe(second.before.queue)
+    expect(queueLengths(second.after)).toMatchObject({ manual: 1, queue: 9 })
   })
 
   it('moves one entry with two small splices, however far', () => {

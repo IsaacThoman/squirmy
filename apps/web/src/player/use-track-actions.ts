@@ -10,6 +10,8 @@ import { usePlayerControls } from './player-context'
 type TrackActionOptions = {
   /** Plays from a row; defaults to playing `tracks` from that row on. */
   onPlay?: (index: number) => void
+  /** "Continue from here" on the row playing; defaults to continuing from `tracks` at that row. */
+  onContinue?: (index: number) => void
   /** Rows that may be moved and removed (a playlist the user owns). */
   onMove?: (from: number, to: number) => void
   onRemove?: (index: number) => void
@@ -92,6 +94,9 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
     canShare: library.sharingEnabled,
     ratings: library.showRatings,
     onPlay: options.onPlay ?? ((index: number) => controls.playTracks(tracks, index, context)),
+    context,
+    // Without a context the list is no place to continue from: its rows play as they always do.
+    onContinue: context && (options.onContinue ?? ((index: number) => controls.continueFrom(tracks, index, context))),
     onMove: options.onMove,
     onAction,
   }

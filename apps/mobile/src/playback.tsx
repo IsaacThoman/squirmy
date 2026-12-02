@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, isTrackBlocked, playableIfUnblocked, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, isOtherContext, isTrackBlocked, playableIfUnblocked, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   sleepTimerChoices, sleepTimerLabel, splitSession,
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice, type Viewer,
 } from '@squirmy/client-core';
@@ -275,7 +275,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session, queue } = client.getSnapshot();
         if (session.current?.id !== shown.entryId) return;
         const index = queue.playedInCycle.length;
-        const count = index + queue.queue.length + 1;
+        const count = index + queue.manual.length + queue.queue.length + 1;
         const key = `${shown.entryId}:${index}:${count}`;
         if (key === queuePosition) return;
         queuePosition = key;
@@ -626,14 +626,14 @@ function createActions(
     playQueueEntryHere: (entryId: string, track: TrackSummary) => {
       if (!runtime) return false;
       const { queue, session: current } = runtime.client.getSnapshot();
-      const entry = [...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
-      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || queue.queue.includes(entry))
+      const entry = [...queue.manual, ...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
+      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || !queue.autoplayQueue.includes(entry))
         && startHere({ type: 'playQueueEntry', entryId }));
     },
     resumeHere: () => {
       if (!runtime) return false;
       const { session: current, queue } = runtime.client.getSnapshot();
-      if (!current.current && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
+      if (!current.current && !queue.manual.length && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
       if (current.playing && current.activeDeviceId !== runtime.device.id) return false;
       return Boolean(send({ type: 'play', playHere: true }));
     },
@@ -649,9 +649,12 @@ function createActions(
     removeWithUndo: (entryId: string, title?: string) =>
       undoable({ type: 'removeFromQueue', entryId }, title ? { message: 'Removed from queue', detail: title } : { message: 'Removed from queue' }),
     moveInQueue: (entryId: string, toIndex: number) => send({ type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex) }),
-    /** Up next for a queued entry; an autoplay suggestion is copied into the queue first. */
-    promote: (entry: QueueEntry, track: TrackSummary | undefined, autoplay: boolean) => {
-      if (!autoplay) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 });
+    /**
+     * Plays an entry of the queue next: one of Next in queue moves to its front; one of another
+     * list (`joins`: the rest of the context, a suggestion) moves into Next in queue.
+     */
+    promote: (entry: QueueEntry, track: TrackSummary | undefined, joins: boolean) => {
+      if (!joins) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 });
       send({ type: 'enqueue', tracks: [track ? seedOf(track) : { trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next' });
       send({ type: 'removeFromQueue', entryId: entry.id });
     },
@@ -662,16 +665,29 @@ function createActions(
     forgetPlayback: (trackId?: string) => runtime?.client.forgetPlayback(trackId),
     clearHistory: () => send({ type: 'clearHistory' }),
     clearQueue: () => {
-      if ((runtime?.client.getSnapshot() ?? idle).queue.queue.length) undoable({ type: 'clearQueue' }, { message: 'Queue cleared' });
+      if ((runtime?.client.getSnapshot() ?? idle).queue.manual.length) undoable({ type: 'clearQueue' }, { message: 'Queue cleared' });
       else send({ type: 'clearQueue' });
     },
     /**
-     * Pauses or resumes `trackId` when it is the current song, as tapping it again in a list
-     * does on the web; false when it is not (or it failed), so the tap plays it instead.
+     * Makes `tracks` (from `context`) what plays after the song playing, which is `tracks[index]`,
+     * without stopping it: "Continue from here" on that song's row in another list.
      */
-    toggleIfCurrent: (trackId: string) => {
+    continueFrom: (tracks: readonly TrackSummary[], index: number, context: PlaybackContext) => {
+      const current = session();
+      if (followsJam(current) || tracks[index]?.id !== current.current?.trackId) return;
+      // The row's own song plays already, whatever the list's others are.
+      const { seeds, startIndex } = playableSeeds(tracks, index, track => track === tracks[index] || canPlay(track), keepBlocked);
+      if (seeds.length) send({ type: 'continueFrom', tracks: seeds, index: startIndex, seed: randomSeed(), context });
+    },
+    /**
+     * Pauses or resumes `trackId` when it is the current song, as tapping it again in a list
+     * does on the web; false when it is not (or it failed), so the tap plays it instead. A row
+     * of another list than the one playing (`context`) plays that list from the song instead.
+     */
+    toggleIfCurrent: (trackId: string, context?: PlaybackContext) => {
       const current = session().current;
       if (current?.trackId !== trackId || current.state === 'failed') return false;
+      if (isOtherContext(context, session().context)) return false;
       send({ type: session().playing ? 'pause' : 'play' });
       return true;
     },
@@ -966,6 +982,15 @@ export function useCurrentTrackState(trackId: string | undefined): 'playing' | '
 }
 
 /**
+ * Whether `trackId` is the current song and `context`, the list its row is in, is another one
+ * than the session plays from (client-core's `isOtherContext`): its row then starts that list
+ * rather than pausing, and offers "Continue from here".
+ */
+export function useCurrentElsewhere(trackId: string | undefined, context: PlaybackContext | undefined): boolean {
+  return useSessionValue(({ session }) => Boolean(trackId) && session.current?.trackId === trackId && isOtherContext(context, session.context));
+}
+
+/**
  * The session's commands. The object changes only with the session runtime, and holding it
  * subscribes to nothing else, so passing it down does not re-render anything; which tracks are
  * playable is read when a command runs.
@@ -1088,7 +1113,7 @@ export function useSleepTimer(): SleepTimerState {
   }, [active, runtime, timer]);
   const choices = useMemo(() => sleepTimerChoices(context), [context]);
   const snapshot = runtime?.client.getSnapshot() ?? idle;
-  const view = { ...snapshot.session, queue: snapshot.queue.queue };
+  const view = { ...snapshot.session, manual: snapshot.queue.manual, queue: snapshot.queue.queue };
   const positionMs = runtime?.seeks.position();
   return {
     canSet, timer, choices, chosen: sleepTimerChoiceId(timer),

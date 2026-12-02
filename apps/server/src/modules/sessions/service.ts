@@ -1,6 +1,6 @@
 import {
   type AnySessionCommand, bringSession, diffQueue, followJam, followsJam, forkSession, JAM_END_SLACK_MS, leaveJam, leftBehind, memberCommandRoute, memberJam,
-  withoutJam, positionAt, queueChanged, queueLengths, reduceSession, type Session, splitSession,
+  withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceSession, type Session, splitSession, upcomingEntries,
 } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SignalReport,
@@ -218,7 +218,7 @@ function joinSessionRoom(socketIds: readonly string[], record: SessionRecord): v
 }
 
 function entriesOf(session: Session): QueueEntry[] {
-  return [...(session.current ? [session.current] : []), ...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle]
+  return [...(session.current ? [session.current] : []), ...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle]
 }
 
 /**
@@ -391,10 +391,10 @@ async function refreshEntries(record: SessionRecord, entries: readonly QueueEntr
  * merged after it was queued.
  */
 function refreshUpcoming(record: SessionRecord): void {
-  const { current, queue, autoplay, autoplayQueue } = record.session
+  const { current, autoplay, autoplayQueue } = record.session
   if (!current || refreshedFor.get(record.key) === current.id) return
   refreshedFor.set(record.key, current.id)
-  const entries = [current, ...[...queue, ...(autoplay ? autoplayQueue : [])].slice(0, PREPARE_AHEAD)]
+  const entries = [current, ...[...upcomingEntries(record.session), ...(autoplay ? autoplayQueue : [])].slice(0, PREPARE_AHEAD)]
   serial(record.userId, async () => {
     if (recordOf(record.key) === record) await refreshEntries(record, entries)
   }).catch(report)
@@ -408,9 +408,9 @@ type Wanted = { entry: QueueEntry; origin: 'play' | 'prefetch' }
  * failures, or at the end of the queue): more fetches then would most likely fail too.
  */
 function toPrepare(session: Session): Wanted[] {
-  const { current, queue, autoplay, autoplayQueue, playing } = session
+  const { current, autoplay, autoplayQueue, playing } = session
   if (current?.state === 'failed' && !playing) return []
-  const upcoming = [...queue, ...(autoplay ? autoplayQueue : [])].slice(0, PREPARE_AHEAD)
+  const upcoming = [...upcomingEntries(session), ...(autoplay ? autoplayQueue : [])].slice(0, PREPARE_AHEAD)
   return [
     ...(current ? [{ entry: current, origin: 'play' as const }] : []),
     ...upcoming.map(entry => ({ entry, origin: 'prefetch' as const })),
@@ -522,7 +522,7 @@ function applyFailure(record: SessionRecord, trackId: string, { failure, reason 
   if (!pause) {
     const next = fail(session)
     if (failure === 'unavailable') {
-      const rest = [...session.queue, ...(session.autoplay ? session.autoplayQueue : [])]
+      const rest = [...upcomingEntries(session), ...(session.autoplay ? session.autoplayQueue : [])]
       // The reducer moves past this entry and the failed ones right after it in one step:
       // each is a song skipped as not available.
       const to = rest.findIndex(entry => entry.id === next.current?.id)
@@ -873,7 +873,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
     const own = loadedOwn(userId, device.id)
     if (!own) return ack({ ok: true, ...helloAck(shared, device.id) })
     const bring = request.data.bringQueue === true
-    if (bring && !own.session.current && !own.session.queue.length) return ack({ ok: false, error: 'nothing_to_bring' })
+    if (bring && !own.session.current && !queuedCount(own.session)) return ack({ ok: false, error: 'nothing_to_bring' })
 
     // The row goes first: if it cannot, nothing has changed.
     await discardOwn(own)
@@ -978,8 +978,9 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (command.type === 'playTracks') {
       record.failedInARow = 0
       record.skippedTracks.clear()
-      record.undo = []
     }
+    // The queue the edits kept for undo were made to is gone.
+    if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) record.undo = []
     // A song started by name (its row, or an entry of the queue) is the one the listener wants. A
     // whole list started (a header's Play, Shuffle, a radio, or a client that does not say) moves
     // on past a first song that cannot be had.
@@ -996,8 +997,8 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (!change) return
     broadcast(record, change)
     afterChange(record)
-    // Starting a collection is a play of it, for the Library's Recently played.
-    if (command.type === 'playTracks') trackBackground(recordCollectionPlay(userId, command.context, settings.now()))
+    // Starting a collection, or going on from it, is a play of it, for the Library's Recently played.
+    if (command.type === 'playTracks' || command.type === 'continueFrom') trackBackground(recordCollectionPlay(userId, command.context, settings.now()))
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })
@@ -1045,11 +1046,18 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
       const startIndex = Math.max(0, indexes.findIndex((index, at) => index >= command.startIndex! && !seeds[at]?.blocked))
       return { ...command, tracks: seeds, startIndex }
     }
+    case 'continueFrom': {
+      // The row's track must survive as the current one: the list around it may lose some.
+      const { seeds, indexes } = await trustSeeds(userId, command.tracks, { keepBlocked: true })
+      const index = indexes.indexOf(command.index)
+      if (index < 0) return 'nothing_playable'
+      return { ...command, tracks: addedBy(session, seeds, userId), index }
+    }
     case 'enqueue': {
       const seeds = addedBy(session, (await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1 })).seeds, userId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       // Checked here as well as in the reducer, which would only ignore it, so the client can say why.
-      return session.queue.length + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
+      return queuedCount(session) + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
     }
     default:
       return command
@@ -1254,10 +1262,10 @@ async function jamCommand(host: SessionRecord, memberId: string, command: Sessio
       const mine = (await trustSeeds(memberId, command.tracks)).seeds
       const seeds = mine.length ? addedBy(session, (await trustSeeds(host.userId, mine)).seeds, memberId) : []
       if (!seeds.length) return 'nothing_playable'
-      return session.queue.length + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
+      return queuedCount(session) + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
     }
     case 'removeFromQueue': {
-      const entry = [...session.queue, ...session.autoplayQueue].find(item => item.id === command.entryId)
+      const entry = [...session.manual, ...session.queue, ...session.autoplayQueue].find(item => item.id === command.entryId)
       if (!entry) return null
       return jam.queuePolicy === 'everyone' && entry.addedBy === memberId ? command : 'jam_host_only'
     }
@@ -1498,10 +1506,14 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
           { type: 'pause' },
           { type: 'seek', positionMs: request.positionMs ?? 0 },
         ]
-      : [{ type: 'clearQueue' }]
+      : []
     const now = settings.now()
     const commandId = newId()
-    const next = commands.reduce((session, command) => reduceSession(session, { command, now, commandId }), record.session)
+    // A Subsonic client saves one flat list (`getPlayQueue` flattens `manual` and `queue`), which
+    // becomes the context: nothing stays queued by hand besides it.
+    const { session } = record
+    const cleared = queuedCount(session) || session.playOrder.length ? { ...session, manual: [], queue: [], playOrder: [] } : session
+    const next = commands.reduce((reduced, command) => reduceSession(reduced, { command, now, commandId }), cleared)
     record.failedInARow = 0
     record.skippedTracks.clear()
     record.undo = []

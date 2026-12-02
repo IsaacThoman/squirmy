@@ -4,10 +4,9 @@ import type { AlbumDetail, AlbumSummary } from '@squirmy/contracts';
 const maxDepth = 5;
 
 /**
- * How often an album page asks again for songs the server is still looking up, and for how
- * long it keeps asking (and saying it is looking) before it says the songs are late. As on web.
+ * How long an album page waits for songs the server is still looking up (asking with `wait`,
+ * `useFollowPending`) and says it is looking, before it says the songs are late. As on web.
  */
-export const trackListPollMs = 3000;
 export const trackListWaitMs = 60_000;
 
 /**
@@ -18,15 +17,6 @@ export const trackListWaitMs = 60_000;
  */
 export function awaitsTrackList(album: Pick<AlbumDetail, 'discs' | 'detailPending'> | undefined): boolean {
   return album !== undefined && album.discs.every(disc => !disc.tracks.length) && Boolean(album.detailPending);
-}
-
-/**
- * How soon to ask again for an album whose page has waited `waitingFor` ms for its songs:
- * every `trackListPollMs` while it is `awaiting` them, for `trackListWaitMs`; then not at all,
- * and the page offers to check again, which starts a new wait.
- */
-export function trackListPoll(waitingFor: number, awaiting: boolean): number | false {
-  return awaiting && waitingFor < trackListWaitMs ? trackListPollMs : false;
 }
 
 function isAlbumSummary(value: object, id: string): value is AlbumSummary {
