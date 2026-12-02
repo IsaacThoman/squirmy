@@ -50,29 +50,26 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
       onChange(text);
     },
   }), [onChange]);
-  if (!SearchFieldView) return null;
   return <Host ignoreSafeArea="container" style={styles.search}>
-    <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
+    {SearchFieldView && <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
       focusRequest={requests.focus} blurRequest={requests.blur} surfaceColor={colors.surface} mutedColor={colors.muted} radius={radii.row}
-      onChangeText={event => onChange(event.nativeEvent.text)} />
+      onChangeText={event => onChange(event.nativeEvent.text)} />}
   </Host>;
 }
 
 export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButtonProps) {
   const colors = useColors();
-  if (!BrowseButtonView) return null;
   return <Host ignoreSafeArea="container" matchContents>
-    <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
-      textColor={colors.text} accentColor={colors.accent} onPress={onPress} />
+    {BrowseButtonView && <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
+      textColor={colors.text} accentColor={colors.accent} onPress={onPress} />}
   </Host>;
 }
 
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
   const entries = useMemo(() => options.map(option => ({ value: option, label: option })), [options]);
-  if (!SortMenuView) return null;
   return <Host ignoreSafeArea="container" matchContents>
-    <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />
+    {SortMenuView && <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
 
@@ -89,10 +86,9 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
     ...section.title ? { title: section.title } : {},
     options: section.options.map(option => ({ value: option, label: label(option) })),
   })), [label, sections]);
-  if (!TitleMenuView) return null;
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} accentColor={colors.accent}
-      onSelect={event => onChange(event.nativeEvent.value as T)} />
+    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} accentColor={colors.accent}
+      onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
 
@@ -222,10 +218,9 @@ export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
     return { id, title, color, width, ...cover ? { cover } : {} };
   }), [items, source]);
   const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
-  if (!GenreGridView) return null;
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    <GenreGridView items={cards} columns={columns} surfaceColor={colors.surface} quietColor={colors.quiet} radius={radii.row} coverRadius={radii.tile}
-      onPress={event => press.get(event.nativeEvent.id)?.()} />
+    {GenreGridView && <GenreGridView items={cards} columns={columns} surfaceColor={colors.surface} quietColor={colors.quiet} radius={radii.row} coverRadius={radii.tile}
+      onPress={event => press.get(event.nativeEvent.id)?.()} />}
   </Host>;
 }
 
