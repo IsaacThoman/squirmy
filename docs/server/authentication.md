@@ -1,6 +1,6 @@
 # Signing in and security
 
-How people sign in to a Squirmy server, and what an admin can do when something goes wrong. For accounts, roles and invites, see [Users and access](./users.md).
+How people sign in to a Squirmy server, and what an admin can do when something goes wrong. For accounts, roles and approving new ones, see [Users and access](./users.md).
 
 | Way to sign in | Web app | iOS and Apple TV apps | Subsonic apps |
 |---|---|---|---|
@@ -20,7 +20,7 @@ Each sign-in opens a session: a random token that the server keeps only as a has
 
 The list shows no locations: Squirmy does not look addresses up with outside services.
 
-An admin can do the same for anyone, from **Admin → Users & invites → Manage → Sign-ins and security…**: sign out one session, or **Sign out everywhere**. Changing your password, an admin resetting it and disabling an account still end sessions as described in [Managing accounts](./users.md#managing-accounts).
+An admin can do the same for anyone, from **Admin → Users → Manage → Sign-ins and security…**: sign out one session, or **Sign out everywhere**. Changing your password, an admin resetting it and disabling an account still end sessions as described in [Managing accounts](./users.md#managing-accounts).
 
 ## Apple TV pairing
 
@@ -54,7 +54,7 @@ From then on, the web app, the iOS app and the Apple TV app ask for a code after
 
 **Settings → Security → Turn off** takes your password and a current code (or an unused recovery code), so neither someone who borrowed a signed-in browser nor someone who only knows your password can turn it off.
 
-If you lost both your phone and your recovery codes, ask an admin: **Admin → Users & invites → Manage → Sign-ins and security… → Turn off** removes the second factor from that account. Admins cannot do this for their own account from there; another admin can. A server with a single admin who lost both should keep the recovery codes somewhere safe, because the only other way back is the database (delete the admin's row from the `totp_credentials` table).
+If you lost both your phone and your recovery codes, ask an admin: **Admin → Users → Manage → Sign-ins and security… → Turn off** removes the second factor from that account. Admins cannot do this for their own account from there; another admin can. A server with a single admin who lost both should keep the recovery codes somewhere safe, because the only other way back is the database (delete the admin's row from the `totp_credentials` table).
 
 ### What it covers
 
@@ -122,10 +122,10 @@ An issuer on plain `http://` is accepted (a provider on the same private network
 When someone signs in with the provider, Squirmy looks for:
 
 1. An account already **connected** to that provider account (by its issuer and subject).
-2. An account with the same **email address**, when the provider says it verified that address. Only admins set emails: **Admin → Users & invites → Add user** or **Manage → Edit…**. That account is then connected.
-3. Otherwise, with **Create accounts** on, a new member account. Its username comes from the **Username claim** (`preferred_username`; an email gives the part before the @, and characters a username cannot have become dashes). If that username is taken, sign-in says so instead of making a second account: give the existing account the person's email address. Accounts made this way have no password; their owners sign in with the provider or a passkey, and an admin can set a password with **Reset password…**.
+2. An account with the same **email address**, when the provider says it verified that address. Only admins set emails: **Admin → Users → Add user** or **Manage → Edit…**. That account is then connected.
+3. Otherwise, a new account, as **Admin → Server settings → Accounts → New accounts** says: waiting for your approval under **Need approval** (the default), a member at once under **Open**, and none under **Off**. Its username comes from the **Username claim** (`preferred_username`; an email gives the part before the @, and characters a username cannot have become dashes). If that username is taken, sign-in says so instead of making a second account: give the existing account the person's email address. Accounts made this way have no password; their owners sign in with the provider or a passkey, and an admin can set a password with **Reset password…**.
 
-With **Create accounts** off, people need an account first (made by an admin with their email, or connected by them from their settings).
+With **New accounts** off, people need an account first (made by an admin with their email, or connected by them from their settings). An account waiting for approval signs in with the provider to its waiting screen, as one made by signing up does; see [Approving people](./users.md#approving-people). (This replaces the earlier **Create accounts** switch: one setting now decides how anyone joins.)
 
 **Allowed groups** limits sign-in to members of the listed groups, read from the **Groups claim** (`groups`; a dotted path such as `realm_access.roles` reaches into nested claims). It applies to every sign-in, not only new accounts.
 
@@ -141,10 +141,10 @@ The iOS app's sign-in shows **Sign In with …** and opens the provider in the s
 
 ### Turning password sign-in off
 
-**Turn off password sign-in** makes the sign-in page offer only single sign-on and passkeys, and turns joining with an invite off (it would make a password account). App passwords for Subsonic apps keep working. To avoid locking everyone out, it can be turned on only while single sign-on is set up and on, and only by an admin whose own account is connected to the provider; single sign-on cannot be turned off while it is on.
+**Turn off password sign-in** makes the sign-in page offer only single sign-on and passkeys, and turns signing up with a password off (it would make an account that could not sign in). App passwords for Subsonic apps keep working. To avoid locking everyone out, it can be turned on only while single sign-on is set up and on, and only by an admin whose own account is connected to the provider; single sign-on cannot be turned off while it is on.
 
 If the provider breaks and no admin can sign in, set the environment variable `SQUIRMY_ADMIN_PASSWORD_LOGIN=true` and restart: admins (only) can sign in with their password again, and turn the setting off. Remove the variable afterwards. An admin who has no password (made by single sign-on) needs another admin to set one first; on a server with only such an admin, set a password hash in the database, or turn the setting off there (`server_settings`, key `settings`, `passwordLoginDisabled`).
 
 ### Errors
 
-The sign-in page says why single sign-on sent someone back: cancelled at the provider, too slow or started in another browser, not in an allowed group, no account and creating accounts off, a username already taken, a disabled account, or an answer that could not be checked (a wrong client secret, a clock far off, a misconfigured provider). The server log has the details of the last kind (`Single sign-on failed`).
+The sign-in page says why single sign-on sent someone back: cancelled at the provider, too slow or started in another browser, not in an allowed group, no account while new accounts are off, a username already taken, a disabled account, or an answer that could not be checked (a wrong client secret, a clock far off, a misconfigured provider). The server log has the details of the last kind (`Single sign-on failed`).

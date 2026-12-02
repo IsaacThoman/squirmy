@@ -4,6 +4,10 @@ The web app is served by your Squirmy server at its own address, such as `https:
 
 To open it like an app, install it from your browser (**Install** in Chrome or Edge, **Add to Dock** in Safari on a Mac, **Add to Home Screen** on a phone). It opens in a window of its own, with the Squirmy icon.
 
+## Signing up
+
+On the sign-in page, **Create an account** makes one with a username and a password, while the server takes new accounts. If its admin approves new accounts, you land on **Waiting for approval**, with the admin's message, **Sign out** and **Delete account**. Keep the page open: it opens the app as soon as you're approved. See [New accounts](../server/users.md#new-accounts).
+
 ## Listen offline
 
 Open Squirmy while online and signed in, then choose **Download for offline** from a song, album or playlist menu. The menu shows how many songs have been saved. A download arrow marks saved songs and completed collections. Only music available from the server can be downloaded, and lyrics are saved when available.
@@ -273,7 +277,7 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 - **Playback**: the settings listed under [Playing music](#playing-music).
 - **Library**: **Show all of this server’s music in your library**, **Show star ratings**, **Allow explicit content**, **Blocked artists** and, for people who may upload, **Your uploads**. Star ratings are off unless you turn them on: the heart is what keeps a song. With them on, a song's menu has **Rating**, from 5 stars down to 1 and **No rating**, and smart playlists can use **Rating**. Ratings are yours; Subsonic apps set and show the same ones. Blocking an artist (from an artist's **⋯** menu or any song or album menu) grays out and skips their songs everywhere—including queues, mixes, stations, autoplay and offline downloads—keeps them out of station and mix artwork, and shows a **You’ve blocked this artist** banner with **Unblock artist** on their profile. Manage or unblock artists anytime under **Settings → Library → Blocked artists**. A song you blocked on its own (**Block song** in its menu) stays listed, grayed out, and its menu has **Unblock song**.
 - **Appearance**: light or dark, and the color theme. See [Appearance and themes](#appearance-and-themes).
-- **Account**: **Edit name** (for admins), **Change password** and **Log out**. **Log out** works even when the server can't be reached: this browser signs out at once, sign-in says the server couldn't be reached, and the session ends on the server the next time the app reaches it. When your session ends some other way (your password was changed, or your account was turned off), sign-in says **Your session ended**.
+- **Account**: **Edit name** (for admins), **Change password**, **Log out** and **Delete account…**, which deletes your account after your password (or your username, for an account made by single sign-on) and, with two-factor authentication on, a code; see [Deleting accounts](../server/users.md#deleting-accounts). **Log out** works even when the server can't be reached: this browser signs out at once, sign-in says the server couldn't be reached, and the session ends on the server the next time the app reaches it. When your session ends some other way (your password was changed, or your account was turned off), sign-in says **Your session ended**.
 - **Security**: two-factor authentication (**Turn on**, **New recovery codes**, **Turn off**), **Passkeys** (**Add passkey**, **Rename**, **Remove**; the sign-in page then offers **Sign in with a passkey**), the server's single sign-on (**Connect**, **Disconnect**; the sign-in page shows **Sign in with …** when the server has it), and **Where you're signed in**: every browser and app signed in to your account, with **Sign out** for one and **Sign out everywhere else**. See [Signing in and security](../server/authentication.md).
 - **Scrobbling** has [ListenBrainz and Last.fm](../server/scrobbling.md), **Share listening activity** for Squirmy’s **Listening now**, and **Share what I’m listening to with other users on this server** for [Subsonic now playing](../server/subsonic.md#how-it-maps-onto-squirmy). Both sharing switches start off.
 - **Listening history**: import listens from ListenBrainz, Last.fm or Spotify, and export every listen. See [Import or export listening history](#import-or-export-listening-history).
@@ -306,7 +310,7 @@ Admins manage the server in the admin panel: choose **Admin panel** in the accou
 | **Organize** | [Organizing files](../server/organizing.md) |
 | **Search index** | [The local search index](../server/metadata-and-privacy.md#the-local-search-index) |
 | **Providers** | [Acquisition providers](../server/acquisition.md) |
-| **Users & invites** | [Users and access](../server/users.md) |
+| **Users** | [Users and access](../server/users.md) |
 | **Server settings** | [Configuration](../server/configuration.md#server-settings) |
 | **Jobs** | [Troubleshooting](../server/troubleshooting.md#logs-and-the-jobs-page) |
 
