@@ -94,14 +94,14 @@ type Request = { url: string; bytes: number; ms: number; status: number };
 class Network {
   private requests: Request[] = [];
   private installed = false;
-  /** The bench host's own calls are not the app's. */
-  ignored: string | null = null;
+  /** The bench host's and the driver's own calls are not the app's. */
+  ignored: string[] = [];
 
   install() {
     if (this.installed) return;
     this.installed = true;
     const record = (request: Request) => {
-      if (!this.ignored || !request.url.startsWith(this.ignored)) this.requests.push(request);
+      if (!this.ignored.some(prefix => request.url.startsWith(prefix))) this.requests.push(request);
     };
     const original = globalThis.fetch;
     const counted: typeof fetch = async (input, init) => {

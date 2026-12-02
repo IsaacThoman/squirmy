@@ -26,6 +26,7 @@ vi.mock('../enrichment/detail.js', () => ({
   ensureAlbumDetail: vi.fn(async () => true),
   ensureArtistDetail: vi.fn(async () => true),
   ensureLyrics: vi.fn(async () => {}),
+  warmAlbums: vi.fn(async () => {}),
 }))
 
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
