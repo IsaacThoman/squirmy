@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, LibraryItemPage, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
 import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -116,9 +116,12 @@ describe('library membership', () => {
       expect(added?.kind === 'albums' && ids(added.albums)).toEqual([scanned.albumId])
     }
 
-    // Its artist is a library artist for the saver only; its songs wait for their files.
-    expect(await artistNames(owner)).toEqual([scanned.artist.name, wanted.artist.name].sort())
+    // Saving an album does not bring its artist in: only the artist's own heart does. The
+    // collection's artists are in both libraries, as both include the server's music.
+    expect(await artistNames(owner)).toEqual([scanned.artist.name])
     expect(await artistNames(other)).toEqual([scanned.artist.name])
+    expect(body(await get(owner, `/artists/${wanted.artist.id}`), ArtistDetail).inLibrary).toBe(false)
+    // Its songs wait for their files.
     expect(await trackIds(owner)).toEqual(ids([...scanned.tracks].reverse().map((track) => ({ id: track.recordingId }))))
     await createFile({ rootId: (await createLibraryRoot()).id, recordingId: wanted.tracks[0]!.recordingId, albumId: wanted.albumId, source: fetched })
     expect(await trackIds(owner)).toContain(wanted.tracks[0]!.recordingId)
@@ -301,7 +304,30 @@ describe('library membership', () => {
     expect(body(await get(owner, `/artists/${followed.id}`), ArtistDetail)).toMatchObject({ liked: false, inLibrary: false })
   })
 
-  it('counts an artist only when credited on a library album, not featured on a track', async () => {
+  it('keeps the artists of saved albums and liked songs out of the library until they are hearted', async () => {
+    const lead = await createArtist({ name: 'Album Lead' })
+    const singer = await createArtist({ name: 'Song Singer' })
+    const album = await createAlbum({ artist: lead, title: 'Saved', owned: true, source: fetched })
+    const single = await createAlbum({ artist: singer, title: 'Liked', owned: true, source: fetched })
+    await save(fresh, 'album', album.albumId)
+    await save(fresh, 'track', single.tracks[0]!.recordingId)
+    expect(await albumIds(fresh)).toEqual([album.albumId])
+    expect(await artistNames(fresh)).toEqual([])
+    for (const artist of [lead, singer]) {
+      expect(body(await get(fresh, `/artists/${artist.id}`), ArtistDetail)).toMatchObject({ liked: false, inLibrary: false })
+    }
+    const all = body(await get(fresh, '/library/items'), LibraryItemPage).items
+    expect(all.filter((item) => item.kind === 'artist')).toEqual([])
+    // The heart puts the artist in; taking it back takes it out, though its album is still saved.
+    await save(fresh, 'artist', lead.id)
+    expect(await artistNames(fresh)).toEqual(['Album Lead'])
+    expect(body(await get(fresh, `/artists/${lead.id}`), ArtistDetail)).toMatchObject({ liked: true, inLibrary: true })
+    await remove(fresh, 'artist', lead.id)
+    expect(await artistNames(fresh)).toEqual([])
+    expect(body(await get(fresh, `/artists/${lead.id}`), ArtistDetail).inLibrary).toBe(false)
+  })
+
+  it('counts an artist of the collection only when credited on its album, not featured on a track', async () => {
     const lead = await createArtist({ name: 'Lead' })
     const guest = await createArtist({ name: 'Guest' })
     const album = await createAlbum({ artist: lead, title: 'Features', owned: true })
@@ -346,7 +372,9 @@ describe('library membership', () => {
       expect(await run((shape) => libraryTracksQuery(owner.id, { sort, limit: 50 }, shape))).toHaveLength(9)
       expect(await run((shape) => libraryTracksQuery(other.id, { sort, limit: 50 }, shape))).toHaveLength(4)
     }
-    expect(await run((shape) => libraryArtistsQuery(owner.id, { limit: 50 }, shape))).toHaveLength(4)
+    // The collection's two artists for both; the owner's saved albums bring none, the heart one.
+    await save(owner, 'artist', made[2]!.artist.id)
+    expect(await run((shape) => libraryArtistsQuery(owner.id, { limit: 50 }, shape))).toHaveLength(3)
     expect(await run((shape) => libraryArtistsQuery(other.id, { limit: 50 }, shape))).toHaveLength(2)
   })
 
@@ -366,18 +394,21 @@ describe('library membership', () => {
     expect(page.discs[0]!.tracks.every((track) => track.availability === 'server' && !track.inLibrary)).toBe(true)
     expect(body(await get(fresh, `/artists/${scanned.artist.id}`), ArtistDetail).inLibrary).toBe(false)
 
-    // A heart brings in the album, its songs with files and its artist.
+    // A heart brings in the album and its songs with files, not its artist.
     await save(fresh, 'album', scanned.albumId)
     expect(await albumIds(fresh)).toEqual([scanned.albumId])
     expect(body(await get(fresh, `/albums/${scanned.albumId}`), AlbumDetail).library).toBe('saved')
     expect((await trackIds(fresh)).sort()).toEqual(scanned.tracks.map((track) => track.recordingId).sort())
-    expect(await artistNames(fresh)).toEqual([scanned.artist.name])
+    expect(await artistNames(fresh)).toEqual([])
 
     // Including the server's music brings the rest; the setting is the user's alone.
     const turned = await app.inject({ method: 'PATCH', url: '/api/v1/me/settings', headers: fresh.headers, payload: { libraryIncludesServerMusic: true } })
     expect(turned.json()).toMatchObject({ libraryIncludesServerMusic: true })
     expect((await albumIds(fresh, 'title')).sort()).toEqual([scanned.albumId, uploaded.albumId].sort())
     expect(body(await get(fresh, `/albums/${scanned.albumId}`), AlbumDetail).library).toBe('collection')
+    // With the server's music in it, so are the artists of the server's albums.
+    expect(await artistNames(fresh)).toEqual([scanned.artist.name, uploaded.artist.name].sort())
+    expect(body(await get(fresh, `/artists/${scanned.artist.id}`), ArtistDetail).inLibrary).toBe(true)
     await app.inject({ method: 'PATCH', url: '/api/v1/me/settings', headers: fresh.headers, payload: { libraryIncludesServerMusic: false } })
     expect(await albumIds(fresh)).toEqual([scanned.albumId])
   })

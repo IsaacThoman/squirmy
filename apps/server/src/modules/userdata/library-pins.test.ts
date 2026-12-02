@@ -95,11 +95,12 @@ describe('pins of the Library', () => {
 
   it('puts the pins first in every order, most recently pinned first, and leaves them out of the rest', async () => {
     const unpinned: Record<LibraryItemsSort, string[]> = {
-      played: ['Liked Songs', 'Quiet', 'Zed', 'Road Trip', 'Bright', 'Moss'],
-      recent: ['Liked Songs', 'Quiet', 'Zed', 'Road Trip', 'Bright', 'Moss'],
-      title: ['Bright', 'Liked Songs', 'Moss', 'Quiet', 'Road Trip', 'Zed'],
-      artist: ['Liked Songs', 'Road Trip', 'Moss', 'Bright', 'Zed', 'Quiet'],
-      year: ['Quiet', 'Bright', 'Liked Songs', 'Moss', 'Road Trip', 'Zed'],
+      // Zed, Quiet's artist, is not hearted, so is not in the library.
+      played: ['Liked Songs', 'Quiet', 'Road Trip', 'Bright', 'Moss'],
+      recent: ['Liked Songs', 'Quiet', 'Road Trip', 'Bright', 'Moss'],
+      title: ['Bright', 'Liked Songs', 'Moss', 'Quiet', 'Road Trip'],
+      artist: ['Liked Songs', 'Road Trip', 'Moss', 'Bright', 'Quiet'],
+      year: ['Quiet', 'Bright', 'Liked Songs', 'Moss', 'Road Trip'],
     }
     for (const [sort, order] of Object.entries(unpinned)) expect(await walk(`?sort=${sort}`, 50), sort).toEqual(order)
 
@@ -114,12 +115,12 @@ describe('pins of the Library', () => {
       for (const limit of [1, 2, 50]) expect(await walk(`?sort=${sort}`, limit), `${sort} by ${limit}`).toEqual([...pinned, ...rest])
     }
     // The first page holds its `limit` beside the pins.
-    expect((await page('?limit=2')).items.map(label)).toEqual([...pinned, 'Quiet', 'Zed'])
+    expect((await page('?limit=2')).items.map(label)).toEqual([...pinned, 'Quiet', 'Moss'])
     expect((await page('?limit=2')).items[0]).toEqual({ kind: 'liked', playedAt: null, pinned: true })
 
     expect((await pin('playlist', roadTrip, 'DELETE')).statusCode).toBe(200)
     expect((await pin('playlist', roadTrip, 'DELETE')).statusCode).toBe(200)
-    expect(await walk('?sort=title', 1)).toEqual(['📌 Liked Songs', '📌 Bright', 'Moss', 'Quiet', 'Road Trip', 'Zed'])
+    expect(await walk('?sort=title', 1)).toEqual(['📌 Liked Songs', '📌 Bright', 'Moss', 'Quiet', 'Road Trip'])
   })
 
   it('keeps a genre to its pinned albums', async () => {

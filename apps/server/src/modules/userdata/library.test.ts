@@ -84,12 +84,13 @@ describe('library saves', () => {
     }
     expect((await saved(mira.id)).map((row) => row.entityType).sort()).toEqual(['album', 'recording'])
     // The user's devices refetch the likes lists, the library's lists and Home, and patch the
-    // rest in place: the album page, the album's songs and artist wherever they show. No search runs again.
+    // rest in place: the album page and the album's songs wherever they show. No search runs again.
     const keys = invalidated.mock.calls.flatMap(([target, list]) => (expect(target).toEqual({ user: mira.id }), list))
     expect(new Set(keys.map((key) => JSON.stringify(key)))).toEqual(new Set([queryKeys.likes(), queryKeys.library(), queryKeys.home()].map((key) => JSON.stringify(key))))
     const changes = changed.mock.calls.flatMap(([target, list]) => (expect(target).toEqual({ user: mira.id }), list))
     expect(changes).toContainEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: true, library: 'saved' } })
-    expect(changes).toContainEqual({ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { inLibrary: true } })
+    // Saving an album does not bring its artist into the library: only the artist's heart does.
+    expect(changes.filter((change) => change.kind === 'patch' && change.entity === 'artist')).toEqual([])
     expect(changes).toContainEqual({ kind: 'patch', entity: 'track', id: track!.recordingId, fields: { liked: true, inLibrary: true } })
     changed.mockClear()
 
