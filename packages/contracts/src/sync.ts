@@ -18,7 +18,7 @@ import { PlaylistDetail } from './userdata.js'
  *   so a client knows when it is behind and asks for the changes.
  *
  * Rows are the server's own answers: an album row is what `GET /albums/:id` answers for the
- * user (less its other versions), a playlist row what `GET /playlists/:id` answers, and a
+ * user (less the other albums it names), a playlist row what `GET /playlists/:id` answers, and a
  * track row a `TrackSummary` as the album it names shows it. A client composes pages from
  * them that equal the server's, so its answer later changes nothing on screen.
  */
@@ -42,11 +42,11 @@ export const SyncAlbumTrack = z.object({ key: z.string(), position: z.number().i
 export type SyncAlbumTrack = z.infer<typeof SyncAlbumTrack>
 
 /**
- * A library album: `GET /albums/:id` for the user, without `versions` (other album rows,
- * which the page asks the server for) or `detailPending` (an album in a library has its
- * track list), and with its songs as track row keys.
+ * A library album: `GET /albums/:id` for the user, without `versions` and `moreBy` (other
+ * albums, which the page asks the server for) or `detailPending` (an album in a library has
+ * its track list), and with its songs as track row keys.
  */
-export const SyncAlbum = AlbumDetail.omit({ discs: true, versions: true, detailPending: true }).extend({
+export const SyncAlbum = AlbumDetail.omit({ discs: true, versions: true, moreBy: true, detailPending: true }).extend({
   discs: z.array(z.object({ disc: z.number().int(), title: z.string().nullable(), tracks: z.array(SyncAlbumTrack) })),
 })
 export type SyncAlbum = z.infer<typeof SyncAlbum>
@@ -77,7 +77,8 @@ export type SyncLike = z.infer<typeof SyncLike>
  * artists, the playlists the user can see, and Liked Songs (`LIKED_SONGS_ID`). `pins` head
  * the list, most recently pinned first, and are left out of `order`. Every album, artist and
  * playlist row a client keeps is in it: a row the order no longer lists has left the library.
- * `hash` names this answer, so a client that holds it is not sent it again.
+ * `hash` names this answer part by part (`syncLibraryParts`), so a change sends only the
+ * parts that differ from the ones a client holds.
  */
 export const SyncLibrary = z.object({
   hash: z.string(),
@@ -87,6 +88,22 @@ export const SyncLibrary = z.object({
   playedAt: z.record(z.string(), IsoDateTime),
 })
 export type SyncLibrary = z.infer<typeof SyncLibrary>
+
+/** The parts of `SyncLibrary`, in the order their hashes are joined (with `.`) into `SyncLibrary.hash`. */
+export const syncLibraryParts = ['pins', ...LibraryItemsSort.options, 'playedAt'] as const
+export type SyncLibraryPart = (typeof syncLibraryParts)[number]
+
+/**
+ * The Library's All as it changed: its new `hash`, and only the parts whose hash differs
+ * from the client's (a heart moves Liked Songs in two orders and leaves the other three).
+ */
+export const SyncLibraryChange = z.object({
+  hash: z.string(),
+  pins: z.array(Id).optional(),
+  order: z.partialRecord(LibraryItemsSort, z.array(Id)),
+  playedAt: z.record(z.string(), IsoDateTime).optional(),
+})
+export type SyncLibraryChange = z.infer<typeof SyncLibraryChange>
 
 /** How many liked songs there are and when the latest was saved, for a client to check its list against. */
 export const SyncLikedSummary = z.object({ count: z.number().int().nonnegative(), latest: IsoDateTime.nullable() })
@@ -115,7 +132,7 @@ export type SyncSnapshotPage = z.infer<typeof SyncSnapshotPage>
 
 export const SyncChangesQuery = z.object({
   since: SyncSeq,
-  /** `SyncLibrary.hash` of the order the client holds; the same order is not sent again. */
+  /** `SyncLibrary.hash` of the order the client holds; only the parts that differ are sent. */
   library: z.string().optional(),
 })
 export type SyncChangesQuery = z.infer<typeof SyncChangesQuery>
@@ -125,7 +142,8 @@ export type SyncChangesQuery = z.infer<typeof SyncChangesQuery>
  * playlists listed are upserted and those in `removed*` dropped; `tracks` are rows that
  * changed and the rows of albums listed here (a playlist's new items that the client does
  * not hold are asked for with `POST /sync/tracks`). `likes` set or clear (`likedAt: null`) a
- * song's place in Liked Songs. `library` comes when the Library's order changed. `liked`
+ * song's place in Liked Songs. `library` comes when the Library's order changed, with the
+ * parts that changed. `liked`
  * comes when the likes may have changed in a way `likes` does not carry; a client whose own
  * count or latest differs takes a new snapshot. `resync`: the client is too far behind (the
  * log was pruned, or more changed than a delta carries) and takes a new snapshot; nothing
@@ -143,7 +161,7 @@ export const SyncChanges = z.object({
   tracks: z.array(TrackSummary),
   likes: z.array(z.object({ id: Id, key: z.string(), likedAt: IsoDateTime.nullable() })),
   liked: SyncLikedSummary.nullable(),
-  library: SyncLibrary.nullable(),
+  library: SyncLibraryChange.nullable(),
 })
 export type SyncChanges = z.infer<typeof SyncChanges>
 

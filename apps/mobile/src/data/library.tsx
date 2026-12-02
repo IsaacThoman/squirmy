@@ -12,6 +12,7 @@ import { announce, useBriefFailures } from '../inlineFeedback';
 import { heartFailure } from '../library/heart';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
+import { forgetSavedPages } from './cache';
 import { applyChanges } from './changes';
 import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
 import { KeyedValues } from './keyedValues';
@@ -452,6 +453,8 @@ export function usePlaylistActions() {
     onMutate: id => failPlaylist(id, null),
     onSuccess: (_ok, id) => {
       queryClient.removeQueries({ queryKey: queryKeys.playlist(id) });
+      // Nor does its saved page come back when something opens it again.
+      forgetSavedPages(key => key[0] === queryKeys.playlist(id)[0] && key[1] === id);
       void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
     },

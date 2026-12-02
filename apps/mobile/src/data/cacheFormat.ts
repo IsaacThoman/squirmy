@@ -6,20 +6,17 @@ type DehydratedQuery = DehydratedState['queries'][number];
 export type SaveLimits = {
   /** A query whose JSON is longer than this is not saved. */
   maxQueryLength: number;
-  /** The detail pages saved together stay within this, the most recently loaded first. */
-  maxPagesLength: number;
 };
 
 /**
  * One artist with thousands of releases can be megabytes, and reading it back would hold the
- * launch for one page, so a query over 512 KB (characters of JSON, about bytes) is not saved
- * and is fetched again when opened. The detail pages together stay within 4 MB, so reading
- * them after launch stays short too.
+ * page that opens it, so a query over 512 KB (characters of JSON, about bytes) is not saved
+ * and is fetched again when opened.
  */
-export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024, maxPagesLength: 4 * 1024 * 1024 };
+export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024 };
 
-/** The two halves of the saved cache, each one line of JSON per query. */
-export type SavedQueries = { lists: string[]; pages: string[] };
+/** The lists to save, one line of JSON per query, and each detail page's JSON by its query hash. */
+export type SavedQueries = { lists: string[]; pages: { hash: string; json: string; updatedAt: number }[] };
 
 /** Turns a query's data into JSON. `dataSerialiser` makes one that remembers what it did. */
 export type DataSerialiser = (data: unknown) => string | undefined;
@@ -65,26 +62,18 @@ function queryJson(query: DehydratedQuery, serialise: DataSerialiser): string | 
 
 /**
  * Splits the queries to save into lists, which the first screen needs and are read before
- * it shows, and detail pages (album, artist, playlist, track), which are read after it. Each
- * query is serialised on its own, so it can be measured, and read back without one large
- * `JSON.parse` holding the JS thread.
+ * it shows, and detail pages (album, artist, playlist, track), each saved under its own key and
+ * read when its page opens. Each query is serialised on its own, so it can be measured, and read
+ * back without one large `JSON.parse` holding the JS thread.
  */
 export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits, serialise: DataSerialiser = plainJson): SavedQueries {
   const lists: string[] = [];
-  const details: { json: string; updatedAt: number }[] = [];
+  const pages: SavedQueries['pages'] = [];
   for (const query of state.queries) {
     const json = queryJson(query, serialise);
     if (json === undefined || json.length > limits.maxQueryLength) continue;
-    if (isDetailKey(query.queryKey)) details.push({ json, updatedAt: query.state.dataUpdatedAt });
+    if (isDetailKey(query.queryKey)) pages.push({ hash: query.queryHash, json, updatedAt: query.state.dataUpdatedAt });
     else lists.push(json);
-  }
-  details.sort((a, b) => b.updatedAt - a.updatedAt);
-  const pages: string[] = [];
-  let length = 0;
-  for (const { json } of details) {
-    if (length + json.length > limits.maxPagesLength) break;
-    length += json.length;
-    pages.push(json);
   }
   return { lists, pages };
 }

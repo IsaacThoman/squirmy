@@ -1,6 +1,6 @@
 import {
   AlbumDetail, LIKED_SONGS_ID, LibraryItemsSort, PlaylistDetail, SYNC_TRACKS_LIMIT, SyncChanges, SyncSnapshotPage,
-  SyncTracks, TrackPage, queryKeys, syncTrackKey, type LibraryItem,
+  SyncTracks, TrackPage, queryKeys, syncLibraryParts, syncTrackKey, type LibraryItem,
 } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -99,7 +99,7 @@ describe('library sync', () => {
     }
 
     expect(albumPage!.albums.map(({ id }) => id)).toEqual([own.albumId, second.albumId])
-    const { versions: _versions, detailPending: _detailPending, ...album } = body(await app.inject({
+    const { versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = body(await app.inject({
       url: `/api/v1/albums/${own.albumId}`, headers: user.headers,
     }), AlbumDetail)
     const syncAlbum = albumPage!.albums.find(({ id }) => id === own.albumId)!
@@ -140,6 +140,12 @@ describe('library sync', () => {
     await likeEntity(user.id, 'track', id)
     const liked = await getChanges(user.headers, saved.seq)
     expect(liked.tracks).toContainEqual(expect.objectContaining({ id, liked: true }))
+    // A heart moves Liked Songs in the orders by time; the others are not sent again.
+    const heart = await getChanges(user.headers, saved.seq, saved.library!.hash)
+    expect(Object.keys(heart.library!.order).sort()).toEqual(['played', 'recent'])
+    expect(heart.library!.pins).toBeUndefined()
+    expect(heart.library!.hash).toBe(liked.library!.hash)
+    expect(heart.library!.hash.split('.')).toHaveLength(syncLibraryParts.length)
     expect(liked.likes).toEqual([{ id, key, likedAt: expect.any(String) }])
     expect(liked.liked).toEqual({ count: 1, latest: liked.likes[0]!.likedAt })
 

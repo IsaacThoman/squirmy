@@ -32,7 +32,11 @@ class MemoryIndex implements DownloadIndex {
   private get data() {
     return MemoryIndex.accounts.get(this.account)!;
   }
-  load() {
+  async load() {
+    return { downloads: [...this.data.downloads.values()], collections: [...this.data.collections.values()], referenced: this.referencedFiles() };
+  }
+  /** What a launch would read. */
+  stored() {
     return { downloads: [...this.data.downloads.values()], collections: [...this.data.collections.values()] };
   }
   putDownloads(rows: readonly DownloadRow[]) {
@@ -116,7 +120,7 @@ class FakeFiles implements DownloadFiles {
     this.removed.push(name);
     this.disk.delete(name);
   }
-  list() {
+  async list() {
     return new Map(this.disk);
   }
   uri(name: string) {
@@ -212,7 +216,7 @@ function job(status: AcquisitionJob['status'], trackId: string | null): Acquisit
   };
 }
 
-function setup({ account = 'a', online = true, canFetch = false } = {}) {
+async function setup({ account = 'a', online = true, canFetch = false } = {}) {
   const index = new MemoryIndex(account);
   const files = new FakeFiles();
   const network = new FakeNetwork();
@@ -220,7 +224,7 @@ function setup({ account = 'a', online = true, canFetch = false } = {}) {
   const options = { quality: 'original' as StreamQuality, wifiOnly: true, capBytes: null as number | null, canFetch };
   const create = () => new DownloadManager({ index, files, network, source, options: { ...options } });
   const manager = create();
-  manager.start();
+  await manager.start();
   manager.setOnline(online);
   const settle = () => vi.advanceTimersByTimeAsync(0);
   type Availability = (n: number) => TrackSummary['availability'];
@@ -229,7 +233,7 @@ function setup({ account = 'a', online = true, canFetch = false } = {}) {
     artwork: { id: id(800), color: '#112233', thumbhash: null }, availability: 'full', trackCount: count, ownedTrackCount: count,
     releaseDate: null, genres: [], description: null, label: null, durationMs: count * 1000,
     discs: [{ disc: 1, title: null, tracks: Array.from({ length: count }, (_, n) => track(n + 1, availability(n + 1))) }], liked: false, wanted: false,
-    library: null, versions: [], ownedVersions: [], versionId: null,
+    library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
   });
   const addAlbum = (count: number, availability?: Availability) => {
     const detail = album(count, availability);
@@ -251,7 +255,7 @@ const artist = { id: id(901), mbid: null, name: 'Artist', image: null, inLibrary
 
 describe('artist downloads', () => {
   it('walks the full discography and keeps only the artist’s recordings on appearances', async () => {
-    const { album, manager } = setup();
+    const { album, manager } = await setup();
     const preview = album(1);
     const later = { ...album(1), id: id(902), discs: [{ disc: 1, title: null, tracks: [track(2)] }] };
     const appearance = { ...album(2), id: id(903), discs: [{ disc: 1, title: null, tracks: [
@@ -276,18 +280,18 @@ describe('artist downloads', () => {
   });
 
   it('persists owned, permitted songs and syncs updates while sharing files with other downloads', async () => {
-    const { create, index, manager, source, settle } = setup({ canFetch: true });
+    const { create, index, manager, source, settle } = await setup({ canFetch: true });
     manager.setOptions({ viewer: { role: 'member', canAcquire: true, allowsExplicit: false } });
     const key = artistCollectionId(artist.id);
     source.collections.set(artist.id, { artist, tracks: [track(1), track(2, 'on_demand'), { ...track(3), explicit: true }] });
     manager.addTrack(track(1));
     expect(await manager.addArtist(artist.id)).toBe(true);
-    expect(index.load().collections.find(row => row.id === key)?.trackIds).toEqual([id(1)]);
+    expect(index.stored().collections.find(row => row.id === key)?.trackIds).toEqual([id(1)]);
     manager.dispose();
     await settle();
 
     const reopened = create();
-    reopened.start();
+    await reopened.start();
     reopened.setOnline(true);
     expect(reopened.collectionRow(key)?.artist).toEqual(artist);
     source.collections.set(artist.id, { artist, tracks: [track(1), track(4)] });
@@ -301,8 +305,43 @@ describe('artist downloads', () => {
 });
 
 describe('DownloadManager queue', () => {
+  it('reads the index off the launch path, and keeps what is asked for meanwhile until it has', async () => {
+    const first = await setup();
+    first.addAlbum(2);
+    await first.settle();
+    for (const transfer of [...first.files.transfers]) transfer.complete();
+    await first.settle();
+    first.manager.dispose();
+    expect(first.index.row(id(1))).toMatchObject({ state: 'done', file: 'file-1.flac' });
+
+    let read: () => void = () => undefined;
+    const load = first.index.load.bind(first.index);
+    first.index.load = () => new Promise(resolve => { read = () => void load().then(resolve); });
+    const transfers = first.files.transfers.length;
+    const manager = first.create();
+    const started = manager.start();
+    manager.setOnline(true);
+    const syncing = manager.sync();
+    // A track of the downloaded album, downloaded on its own as well: it must not start over.
+    manager.addTrack(track(1));
+    await first.settle();
+    expect(manager.playback(id(1))).toBeNull();
+    expect(manager.isDownloaded(id(1))).toBe(false);
+    expect(first.files.transfers.length).toBe(transfers);
+
+    read();
+    await started;
+    await syncing;
+    await first.settle();
+    expect(manager.playback(id(1))?.url).toBe('file:///downloads/file-1.flac');
+    expect(first.index.row(id(1))).toMatchObject({ state: 'done', file: 'file-1.flac' });
+    expect(manager.collectionRow('songs')?.trackIds).toEqual([id(1)]);
+    expect(first.files.transfers.length).toBe(transfers);
+    manager.dispose();
+  });
+
   it('moves a collection’s progress on with its bytes, keeping its counts and the summary', async () => {
-    const { manager, files, settle, addAlbum } = setup();
+    const { manager, files, settle, addAlbum } = await setup();
     addAlbum(5);
     await settle();
     const key = albumCollectionId(albumId);
@@ -325,7 +364,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('downloads an album three at a time, verifying sizes, with its cover', async () => {
-    const { manager, files, index, source, settle, addAlbum } = setup();
+    const { manager, files, index, source, settle, addAlbum } = await setup();
     addAlbum(5);
     expect(manager.collection(albumCollectionId(albumId))).toMatchObject({ state: 'downloading', done: 0, total: 5, progress: 0 });
     await settle();
@@ -352,7 +391,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('downloads a recording once, whatever lists it', async () => {
-    const { manager, files, settle, addAlbum } = setup();
+    const { manager, files, settle, addAlbum } = await setup();
     addAlbum(2);
     manager.addCollection({ id: playlistCollectionId(id(500)), kind: 'playlist', title: 'Mix', subtitle: '', artworks: [] }, [track(2), track(9)]);
     manager.addTrack(track(9));
@@ -362,7 +401,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('for someone who may not have music fetched, downloads what the server has and counts the rest as not available', async () => {
-    const { manager, files, source, settle } = setup();
+    const { manager, files, source, settle } = await setup();
     const mix = playlistCollectionId(id(500));
     manager.addCollection({ id: mix, kind: 'playlist', title: 'Mix', subtitle: '', artworks: [] },
       [track(1), track(2, 'none'), track(3, 'on_demand')]);
@@ -377,7 +416,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('retries a failed download with growing waits, then gives up until asked again', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.addTrack(track(1));
     await settle();
     files.transfers[0]!.fail();
@@ -410,7 +449,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('fails at once, flagged, when the server has no file of the track', async () => {
-    const { manager, source, files, index, settle } = setup();
+    const { manager, source, files, index, settle } = await setup();
     source.missing.add(id(1));
     manager.addTrack(track(1));
     await settle();
@@ -420,7 +459,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('discards a transfer that is shorter than announced', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.addTrack(track(1));
     await settle();
     files.transfers[0]!.complete(600, 1000);
@@ -430,7 +469,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('waits for Wi-Fi on cellular, pausing what runs, and resumes it', async () => {
-    const { manager, files, network, settle, addAlbum } = setup();
+    const { manager, files, network, settle, addAlbum } = await setup();
     addAlbum(4);
     await settle();
     files.transfers[0]!.progress(400, 1000);
@@ -451,14 +490,14 @@ describe('DownloadManager queue', () => {
   });
 
   it('starts nothing while the server cannot be reached, or past the storage limit', async () => {
-    const offline = setup({ online: false });
+    const offline = await setup({ online: false });
     offline.manager.addTrack(track(1));
     await offline.settle();
     expect(offline.files.transfers).toHaveLength(0);
     expect(offline.manager.track(id(1))).toEqual({ state: 'queued', wait: 'offline' });
 
     MemoryIndex.accounts.clear();
-    const capped = setup();
+    const capped = await setup();
     capped.manager.setOptions({ capBytes: 1500 });
     capped.addAlbum(3);
     await capped.settle();
@@ -474,7 +513,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('counts the other accounts’ downloads toward the device’s storage limit', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.setOptions({ capBytes: 1500, otherBytes: 1500 });
     manager.addTrack(track(1));
     await settle();
@@ -487,7 +526,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('moves the streaming cache’s whole file of the same stream in instead of downloading it again', async () => {
-    const { manager, files, index, settle } = setup();
+    const { manager, files, index, settle } = await setup();
     const taken: string[] = [];
     files.sizes.set('file:///cache/one.flac', 1000);
     manager.setStreamingCache({
@@ -509,7 +548,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('downloads after all when the cached file cannot be moved', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.setStreamingCache({ take: () => ({ uri: 'file:///cache/gone.flac', bytes: 1000 }) });
     manager.addTrack(track(1));
     await settle();
@@ -520,7 +559,7 @@ describe('DownloadManager queue', () => {
   });
 
   it('plays a download from its file with its normalization', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.addTrack(track(1));
     expect(manager.playback(id(1))).toBeNull();
     await settle();
@@ -541,7 +580,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   const status = (manager: DownloadManager, collection = mix) => downloadStatus(manager.collection(collection)!).text;
 
   it('asks the server for them as a download, and downloads each once the server has it', async () => {
-    const { manager, files, source, settle } = setup({ canFetch: true });
+    const { manager, files, source, settle } = await setup({ canFetch: true });
     addMix(manager, [track(1), track(2), track(3, 'on_demand')]);
     await settle();
     expect(source.acquires).toEqual([{ kind: 'track', id: id(3), query: { albumId, origin: 'download' } }]);
@@ -571,7 +610,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('asks for a downloaded album’s missing songs in one request', async () => {
-    const { manager, files, source, settle, addAlbum } = setup({ canFetch: true });
+    const { manager, files, source, settle, addAlbum } = await setup({ canFetch: true });
     addAlbum(3, n => n === 1 ? 'server' : 'on_demand');
     await settle();
     expect(source.acquires).toEqual([{ kind: 'album', id: albumId, query: { origin: 'download' } }]);
@@ -589,7 +628,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('downloads a single song the server does not have yet', async () => {
-    const { manager, files, source, settle } = setup({ canFetch: true });
+    const { manager, files, source, settle } = await setup({ canFetch: true });
     manager.addTrack(track(4, 'on_demand'));
     await settle();
     expect(source.acquires).toEqual([{ kind: 'track', id: id(4), query: { albumId, origin: 'download' } }]);
@@ -602,7 +641,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('reports a song the server could not get, never as downloaded, and asks again on retry', async () => {
-    const { manager, files, source, settle } = setup({ canFetch: true });
+    const { manager, files, source, settle } = await setup({ canFetch: true });
     source.acquireAnswer = () => new ApiError(404, 'not_available', 'No provider can supply this track right now');
     addMix(manager, [track(1), track(2), track(3, 'on_demand')]);
     await settle();
@@ -621,7 +660,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('gives up on a song when the server says no one can have it', async () => {
-    const { manager, files, source, settle } = setup({ canFetch: true });
+    const { manager, files, source, settle } = await setup({ canFetch: true });
     addMix(manager, [track(1), track(2, 'on_demand')]);
     await settle();
     files.transfers[0]!.complete();
@@ -634,7 +673,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('counts a request refused outright as not available', async () => {
-    const { manager, source, settle } = setup({ canFetch: true });
+    const { manager, source, settle } = await setup({ canFetch: true });
     source.acquireAnswer = () => ['failed'];
     manager.addTrack(track(1, 'on_demand'));
     await settle();
@@ -642,7 +681,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('asks again later while no word comes, and gives up after a while', async () => {
-    const { manager, source, settle } = setup({ canFetch: true });
+    const { manager, source, settle } = await setup({ canFetch: true });
     manager.addTrack(track(1, 'on_demand'));
     await settle();
     await vi.advanceTimersByTimeAsync(59_000);
@@ -655,7 +694,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('paces its requests, and waits when the server says too many are running', async () => {
-    const { manager, source, settle } = setup({ canFetch: true });
+    const { manager, source, settle } = await setup({ canFetch: true });
     source.acquireAnswer = (_kind, target) => target === id(2) ? new ApiError(429, 'acquire_limit_reached', 'Too many') : ['queued'];
     addMix(manager, [1, 2, 3].map(n => track(n, 'on_demand')));
     await settle();
@@ -672,7 +711,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('asks the server even on cellular with Wi-Fi only, and holds only the download', async () => {
-    const { manager, network, source, files, settle } = setup({ canFetch: true });
+    const { manager, network, source, files, settle } = await setup({ canFetch: true });
     network.set('cellular');
     addMix(manager, [track(1, 'on_demand')]);
     await settle();
@@ -685,7 +724,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('keeps waiting for them across a relaunch', async () => {
-    const first = setup({ canFetch: true });
+    const first = await setup({ canFetch: true });
     addMix(first.manager, [track(1), track(2, 'on_demand')]);
     await first.settle();
     first.manager.dispose();
@@ -695,7 +734,7 @@ describe('DownloadManager songs the server does not have yet', () => {
       index: first.index, files: first.files, network: first.network, source: first.source,
       options: { quality: 'original', wifiOnly: true, capBytes: null, canFetch: true },
     });
-    manager.start();
+    await manager.start();
     manager.setOnline(true);
     expect(manager.collection(mix)).toMatchObject({ total: 2, state: 'downloading' });
     await vi.advanceTimersByTimeAsync(60_000);
@@ -703,7 +742,7 @@ describe('DownloadManager songs the server does not have yet', () => {
   });
 
   it('picks up songs the server got for someone else on the next sync', async () => {
-    const { manager, files, source, settle } = setup();
+    const { manager, files, source, settle } = await setup();
     addMix(manager, [track(1), track(2, 'on_demand')]);
     await settle();
     files.transfers[0]!.complete();
@@ -719,7 +758,7 @@ describe('DownloadManager songs the server does not have yet', () => {
 
 describe('DownloadManager removal and reconciliation', () => {
   it('removes files and rows together, keeping tracks another list still has', async () => {
-    const { manager, files, index, settle, addAlbum } = setup();
+    const { manager, files, index, settle, addAlbum } = await setup();
     addAlbum(2);
     manager.addCollection({ id: playlistCollectionId(id(500)), kind: 'playlist', title: 'Mix', subtitle: '', artworks: [] }, [track(2)]);
     await settle();
@@ -737,11 +776,11 @@ describe('DownloadManager removal and reconciliation', () => {
 
     manager.removeCollection(playlistCollectionId(id(500)));
     expect(files.disk.size).toBe(0);
-    expect(index.load()).toEqual({ downloads: [], collections: [] });
+    expect(index.stored()).toEqual({ downloads: [], collections: [] });
   });
 
   it('cancels a running download when it is removed', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     manager.addTrack(track(1));
     await settle();
     manager.removeTrack(id(1));
@@ -751,13 +790,13 @@ describe('DownloadManager removal and reconciliation', () => {
   });
 
   it('removes every download of the account but not another account’s', async () => {
-    const other = setup({ account: 'b' });
+    const other = await setup({ account: 'b' });
     other.manager.addTrack(track(1));
     await other.settle();
     other.files.transfers[0]!.complete();
     await other.settle();
 
-    const { manager, files, settle, addAlbum } = setup({ account: 'a' });
+    const { manager, files, settle, addAlbum } = await setup({ account: 'a' });
     addAlbum(2);
     await settle();
     for (const transfer of [...files.transfers]) transfer.complete();
@@ -769,7 +808,7 @@ describe('DownloadManager removal and reconciliation', () => {
   });
 
   it('on launch, deletes stray files and downloads again what is missing or was cut off', async () => {
-    const first = setup();
+    const first = await setup();
     first.addAlbum(3);
     await first.settle();
     first.files.transfers[0]!.complete();
@@ -782,7 +821,7 @@ describe('DownloadManager removal and reconciliation', () => {
     files.disk.set('stray.flac', 5);
     const before = files.transfers.length;
     const manager = new DownloadManager({ index: first.index, files, network: first.network, source: first.source, options: { quality: 'original', wifiOnly: true, capBytes: null, canFetch: false } });
-    manager.start();
+    await manager.start();
     expect(files.disk.has('stray.flac')).toBe(false);
     expect(manager.summary().usedBytes).toBe(1000);
     expect(first.index.row(id(1))).toMatchObject({ state: 'done' });
@@ -804,7 +843,7 @@ describe('DownloadManager sync', () => {
   });
 
   async function downloaded(tracks: TrackSummary[]) {
-    const context = setup();
+    const context = await setup();
     context.manager.addCollection({ id: playlistCollectionId(id(500)), kind: 'playlist', title: 'Mix', subtitle: '', artworks: [] }, tracks);
     await context.settle();
     for (const transfer of [...context.files.transfers]) transfer.complete();
@@ -860,7 +899,7 @@ describe('DownloadManager sync', () => {
   });
 
   it('flags songs downloaded on their own that are gone from the server', async () => {
-    const { manager, source, files, settle } = setup();
+    const { manager, source, files, settle } = await setup();
     manager.addTrack(track(4));
     await settle();
     files.transfers[0]!.complete();
@@ -871,7 +910,7 @@ describe('DownloadManager sync', () => {
   });
 
   it('does nothing offline', async () => {
-    const { manager, source } = setup({ online: false });
+    const { manager, source } = await setup({ online: false });
     await manager.sync();
     expect(source.collection).not.toHaveBeenCalled();
   });
@@ -884,7 +923,7 @@ describe('DownloadManager lyrics', () => {
     { id: playlistCollectionId(id(950)), kind: 'playlist', title: 'Mix', subtitle: 'Playlist', artworks: [] }, tracks);
 
   it('keeps a downloaded song’s lyrics with it, and asks nothing for a song without', async () => {
-    const { manager, files, index, source, settle } = setup();
+    const { manager, files, index, source, settle } = await setup();
     source.lyricsOf.set(id(1), lyricsFor(id(1)));
     addSongs(manager, [withLyrics(1), track(2)]);
     await settle();
@@ -898,7 +937,7 @@ describe('DownloadManager lyrics', () => {
   });
 
   it('asks again on the next sync when the request failed, and for downloads made before lyrics were kept', async () => {
-    const { manager, files, index, source, settle } = setup();
+    const { manager, files, index, source, settle } = await setup();
     source.lyricsOf.set(id(1), new Error('network down'));
     addSongs(manager, [withLyrics(1)]);
     await settle();
@@ -912,8 +951,28 @@ describe('DownloadManager lyrics', () => {
     expect(index.row(id(1))!.lyrics).toEqual(lyricsFor(id(1)));
   });
 
+  it('asks about a song whose lyrics were never looked up, and keeps nothing while the server is still looking', async () => {
+    const { manager, files, index, source, settle } = await setup();
+    const unasked = { ...track(1), hasLyrics: null };
+    source.lyricsOf.set(id(1), { ...lyricsFor(id(1)), synced: null, plain: null, lines: [], pending: true });
+    addSongs(manager, [unasked, { ...track(2), hasLyrics: null }]);
+    await settle();
+    for (const transfer of [...files.transfers]) transfer.complete();
+    await settle();
+    // Not "none": the summary said nothing yet, and the server is still looking.
+    expect(manager.lyrics(id(1))).toBeUndefined();
+    // The server looked and found none (a 404).
+    expect(manager.lyrics(id(2))).toBeNull();
+    expect(source.lyrics.mock.calls.map(([trackId]) => trackId).sort()).toEqual([id(1), id(2)]);
+
+    source.lyricsOf.set(id(1), lyricsFor(id(1)));
+    source.collections.set(id(950), { tracks: [unasked, { ...track(2), hasLyrics: false }] });
+    await manager.sync();
+    expect(index.row(id(1))!.lyrics).toEqual(lyricsFor(id(1)));
+  });
+
   it('keeps lyrics read on the Lyrics page for a downloaded song only', async () => {
-    const { manager, files, settle } = setup();
+    const { manager, files, settle } = await setup();
     addSongs(manager, [track(1), track(2)]);
     await settle();
     files.transfers[0]!.complete();

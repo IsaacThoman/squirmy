@@ -125,6 +125,15 @@ describe('LibraryIndex', () => {
     expect(index.tracks.has(syncTrackKey(one))).toBe(true);
   });
 
+  it('takes the parts of the Library’s order that changed and keeps the rest', () => {
+    const { index } = filled();
+    const before = index.library!;
+    index.applyChanges(changes({ seq: '13', library: { hash: 'next', order: { recent: [LIKED_SONGS_ID, id('al1'), id('ar1')] } } }));
+    expect(index.library).toEqual({ ...before, hash: 'next', order: { ...before.order, recent: [LIKED_SONGS_ID, id('al1'), id('ar1')] } });
+    expect(index.libraryItems('recent')!.map(item => item.kind)).toEqual(['playlist', 'liked', 'album', 'artist']);
+    expect(index.albums.has(id('al1'))).toBe(true);
+  });
+
   it('names playlist items whose rows it lacks', () => {
     const { index } = filled();
     const added = track('t5', null);

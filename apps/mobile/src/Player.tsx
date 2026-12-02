@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState, type PropsWithChildren } fr
 import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
-  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useReducedMotion,
+  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
   useSharedValue, withDelay, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -264,8 +264,10 @@ function NowPlaying() {
 
   // On the iOS queue the song playing scrolls with the page, which draws its artwork and lines
   // once the player has carried them there (`onQueue`); taking them back, the player's start
-  // from where the page has them (`queueShift`), no further than just off its edges. Each
-  // style reads the shared values itself and passes them in, so it runs again when they change.
+  // from where the page has them (`queueShift`), no further than just off its edges. The page
+  // reports where that is as it comes to rest and as it is left, never as it scrolls, so its
+  // scrolling runs none of these styles. Each style reads the shared values itself and passes
+  // them in, so it runs again when they change.
   const onQueue = (d: number, shown: number, follow: number) => {
     'worklet';
     return queueShowsNowPlaying && d >= 1 && shown >= 1 && follow >= 1;
@@ -369,9 +371,8 @@ function NowPlaying() {
     opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : 1,
     transform: [{ translateY: queueShift(queueShown.value, nowPlayingShift.value) }],
   }));
-  const queueArtworkStyle = useAnimatedStyle(() => ({
-    opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0,
-  }));
+  // The queue draws the song playing's artwork itself once the player's has landed there.
+  const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
   const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
   const lyricsStyle = useAnimatedStyle(() => ({
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
@@ -432,16 +433,8 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'queue'}
     importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, queueStyle]}>
-    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlayingShift={docked ? undefined : nowPlayingShift}
-      nowPlaying={!docked && queueShowsNowPlaying && <View style={styles.queueNowPlaying}>
-        <Animated.View style={[styles.queueArtwork, queueArtworkStyle]}>
-          {artworkImage
-            ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
-              contentFit="cover" style={StyleSheet.absoluteFill} />
-            : <View style={styles.noArtwork}><Icon name="music.note" size={22} color={colors.quiet} /></View>}
-        </Animated.View>
-        <View style={[styles.metadata, styles.queueMetadata]}>{trackDetails(true)}</View>
-      </View>} />
+    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
+      nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
   </Animated.View>;
   const lyricsPanel = seenLyrics && <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
@@ -864,10 +857,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   detailPanel: { flex: 1 },
   compactMetadata: { alignSelf: 'stretch', width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize,
     marginLeft: artworkInset + compactArtworkSize + 12, marginRight: artworkInset, marginBottom: 9 },
-  queueNowPlaying: { flexDirection: 'row', paddingTop: compactArtworkTop, paddingHorizontal: artworkInset, paddingBottom: 9 },
-  queueArtwork: { width: compactArtworkSize, height: compactArtworkSize, borderRadius: compactArtworkRadius,
-    overflow: 'hidden', backgroundColor: colors.surface },
-  queueMetadata: { flex: 1, width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize, marginLeft: 12 },
   compactTrackTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
   compactTrackArtist: { color: colors.muted, marginTop: 2, fontSize: 14 },
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },

@@ -1,3 +1,4 @@
+import type { TrackSummary } from '@squirmy/contracts';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { useLyrics } from '../data/queries';
 import { createThemedStyles, useColors } from '../theme';
@@ -6,10 +7,10 @@ import { selectionFeedback } from './design';
 import { lyricsEmptyState } from './lyricsEmptyState';
 
 /** The page with no lines to show (`lyricsEmptyState`): loading, none and failed look different. */
-export default function LyricsEmpty({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
+export default function LyricsEmpty({ lyrics, track }: { lyrics: ReturnType<typeof useLyrics>; track: TrackSummary | undefined }) {
   const colors = useColors();
   const styles = useStyles();
-  const empty = lyricsEmptyState(lyrics);
+  const empty = lyricsEmptyState(lyrics, track?.hasLyrics);
 
   return empty ? (
     <View style={styles.noLyrics}>

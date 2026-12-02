@@ -110,7 +110,7 @@ export function ListButtons({ title, songs, playable, play, enqueue, more, busy 
 }
 
 /**
- * The count in a collection's header, in Apple Music's small capitals as on the phone:
+ * The count in a collection's header, in Apple Music's small capitals:
  * "11 SONGS · 41 MIN". VoiceOver reads it as written.
  */
 export function SongCountText({ text, style }: { text: string; style?: StyleProp<TextStyle> }) {

@@ -2,7 +2,7 @@ import type { ChangePlan } from '@squirmy/client-core';
 import {
   LIKED_SONGS_ID, syncTrackKey,
   type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type PlaylistDetail, type PlaylistSummary,
-  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLike, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
+  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
 /**
@@ -198,9 +198,10 @@ export class LibraryIndex {
       if (like.likedAt) this.putLike({ id: like.id, key: like.key, likedAt: like.likedAt });
       else this.dropLike(like.id);
     }
-    if (changes.library) {
-      this.setLibrary(changes.library);
-      this.keepListed(changes.library);
+    if (changes.library && this.library) {
+      const library = mergeLibrary(this.library, changes.library);
+      this.setLibrary(library);
+      this.keepListed(library);
     }
     this.setSeq(changes.seq);
   }
@@ -250,7 +251,7 @@ export class LibraryIndex {
    */
   absorbAlbum(detail: AlbumDetail): boolean {
     if (!this.albums.has(detail.id) || detail.detailPending) return false;
-    const { discs, versions: _versions, detailPending: _pending, ...head } = detail;
+    const { discs, versions: _versions, moreBy: _moreBy, detailPending: _pending, ...head } = detail;
     for (const disc of discs) for (const track of disc.tracks) this.putTrack(track);
     this.putAlbum({
       ...head,
@@ -344,6 +345,7 @@ export class LibraryIndex {
       return {
         ...head,
         versions: [],
+        moreBy: null,
         discs: discs.map(disc => ({
           disc: disc.disc,
           title: disc.title,
@@ -444,6 +446,16 @@ export class LibraryIndex {
     this.composed.clear();
     this.likedOrder = null;
   }
+}
+
+/** The Library's All once a change's parts (the ones that differ from what is held) are in. */
+export function mergeLibrary(held: SyncLibrary, change: SyncLibraryChange): SyncLibrary {
+  return {
+    hash: change.hash,
+    pins: change.pins ?? held.pins,
+    order: { ...held.order, ...change.order },
+    playedAt: change.playedAt ?? held.playedAt,
+  };
 }
 
 /**
