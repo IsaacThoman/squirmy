@@ -10,7 +10,7 @@ import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { codecsFor } from '../player/session';
-import { useCached, useCachedArtwork, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
+import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { artistDownload } from './artist';
 import { downloadIndex, downloadUsage } from './database';
@@ -243,24 +243,59 @@ export function useDownloadsSummary() {
   return manager?.summary() ?? null;
 }
 
+type PlayableTrack = Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null };
+
 /**
- * Whether the server can be reached, and what can be played: with no connection only what
- * is on the device, as a download or in the streaming cache; otherwise what the server
- * has as well. Re-renders when that changes, not on download progress.
+ * What `useAvailability` answers, read when it is called: its functions look at the downloads
+ * and the streaming cache as they are then. It changes only with the connection and the
+ * viewer, so holding it re-renders nothing when a file arrives: for commands, which decide
+ * what plays when they run.
  */
-export function useAvailability() {
+export function useAvailabilityNow() {
   const { manager, offline, viewer } = useContext(DownloadsContext);
-  const version = useFilesVersion(manager);
   const cache = useStreamingCache();
-  const cacheVersion = useCacheFilesVersion();
   return useMemo(() => {
     const downloaded = (trackId: string) => manager?.isDownloaded(trackId) ?? false;
     const onDevice = (trackId: string) => downloaded(trackId) || (cache?.has(trackId) ?? false);
     return {
       offline, viewer, downloaded,
-      canPlay: (track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null }) => canPlay(track, { offline, onDevice, viewer }),
+      canPlay: (track: PlayableTrack) => canPlay(track, { offline, onDevice, viewer }),
     };
-  }, [cache, cacheVersion, manager, offline, version, viewer]);
+  }, [cache, manager, offline, viewer]);
+}
+
+/**
+ * Whether the server can be reached, and what can be played: with no connection only what
+ * is on the device, as a download or in the streaming cache; otherwise what the server
+ * has as well. Re-renders when that changes, not on download progress, but on every file
+ * either keeps: a page asks `useAnyPlayable`, a row `useCanPlay`.
+ */
+export function useAvailability() {
+  const now = useAvailabilityNow();
+  const version = useFilesVersion(useContext(DownloadsContext).manager);
+  const cacheVersion = useCacheFilesVersion();
+  return useMemo(() => ({ ...now }), [cacheVersion, now, version]);
+}
+
+/** Whether the server can be reached and who is asking, without following which files are on the device. */
+export function useAvailabilityFlags(): { offline: boolean; viewer: Viewer | null } {
+  const { offline, viewer } = useContext(DownloadsContext);
+  return useMemo(() => ({ offline, viewer }), [offline, viewer]);
+}
+
+/**
+ * Whether any of `tracks` can be played now: a page's Play and Shuffle. Re-renders only when
+ * that answer changes, not each time the streaming cache keeps a song or a download moves.
+ */
+export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
+  const { manager, offline, viewer } = useContext(DownloadsContext);
+  const cache = useStreamingCache();
+  const subscribe = useCallback((listener: () => void) => {
+    const stops = [manager?.subscribe(listener), cache?.subscribe(listener)];
+    return () => stops.forEach(stop => stop?.());
+  }, [cache, manager]);
+  const onDevice = (trackId: string) => (manager?.isDownloaded(trackId) ?? false) || (cache?.has(trackId) ?? false);
+  return useSyncExternalStore(subscribe, () => tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
 }
 
 /** Whether one track can be played now; re-renders only when the answer changes. */
@@ -270,14 +305,6 @@ export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & {
   const cached = useCached(track?.id);
   return useSyncExternalStore(manager?.subscribe ?? noSubscription,
     () => canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
-}
-
-/** The local copy of a cover, when one was kept with a download or a cached track. */
-export function useKeptArtwork(artworkId: string | undefined): string | null {
-  const manager = useDownloadManager();
-  const cached = useCachedArtwork(artworkId);
-  const downloaded = useSyncExternalStore(manager?.subscribe ?? noSubscription, () => artworkId ? manager?.artworkUri(artworkId) ?? null : null);
-  return downloaded ?? cached;
 }
 
 /** An album's page as last downloaded, for opening it with no connection. */
