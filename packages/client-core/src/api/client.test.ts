@@ -134,11 +134,13 @@ describe('createApiClient', () => {
   })
 
   it('passes an abort signal through to fetch', async () => {
-    const fetch = respond(200, { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
+    const library = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] }
+    const fetch = respond(200, { library, catalog: null, catalogStatus: 'ready' })
     const api = createApiClient({ baseUrl: '', fetch })
     const signal = { aborted: false }
-    await api.search.library({ q: 'blue' }, { signal })
-    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search/library?q=blue')
+    await expect(api.search.find({ q: 'blue' }, { signal })).resolves.toMatchObject({ library, catalogStatus: 'ready' })
+    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search?q=blue')
+    expect(fetch).toHaveBeenCalledOnce()
     expect(fetch.mock.calls[0]![1].signal).toBe(signal)
   })
 })
@@ -191,7 +193,10 @@ describe('artworkUrl', () => {
 
   it('picks the smallest served size that is large enough', () => {
     const artwork = { id, color: null, thumbhash: null }
-    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/300.webp`)
+    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/160.webp`)
+    // A 53 point row cover at 3x still gets the row size; anything larger the next one up.
+    expect(artworkUrl('', artwork, 159)).toBe(`/api/v1/art/${id}/160.webp`)
+    expect(artworkUrl('', artwork, 161)).toBe(`/api/v1/art/${id}/300.webp`)
     expect(artworkUrl('', artwork, 96)).toBe(`/api/v1/art/${id}/96.webp`)
     expect(artworkUrl('', artwork, 5000)).toBe(`/api/v1/art/${id}/1200.webp`)
     expect(artworkUrl('', null, 96)).toBeNull()

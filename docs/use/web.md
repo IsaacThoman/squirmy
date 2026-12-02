@@ -71,7 +71,7 @@ From **Made for you** to **Most played**, the rows that hold what you usually pl
 
 ## Search
 
-**Search** in the sidebar opens the search page, with the search field in the bar at its top. Results come as you type, as one list with every kind mixed: artists (with round pictures), albums, songs, your playlists and public playlists from other listeners, each row saying what it is and who made it ("Song · MGMT"). The music catalog includes titles beyond the files on your server.
+**Search** in the sidebar opens the search page, with the search field in the bar at its top. Results come as you type, as one list with every kind mixed: artists (with round pictures), albums, songs, your playlists and public playlists from other listeners, each row saying what it is and who made it ("Song · MGMT"). The music catalog includes titles beyond the files on your server. When it is slow, matches from your server appear first and catalog matches join them when ready.
 
 - The list is ordered by how well each name matches what you typed and how well known it is: for "tate", Tate McRae comes before an artist named exactly TATE whom few people listen to, but an artist named exactly as you typed still comes before another artist's songs that only share part of a name. Music in your library, and what you play and like, rank higher.
 - **All**, **Songs**, **Albums**, **Artists**, **Playlists**, **Lyrics** and **Credits** above the list narrow it to one kind. A narrowed list goes on as you scroll (or with **Show more**). If the next part does not load, the list ends with **More results didn’t load** and **Try again**, keeping what it already shows.
