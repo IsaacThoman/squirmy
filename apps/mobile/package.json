@@ -69,7 +69,8 @@
         "buildFromSource": [
           "ExpoModulesCore",
           "ExpoModulesWorklets",
-          "ExpoModulesJSI"
+          "ExpoModulesJSI",
+          "ExpoRouter"
         ]
       }
     }
