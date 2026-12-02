@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
+import { frontScreen } from './frontScreen';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { forgetScreen, ScreenKeyContext, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
@@ -38,6 +39,10 @@ export function BrowseStack() {
   const colors = useColors();
   const route = useRoute();
   const visible = useNavigationState(state => isFront(state, route.key));
+  // Read from the state being rendered: `navigation.getState()` while the stack renders a push is
+  // the stack before it, which froze the page just pushed (front, but not yet in that state) after
+  // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
+  const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
@@ -45,8 +50,11 @@ export function BrowseStack() {
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
     // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
-    unstable_nativeProps: { freezeOnBlur: true, shouldFreeze: mounted && !(visible && isFront(navigation.getState(), screen.key)) },
-  }), [colors.background, mounted, visible]);
+    unstable_nativeProps: {
+      freezeOnBlur: true,
+      shouldFreeze: mounted && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+    },
+  }), [colors.background, front, mounted, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
