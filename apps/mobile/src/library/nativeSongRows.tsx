@@ -12,7 +12,7 @@ import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackState, usePlaybackActions, useSessionSelection, useTrackLoading } from '../playback';
 import type { SongListProps } from './SongList';
 import { sameRow, songRows, type SongRowItem } from './rows';
-import { nearView, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
+import { nearRows, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction, type TrackActionOptions } from './trackActions';
 import { useShownSubscription } from '../screenVisibility';
 
@@ -102,8 +102,10 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
     for (const section of shaped) {
       const range = ranges[section.listSection];
       const { noSwipes } = section;
-      section.rows.forEach((row, index) => {
-        if (!nearView(index, range)) return;
+      // Only the rows near the view are looked at: a section can be ten thousand songs.
+      const [from, to] = nearRows(range, section.rows.length);
+      for (let index = from; index <= to; index++) {
+        const row = section.rows[index]!;
         const id = section.ids[index]!;
         const state = stateOf(row);
         const key = stateKey(state, noSwipes);
@@ -112,7 +114,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
         if (item !== known?.item) cache.set(id, { row, key, item });
         next[id] = item;
         seen.add(id);
-      });
+      }
     }
     // Rows far from the view are dropped here as the list drops them (`useListData` says so): what
     // the list holds is what is kept up to date, and as much however far a long list is scrolled.
