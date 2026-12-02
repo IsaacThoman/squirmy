@@ -95,7 +95,7 @@ By default an app gets the original file, with byte ranges, so seeking works.
 
 Apps that negotiate streaming send their client profiles to `getTranscodeDecision`. Squirmy checks the advertised containers, codecs, limits and the account’s Wi-Fi streaming quality, since the request carries no network type. It can select HTTP streaming profiles including AAC, Opus and FLAC in fragmented MP4. If the decision requires a transcode, pass its `transcodeParams` to `getTranscodeStream` with the same media ID. The `offset` is in seconds. Negotiated streams use the shared encoder queue at playback priority by default.
 
-Cover art is served as the original when `size` is omitted or zero. A sized request gets a square rendition at the nearest of 96, 300, 600 and 1200 pixels at or above the request, capped at 1200. It gets JPEG by default and WebP when its `Accept` header explicitly allows `image/webp`. JPEG renditions are generated on first request and cached.
+Cover art is served as the original when `size` is omitted or zero. A sized request gets a square rendition at the nearest of 96, 160, 300, 600 and 1200 pixels at or above the request, capped at 1200. It gets JPEG by default and WebP when its `Accept` header explicitly allows `image/webp`. JPEG renditions are generated on first request and cached.
 
 A cover that cannot be served right now (its download failed within the last hour, or its file is gone and cannot be rebuilt) is left out of `coverArt` and the image URLs rather than handed out to fail. A song then shows its file's embedded picture if it has one.
 
