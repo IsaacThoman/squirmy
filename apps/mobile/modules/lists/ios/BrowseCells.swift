@@ -186,7 +186,7 @@ final class CollectionTitles {
 }
 
 /**
- * A collection as a tile (`TileButton`): its cover, then its title (up to four lines, five at
+ * A collection as a tile (`TileButton`): its cover, then its title (up to two lines, three at
  * accessibility sizes, cut in the middle, where editions of a release differ) and subtitle.
  * A tap opens it, zooming out of the cover; a long press shows its menu.
  */

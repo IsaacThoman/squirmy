@@ -15,6 +15,7 @@ import type {
   TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
+import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
@@ -158,16 +159,15 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
   const colors = useColors();
-  const large = isAccessibilitySize(useWindowDimensions().fontScale);
+  const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
-        {/* Up to four lines (five at accessibility sizes), cut in the middle: editions of one
-            release differ at the end of the title ("… (Acoustic Version)"), which a cut at the
-            end would hide, and in a narrow grid tile the qualifier alone can take two lines. */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(large ? 5 : 4), truncationMode('middle')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={large ? 2 : 1} />
+        {/* Cut in the middle (`tileLines`): editions of one release differ at the end of the
+            title ("… (Acoustic Version)"), which a cut at the end would hide. */}
+        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('middle')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
       </VStack>
     </VStack>
   </Button>;
