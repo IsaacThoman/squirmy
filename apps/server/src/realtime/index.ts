@@ -182,7 +182,11 @@ export async function publishChanges(target: Targets, changes: readonly EntityCh
   const extra = await related(keys)
   dropFor(target, keys, extra)
   if (extra) await notify({ kind: 'invalidate', target, keys: [], related: extra })
-  const seq = await syncSeq(target, entriesForChanges(parts))
+  const logged = await syncSeq(target, entriesForChanges(parts))
+  // Availability is set from the message itself, wherever a client keeps the entity: telling
+  // every client it is behind would have each of them ask the server for nothing new. The
+  // log keeps it for clients that reconnect.
+  const seq = parts.some((change) => change.kind !== 'availability') ? logged : undefined
   const base = Buffer.byteLength(JSON.stringify({ kind: 'changes', target, changes: [], seq }))
   let batch: EntityChange[] = []
   let size = base

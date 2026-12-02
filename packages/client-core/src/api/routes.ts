@@ -67,6 +67,7 @@ export const apiRoutes = {
   'sync.snapshot': 'GET /sync/snapshot',
   'sync.changes': 'GET /sync/changes',
   'sync.tracks': 'POST /sync/tracks',
+  'sync.rows': 'POST /sync/rows',
   'library.roots': 'GET /admin/library/roots',
   'library.createRoot': 'POST /admin/library/roots',
   'library.updateRoot': 'PATCH /admin/library/roots/:id',

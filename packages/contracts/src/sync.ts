@@ -13,7 +13,8 @@ import { PlaylistDetail } from './userdata.js'
  *   rows of the songs they list, and the Library's order. Its first page carries `seq`.
  * - `GET /sync/changes?since=<seq>` answers the current rows of what changed after `seq`
  *   (or `resync`, when that is too far back or too much), and the next `seq`.
- * - `POST /sync/tracks` answers rows of songs by key, for items a change listed but did not carry.
+ * - `POST /sync/tracks` answers rows of songs by key, for items a change listed but did not carry,
+ *   and `POST /sync/rows` rows of albums, artists and playlists the Library's order lists anew.
  * - The socket's `changes` and `invalidate` messages carry the `seq` they were recorded at,
  *   so a client knows when it is behind and asks for the changes.
  *
@@ -164,6 +165,30 @@ export const SyncChanges = z.object({
   library: SyncLibraryChange.nullable(),
 })
 export type SyncChanges = z.infer<typeof SyncChanges>
+
+/** Most albums, artists and playlists one `POST /sync/rows` asks for, of each. */
+export const SYNC_ROWS_LIMIT = 200
+
+/**
+ * `POST /sync/rows`: rows of albums, artists and playlists the Library's order lists and the
+ * client does not hold (an album back in the library after a scan re-added its files).
+ * Ids that are not in the user's library, or a playlist they cannot see, are left out.
+ */
+export const SyncRowsRequest = z.object({
+  albums: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
+  artists: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
+  playlists: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
+})
+export type SyncRowsRequest = z.infer<typeof SyncRowsRequest>
+
+/** The rows asked for, and the track rows their albums and playlists list. */
+export const SyncRows = z.object({
+  albums: z.array(SyncAlbum),
+  artists: z.array(SyncArtist),
+  playlists: z.array(SyncPlaylist),
+  tracks: z.array(TrackSummary),
+})
+export type SyncRows = z.infer<typeof SyncRows>
 
 /** Most track rows one `POST /sync/tracks` asks for. */
 export const SYNC_TRACKS_LIMIT = 1000
