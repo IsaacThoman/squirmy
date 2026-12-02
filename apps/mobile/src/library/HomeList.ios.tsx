@@ -15,7 +15,7 @@ import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
 import { stationSubtitle } from './pageText';
-import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
+import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 
@@ -24,7 +24,7 @@ export type { HomeListProps } from './homeRails';
 /** Room above each section of Home. */
 const sectionTop = 26;
 
-/** Jump back in is a grid of pills, two to a row, at most this many: what to pick up again, at a glance. */
+/** Jump back in is a grid of pills, two to a row (one at accessibility sizes), at most this many: what to pick up again, at a glance. */
 const pillSection = 'jump-back-in';
 const pillLimit = 8;
 /** A pill's cover, as `BrowseMetrics.pillHeight` draws it; between pills (`pillGap`). */
@@ -71,14 +71,16 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     for (const section of sections) {
       if (section.id === pillSection) {
         // Square covers fill the pill's start, its corners clipping them; round ones stay round.
-        // It has no title: the pills say what they are, and it leads the page.
-        const pillWidth = Math.floor((width - gutter * 2 - pillGap) / 2);
+        // It has no title: the pills say what they are, and it leads the page. At accessibility
+        // text sizes one to a row, as the grids drop a column, so a title wraps into words.
+        const columns = fontScale >= largeTextScale ? 1 : 2;
+        const pillWidth = Math.floor((width - gutter * 2 - pillGap * (columns - 1)) / columns);
         const pills = (rails.get(section.id) ?? []).slice(0, pillLimit).map(item => 'preset' in item
           ? stationTile(item, {
             size: pillCover, radius: 0, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
           }, source)
           : collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true }));
-        parts.push(gridSection(`pills:${section.id}`, pills, { columns: 2, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
+        parts.push(gridSection(`pills:${section.id}`, pills, { columns, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
