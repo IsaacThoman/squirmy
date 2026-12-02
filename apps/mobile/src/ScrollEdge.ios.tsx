@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { EdgeFade, edgeStops } from './edgeFade';
-import { scrollEdgeBlur, scrollEdgeReveal } from './edgeStops';
+import { scrollEdgeBlur, scrollEdgeFadeKind, scrollEdgeReveal } from './edgeStops';
 import type { ScrollEdgeProps } from './ScrollEdge';
 import { useAppearance } from './theme';
 
@@ -27,11 +27,13 @@ function useReduceTransparency() {
 /**
  * Soften artwork behind the status text and taper the material off within the safe area.
  * Below a pinned header, a shorter fade blends the clipped rows into the page colour.
+ * Under the status bar it is the blur alone on every page, a cover's backdrop included: no
+ * colour over it, so each page's top edge looks the same. `color` reaches only the fades.
  */
 export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }: ScrollEdgeProps) {
   const appearance = useAppearance();
   const reduce = useReduceTransparency();
-  const statusBar = solid > 0;
+  const fadeKind = scrollEdgeFadeKind(solid > 0, reduce);
   const fadeStart = solid * 0.44;
   const blurHeight = scrollEdgeBlur(solid, fade);
   const [from, to] = scrollEdgeReveal(solid, fade, contentGap);
@@ -41,9 +43,8 @@ export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }:
   }));
   return <Animated.View pointerEvents="none" style={[styles.edge, { height: reduce ? solid + fade : blurHeight }, reveal]}>
     {!reduce && ScrollBlur && <ScrollBlur tint={appearance} intensity={16} gradientMask={mask} style={StyleSheet.absoluteFill} />}
-    {reduce ? <EdgeFade solid={solid} fade={fade} color={color} /> : !statusBar ? <EdgeFade solid={0} fade={blurHeight} color={color} />
-      // Over a backdrop the blur alone would leave the page's own colour behind the status bar; it fades into it.
-      : color && <EdgeFade solid={solid * 0.5} fade={blurHeight - solid * 0.5} color={color} />}
+    {fadeKind === 'plain' ? <EdgeFade solid={solid} fade={fade} color={color} />
+      : fadeKind === 'underHeader' && <EdgeFade solid={0} fade={blurHeight} color={color} />}
   </Animated.View>;
 }
 
