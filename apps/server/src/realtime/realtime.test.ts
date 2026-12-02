@@ -8,7 +8,10 @@ import { buildApp } from '../app.js'
 import { db } from '../database/client.js'
 import { authSessions } from '../database/schema.js'
 import { hashToken } from '../lib/crypto.js'
+import { changes as syncChanges } from '../modules/sync/changes.js'
 import { currentSeq } from '../modules/sync/log.js'
+import { likeEntity } from '../modules/userdata/likes.js'
+import { createAlbum } from '../test/factories.js'
 import { useTestDatabase } from '../test/database.js'
 import { changeKeys, disconnectSockets, invalidate, publish, publishChanges, startRealtime } from './index.js'
 import type { RealtimeSocket } from './types.js'
@@ -172,13 +175,32 @@ describe('realtime', () => {
       for (const change of update.changes) if (change.kind === 'availability') received.push(...change.tracks.map((track) => track.id))
       if (received.length >= tracks.length) resolve()
     }))
+    const before = await currentSeq()
     await publishChanges('all', [{ kind: 'availability', tracks, albums: [] }])
     await all
     expect(received).toEqual(tracks.map((track) => track.id))
     expect(sequences.length).toBeGreaterThan(1)
-    expect(new Set(sequences)).toEqual(new Set([await currentSeq()]))
+    // Logged for clients that reconnect, but no client is told it is behind: the message carries the values.
+    expect(sequences.every((seq) => seq === undefined)).toBe(true)
+    expect(BigInt(await currentSeq())).toBeGreaterThan(BigInt(before))
     // The admin never saw the member's patch.
     expect(toAdmin.some((change) => change.kind === 'patch')).toBe(false)
+  })
+
+  it('announces a change only once it can be read: a heart’s message finds the like in the changes', async () => {
+    const memberClient = await open({ token: member.token })
+    const { tracks } = await createAlbum()
+    const recordingId = tracks[0]!.recordingId
+    const since = await currentSeq()
+    const patched = new Promise<string>((resolve) => memberClient.on('changes', (update) => {
+      if (update.seq && update.changes.some((change) => change.kind === 'patch' && change.id === recordingId)) resolve(update.seq)
+    }))
+    await likeEntity(member.id, 'track', recordingId)
+    const seq = await patched
+    // Read the moment the message arrives, as a client does.
+    const read = await syncChanges(member.id, { since })
+    expect(BigInt(read.seq)).toBeGreaterThanOrEqual(BigInt(seq))
+    expect(read.likes).toEqual([expect.objectContaining({ id: recordingId, likedAt: expect.any(String) })])
   })
 
   it('names the cached reads a change makes stale', () => {

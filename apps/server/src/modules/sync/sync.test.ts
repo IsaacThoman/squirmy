@@ -1,5 +1,5 @@
 import {
-  AlbumDetail, LIKED_SONGS_ID, LibraryItemsSort, PlaylistDetail, SYNC_TRACKS_LIMIT, SyncChanges, SyncSnapshotPage,
+  AlbumDetail, LIKED_SONGS_ID, LibraryItemsSort, PlaylistDetail, SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, SyncChanges, SyncRows, SyncSnapshotPage,
   SyncTracks, TrackPage, queryKeys, syncLibraryParts, syncTrackKey, type LibraryItem,
 } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
@@ -232,8 +232,66 @@ describe('library sync', () => {
     const globalSeq = await currentSeq()
     await publishChanges({ user: other.id }, [{ kind: 'updated', entity: 'album', ids: [albumId] }])
     const delta = await getChanges(user.headers, before)
-    expect(delta).toMatchObject({ seq: globalSeq, resync: false, albums: [], removedAlbums: [] })
+    expect(BigInt(delta.seq)).toBeGreaterThanOrEqual(BigInt(globalSeq))
+    expect(delta).toMatchObject({ seq: await currentSeq(), resync: false, albums: [], removedAlbums: [] })
     expect((await getChanges(user.headers, delta.seq)).seq).toBe(await currentSeq())
+  })
+
+  it('reads past a busy server’s changes elsewhere without counting them', async () => {
+    const user = await signIn()
+    const own = await createAlbum()
+    const before = await currentSeq()
+    // A scan or a delivery somewhere else: thousands of songs this user's library never lists.
+    await recordSync('all', Array.from({ length: 2_500 }, () => ({ entity: 'track' as const, id: newId() })))
+    await recordSync('all', [{ entity: 'library' }])
+    await likeEntity(user.id, 'album', own.albumId)
+    const delta = await getChanges(user.headers, before)
+    expect(delta.resync).toBe(false)
+    expect(delta.albums.map((album) => album.id)).toEqual([own.albumId])
+    expect(delta.seq).toBe(await currentSeq())
+    // Too many of the user's own still asks for a snapshot.
+    await recordSync({ user: user.id }, Array.from({ length: 2_001 }, () => ({ entity: 'track' as const, id: newId() })))
+    expect((await getChanges(user.headers, delta.seq)).resync).toBe(true)
+  })
+
+  it('reports an album that is gone, whoever’s change it was, and counts only likes of songs that exist', async () => {
+    const user = await signIn()
+    const own = await createAlbum()
+    await likeEntity(user.id, 'album', own.albumId)
+    await likeEntity(user.id, 'track', own.tracks[0]!.recordingId)
+    await db.insert(likes).values({ userId: user.id, entityType: 'recording', entityId: newId() })
+    const before = await currentSeq()
+    const other = await createAlbum()
+    await db.execute(sql`update albums set merged_into_id = ${other.albumId} where id = ${own.albumId}`)
+    await publishChanges('all', [{ kind: 'deleted', entity: 'album', ids: [own.albumId] }])
+    await invalidate({ user: user.id }, [queryKeys.likes()])
+    const delta = await getChanges(user.headers, before)
+    expect(delta.removedAlbums).toEqual([own.albumId])
+    expect(delta.liked?.count).toBe(1)
+  })
+
+  it('answers rows of library albums, artists and visible playlists it is asked for, and no others', async () => {
+    const user = await signIn()
+    const other = await createUser()
+    const own = await createAlbum()
+    const outside = await createAlbum()
+    await likeEntity(user.id, 'album', own.albumId)
+    const playlist = await createPlaylist(user.id, { name: 'Mine' })
+    await addPlaylistItems(user.id, playlist.id, [{ trackId: outside.tracks[0]!.recordingId, albumId: outside.albumId }])
+    const hidden = await createPlaylist(other.id, { name: 'Private' })
+    const request = (payload: Record<string, unknown>, headers: Record<string, string> = user.headers) =>
+      app.inject({ method: 'POST', url: '/api/v1/sync/rows', headers, payload })
+    const rows = body(await request({
+      albums: [own.albumId, outside.albumId], artists: [own.artist.id, outside.artist.id], playlists: [playlist.id, hidden.id],
+    }), SyncRows)
+    expect(rows.albums.map((album) => album.id)).toEqual([own.albumId])
+    expect(rows.artists.map((artist) => artist.id)).toEqual([own.artist.id])
+    expect(rows.playlists.map((one) => one.id)).toEqual([playlist.id])
+    const keys = rows.tracks.map(syncTrackKey)
+    for (const disc of rows.albums[0]!.discs) for (const track of disc.tracks) expect(keys).toContain(track.key)
+    expect(keys).toContain(rows.playlists[0]!.items[0]!.key)
+    expect((await request({ albums: Array.from({ length: SYNC_ROWS_LIMIT + 1 }, () => own.albumId) })).statusCode).toBe(400)
+    expect((await request({}, {})).statusCode).toBe(401)
   })
 
   it('resyncs for a broad invalidation, expired history, future cursor or too many distinct entities', async () => {
@@ -250,8 +308,20 @@ describe('library sync', () => {
     expect((await getChanges(user.headers, broad.seq)).resync).toBe(false)
     expect((await getChanges(user.headers, (BigInt(broad.seq) + 1n).toString())).resync).toBe(true)
 
-    const seq = await recordSync('all', Array.from({ length: 2_001 }, () => ({ entity: 'track', id: newId() })))
+    const seq = await recordSync({ user: user.id }, Array.from({ length: 2_001 }, () => ({ entity: 'track', id: newId() })))
     expect(await getChanges(user.headers, broad.seq)).toMatchObject({ seq, resync: true })
+  })
+
+  it('prunes old rows in batches and sends a client from before them for a snapshot', async () => {
+    const user = await signIn()
+    const before = await currentSeq()
+    const seq = (await recordSync('all', Array.from({ length: 6_000 }, () => ({ entity: 'track' as const, id: newId() }))))!
+    await db.execute(sql`update sync_changes set created_at = now() - interval '15 days' where seq <= ${BigInt(seq)}`)
+    await pruneSyncLog()
+    const [left] = await db.execute<{ count: number }>(sql`select count(*)::int as count from sync_changes where seq <= ${BigInt(seq)}`)
+    expect(left!.count).toBe(0)
+    expect((await getChanges(user.headers, before)).resync).toBe(true)
+    expect((await getChanges(user.headers, seq)).resync).toBe(false)
   })
 
   it('validates route access, cursors and hydration keys', async () => {
