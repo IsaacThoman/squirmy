@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncPlaylist, type TrackSummary } from '@squirmy/contracts'
+import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncPlaylist, type SyncRows, type SyncRowsRequest, type TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
 import { libraryItemOrders } from '../catalog/library-items.js'
+import { albumIsMember, artistIsMember } from '../catalog/library.js'
 import { syncAlbumDetail } from '../catalog/pages.js'
 import { uuidArray } from '../catalog/sql.js'
 import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
@@ -91,6 +92,34 @@ export async function syncPlaylist(userId: string, id: string) {
     if (error instanceof AppError && error.code === 'playlist_not_found') return null
     throw error
   }
+}
+
+/** Of `ids`, the albums or artists in the user's library. */
+export async function libraryMembers(userId: string, entity: 'album' | 'artist', ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const member = entity === 'album' ? albumIsMember : artistIsMember
+  const rows = await db.execute<{ id: string }>(sql`
+    select a.id from ${sql.identifier(entity === 'album' ? 'albums' : 'artists')} a where a.id = any(${uuidArray(ids)})
+      and a.merged_into_id is null and ${member('a.id', userId)}`)
+  return new Set(rows.map(({ id }) => id))
+}
+
+/** `POST /sync/rows`: the rows the Library's order lists that a client lacks, with their track rows. */
+export async function syncRows(userId: string, request: SyncRowsRequest): Promise<SyncRows> {
+  const [albumIds, artistIds] = await Promise.all([
+    libraryMembers(userId, 'album', request.albums),
+    libraryMembers(userId, 'artist', request.artists),
+  ])
+  const [albums, artists] = await Promise.all([syncAlbums(userId, [...albumIds]), syncArtists(userId, [...artistIds])])
+  const playlists: SyncPlaylist[] = []
+  const tracks = [...albums.tracks]
+  for (const id of request.playlists) {
+    const row = await syncPlaylist(userId, id)
+    if (!row) continue
+    playlists.push(row.playlist)
+    tracks.push(...row.tracks)
+  }
+  return { albums: albums.albums, artists, playlists, tracks: uniqueTracks(tracks) }
 }
 
 export function uniqueTracks(tracks: readonly TrackSummary[]): TrackSummary[] {
