@@ -30,13 +30,6 @@ function useTabMounted(visible: boolean): boolean {
 type StackState = { index: number; routes: readonly { key: string }[] };
 const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
 
-/** The key of the front screen of the stack under the tab route `tabKey`, in the navigation state being rendered. */
-function frontScreen(state: { routes: readonly { key: string; state?: unknown }[] }, tabKey: string): string | undefined {
-  const stack = state.routes.find(one => one.key === tabKey)?.state as { index?: number; routes?: readonly { key?: string }[] } | undefined;
-  if (!stack?.routes?.length) return undefined;
-  return stack.routes[stack.index ?? stack.routes.length - 1]?.key;
-}
-
 /**
  * A tab's stack. Only its front screen in the selected tab runs: the others are frozen
  * (react-native-screens keeps showing their last frame, so the swipe back and the zoom back
