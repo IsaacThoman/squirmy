@@ -119,6 +119,9 @@ describe('searchNoticeText', () => {
 
   it('says offline what the device can search, or that the TV needs the server', () => {
     expect(searchNoticeText('offline', { ...words, device: 'iPhone' })?.title).toBe('Nothing on this iPhone matches');
+    expect(searchNoticeText('offline', { ...words, device: 'iPad' })).toMatchObject({
+      title: 'Nothing on this iPad matches', description: 'While you’re offline, Search finds your downloads and the library saved on this iPad.',
+    });
     expect(searchNoticeText('offline', { ...words, device: 'Apple TV' })).toMatchObject({ title: 'You’re offline', description: 'Search needs your server.' });
   });
 

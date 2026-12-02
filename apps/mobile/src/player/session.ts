@@ -11,6 +11,7 @@ export function deviceIcon(kind: DeviceInfo['kind']): string {
   switch (kind) {
     case 'ios':
     case 'android': return 'iphone';
+    case 'ipad': return 'ipad';
     case 'tv': return 'appletv.fill';
     case 'web':
     case 'desktop': return 'laptopcomputer';
@@ -56,10 +57,10 @@ export function deviceRows(
   const known = activeDeviceId === null || activeDeviceId === thisDevice.id || others.some(device => device.id === activeDeviceId);
   const waiting = !known && away?.id === activeDeviceId ? away : null;
   // The session can also name a player before the device list has caught up with it (it just
-  // connected). Without a row of its own the output would fall back to this phone, and the
+  // connected). Without a row of its own the output would fall back to this device, and the
   // sheet would say "Playing on This iPhone" while the phone is silent.
   if (!known) others.push({ ...(waiting?.device ?? { name: 'Another device', kind: 'other' as const, isCurrent: false, lastSeenAt: now }), id: activeDeviceId, canPlay: !waiting, isActive: true });
-  const thisName = `This ${onTv ? 'Apple TV' : thisDevice.kind === 'ios' ? 'iPhone' : 'phone'}`;
+  const thisName = `This ${onTv ? 'Apple TV' : thisDevice.kind === 'ios' ? 'iPhone' : thisDevice.kind === 'ipad' ? 'iPad' : 'phone'}`;
   return [thisDevice, ...others].map(device => {
     const active = device.id === activeDeviceId;
     const isThisDevice = device.id === thisDevice.id;
@@ -90,6 +91,7 @@ export function whereItPlays(output: Pick<DeviceRow, 'name' | 'reconnecting'>, v
 function kindName(kind: DeviceInfo['kind']): string {
   switch (kind) {
     case 'ios': return 'iPhone';
+    case 'ipad': return 'iPad';
     case 'android': return 'Android';
     case 'tv': return 'Apple TV';
     case 'web': return 'Web browser';

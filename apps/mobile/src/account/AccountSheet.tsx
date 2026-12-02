@@ -12,6 +12,7 @@ import { appVersion, displayAddress, serverVersion } from './address';
 import { unsavedSignIn, useAccount, useSignedInApi } from './AccountProvider';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
+import { deviceNoun } from '../thisDevice';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -37,7 +38,7 @@ export function AccountSheet() {
   const others = accounts.filter(account => !account.current);
   // Downloads belong to this account on this server and wait for its next sign-in; Storage removes them.
   const signOutMessage = kept && downloads
-    ? `You can sign back in at any time. The ${plural(downloads.count, 'song')} (${formatBytes(downloads.usedBytes)}) you downloaded stay on this ${Platform.OS === 'ios' ? 'iPhone' : 'phone'} for then; remove them in Settings, under Storage.`
+    ? `You can sign back in at any time. The ${plural(downloads.count, 'song')} (${formatBytes(downloads.usedBytes)}) you downloaded stay on this ${deviceNoun()} for then; remove them in Settings, under Storage.`
     : 'You can sign back in at any time.';
   // The sheet closes first, and the account goes once it is off screen: otherwise the next
   // screen appears beneath a sheet still showing this account while it slides away.

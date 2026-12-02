@@ -6,8 +6,10 @@ import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-route
 import { errorMessage } from '@/api/errors'
 import { useFolderListing } from '@/api/folders'
 import { useApi } from '@/api/services'
-import { safeNext, setSetupDone, setSignedInUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
-import { LoginView, RegisterView, SetupAccountView, SetupDoneView, SetupLibraryView, TwoFactorView } from '@/components/auth/AuthViews'
+import { useAccountDeletion, useLogout } from '@/auth/actions'
+import { safeNext, setSetupDone, setSignedInUser, useCurrentUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
+import { LoginView, PendingView, SetupAccountView, SetupDoneView, SetupLibraryView, SignupView, TwoFactorView } from '@/components/auth/AuthViews'
+import { DeleteAccountDialog } from '@/components/settings/DeleteAccountDialog'
 import { webDevice } from '@/lib/device'
 import { browserSupportsPasskeys, getPasskey, passkeyCancelled } from '@/lib/passkeys'
 import { ssoMessage, startSso } from '@/lib/sso'
@@ -64,7 +66,7 @@ export function LoginPage() {
     <LoginView
       serverName={status!.serverName}
       version={status!.version}
-      inviteRequired={status!.registrationRequiresInvite}
+      newAccounts={status!.newAccounts}
       notice={notice}
       onSubmit={submitPassword}
       onPasskey={passkeys ? signInWithPasskey : undefined}
@@ -75,20 +77,44 @@ export function LoginPage() {
   )
 }
 
-export function RegisterPage() {
+export function SignupPage() {
   const api = useApi()
-  const [params] = useSearchParams()
   const { data: status } = useSetupStatus()
   const signedIn = useSignedIn()
-  const register = useMutation({ mutationFn: api.auth.register, onSuccess: response => signedIn(response.user), meta: { inline: true } })
+  const signup = useMutation({ mutationFn: api.auth.signup, onSuccess: response => signedIn(response.user), meta: { inline: true } })
   return (
-    <RegisterView
+    <SignupView
       serverName={status!.serverName}
       version={status!.version}
-      inviteCode={params.get('invite') ?? ''}
-      inviteRequired={status!.registrationRequiresInvite}
-      onSubmit={request => register.mutateAsync({ ...request, device: webDevice() })}
+      newAccounts={status!.passwordLoginEnabled ? status!.newAccounts : 'off'}
+      onSubmit={request => signup.mutateAsync({ ...request, device: webDevice() })}
     />
+  )
+}
+
+/**
+ * A signed-up account an admin has not approved yet. The socket is open, so the approval
+ * (which asks every open page who is signed in) moves this page into the app.
+ */
+export function PendingPage() {
+  const user = useCurrentUser()
+  const { data: status } = useSetupStatus()
+  const logout = useLogout()
+  const [deleting, setDeleting] = useState(false)
+  const deletion = useAccountDeletion(deleting)
+  const serverName = status!.serverName
+  return (
+    <>
+      <PendingView
+        serverName={serverName}
+        version={status!.version}
+        username={user.username}
+        message={status!.pendingMessage}
+        onSignOut={logout}
+        onDeleteAccount={() => setDeleting(true)}
+      />
+      <DeleteAccountDialog open={deleting} onOpenChange={setDeleting} username={user.username} serverName={serverName} {...deletion} />
+    </>
   )
 }
 

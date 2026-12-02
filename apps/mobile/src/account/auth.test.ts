@@ -1,10 +1,10 @@
 import { ApiError } from '@squirmy/client-core';
 import type { User } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { expiredNotice, reduceAuth, signInErrorMessage, ssoErrorMessage, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
+import { deletedNotice, expiredNotice, reduceAuth, signInErrorMessage, ssoErrorMessage, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
 
-const server = { url: 'https://music.example.com', name: 'Home', version: '1.0.0', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false };
-const other = { url: 'http://192.168.1.20:4747', name: 'Studio', version: '1.0.0', registrationRequiresInvite: false, wantlistEnabled: false, sharingEnabled: false };
+const server = { url: 'https://music.example.com', name: 'Home', version: '1.0.0', newAccounts: 'approval' as const, pendingMessage: 'Hang on.', wantlistEnabled: false, sharingEnabled: false };
+const other = { url: 'http://192.168.1.20:4747', name: 'Studio', version: '1.0.0', newAccounts: 'open' as const, pendingMessage: 'Hang on.', wantlistEnabled: false, sharingEnabled: false };
 const user: User = {
   id: '6f1c2e4a-1d2b-4c3d-8e9f-0a1b2c3d4e5f', username: 'ada', displayName: null, role: 'member',
   canUpload: false, canAcquire: false, createdAt: '2026-11-20T08:00:00.000Z', disabled: false, explicitRestricted: false, allowsExplicit: true, blockedArtistIds: [],
@@ -52,6 +52,24 @@ describe('reduceAuth', () => {
       .toEqual({ status: 'signIn', server: other, notice: null });
   });
 
+  it('waits on its own screen until an admin approves the account, then opens the app', () => {
+    const waiting = { ...user, role: 'pending' as const };
+    const pending = run({ status: 'signIn', server, notice: null }, { type: 'signedIn', token: 'token-1', user: waiting });
+    expect(pending).toEqual({ status: 'pending', server, token: 'token-1', user: waiting });
+    expect(run({ status: 'restoring' }, { type: 'restored', server, token: 'token-1', user: waiting }).status).toBe('pending');
+    // The admin's message changing stays on the waiting screen.
+    expect(run(pending, { type: 'serverLoaded', server: { ...server, pendingMessage: 'Soon.' } })).toMatchObject({ status: 'pending', server: { pendingMessage: 'Soon.' } });
+    expect(run(pending, { type: 'userLoaded', user })).toEqual(signedIn);
+    expect(run(pending, { type: 'signedOut' })).toEqual({ status: 'signIn', server, notice: null });
+    expect(run(pending, { type: 'unauthorized', token: 'token-1' })).toEqual({ status: 'signIn', server, notice: expiredNotice });
+  });
+
+  it('says why sign-in shows once the account is deleted', () => {
+    expect(run(signedIn, { type: 'deleted' })).toEqual({ status: 'signIn', server, notice: deletedNotice });
+    expect(run({ status: 'pending', server, token: 'token-1', user: { ...user, role: 'pending' } }, { type: 'deleted' }))
+      .toEqual({ status: 'signIn', server, notice: deletedNotice });
+  });
+
   it('switches server from sign-in or signed in, remembering the last one', () => {
     expect(run(signedIn, { type: 'switchServer' })).toEqual({ status: 'connect', previous: server });
     expect(run({ status: 'signIn', server, notice: expiredNotice }, { type: 'switchServer' })).toEqual({ status: 'connect', previous: server });
@@ -91,7 +109,7 @@ describe('signInErrorMessage', () => {
     expect(signInErrorMessage(new ApiError(429, 'rate_limited', 'Too many attempts. Try again in 42 seconds.'), 'Home'))
       .toBe('Too many attempts. Try again in 42 seconds.');
     expect(signInErrorMessage(new ApiError(0, 'network_error', 'Network request failed'), 'Home')).toMatch(/reach Home/);
-    expect(signInErrorMessage(new ApiError(400, 'invalid_invite', 'That invite code is not valid'), 'Home')).toMatch(/invite code/);
+    expect(signInErrorMessage(new ApiError(403, 'signup_disabled', 'This server isn’t taking new accounts'), 'Home')).toMatch(/Home isn’t taking new accounts/);
     expect(signInErrorMessage(new ApiError(409, 'username_taken', 'That username is taken'), 'Home')).toMatch(/taken/);
     expect(signInErrorMessage(new ApiError(500, 'internal_error', 'Something went wrong'), 'Home')).toMatch(/Home ran into a problem/);
     expect(signInErrorMessage(new ApiError(401, 'invalid_code', 'That code is not right.'), 'Home')).toMatch(/recovery code/);
