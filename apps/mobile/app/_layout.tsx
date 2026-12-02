@@ -8,6 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
 import { CarPlayController } from '../src/carplay/CarPlayController';
 import { LibraryProvider } from '../src/data/library';
+import { KeptArtworkProvider } from '../src/data/artwork';
 import { RealtimeProvider } from '../src/data/realtime';
 import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
@@ -50,13 +51,15 @@ export default function RootLayout() {
                 <LibraryProvider>
                   <DownloadsProvider>
                     <StreamingCacheProvider>
-                      <PlaybackProvider>
-                        <CarPlayController />
-                        <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
-                        <SystemSurfaces />
-                        {BenchRunner && <BenchRunner />}
-                        <Routes />
-                      </PlaybackProvider>
+                      <KeptArtworkProvider>
+                        <PlaybackProvider>
+                          <CarPlayController />
+                          <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
+                          <SystemSurfaces />
+                          {BenchRunner && <BenchRunner />}
+                          <Routes />
+                        </PlaybackProvider>
+                      </KeptArtworkProvider>
                     </StreamingCacheProvider>
                   </DownloadsProvider>
                 </LibraryProvider>

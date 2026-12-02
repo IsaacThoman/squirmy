@@ -3,7 +3,7 @@ import type { SessionQueue } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { joinSaved, sameQueue, splitSaved } from './sessionHalves';
 
-const queue = (): SessionQueue => ({ queue: [], history: [], autoplayQueue: [], playOrder: [], playedInCycle: [] });
+const queue = (): SessionQueue => ({ manual: [], queue: [], history: [], autoplayQueue: [], playOrder: [], playedInCycle: [] });
 const saved = (q = queue()) => ({ version: 3, state: {}, queue: q, pending: [], savedAt: 10 }) as unknown as SavedSession;
 
 describe('saved session halves', () => {

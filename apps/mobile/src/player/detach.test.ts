@@ -27,9 +27,10 @@ describe('detachedHeader', () => {
 
 describe('hasQueueToBring', () => {
   it('is false only with no current entry and an empty queue', () => {
-    expect(hasQueueToBring({ current: null }, { queue: [] })).toBe(false);
-    expect(hasQueueToBring({ current: entry }, { queue: [] })).toBe(true);
-    expect(hasQueueToBring({ current: null }, { queue: [entry] })).toBe(true);
+    expect(hasQueueToBring({ current: null }, { manual: [], queue: [] })).toBe(false);
+    expect(hasQueueToBring({ current: entry }, { manual: [], queue: [] })).toBe(true);
+    expect(hasQueueToBring({ current: null }, { manual: [], queue: [entry] })).toBe(true);
+    expect(hasQueueToBring({ current: null }, { manual: [entry], queue: [] })).toBe(true);
   });
 });
 

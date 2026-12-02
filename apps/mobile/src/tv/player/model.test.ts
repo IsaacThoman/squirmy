@@ -8,14 +8,14 @@ const entry = (id: string): QueueEntry => ({ id, trackId: `t-${id}`, albumId: nu
 const ids = (slots: ReturnType<typeof carouselSlots>) => slots.map(slot => `${slot.offset}:${slot.entry.id}`);
 
 describe('carouselSlots', () => {
-  const queue = { history: [entry('h1'), entry('h2'), entry('h3')], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
+  const queue = { history: [entry('h1'), entry('h2'), entry('h3')], manual: [entry('m1')], queue: [entry('q1')], autoplayQueue: [entry('a1'), entry('a2')] };
 
-  it('lines up everything played, the one playing and what plays next', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: false }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:q1']);
+  it('lines up everything played, the one playing and what plays next, the songs queued by hand first', () => {
+    expect(ids(carouselSlots({ current: entry('c'), autoplay: false }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:m1', '2:q1']);
   });
 
   it('follows the queue with the autoplay suggestions while autoplay is on', () => {
-    expect(ids(carouselSlots({ current: entry('c'), autoplay: true }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:q1', '2:a1', '3:a2']);
+    expect(ids(carouselSlots({ current: entry('c'), autoplay: true }, queue))).toEqual(['-3:h1', '-2:h2', '-1:h3', '0:c', '1:m1', '2:q1', '3:a1', '4:a2']);
   });
 
   it('shows nothing while nothing plays', () => {
@@ -26,7 +26,7 @@ describe('carouselSlots', () => {
 describe('browsing the carousel', () => {
   const history = Array.from({ length: 6 }, (_, index) => entry(`h${index}`));
   const queued = Array.from({ length: 8 }, (_, index) => entry(`q${index}`));
-  const slots = carouselSlots({ current: entry('c'), autoplay: false }, { history, queue: queued, autoplayQueue: [] });
+  const slots = carouselSlots({ current: entry('c'), autoplay: false }, { history, manual: [], queue: queued, autoplayQueue: [] });
 
   it('draws the covers around the one in the middle, and always the song playing', () => {
     expect(ids(carouselWindow(slots, 0))).toEqual(['-3:h3', '-2:h4', '-1:h5', '0:c', '1:q0', '2:q1', '3:q2']);
@@ -51,12 +51,13 @@ describe('browsing the carousel', () => {
     expect([-1, 0, 1].map(offset => canFocusCover(offset, 0, 'lyrics'))).toEqual([false, false, false]);
   });
 
-  it('places a cover ahead in the queue, then among the suggestions after it', () => {
-    expect(queuePlace(0, 3, 2)).toBeUndefined();
-    expect(queuePlace(-2, 3, 2)).toBeUndefined();
-    expect(queuePlace(1, 3, 2)).toEqual({ index: 0, total: 3, autoplay: false });
-    expect(queuePlace(3, 3, 2)).toEqual({ index: 2, total: 3, autoplay: false });
-    expect(queuePlace(4, 3, 2)).toEqual({ index: 0, total: 2, autoplay: true });
+  it('places a cover ahead among the songs queued by hand, the rest of the context, then the suggestions', () => {
+    expect(queuePlace(0, 1, 3, 2)).toBeUndefined();
+    expect(queuePlace(-2, 1, 3, 2)).toBeUndefined();
+    expect(queuePlace(1, 1, 3, 2)).toEqual({ index: 0, total: 1, list: 'manual' });
+    expect(queuePlace(2, 1, 3, 2)).toEqual({ index: 0, total: 3, list: 'context' });
+    expect(queuePlace(4, 1, 3, 2)).toEqual({ index: 2, total: 3, list: 'context' });
+    expect(queuePlace(5, 1, 3, 2)).toEqual({ index: 0, total: 2, list: 'autoplay' });
   });
 
   it('plays the cover selected', () => {
@@ -65,7 +66,7 @@ describe('browsing the carousel', () => {
 });
 
 describe('slideFrom', () => {
-  const before = carouselSlots({ current: entry('c'), autoplay: false }, { history: [entry('h')], queue: [entry('n')], autoplayQueue: [] });
+  const before = carouselSlots({ current: entry('c'), autoplay: false }, { history: [entry('h')], manual: [], queue: [entry('n')], autoplayQueue: [] });
 
   it('slides from the right when playback moves on, and from the left when it goes back', () => {
     expect(slideFrom(before, 'n')).toBe(1);

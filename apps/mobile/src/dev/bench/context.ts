@@ -47,6 +47,8 @@ export type Deps = {
   actions: PlaybackActions;
   session: SessionAccess;
   closePlayer: () => void;
+  /** Delivers an `invalidate` message as the server's socket would. */
+  serverInvalidate: (keys: readonly (readonly unknown[])[]) => void;
   host: Host;
   fixtures: Fixtures;
   conditions: readonly Condition[];
