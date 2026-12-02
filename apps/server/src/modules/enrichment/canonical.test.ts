@@ -46,6 +46,19 @@ describe('chooseCanonicalRelease', () => {
       ['ten-later', 'official', 10, '2013-01-01', 'CD'],
       ['eleven-later', 'official', 11, '2014-01-01', 'CD'],
     ], 'eleven-early'],
+    // PinkPantheress's Heaven Knows: every pressing is out the same day and the CD's MBID sorts
+    // first, but the CD has a solo "Nice to meet you" and a longer "Feelings" no store sells.
+    ['a digital release over a CD out the same day, and both over vinyl and cassettes', [
+      ['194a-vinyl', 'official', 13, '2023-11-10', '12" Vinyl'],
+      ['1c87-cassette', 'official', 13, '2023-11-10', 'Cassette'],
+      ['3509-cd', 'official', 13, '2023-11-10', 'CD'],
+      ['5771-digital', 'official', 13, '2023-11-10', 'Digital Media'],
+      ['b56c-digital', 'official', 13, '2023-11-10', 'Digital Media'],
+    ], '5771-digital'],
+    ['an earlier CD over a later digital release', [
+      ['a-digital', 'official', 10, '2009-06-01', 'Digital Media'],
+      ['b-cd', 'official', 10, '1994-03-01', 'CD'],
+    ], 'b-cd'],
     ['the MBID breaks a full tie', [
       ['b-same', 'official', 8, '2020-05-05', 'CD'],
       ['a-same', 'official', 8, '2020-05-05', 'CD'],
@@ -99,7 +112,7 @@ describe('namedEditions', () => {
     expect(standardRelease({ title: 'So Close to What', releases })!.mbid).toBe('cd')
     // A group whose releases are all titled otherwise picks from them all.
     expect(standardRelease({ title: 'So close to what (album)', releases })!.mbid).toBe('exclusive-21')
-    expect(namedEditions({ title: 'So Close to What', releases }).map((release) => release.mbid)).toEqual(['deluxe-cd'])
+    expect(namedEditions({ title: 'So Close to What', releases }).map((release) => release.mbid)).toEqual(['deluxe-digital'])
   })
 
   it('lists several editions by date, and none for a group of one title', () => {
