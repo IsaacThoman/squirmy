@@ -57,12 +57,13 @@ describe('the Library\'s All', () => {
   let quiet: Awaited<ReturnType<typeof createAlbum>>
   let roadTrip: string
   let zed: { id: string; name: string }
+  let moss: { id: string; name: string }
 
   beforeAll(async () => {
     app = await buildApp()
     user = await signIn({ username: 'listener', settings: { libraryIncludesServerMusic: true } })
     const other = await createUser({ username: 'other' })
-    const moss = await createArtist({ name: 'Moss' })
+    moss = await createArtist({ name: 'Moss' })
     zed = await createArtist({ name: 'Zed' })
     const lone = await createArtist({ name: 'Lone' })
     const ghost = await createArtist({ name: 'Ghost' })
@@ -85,7 +86,7 @@ describe('the Library\'s All', () => {
       { id: hidden, ownerId: other.id, name: 'Hidden', createdAt: day(8) },
     ])
     await db.insert(likes).values([
-      // A saved album without files: Quiet, and Zed with it.
+      // A saved album without files: Quiet. Zed, its artist, is not hearted, so stays out.
       { userId: user.id, entityType: 'album', entityId: quiet.albumId, createdAt: day(3) },
       { userId: user.id, entityType: 'artist', entityId: lone.id, createdAt: day(4) },
       { userId: user.id, entityType: 'recording', entityId: bright.tracks[0]!.recordingId, createdAt: day(6) },
@@ -108,13 +109,13 @@ describe('the Library\'s All', () => {
 
   it('lists albums, artists, playlists and Liked Songs together in every order, page by page', async () => {
     const expected: Record<Exclude<LibraryItemsSort, 'played'>, string[]> = {
-      // When each entered the library; Quiet and Zed tie on day 3 and go by id, newest first.
-      recent: ['Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet', 'Zed', 'Road Trip', 'Bright'],
-      title: ['Bright', 'Evening', 'Liked Songs', 'Lone', 'Moss', 'Quiet', 'Road Trip', 'Zed'],
+      // When each entered the library. Zed is not in it: saving Quiet does not bring in its artist.
+      recent: ['Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet', 'Road Trip', 'Bright'],
+      title: ['Bright', 'Evening', 'Liked Songs', 'Lone', 'Moss', 'Quiet', 'Road Trip'],
       // By creator: Liked Songs and Road Trip are the listener's, an artist leads its own albums.
-      artist: ['Liked Songs', 'Road Trip', 'Lone', 'Moss', 'Bright', 'Evening', 'Zed', 'Quiet'],
+      artist: ['Liked Songs', 'Road Trip', 'Lone', 'Moss', 'Bright', 'Evening', 'Quiet'],
       // Only albums have a year; the rest follow by title.
-      year: ['Quiet', 'Bright', 'Evening', 'Liked Songs', 'Lone', 'Moss', 'Road Trip', 'Zed'],
+      year: ['Quiet', 'Bright', 'Evening', 'Liked Songs', 'Lone', 'Moss', 'Road Trip'],
     }
     for (const [sort, names] of Object.entries(expected)) {
       for (const limit of [1, 2, 3, 50]) expect(await walk(`?sort=${sort}`, limit), `${sort} by ${limit}`).toEqual(names)
@@ -123,19 +124,21 @@ describe('the Library\'s All', () => {
 
   it('puts what was played first, most recent first, then the rest by when it was added', async () => {
     // Nothing played yet: the recently added order.
-    expect(await walk('', 50)).toEqual(['Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet', 'Zed', 'Road Trip', 'Bright'])
+    expect(await walk('', 50)).toEqual(['Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet', 'Road Trip', 'Bright'])
 
+    // Zed was played from, but is not hearted: playing never adds to the library.
+    await played('artist', moss.id, day(31))
     await played('artist', zed.id, day(32))
     await played('album', bright.albumId, day(33))
     await played('playlist', roadTrip, day(34))
-    const order = ['Road Trip', 'Bright', 'Zed', 'Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet']
+    const order = ['Road Trip', 'Bright', 'Moss', 'Liked Songs', 'Evening', 'Lone', 'Quiet']
     for (const limit of [1, 2, 3, 4, 50]) expect(await walk('', limit), `by ${limit}`).toEqual(order)
     expect(await walk('?sort=played', 2)).toEqual(order)
 
     const first = await page('?limit=4')
-    expect(first.items.map((item) => item.playedAt)).toEqual([day(34).toISOString(), day(33).toISOString(), day(32).toISOString(), null])
+    expect(first.items.map((item) => item.playedAt)).toEqual([day(34).toISOString(), day(33).toISOString(), day(31).toISOString(), null])
     expect(first.items[1]).toMatchObject({ kind: 'album', album: { id: bright.albumId, title: 'Bright' } })
-    expect(first.items[2]).toMatchObject({ kind: 'artist', artist: { id: zed.id, name: 'Zed', inLibrary: true } })
+    expect(first.items[2]).toMatchObject({ kind: 'artist', artist: { id: moss.id, name: 'Moss', inLibrary: true } })
 
     // Playing Liked Songs again moves it to the front.
     await played('liked', LIKED_SONGS_ID, day(35))

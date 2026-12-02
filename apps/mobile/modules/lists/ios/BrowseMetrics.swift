@@ -103,7 +103,8 @@ enum BrowseMetrics {
 
   // MARK: Tiles (`TileButton`)
 
-  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 5 : 4 }
+  /** As `tileLines` (`library/tileLines.ts`): two lines of title and one of subtitle, one more of each at accessibility sizes. */
+  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
   static func subtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
 
   /** A tile's titles under its cover. */

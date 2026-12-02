@@ -93,11 +93,15 @@ describe('userdata', () => {
       expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'track', id: track, fields: { liked: false, inLibrary: false } }])
       changed.mockClear()
       await call(mira, { method: 'PUT', url: `/me/likes/album/${album.albumId}` })
-      // A saved album puts its artists in the library; its songs join as their files arrive.
+      // A saved album's songs join as their files arrive. Its artists stay out of the library
+      // (only their own heart brings them in), so nothing is said about them.
       const albumChanges = changed.mock.calls[0]![1]
       expect(albumChanges[0]).toEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: true, library: 'saved' } })
-      expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { inLibrary: true } })
+      expect(albumChanges.filter((change) => change.kind === 'patch' && change.entity === 'artist')).toEqual([])
       expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'track', id: track, fields: { inLibrary: false } })
+      changed.mockClear()
+      await call(mira, { method: 'PUT', url: `/me/likes/artist/${album.artist.id}` })
+      expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { liked: true, inLibrary: true } }])
     })
 
     it('patches the album page a hearted bonus track is filed under', async () => {
