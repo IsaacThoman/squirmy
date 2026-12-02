@@ -33,7 +33,7 @@ import { idleReturnLabel, idleReturnNote, idleReturnOptions, useIdleReturnSettin
 import { TabRoot } from './Sidebar';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
-const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or in the web app. Once connected, what you play on Apple TV is sent too.';
+const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or iPad, or in the web app. Once connected, what you play on Apple TV is sent too.';
 
 /**
  * The system's Settings layout: the app's mark on the left with a word about the focused row
