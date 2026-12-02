@@ -2,7 +2,7 @@ import { hasSearchFacets, type SearchQuery, type AlbumSummary, type SearchKind, 
 import { matchKey } from '../../lib/text.js'
 import { explicitAllowed, withoutExplicit } from '../catalog/explicit.js'
 import { albumSummaries, artistSummaries, trackSummaries } from '../catalog/summaries.js'
-import { warmDetail } from '../enrichment/detail.js'
+import { warmArtist } from '../enrichment/detail.js'
 import { searchLibrary } from './library.js'
 import { labelFreeKey } from './keys.js'
 import { materialize, type StubIds } from './materialize.js'
@@ -102,7 +102,7 @@ export async function catalogPage(userId: string, query: SearchQuery, options: {
   // stub album is gray until its track list arrives. Start on what the user is likely to
   // open: the top result, then the first albums without a track list (warm.ts).
   if (offset === 0) {
-    if (answer.top?.type === 'artist') warmDetail('artist', answer.top.id)
+    if (answer.top?.type === 'artist') warmArtist(answer.top.id)
     warmAlbums([
       ...(answer.top?.type === 'album' ? [answer.top.id] : []),
       ...answer.albums.filter((album) => album.trackCount === 0).map((album) => album.id),

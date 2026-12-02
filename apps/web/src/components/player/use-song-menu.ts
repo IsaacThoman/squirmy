@@ -17,6 +17,8 @@ export type SongMenuOptions = {
   unavailable?: boolean
   /** An Up next entry: Play next and Move to end move it in the queue (`TrackMenuOptions.queued`). */
   queued?: { entryId: string; index: number; count: number }
+  /** An entry of Next from or Autoplay: Play next and Add to queue move it into Next in queue. */
+  joins?: string
   /** Before going to another page, as Now Playing closes over the page. */
   onNavigate?: () => void
   /** Entries after the song's own, for where it plays: Track info in Now Playing. */
@@ -29,7 +31,7 @@ export type SongMenuOptions = {
  * the library and the song's album and artists. Built when asked, so a row that never opens it
  * builds nothing.
  */
-export function useSongMenuEntries({ track, unavailable = false, queued, onNavigate, extraMenu }: SongMenuOptions): () => MenuEntry[] {
+export function useSongMenuEntries({ track, unavailable = false, queued, joins, onNavigate, extraMenu }: SongMenuOptions): () => MenuEntry[] {
   const navigate = useNavigate()
   const viewer = useViewer()
   const controls = usePlayerControls()
@@ -38,6 +40,7 @@ export function useSongMenuEntries({ track, unavailable = false, queued, onNavig
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], track.availability === 'server')
   const act = (action: TrackAction) => {
     if (queued && (action === 'play-next' || action === 'enqueue')) return controls.moveEntry(queued.entryId, action === 'play-next' ? 0 : queued.count - 1)
+    if (joins && (action === 'play-next' || action === 'enqueue')) return controls.queueEntry(joins, track, action === 'play-next' ? 'next' : 'last')
     if (action === 'similar-songs') onNavigate?.()
     return actions.onAction(action, track, 0)
   }

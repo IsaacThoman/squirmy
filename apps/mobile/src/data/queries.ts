@@ -2,14 +2,15 @@ import { isCatalogSearchKind } from '@squirmy/contracts';
 import { searchPageItems } from '@squirmy/client-core';
 import { ApiError } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
+  queryKeys, type AlbumDetail, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
-import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
-import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
+import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListWaitMs } from './albums';
+import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
+import { useFollowPending } from './followPending';
 import type { AlbumMembership } from '../library/librarySearch';
 import { useTrackStore } from './library';
 
@@ -196,26 +197,26 @@ export function useAlbum(id: string, { enabled = true, background = false }: { e
     const summary = id && findAlbumSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
     return { id, placeholder: summary ? albumPlaceholder(summary) : undefined };
   });
-  // When this page began waiting for the album's songs; `checkAgain` starts a new wait.
-  const waiting = useRef<{ id: string; since: number | null }>({ id, since: null });
-  if (waiting.current.id !== id) waiting.current = { id, since: null };
+  const songs = (album: AlbumDetail) => album.discs.flatMap(disc => disc.tracks);
   const query = useQuery({
     queryKey: queryKeys.album(id),
-    queryFn: async () => prime(await api!.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+    queryFn: async () => prime(await api!.catalog.album(id), songs),
     enabled: Boolean(api) && enabled,
     placeholderData: initial.id === id ? initial.placeholder : undefined,
-    refetchIntervalInBackground: background,
-    // An album the server has only heard of (from search or an artist's discography) comes
-    // back without tracks while the server looks them up; a later answer has them.
-    refetchInterval: ({ state }) => {
-      const awaiting = awaitsTrackList(state.data);
-      if (awaiting) waiting.current.since ??= Date.now();
-      return trackListPoll(Date.now() - (waiting.current.since ?? Date.now()), awaiting);
-    },
+  });
+  // An album the server has only heard of (from search or an artist's discography) comes
+  // back without songs while the server looks them up: the page asks again with `wait`, and
+  // the server answers when they are in, for `trackListWaitMs`; Check again starts over.
+  const [round, setRound] = useState(0);
+  useFollowPending({
+    queryKey: queryKeys.album(id), pending: !query.isPlaceholderData && awaitsTrackList(query.data),
+    enabled: Boolean(api) && enabled, background, forMs: trackListWaitMs, round,
+    ask: async (wait, signal) => prime(await api!.catalog.album(id, { wait }, { signal }), songs),
+    isPending: awaitsTrackList,
   });
   const { refetch } = query;
   const checkAgain = useCallback(() => {
-    waiting.current.since = Date.now();
+    setRound(value => value + 1);
     return refetch();
   }, [refetch]);
   return { query, checkAgain };
@@ -245,16 +246,21 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
     const summary = id && findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
     return { id, placeholder: summary ? artistPlaceholder(summary) : undefined };
   });
-  return useQuery({
+  const query = useQuery({
     queryKey: queryKeys.artist(id),
     queryFn: async () => prime(await api!.catalog.artist(id), artist => artist.topTracks),
     enabled: Boolean(api) && enabled,
     placeholderData: initial.id === id ? initial.placeholder : undefined,
-    refetchIntervalInBackground: background,
-    // A page answered while the server still fetches the profile and discography is not
-    // final; the realtime invalidation that follows can be missed, so it is asked for again.
-    refetchInterval: query => poll && artistPending(query.state.data, query.state.dataUpdateCount) ? pendingArtistPollMs : false,
   });
+  // A page answered while the server still fetches the profile and discography is not
+  // final: it asks again with `wait`, answered as each part lands, should an invalidation be missed.
+  useFollowPending({
+    queryKey: queryKeys.artist(id), pending: !query.isPlaceholderData && Boolean(query.data?.detailPending),
+    enabled: Boolean(api) && enabled && poll, background, forMs: pendingArtistFollowMs,
+    ask: async (wait, signal) => prime(await api!.catalog.artist(id, { wait }, { signal }), artist => artist.topTracks),
+    isPending: artist => Boolean(artist.detailPending),
+  });
+  return query;
 }
 
 export function usePlaylistFolders(enabled: boolean) {

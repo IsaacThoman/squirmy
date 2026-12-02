@@ -4,7 +4,7 @@ import { Alert, Animated, Pressable, StyleSheet, Text, useTVEventHandler, View, 
 import { useTrack } from '../../data/library';
 import { useCanPlay } from '../../downloads/DownloadsProvider';
 import { useAddedBy, useIsPlaying, useLoading, usePlaybackActions } from '../../playback';
-import { queuedEntryActions, queuedEntryCommand } from '../../player/session';
+import { joinsQueue, queuedEntryActions, queuedEntryCommand, type QueuePosition, type QueueList } from '../../player/session';
 import { Artwork } from '../Artwork';
 import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
@@ -36,7 +36,9 @@ export type CoverRef = ComponentRef<typeof Pressable> & { requestTVFocus(): void
 type Props = {
   slots: readonly Slot[];
   /** How many of the songs ahead are in the queue, and how many autoplay suggestions follow them. */
-  queued: number;
+  /** How many songs are queued by hand, and how many more of the context come after them. */
+  manual: number;
+  context: number;
   suggested: number;
   view: Panel;
   /** 1 with the queue shown: the covers beside the one playing are there. */
@@ -64,7 +66,7 @@ type Props = {
  * leaves the covers, or rests for `carouselReturnMs`, the strip goes back to the song playing.
  */
 export const Carousel = memo(function Carousel(
-  { slots, queued, suggested, view, spread, aside, settled, awake, onSelect, onCurrentCover }: Props,
+  { slots, manual, context, suggested, view, spread, aside, settled, awake, onSelect, onCurrentCover }: Props,
 ) {
   const slide = useRef(new Animated.Value(0)).current;
   const scroll = useRef(new Animated.Value(0)).current;
@@ -174,7 +176,7 @@ export const Carousel = memo(function Carousel(
     {carouselWindow(slots, centre).map(slot => <Animated.View key={slot.entry.id}
       style={[styles.slot, { left: centreLeft + (slot.offset - centre) * stride }, slot.offset !== 0 && { opacity: spread }]}>
       <Cover entry={slot.entry} offset={slot.offset} focusable={canFocusCover(slot.offset, centre, view)}
-        words={slot.offset === 0 || canFocusCover(slot.offset, centre)} {...queuePlace(slot.offset, queued, suggested)}
+        words={slot.offset === 0 || canFocusCover(slot.offset, centre)} {...queuePlace(slot.offset, manual, context, suggested)}
         coverRef={slot.offset === 0 ? setCurrentCover : undefined} awake={awake} onSelect={onSelect} onFocusChange={onCoverFocus} />
     </Animated.View>)}
   </Animated.View>;
@@ -182,16 +184,16 @@ export const Carousel = memo(function Carousel(
 
 const move = { left: 'queue:left', right: 'queue:right', remove: 'queue:remove', clear: 'queue:clear', clearHistory: 'history:clear' } as const;
 
-const Cover = memo(function Cover({ entry, offset, focusable, words, index, total, autoplay, coverRef, awake, onSelect, onFocusChange }: {
+const Cover = memo(function Cover({ entry, offset, focusable, words, index, total, list, coverRef, awake, onSelect, onFocusChange }: {
   entry: QueueEntry;
   offset: number;
   focusable: boolean;
   /** In the middle or beside it: its title and artist show. The covers further out are cut off by the screen; their words would be too. */
   words: boolean;
-  /** A song ahead: its place in the queue, or among the autoplay suggestions with `autoplay`, and that list's length. */
+  /** A song ahead: its list, its place in it and that list's length (`queuePlace`). */
   index?: number;
   total?: number;
-  autoplay?: boolean;
+  list?: QueueList;
   coverRef: Ref<CoverRef> | undefined;
   awake: () => boolean;
   onSelect: (slot: Slot, track: TrackSummary | undefined) => void;
@@ -201,7 +203,7 @@ const Cover = memo(function Cover({ entry, offset, focusable, words, index, tota
   const playable = useCanPlay(track);
   const addedBy = useAddedBy(entry);
   const artist = [track?.artistCredit, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
-  const menu = useQueuedMenu(entry, track, offset, index === undefined || total === undefined ? undefined : { index, total, autoplay: autoplay ?? false });
+  const menu = useQueuedMenu(entry, track, offset, index === undefined || total === undefined || !list ? undefined : { index, total, list });
   const shift = useRef(new Animated.Value(0)).current;
   useEffect(() => () => shift.stopAnimation(), [shift]);
   const current = offset === 0;
@@ -240,7 +242,7 @@ const Cover = memo(function Cover({ entry, offset, focusable, words, index, tota
  * Move left and Move right move it one place along the queue. A song played offers to clear the
  * history (after asking, as the phone does), a queued one to clear the queue.
  */
-function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offset: number, position: { index: number; total: number; autoplay: boolean } | undefined) {
+function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offset: number, position: QueuePosition | undefined) {
   const menu = useTrackMenu(track);
   const actions = usePlaybackActions();
   if (offset < 0) {
@@ -258,12 +260,12 @@ function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offse
   if (!position) return menu;
   const items: MenuAction[] = [
     ...(track ? queuedEntryActions(menu.actions, position) : []),
-    ...(position.autoplay ? [] : [
+    ...(position.list === 'autoplay' ? [] : [
       ...(position.index > 0 ? [{ id: move.left, title: 'Move left', image: 'chevron.left' }] : []),
       ...(position.index + 1 < position.total ? [{ id: move.right, title: 'Move right', image: 'chevron.right' }] : []),
     ]),
     { id: move.remove, title: 'Remove from queue', image: 'trash', destructive: true },
-    ...(position.autoplay ? [] : [{ id: move.clear, title: 'Clear queue', image: 'xmark.circle', destructive: true }]),
+    ...(position.list === 'manual' ? [{ id: move.clear, title: 'Clear queue', image: 'xmark.circle', destructive: true }] : []),
   ];
   const onAction = (id: string) => {
     if (id === move.left) return actions.moveInQueue(entry.id, position.index - 1);
@@ -272,10 +274,10 @@ function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offse
     if (id === move.clear) return actions.clearQueue();
     switch (queuedEntryCommand(id)) {
       case 'playEntry': return actions.playQueueEntry(entry.id);
-      case 'promote': return actions.promote(entry, track, position.autoplay);
+      case 'promote': return actions.promote(entry, track, joinsQueue(position.list));
       case 'moveToEnd':
-        if (!position.autoplay) return actions.moveInQueue(entry.id, position.total - 1);
-        // A suggestion joins the end of the queue and leaves the suggestions.
+        if (!joinsQueue(position.list)) return actions.moveInQueue(entry.id, position.total - 1);
+        // A song of the context or a suggestion joins the end of Next in queue and leaves its own list.
         if (track) actions.enqueue([track], 'last');
         return actions.removeFromQueue(entry.id);
     }

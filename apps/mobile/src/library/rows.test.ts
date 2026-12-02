@@ -34,6 +34,14 @@ describe('sameRow', () => {
     expect(sameRow(first!, again!)).toBe(true);
     expect(sameRow(first!, songRows({ tracks: [track('a')] })[0]!)).toBe(false);
   });
+
+  it('tells rows of another list apart by its kind and id', () => {
+    const tracks = [track('a')];
+    const album = songRows({ tracks, context: { type: 'album', id: 'al', title: 'Album' } })[0]!;
+    expect(album.context).toEqual({ type: 'album', id: 'al', title: 'Album' });
+    expect(sameRow(album, songRows({ tracks, context: { type: 'album', id: 'al', title: 'Renamed' } })[0]!)).toBe(true);
+    expect(sameRow(album, songRows({ tracks, context: { type: 'liked', id: null, title: null } })[0]!)).toBe(false);
+  });
 });
 
 describe('chunk', () => {

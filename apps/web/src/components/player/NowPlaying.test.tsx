@@ -72,11 +72,11 @@ describe('Now Playing\'s backdrop', () => {
   it('preloads the cover of the song after this one', () => {
     const current = { track: track('night-swimming') }
     const next = { track: track('strange-seasons') }
-    expect(nextArtwork({ current, queue: [next], autoplayQueue: [] } as never)).toBe(next.track.album!.artwork)
+    expect(nextArtwork({ current, manual: [], queue: [next], autoplayQueue: [] } as never)).toBe(next.track.album!.artwork)
     // With the queue done, Autoplay's next song.
-    expect(nextArtwork({ current, queue: [], autoplayQueue: [next] } as never)).toBe(next.track.album!.artwork)
+    expect(nextArtwork({ current, manual: [], queue: [], autoplayQueue: [next] } as never)).toBe(next.track.album!.artwork)
     // The same cover (the next song is on the same album) needs nothing.
-    expect(nextArtwork({ current, queue: [current], autoplayQueue: [] } as never)).toBeNull()
+    expect(nextArtwork({ current, manual: [], queue: [current], autoplayQueue: [] } as never)).toBeNull()
   })
 })
 
