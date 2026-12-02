@@ -16,7 +16,8 @@ Pod::Spec.new do |s|
   # one has drawn is already there for the other.
   s.dependency 'SDWebImage'
   # A tile's cover is the source of expo-router's zoom transition (`LinkZoomExternalSources`, patched in).
-  s.ios.dependency 'ExpoRouter'
+  # The tvOS app links no ExpoRouter pod, and the zoom is iOS only.
+  s.ios.dependency 'ExpoRouter' unless ENV['EXPO_TV'] == '1'
   # Song rows draw the playing bars with the audio engine's own layer (`PlayingBarsLayerView`).
   s.dependency 'SquirmyAudioEngine'
 
