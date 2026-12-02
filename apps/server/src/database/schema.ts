@@ -45,7 +45,7 @@ const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' })
 const updatedAt = () => at('updated_at').notNull().defaultNow()
 const textArray = (name: string) => text(name).array().notNull().default(sql`'{}'::text[]`)
 
-export type UserRole = 'admin' | 'member'
+export type UserRole = import('@squirmy/contracts').UserRole
 export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passkey' | 'sso' | 'tv_pairing' | 'speaker_pairing'
 export type PairingDeviceKind = 'tv' | 'speaker'
 export type AuthChallengeKind = 'two_factor' | 'passkey_register' | 'passkey_login' | 'sso' | 'sso_exchange'
@@ -253,19 +253,6 @@ export const authChallenges = pgTable('auth_challenges', {
   uniqueIndex('auth_challenges_token_hash').on(t.tokenHash),
   index('auth_challenges_expires').on(t.expiresAt),
 ])
-
-export const invites = pgTable('invites', {
-  id: id(),
-  code: text('code').notNull(),
-  role: text('role').$type<UserRole>().notNull().default('member'),
-  canUpload: boolean('can_upload').notNull().default(false),
-  canAcquire: boolean('can_acquire').notNull().default(false),
-  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
-  expiresAt: at('expires_at'),
-  usedBy: uuid('used_by').references(() => users.id, { onDelete: 'set null' }),
-  usedAt: at('used_at'),
-  createdAt: createdAt(),
-}, (t) => [uniqueIndex('invites_code').on(t.code)])
 
 /** Credentials for Subsonic clients: one generated secret per client. */
 export const appPasswords = pgTable('app_passwords', {

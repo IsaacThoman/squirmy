@@ -135,7 +135,7 @@ describe('Apple TV pairing', () => {
 
   it('accepts an SSO session but rejects API tokens and app passwords', async () => {
     const user = await insertSsoUser({
-      username: 'sso-user', displayName: null, email: null,
+      username: 'sso-user', displayName: null, email: null, role: 'member',
       identity: { issuer: 'https://sso.example.test', subject: '1', claims: {} },
     })
     const auth = bearer((await createSession(db, { userId: user.id, clientKind: 'web', method: 'sso' })).token)

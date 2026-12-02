@@ -330,6 +330,10 @@ export async function startRealtime(app: FastifyInstance, heartbeat: Heartbeat =
     socket.on('time:sync', (clientTime, ack) => {
       if (typeof ack === 'function') ack({ clientTime, serverTime: Date.now() })
     })
+    // A waiting account hears what is said to it (its approval, the admin's message) and
+    // nothing more: no session, no devices, no listening together. Approval closes its
+    // sockets, and they come back with all of that.
+    if (socket.data.role === 'pending') return
     // Handlers run synchronously up to their first await, so listeners they add before it
     // see the first events the client sends.
     const failed = (error: unknown) => app.log.error({ err: error }, 'Socket connection handler failed')
