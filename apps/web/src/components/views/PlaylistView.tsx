@@ -151,6 +151,35 @@ export function MixView({ mix, menu }: MixViewProps) {
   )
 }
 
+type HomeSongsViewProps = {
+  /** A Home song row (Rediscover, Most played). */
+  section: { id: string; title: string; tracks: TrackSummary[] }
+  /** The ⋯ menu's entries after Play and Shuffle, from `mixMenuEntries` (mix-menu.tsx). */
+  menu: MenuEntry[]
+}
+
+/**
+ * All the songs of a Home song row, as a read-only playlist: its See all on Home. It plays under
+ * the row's name, as the row does, so the queue says what it plays from.
+ */
+export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
+  return (
+    <TrackCollection
+      kind="Playlist"
+      title={section.title}
+      // Like the phone's, its tile is the playlist gradient rather than its songs' covers.
+      art={<PlaylistCover artworks={[]} />}
+      backdrop={gradientArtwork(PLAYLIST_GRADIENT)}
+      byline={<span className="text-muted-foreground">From Home</span>}
+      tracks={section.tracks}
+      durationMs={section.tracks.reduce((sum, track) => sum + track.durationMs, 0)}
+      context={{ type: 'other', id: section.id, title: section.title }}
+      menuEntries={menu}
+      empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description="Play some music and it shows up here." />}
+    />
+  )
+}
+
 type LikedViewProps = {
   tracks: TrackSummary[]
   /** Whether the list is complete; liked songs arrive a page at a time. */
