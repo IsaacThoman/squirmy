@@ -40,6 +40,7 @@ import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
+import { useShownSubscription } from './screenVisibility';
 
 export type { QueueEntry };
 
@@ -525,7 +526,7 @@ function refusalMessage(error: unknown): string {
 
 function useSnapshot(): SessionClientSnapshot {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, runtime?.client.getSnapshot ?? idleSnapshot);
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), runtime?.client.getSnapshot ?? idleSnapshot);
 }
 
 function createActions(
@@ -840,7 +841,7 @@ export function useHostControls(): boolean {
 export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot) => T, equal: (a: T, b: T) => boolean): T {
   const runtime = useContext(RuntimeContext);
   const last = useRef<{ value: T } | null>(null);
-  return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, () => {
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), () => {
     const next = select(runtime?.client.getSnapshot() ?? idle);
     if (last.current && equal(last.current.value, next)) return last.current.value;
     last.current = { value: next };
@@ -895,7 +896,7 @@ const noLoading = () => notLoading;
  */
 export function useLoading(): LoadingPhase {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.loading.subscribe ?? noSubscription, runtime?.loading.getSnapshot ?? noLoading).phase;
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), runtime?.loading.getSnapshot ?? noLoading).phase;
 }
 
 /**
@@ -919,13 +920,13 @@ export function useCrossfadeAvailable(): boolean {
 /** Whether the current entry has been loading long enough to say "Still loading…" (`useLoading`'s `slow`). */
 export function useSlowLoading(): boolean {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.loading.subscribe ?? noSubscription, () => runtime?.loading.getSnapshot().phase === 'slow');
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), () => runtime?.loading.getSnapshot().phase === 'slow');
 }
 
 /** `useLoading` for a row: its phase while `trackId` is the current entry's track, otherwise `none`. */
 export function useTrackLoading(trackId: string | undefined): LoadingPhase {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.loading.subscribe ?? noSubscription, () => {
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), () => {
     const loading = runtime?.loading.getSnapshot();
     return loading && trackId && loading.trackId === trackId ? loading.phase : 'none';
   });
@@ -1013,7 +1014,7 @@ export function useJam(): JamInfo | undefined {
 
 function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, () => select(runtime?.client.getSnapshot() ?? idle));
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), () => select(runtime?.client.getSnapshot() ?? idle));
 }
 
 /** Whether the session is playing (on whichever device plays it). */

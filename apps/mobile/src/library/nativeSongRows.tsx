@@ -14,6 +14,7 @@ import type { SongListProps } from './SongList';
 import { sameRow, songRows, type SongRowItem } from './rows';
 import { nearView, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction, type TrackActionOptions } from './trackActions';
+import { useShownSubscription } from '../screenVisibility';
 
 /** A section of songs in a native list: its rows come from `songs`, as a `SongList`'s do. */
 export type NativeSongSection = { id: string; songs: SongListProps };
@@ -51,7 +52,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
   const manager = useDownloadManager();
-  const downloads = useSyncExternalStore(manager?.subscribe ?? noSubscription, manager?.getVersion ?? noVersion);
+  const downloads = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
   const session = useSessionSelection(snapshot => ({
     trackId: snapshot.session.current?.trackId ?? null, playing: snapshot.session.playing, context: snapshot.session.context,
   }), (a, b) => a.trackId === b.trackId && a.playing === b.playing && a.context === b.context);

@@ -19,6 +19,7 @@ import { DownloadManager, type CollectionContent, type DownloadSource } from './
 import {
   albumCollectionId, artistCollectionId, canPlay, likedId, playlistCollectionId, savedLimit, type CollectionDownload, type CollectionKind, type TrackDownload,
 } from './model';
+import { useShownSubscription } from '../screenVisibility';
 
 /** Covers are kept at the size the lock screen uses. */
 const keptArtSize = 600;
@@ -224,22 +225,22 @@ export function useDownloadManager(): DownloadManager | null {
 
 /** Re-renders on every change to the downloads, progress included. */
 function useVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, manager?.getVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
 }
 
 /** Re-renders when a download arrives or is removed. */
 function useFilesVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, manager?.getFilesVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getFilesVersion ?? noVersion);
 }
 
 export function useTrackDownload(trackId: string | undefined): TrackDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, () => trackId ? manager?.track(trackId) : undefined);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => trackId ? manager?.track(trackId) : undefined);
 }
 
 export function useCollectionDownload(id: string): CollectionDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, () => manager?.collection(id));
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collection(id));
 }
 
 export function useDownloadsSummary() {
@@ -300,7 +301,7 @@ export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
     return () => stops.forEach(stop => stop?.());
   }, [cache, manager]);
   const onDevice = (trackId: string) => (manager?.isDownloaded(trackId) ?? false) || (cache?.has(trackId) ?? false);
-  return useSyncExternalStore(subscribe, () => tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
+  return useSyncExternalStore(useShownSubscription(subscribe), () => tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
 }
 
 /** Whether one track can be played now; re-renders only when the answer changes. */
@@ -308,7 +309,7 @@ export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & {
   const { manager, offline, viewer } = useContext(DownloadsContext);
   const subject = track ?? noTrack;
   const cached = useCached(track?.id);
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription,
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription),
     () => canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
 }
 
@@ -326,7 +327,7 @@ export function useDownloadedAlbum(id: string): AlbumDetail | null {
 /** The artist's saved header and tracks, available even if its page has left the browse cache. */
 export function useDownloadedArtist(id: string) {
   const manager = useDownloadManager();
-  const row = useSyncExternalStore(manager?.subscribe ?? noSubscription, () => manager?.collectionRow(artistCollectionId(id)));
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(artistCollectionId(id)));
   const version = useFilesVersion(manager);
   return useMemo(() => row?.artist && manager ? { artist: row.artist, tracks: manager.collectionTracks(row.id).filter(track => manager.isDownloaded(track.id)) } : null,
     [manager, row, version]);
