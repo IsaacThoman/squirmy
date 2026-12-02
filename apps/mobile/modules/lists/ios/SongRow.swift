@@ -648,10 +648,10 @@ final class SongRowCell: UICollectionViewListCell {
     if let frame = layout.continueButton { continueButton?.frame = layout.centred(frame, scale: scale) }
     heartButton.frame = layout.centred(layout.heart, scale: scale)
     menuButton.frame = layout.centred(layout.menu, scale: scale)
-    // Over the row's bottom pixel, as a list's separator is, from under the title.
-    let hairline = 1 / scale
+    // Over the row's last point, as the system list's separator is (a point, not a pixel, since
+    // iOS 26), from under the title.
     let start = contentView.frame.minX + layout.separatorX
-    separator.frame = CGRect(x: start, y: self.bounds.height - hairline, width: max(0, self.bounds.width - separatorTrailing - start), height: hairline)
+    separator.frame = CGRect(x: start, y: self.bounds.height - 1, width: max(0, self.bounds.width - separatorTrailing - start), height: 1)
     if subviews.last !== separator { bringSubviewToFront(separator) }
   }
 
