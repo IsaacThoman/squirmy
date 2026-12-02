@@ -935,7 +935,7 @@ export interface ServerToClientEvents {
    * TanStack Query keys to invalidate: lists whose members or order changed. Changes to
    * entities they show come as `changes` instead. See `queryKeys`.
    */
-  invalidate: (update: { keys: readonly (readonly unknown[])[] }) => void
+  invalidate: (update: { keys: readonly (readonly unknown[])[]; seq?: string }) => void
   /** What changed about entities, for patching cached answers in place. See `EntityChange`. */
   changes: (update: EntityChanges) => void
   event: (event: ServerEvent) => void
