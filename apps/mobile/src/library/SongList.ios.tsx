@@ -19,7 +19,7 @@ import { RecycledRow, RecycledRows, type RecycledSlot } from '../native/Recycled
 import { SwipeRow, type SwipeEntry } from '../native/SwipeRow';
 import { TrackCover } from '../native/Controls';
 import { menuEntriesJson, runTrackEntry, trackMenuEntries } from '../native/menuEntries';
-import { useCurrentTrackId, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
+import { useCurrentElsewhere, useCurrentTrackId, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { isAccessibilitySize } from '../fontScale';
 import { spokenDuration } from './duration';
@@ -29,7 +29,7 @@ import {
   nearListEnd, pressVerb, rowsOfTrack, sameRow, songRowKey, songRows, useSongRowHandlers, type LongSongListProps, type SongListItems, type SongRowHandlers,
   type SongRowItem,
 } from './rows';
-import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
+import { continueAction, trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { PlayingBars } from '../native/PlayingBars';
 import { gutter, numberedRowLead, songListInset, songRowLead } from './shared';
@@ -93,7 +93,7 @@ function useListHeight(rows: number) {
 export function SongList(props: SongListProps) {
   const { tracks, playlist } = props;
   const { run } = useTrackActionRunner();
-  const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
+  const handlers = useSongRowHandlers(props, usePlaybackActions());
   const rows = useSongRows(props);
   const onMove = moveHandler(playlist);
   const list = useListHeight(tracks.length);
@@ -114,13 +114,18 @@ export function SongList(props: SongListProps) {
  * The rows of a list, the same array while what they show is the same: a playlist page's edit
  * mode or its handlers changing redraws none, and a long list keeps its native rows.
  */
-function useSongRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable }: SongListProps) {
+function useSongRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable, context }: SongListProps) {
   const opens = Boolean(onUnavailable);
   const playlistId = playlist?.id;
   const itemIds = playlist?.itemIds;
+  // Pages build their context on every render: the rows follow its kind and id.
+  const contextType = context?.type;
+  const contextId = context?.id ?? null;
+  const contextTitle = context?.title ?? null;
   return useMemo(() => songRows({
     tracks, numbered, playlist: playlistId && itemIds ? { id: playlistId, itemIds } : undefined, album, artist, kind, addedByNames, forceUnavailable, opens,
-  }), [album, artist, forceUnavailable, numbered, playlistId, itemIds, tracks, kind, addedByNames, opens]);
+    context: contextType ? { type: contextType, id: contextId, title: contextTitle } : undefined,
+  }), [album, artist, forceUnavailable, numbered, playlistId, itemIds, tracks, kind, addedByNames, opens, contextType, contextId, contextTitle]);
 }
 
 /** Moves a playlist's dragged row, from `List.ForEach`'s indices (which count the row before it is taken out). */
@@ -147,7 +152,7 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
   const span = inset ? width - inset * 2 : undefined;
   const { tracks, playlist } = songs;
   const { run } = useTrackActionRunner();
-  const handlers = useSongRowHandlers(songs, usePlaybackActions().toggleIfCurrent);
+  const handlers = useSongRowHandlers(songs, usePlaybackActions());
   const rows = useSongRows(songs);
   const colors = useColors();
   const insets = useMemo(() => ({ leading: inset, trailing: inset }), [inset]);
@@ -204,7 +209,7 @@ export function LongSongList({ songs, header, footer, onEndReached, scrollOffset
 export function useSongListItems(props: SongListProps): SongListItems {
   const span = useWindowDimensions().width - songListInset - gutter;
   const { run } = useTrackActionRunner();
-  const handlers = useSongRowHandlers(props, usePlaybackActions().toggleIfCurrent);
+  const handlers = useSongRowHandlers(props, usePlaybackActions());
   const data = useSongRows(props);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongListItem item={item} run={run} handlers={handlers} span={span} />, [handlers, run, span]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
@@ -224,6 +229,8 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   const likeFailure = useLikeFailure('track', track.id);
   const playing = useCurrentTrackState(track.id);
   const current = playing !== null;
+  // The song playing, from another list: a press starts this list from it, and it offers to continue from here.
+  const elsewhere = useCurrentElsewhere(track.id, item.context);
   const canPlayTrack = useCanPlay(track);
   const playable = !item.forceUnavailable && canPlayTrack;
   const { offline } = useRealtime();
@@ -244,11 +251,11 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
   const spoken = number !== undefined ? spokenDuration(track.durationMs) : null;
   const credit = item.kind ? `${item.kind} · ${track.artistCredit}` : track.artistCredit;
   const secondLine = [showArtist && credit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ');
-  const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, album, artist };
+  const options = { playlist: playlist && { ...playlist, onRemove: handlers.remove }, album, artist, continueHere: elsewhere && playable };
   // Described from what the row already reads; nothing runs until an item is chosen.
   const actions = trackActions(track, { liked, likeFailure, playable, offline, current: playing, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }, options);
   const heart = heartButton(liked, track.title, likeFailure);
-  const perform = (action: TrackAction) => run(track, action, options);
+  const perform = (action: TrackAction) => (action.id === 'continue' ? handlers.continueFrom(item.index) : run(track, action, options));
   const leading = playable && !current && !noSwipes ? [swipes.next] : undefined;
   const trailing = noSwipes ? undefined : [playlist && swipes.remove, playable && !current && swipes.next, playable && swipes.last]
     .filter((swipe): swipe is SwipeEntry => Boolean(swipe));
@@ -259,7 +266,7 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
 
   const row = (
     <NativeSongRow
-      label={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
+      label={`${playable ? `${pressVerb(elsewhere ? null : playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
         track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${item.forceUnavailable ?? unavailableReason(track, offline, viewer)}${
         item.opens ? '. Opens its album' : ''}`}`}
       // A gray song fades its artwork, and its text takes colors that stay readable (3:1).
@@ -273,6 +280,8 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
       leadInset={number !== undefined ? numberedRowLead : songRowLead} separatorTrailing={span ? span - separatorEnd : undefined}
       entries={menuEntriesJson(trackMenuEntries(actions))} menuLabel={`More options for ${track.title}`} menuColor={colors.text}
       heartIcon={heart.icon} heartLabel={heart.label} heartSelected={heart.selected} heartColor={heartColor(heart, colors, colors.muted)}
+      continueLabel={options.continueHere ? continueAction.title : undefined} continueIcon={continueAction.icon} continueColor={colors.muted}
+      onContinue={() => handlers.continueFrom(item.index)}
       onPlay={() => {
         if (playable) handlers.play(item.index);
         else if (item.opens) handlers.unavailable(item.index);

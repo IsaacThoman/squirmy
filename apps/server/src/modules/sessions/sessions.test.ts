@@ -310,7 +310,33 @@ describe('sessions', () => {
     await sessionsModule.stop!()
     // A client re-sends what it has no confirmed state for after reconnecting.
     expect(await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'added')).toEqual({ ok: true, version: 2 })
-    expect((await getSnapshot(user.id)).queue.queue.map((entry) => entry.id)).toEqual(['first.1', 'first.2', 'added.0'])
+    expect((await getSnapshot(user.id)).queue.manual.map((entry) => entry.id)).toEqual(['added.0'])
+  })
+
+  it('continues from another list around the song playing, trusting its tracks like playTracks', async () => {
+    const clock = stoppedClock()
+    const a = await device('device-a-0040')
+    const liked: PlaybackContext = { type: 'liked', id: null, title: 'Liked Songs' }
+    await a.send({ type: 'playTracks', tracks: seeds().slice(1, 2), seed: 1, context: liked })
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'queued-40')
+    await a.send({ type: 'removeFromQueue', entryId: 'queued-40.0' }, 'removed-40')
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' })
+    clock.advance(5000)
+    const before = await getSnapshot(user.id)
+    const albumContext: PlaybackContext = { type: 'album', id: album.albumId, title: album.title }
+    // A track the server cannot play is dropped, and the index follows the row's track.
+    const tracks: QueueSeed[] = [{ trackId: newId(), durationMs: 1 }, ...seeds()]
+    expect(await a.send({ type: 'continueFrom', tracks, index: 2, seed: 1, context: albumContext })).toMatchObject({ ok: true })
+    const after = await getSnapshot(user.id)
+    expect(after.state).toMatchObject({ current: before.state.current, playing: true, positionMs: before.state.positionMs, anchorAt: before.state.anchorAt, context: albumContext })
+    expect(after.queue.manual).toEqual(before.queue.manual)
+    expect(after.queue.queue.map((entry) => entry.trackId)).toEqual(album.tracks.slice(2).map((track) => track.recordingId))
+    expect(after.queue.playedInCycle.map((entry) => entry.trackId)).toEqual([album.tracks[0]!.recordingId])
+    // It is a play of the album, and the edits before it are no longer undone.
+    await eventually(() => db.select({ id: collectionPlays.entityId }).from(collectionPlays).where(eq(collectionPlays.userId, user.id)), (rows) => expect(rows).toContainEqual({ id: album.albumId }))
+    expect(await a.send({ type: 'undo', commandId: 'removed-40' })).toEqual({ ok: false, error: 'nothing_to_undo' })
+    // The row's own track dropped: nothing to go on from.
+    expect(await a.send({ type: 'continueFrom', tracks, index: 0, seed: 1, context: albumContext })).toEqual({ ok: false, error: 'nothing_playable' })
   })
 
   it('enforces who may send which command', async () => {
@@ -590,13 +616,20 @@ describe('sessions', () => {
     const room = QUEUE_LIMIT - (album.tracks.length - 1) - COMMAND_TRACK_LIMIT
     const fits = [...many(room), { trackId: newId(), durationMs: 1 }]
     expect(await a.send({ type: 'enqueue', tracks: fits, placement: 'next' })).toMatchObject({ ok: true })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(QUEUE_LIMIT)
+    const queued = async () => {
+      const { queue } = await getSnapshot(user.id)
+      return queue.manual.length + queue.queue.length
+    }
+    expect(await queued()).toBe(QUEUE_LIMIT)
 
     expect(await a.send({ type: 'enqueue', tracks: many(1), placement: 'last' })).toEqual({ ok: false, error: 'queue_full' })
     expect(await a.send({ type: 'enqueue', tracks: many(2), placement: 'next' })).toEqual({ ok: false, error: 'queue_full' })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(QUEUE_LIMIT)
-    expect(await a.send({ type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })).toMatchObject({ ok: true })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(COMMAND_TRACK_LIMIT - 1)
+    expect(await queued()).toBe(QUEUE_LIMIT)
+    // A new context keeps what was queued by hand, so the queue is still full.
+    expect(await a.send({ type: 'playTracks', tracks: many(2), seed: 1 })).toMatchObject({ ok: true })
+    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(1)
+    expect(await a.send({ type: 'clearQueue' })).toMatchObject({ ok: true })
+    expect(await queued()).toBe(1)
   })
 
   it('acks commands past the rate limit rate_limited without applying them', async () => {

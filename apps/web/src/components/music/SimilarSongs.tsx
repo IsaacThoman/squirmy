@@ -33,6 +33,10 @@ export function SimilarSongs({ mix, albumId }: { mix: MixDetail; albumId: string
 
 function SimilarColumn({ mix, tracks, context, label }: { mix: MixDetail; tracks: TrackSummary[]; context: PlaybackContext; label: string }) {
   const controls = usePlayerControls()
-  const actions = useTrackActions(tracks, context, { onPlay: index => controls.playTracks(mix.tracks, mix.tracks.indexOf(tracks[index]!), context) })
+  const at = (index: number) => mix.tracks.indexOf(tracks[index]!)
+  const actions = useTrackActions(tracks, context, {
+    onPlay: index => controls.playTracks(mix.tracks, at(index), context),
+    onContinue: index => controls.continueFrom(mix.tracks, at(index), context),
+  })
   return <div className="-mx-2"><TrackList label={label} tracks={tracks} variant="compact" header={false} {...actions} /></div>
 }
