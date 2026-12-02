@@ -8,7 +8,7 @@ import type { Viewer } from '@/lib/catalog'
 import { OnDemandContext } from '@/player/on-demand-context'
 import { NowPlayingContext, NowPlayingStore, PlayerControlsContext, usePlayerControls, type NowPlaying } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
-import { TrackRow } from './TrackList'
+import { TrackList, TrackRow } from './TrackList'
 
 const requester: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
@@ -178,6 +178,26 @@ describe('TrackRow', () => {
       expect(onPlay).not.toHaveBeenCalled()
       expect(within(row).queryByRole('button', { name: 'Continue from here' })).toBeNull()
       expect(await menuItems('Night Swimming')).not.toContain('Continue from here')
+    })
+
+    it('keeps its columns under the header and in line with the other rows', () => {
+      const tracks = [track('soft-signal'), track('night-swimming')]
+      const { container } = renderWithApp(
+        <OnDemandContext value={{ viewer: requester }}>
+          <NowPlayingContext value={new NowPlayingStore(playing({ type: 'liked', id: null }))}>
+            <TrackList tracks={tracks} label="Songs" variant="playlist" onPlay={vi.fn()} onAction={vi.fn()} context={album} onContinue={vi.fn()} />
+          </NowPlayingContext>
+        </OnDemandContext>,
+      )
+      const [other, playingRow] = screen.getAllByRole('listitem')
+      within(playingRow).getByRole('button', { name: 'Continue from here' })
+      // Each row is a grid of its own, so the last column is as wide on every row only when its classes match.
+      const actions = (row: HTMLElement) => within(row).getByRole('button', { name: /library/ }).parentElement!.className
+      expect(actions(playingRow)).toBe(actions(other))
+      expect(actions(other)).toMatch(/@2xl:min-w-37/)
+      // The header's, which also ends where the menu button starts.
+      const header = container.querySelector('[aria-hidden] .grid > :last-child')!
+      expect(header.className.replace(/ pr-9 pointer-coarse:pr-11$/, '')).toBe(actions(other))
     })
 
     it('offers nothing on other songs, or in a list that names no context', () => {

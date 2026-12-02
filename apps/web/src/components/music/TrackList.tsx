@@ -103,6 +103,18 @@ const albumColumnOf = (variant: TrackListVariant, dated: boolean) => (variant ==
 const actionsColumn = 'flex shrink-0 items-center justify-end gap-1 @xs:min-w-28 pointer-coarse:gap-0 pointer-coarse:@xs:min-w-32'
 
 /**
+ * Room in the last column for "Continue from here", kept on every row and on the header of a list
+ * that can show it, from the width at which a column follows the title. The button shows on one
+ * row only, and a wider last column on that row alone would move its album and date off the
+ * others'. Narrower rows have nothing after the title to line up, so the title keeps that room.
+ */
+const continueRoom = {
+  album: undefined,
+  playlist: '@2xl:min-w-37 pointer-coarse:@2xl:min-w-43',
+  compact: '@xl:min-w-37 pointer-coarse:@xl:min-w-43',
+} satisfies Record<TrackListVariant, string | undefined>
+
+/**
  * Controls that appear when their row is hovered, has the keyboard's focus anywhere in it or has
  * its menu open. Phones and touch screens, which cannot hover, always show them.
  */
@@ -393,7 +405,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         )}
         {variant === 'playlist' && addedAt !== undefined && <div className="hidden truncate text-sm text-muted-foreground @2xl:block">{formatRelative(addedAt)}</div>}
 
-        <div className={actionsColumn}>
+        <div className={cn(actionsColumn, onContinue && rights.transport && continueRoom[variant])}>
           {continueHere && rights.transport && (
             <IconButton label="Continue from here" size="sm" className={rowAction} onClick={continueHere}>
               <ArrowDownFromLine />
@@ -410,7 +422,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 }
 
 /** The names of the columns, laid out as a row is so that they sit over them. */
-function ListHeader({ variant, dated }: { variant: TrackListVariant; dated: boolean }) {
+function ListHeader({ variant, dated, continuable }: { variant: TrackListVariant; dated: boolean; continuable: boolean }) {
+  const rights = useJamRights()
   return (
     <div aria-hidden className="@container mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
@@ -419,7 +432,7 @@ function ListHeader({ variant, dated }: { variant: TrackListVariant; dated: bool
         {albumColumnOf(variant, dated) && <span className={albumColumnOf(variant, dated)}>Album</span>}
         {variant === 'playlist' && dated && <span className="hidden @2xl:block">Added</span>}
         {/* The clock sits over the durations, which end where the menu button starts. */}
-        <span className={cn(actionsColumn, 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
+        <span className={cn(actionsColumn, continuable && rights.transport && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
       </div>
     </div>
   )
@@ -504,7 +517,7 @@ export function TrackList({ tracks, discs, addedAt, addedByNames, header = true,
   })
   return selection.provide(
     <div>
-      {header && <ListHeader variant={variant} dated={addedAt !== undefined} />}
+      {header && <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />}
       <ol ref={list} aria-label={label} onKeyDown={selection.onListKeyDown} className="flex flex-col">
         {showDiscs
           ? discs.map((disc, index) => (
@@ -551,7 +564,7 @@ export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant
 
   return selection.provide(
     <div>
-      <ListHeader variant={variant} dated={addedAt !== undefined} />
+      <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />
       <ol
         ref={list}
         aria-label={label}
