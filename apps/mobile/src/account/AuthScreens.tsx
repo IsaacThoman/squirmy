@@ -1,7 +1,6 @@
 import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Linking, Platform } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
@@ -10,6 +9,7 @@ import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
 import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
 import { useApprovalSocket } from './approval';
+import { DeleteAccountScreen } from './DeleteAccountScreen';
 import { ConnectError, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
@@ -240,9 +240,10 @@ export function SignInScreen() {
  */
 export function PendingScreen() {
   const { state, signOut } = useAccount();
-  const router = useRouter();
+  const [deleting, setDeleting] = useState(false);
   useApprovalSocket();
   if (state.status !== 'pending') return null;
+  if (deleting) return <DeleteAccountScreen onClose={() => setDeleting(false)} />;
   const { server, user } = state;
   const confirmSignOut = () => {
     void Haptics.selectionAsync();
@@ -257,7 +258,7 @@ export function PendingScreen() {
     </AuthSection>
     <AuthSection>
       <AuthLink title="Sign Out" icon="rectangle.portrait.and.arrow.right" onPress={confirmSignOut} />
-      <AuthLink title="Delete Account" icon="trash" destructive onPress={() => router.push('/delete-account')} />
+      <AuthLink title="Delete Account" icon="trash" destructive onPress={() => setDeleting(true)} />
     </AuthSection>
   </AuthPage>;
 }
