@@ -317,12 +317,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     category = next
     heights.removeAll()
     reconfigureVisible()
-    if isListMode, let listLayout {
-      // Every row is measured again at the new text size.
-      var diffable = dataSource.snapshot()
-      diffable.reconfigureItems(diffable.itemIdentifiers)
-      dataSource.apply(diffable, animatingDifferences: false)
-      listLayout.invalidateLayout()
+    if isListMode {
+      // Every row is measured again at the new text size; under a carried row, once it is down.
+      if isMoving { remeasureWhenDropped = true } else { remeasureRows() }
     } else {
       layout.invalidateLayout()
     }
@@ -410,7 +407,23 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.isMoving else { return }
       self.applyPendingSnapshot()
+      if self.remeasureWhenDropped {
+        self.remeasureWhenDropped = false
+        self.remeasureRows()
+      }
     }
+  }
+
+  /** The text size changed while a row was carried: the rows are measured again once it is down. */
+  private var remeasureWhenDropped = false
+
+  /** List mode: every row measured again (another text size). */
+  private func remeasureRows() {
+    guard let listLayout else { return }
+    var diffable = dataSource.snapshot()
+    diffable.reconfigureItems(diffable.itemIdentifiers)
+    dataSource.apply(diffable, animatingDifferences: false)
+    listLayout.invalidateLayout()
   }
 
   func apply(snapshot next: ListSnapshot) {
@@ -545,7 +558,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private func configure(_ cell: SongRowCell, id: String) {
     let section = sectionOfItem[id].flatMap { specs[$0] }
     let content = store?.items[id]
-    let swipes = (content?.song?.leading ?? []) + (content?.song?.trailing ?? [])
+    // The row's actions for VoiceOver: each swipe once, though Play next is on both edges.
+    var named = Set<String>()
+    let swipes = ((content?.song?.leading ?? []) + (content?.song?.trailing ?? [])).filter { named.insert($0).inserted }
     cell.configure(id: id, content: content, colors: colors, reorders: section?.reorder == true, category: category, covered: covered,
                    separatorTrailing: CGFloat(section?.separatorTrailing ?? 0), swipes: swipes.compactMap { snapshot?.swipes?[$0] })
   }
