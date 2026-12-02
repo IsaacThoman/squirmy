@@ -45,17 +45,32 @@ export function webSocketOn(native: NativeWebSockets): new (url: string, protoco
   const sockets = new Map<number, Socket>();
   let serial = 0;
   let listening = false;
+  // Each native event arrives as a task of its own. Those that arrive together (the session's
+  // first answers, a burst of invalidations) are handed on together, in order, in one later
+  // task, so what they change renders in one React commit rather than one commit each.
+  const pending: (() => void)[] = [];
+  let scheduled = false;
+  const flush = () => {
+    scheduled = false;
+    for (const deliver of pending.splice(0)) deliver();
+  };
+  const later = (deliver: () => void) => {
+    pending.push(deliver);
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(flush, 0);
+  };
   const listen = () => {
     if (listening) return;
     listening = true;
-    native.addListener('open', ({ id, protocol }) => sockets.get(id)?.opened(protocol));
-    native.addListener('message', ({ id, data, binary }) => sockets.get(id)?.received(data, binary));
-    native.addListener('error', ({ id, message }) => sockets.get(id)?.failed(message));
-    native.addListener('close', ({ id, code, reason, clean }) => {
+    native.addListener('open', ({ id, protocol }) => later(() => sockets.get(id)?.opened(protocol)));
+    native.addListener('message', ({ id, data, binary }) => later(() => sockets.get(id)?.received(data, binary)));
+    native.addListener('error', ({ id, message }) => later(() => sockets.get(id)?.failed(message)));
+    native.addListener('close', ({ id, code, reason, clean }) => later(() => {
       const socket = sockets.get(id);
       sockets.delete(id);
       socket?.closed(code, reason, clean);
-    });
+    }));
   };
 
   class Socket implements SocketLike {
