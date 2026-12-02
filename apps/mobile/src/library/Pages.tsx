@@ -578,6 +578,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   download?: ReturnType<typeof useDownloadControl>;
   props: PageProps;
 }) {
+  const styles = useStyles();
   const actions = usePlaybackActions();
   const playable = useAnyPlayable(tracks);
   /** The whole list, loading the rest of it first when it is shown in part. */
@@ -607,7 +608,9 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
       menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
     ]} status={<>{playAll?.failed && <FailureLine message={playAllFailure} />}{download?.status}</>}
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
-    songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: loadingMore && <ActivityIndicator style={{ marginVertical: 20 }} /> } : undefined}>
+    // The spinner for the next page hangs under the last song, in the room left for the mini-player:
+    // the footer keeps its height, so the list never lays its songs out again for it.
+    songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: <View>{loadingMore && <ActivityIndicator style={styles.nextPage} />}</View> } : undefined}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
       : <EmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
@@ -1162,6 +1165,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
+  nextPage: { position: 'absolute', top: 20, alignSelf: 'center' },
   blockedBanner: {
     marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: radii.card,
     backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, gap: 8,
