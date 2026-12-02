@@ -71,10 +71,20 @@ final class ListSlotContainer: UIView {
   }
 }
 
-/** The empty supplementary view a list-mode layout lays out for a slot; the slot itself is drawn by its container. */
+/**
+ * The empty supplementary view a list-mode layout lays out for a slot; the slot itself is drawn by
+ * its container, at the same frame. Touches go through it to the slot: the collection view puts
+ * its reusable views among its subviews where it likes, so a spacer can end up over the slot's
+ * container (a song page's footer did), and as an ordinary view it took every touch meant for
+ * the slot's content.
+ */
 final class ListSlotSpacer: UICollectionReusableView {
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
     layoutAttributes
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    nil
   }
 }
 #endif
