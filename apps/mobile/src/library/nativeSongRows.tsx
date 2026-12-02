@@ -293,7 +293,7 @@ function sameRanges(a: Ranges, b: Ranges): boolean {
 }
 
 /**
- * A song row's menu, worked out as it opens from the song's state now (as `SongRow`'s menu was):
+ * A song row's menu, worked out as it opens from the song's state now (as the SwiftUI row's was):
  * mounted for the one render that answers, then gone.
  */
 function SongRowMenu({ request, row, options, perform, onAnswer }: {

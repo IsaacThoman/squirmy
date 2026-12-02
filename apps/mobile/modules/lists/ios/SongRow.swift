@@ -5,7 +5,7 @@ import UIKit
 /**
  * Where everything in a song row goes, worked out from its content, its width and the text size.
  * The layout's height and the cell's frames both come from here, so they always agree. It is the
- * SwiftUI row the cell replaces (`SongRowView`, `SongRow` in `SongList.ios.tsx`) laid out by hand:
+ * SwiftUI row the cell replaced laid out by hand:
  * the number or the cover, 12 pt, the title (and the explicit badge) over the second line, at least
  * 5 pt, then "Continue from here", the heart and the ⋯, each 44 pt tall.
  */
