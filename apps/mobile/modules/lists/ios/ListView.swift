@@ -589,11 +589,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     snapshot?.sections.contains { $0.header == id } ?? false
   }
 
-  /** Whether the list has this row or heading now. */
-  func isListed(_ id: String) -> Bool {
-    sectionOfItem[id] != nil || isHeader(id)
-  }
-
   private func configure(_ cell: QueueRowCell, id: String) {
     let section = sectionOfItem[id].flatMap { specs[$0] }
     cell.configure(id: id, content: store?.items[id], colors: colors, reorders: section?.reorder == true, category: category)

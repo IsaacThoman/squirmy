@@ -35,9 +35,9 @@ type SectionRows = { id: string; listSection: string; noSwipes: boolean; rows: r
 /**
  * Song rows for a native list (`modules/lists`, `song` rows): their ids by section, what the rows
  * near the view show, and what the list's events do to them. Only rows near the view (what the
- * list last reported, and `songRowsAhead` either side) are built and sent, and a row is built
- * again only when its song or its state (heart, availability, download, the song playing) changed,
- * so a heart toggled sends that one row. Menus are worked out only as they open, from the song's
+ * list last reported, and `songRowsAhead` either side) are built, sent and held by the list, and
+ * one is built again (and sent) when its song or its state (heart, availability, download, the
+ * song playing) changed, so a heart toggled sends that one row. Menus are worked out only as they open, from the song's
  * state then, by a component mounted for that one render (`menus`).
  *
  * `listSection` maps a section to the id the list's snapshot gives it.
@@ -114,8 +114,9 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
         seen.add(id);
       });
     }
-    // Rows far from the view keep what they last showed natively; their entries here go.
-    for (const id of cache.keys()) if (!seen.has(id) && !byId.has(id)) cache.delete(id);
+    // Rows far from the view are dropped here as the list drops them (`useListData` says so): what
+    // the list holds is what is kept up to date, and as much however far a long list is scrolled.
+    for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
     return next;
   }, [byId, ranges, shaped, stateOf]);
 
