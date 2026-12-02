@@ -4,16 +4,17 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Platform } from 'react-native';
+import { Alert } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
+import { deviceNoun } from '../thisDevice';
 import { useAccount } from './AccountProvider';
 import { accountKey } from './accounts';
 import { hasSession, signInErrorMessage } from './auth';
 import { AuthField, AuthLink, AuthPage, AuthSection, AuthSubmit } from './AuthForm';
 
-const device = Platform.OS === 'ios' ? 'iPhone' : 'phone';
+const device = deviceNoun();
 
 /** Why the server would not delete the account now, by `AccountDeletion.blocked`. */
 const blockedNotes = {

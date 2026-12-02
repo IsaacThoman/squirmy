@@ -65,7 +65,7 @@ struct NowPlayingWidget: Widget {
       NowPlayingView(entry: entry)
     }
     .configurationDisplayName("Now Playing")
-    .description("What’s playing in Squirmy, on this iPhone or another device, with its controls.")
+    .description("What’s playing in Squirmy, on this device or another one, with its controls.")
     .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular, .accessoryInline])
     .contentMarginsDisabled()
   }

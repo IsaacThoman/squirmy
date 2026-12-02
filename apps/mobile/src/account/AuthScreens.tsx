@@ -2,7 +2,7 @@ import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
@@ -13,9 +13,10 @@ import { DeleteAccountScreen } from './DeleteAccountScreen';
 import { ConnectError, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
+import { deviceNoun } from '../thisDevice';
 
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
-const savedNote = `Accounts on this ${Platform.OS === 'ios' ? 'iPhone' : 'phone'}. One that’s still signed in opens at once.`;
+const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
 
 export function ConnectScreen() {
   const { state, accounts, connect, switchTo } = useAccount();
