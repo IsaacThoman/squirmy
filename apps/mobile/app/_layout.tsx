@@ -75,7 +75,10 @@ export default function RootLayout() {
   );
 }
 
-/** Connect, then sign in, then the app. Each step is the only one reachable until it is done. */
+/**
+ * Connect, then sign in, then the app. Each step is the only one reachable until it is done; an
+ * account an admin has not approved yet waits on its own screen.
+ */
 function Routes() {
   const colors = useColors();
   const { state } = useAccount();
@@ -96,6 +99,12 @@ function Routes() {
       </Stack.Protected>
       <Stack.Protected guard={state.status === 'signIn'}>
         <Stack.Screen name="sign-in" options={authOptions} />
+      </Stack.Protected>
+      <Stack.Protected guard={state.status === 'pending'}>
+        <Stack.Screen name="pending" options={authOptions} />
+      </Stack.Protected>
+      <Stack.Protected guard={signedIn || state.status === 'pending'}>
+        <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
       </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" options={authOptions} />

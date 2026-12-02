@@ -33,6 +33,8 @@ import {
 
 const clearRow = [listRowBackground('clear'), listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 })];
 
+const deleteAccountNote = 'Deletes your likes, playlists, listening history and settings on this server, and signs you out everywhere.';
+
 export function SettingsScreen() {
   const colors = useColors();
   const router = useRouter();
@@ -140,6 +142,10 @@ export function SettingsScreen() {
           {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
         </Section>}
         {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{lastFmAdminNote}</Text>}>{null}</Section>}
+        {/* Opened over Settings, so Cancel comes back here. */}
+        <Section title="Account" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{deleteAccountNote}</Text>}>
+          <Button label="Delete Account…" role="destructive" onPress={() => router.push('/delete-account')} />
+        </Section>
         </Form>
       </VStack>
     </Host>
