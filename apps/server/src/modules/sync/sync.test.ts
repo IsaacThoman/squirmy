@@ -99,7 +99,7 @@ describe('library sync', () => {
     }
 
     expect(albumPage!.albums.map(({ id }) => id)).toEqual([own.albumId, second.albumId])
-    const { versions: _versions, detailPending: _detailPending, ...album } = body(await app.inject({
+    const { versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = body(await app.inject({
       url: `/api/v1/albums/${own.albumId}`, headers: user.headers,
     }), AlbumDetail)
     const syncAlbum = albumPage!.albums.find(({ id }) => id === own.albumId)!

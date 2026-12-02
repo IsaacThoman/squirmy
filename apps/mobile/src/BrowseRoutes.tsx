@@ -3,6 +3,7 @@ import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { useSharedPagePrefetch } from './data/queries';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { frontScreen } from './frontScreen';
@@ -37,6 +38,8 @@ const isFront = (state: StackState, key: string | undefined) => state.routes[sta
  */
 export function BrowseStack() {
   const colors = useColors();
+  // Tiles start loading their page as a finger lands on them (`ZoomLink`).
+  useSharedPagePrefetch();
   const route = useRoute();
   const visible = useNavigationState(state => isFront(state, route.key));
   // Read from the state being rendered: `navigation.getState()` while the stack renders a push is
