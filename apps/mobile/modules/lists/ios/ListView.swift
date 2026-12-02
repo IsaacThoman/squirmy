@@ -540,6 +540,11 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     snapshot?.sections.contains { $0.header == id } ?? false
   }
 
+  /** Whether the list has this row or heading now. */
+  func isListed(_ id: String) -> Bool {
+    sectionOfItem[id] != nil || isHeader(id)
+  }
+
   private func configure(_ cell: QueueRowCell, id: String) {
     let section = sectionOfItem[id].flatMap { specs[$0] }
     cell.configure(id: id, content: store?.items[id], colors: colors, reorders: section?.reorder == true, category: category)
@@ -1012,7 +1017,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     guard let id = dataSource.itemIdentifier(for: indexPath), let song = store?.items[id]?.song else { return base }
     var config = base
     config.bottomSeparatorVisibility = song.separator == false ? .hidden : .automatic
-    let leading = SongRowLayout(song, width: width, category: category, scale: displayScale).separatorX
+    let leading = SongRowLayout.textX(song, category: category, scale: displayScale)
     config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
     return config
   }
