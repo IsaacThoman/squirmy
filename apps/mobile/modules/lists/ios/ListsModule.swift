@@ -118,6 +118,13 @@ public final class ListsModule: Module {
         view.reveal = reveal
       }
     }
+
+    // The browse pages' controls, SwiftUI views placed in an Expo UI `Host` (`BrowseControls.swift`).
+    View(TitleMenuView.self)
+    View(BrowseButtonView.self)
+    View(SortMenuView.self)
+    View(SearchFieldView.self)
+    View(GenreGridView.self)
 #endif
   }
 }
