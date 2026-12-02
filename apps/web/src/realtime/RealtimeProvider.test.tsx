@@ -21,7 +21,7 @@ describe('realtime changes', () => {
     const { queryClient } = renderWithApp(<AppRoutes />, '/search?q=night swimming', services)
     await waitFor(() => expect(rowOf(demo.title)).toBeDefined(), { timeout: 3000 })
     expect(rowOf(demo.title)!).not.toHaveAttribute('title', 'Not available')
-    const searches = api.search.catalog.mock.calls.length + api.search.library.mock.calls.length
+    const searches = api.search.find.mock.calls.length
     const before = rowOrder()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
@@ -31,7 +31,7 @@ describe('realtime changes', () => {
     // Unavailable as rows say it: faded, with "Not available" as their title and note.
     await waitFor(() => expect(rowOf(demo.title)!).toHaveAttribute('title', 'Not available'))
 
-    expect(api.search.catalog.mock.calls.length + api.search.library.mock.calls.length).toBe(searches)
+    expect(api.search.find.mock.calls.length).toBe(searches)
     expect(invalidate).not.toHaveBeenCalled()
     expect(rowOrder()).toEqual(before)
   })

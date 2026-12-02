@@ -1,4 +1,4 @@
-import { SearchResults } from '@squirmy/contracts'
+import { SearchResponse, type SearchResults } from '@squirmy/contracts'
 import { and, eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -11,7 +11,7 @@ import { createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 
-describe('GET /search/library', () => {
+describe('GET /search library results', () => {
   useTestDatabase()
   let app: FastifyInstance
   let user: Awaited<ReturnType<typeof signIn>>
@@ -19,7 +19,7 @@ describe('GET /search/library', () => {
   const intros: string[] = []
 
   const search = async (q: string, as = user) =>
-    body(await app.inject({ url: `/api/v1/search/library?q=${encodeURIComponent(q)}`, headers: as.headers }), SearchResults)
+    body(await app.inject({ url: `/api/v1/search?catalog=false&q=${encodeURIComponent(q)}`, headers: as.headers }), SearchResponse).library
   const titles = (items: { title: string }[]) => items.map((item) => item.title)
 
   beforeAll(async () => {
@@ -80,8 +80,8 @@ describe('GET /search/library', () => {
     expect(ids(await search('scope collection', user))).toEqual(matches(collected))
     expect(ids(await search('scope collection', savesOnly))).toEqual([[], [], []])
     expect(ids(await search('scope cached', user))).toEqual([[], [], []])
-    const global = await app.inject({ url: '/api/v1/search/library?q=scope+collection&scope=server', headers: savesOnly.headers })
-    expect(ids(body(global, SearchResults))).toEqual(matches(collected))
+    const global = await app.inject({ url: '/api/v1/search?catalog=false&q=scope+collection&scope=server', headers: savesOnly.headers })
+    expect(ids(body(global, SearchResponse).library)).toEqual(matches(collected))
 
     await db.insert(likes).values({ userId: savesOnly.id, entityType: 'album', entityId: cached.albumId })
     expect(ids(await search('scope cached', savesOnly))).toEqual(matches(cached))
@@ -95,12 +95,12 @@ describe('GET /search/library', () => {
     ]
     await db.update(albums).set({ genres: ['Electronic'] }).where(eq(albums.id, inGenre.albumId))
     await db.update(albums).set({ genres: ['Rock'] }).where(eq(albums.id, outside.albumId))
-    const scoped = (q: string) => app.inject({ url: `/api/v1/search/library?q=${encodeURIComponent(q)}&genre=electronic`, headers: user.headers })
+    const scoped = (q: string) => app.inject({ url: `/api/v1/search?catalog=false&q=${encodeURIComponent(q)}&genre=electronic`, headers: user.headers })
     expect(titles((await search('genre search')).albums).sort()).toEqual(['Genre Search Inside', 'Genre Search Outside'])
-    const inside = body(await scoped('genre search'), SearchResults)
+    const inside = body(await scoped('genre search'), SearchResponse).library
     expect(titles(inside.albums)).toEqual(['Genre Search Inside'])
     expect(titles(inside.tracks)).toEqual(['Genre Search Song'])
-    expect(body(await scoped('genre act'), SearchResults).artists.map((artist) => artist.name)).toEqual(['Genre Act One'])
+    expect(body(await scoped('genre act'), SearchResponse).library.artists.map((artist) => artist.name)).toEqual(['Genre Act One'])
   })
 
   it('finds what the user hearted though it has no file yet, for that user only', async () => {
@@ -161,7 +161,7 @@ describe('GET /search/library', () => {
     expect(all.ranked!.every((item) => item.score > 0 && item.score <= 1)).toBe(true)
 
     const page = async (offset: number) =>
-      body(await app.inject({ url: `/api/v1/search/library?q=radiohead&type=track&limit=3&offset=${offset}`, headers: user.headers }), SearchResults)
+      body(await app.inject({ url: `/api/v1/search?catalog=false&q=radiohead&type=track&limit=3&offset=${offset}`, headers: user.headers }), SearchResponse).library
     const pages = await Promise.all([page(0), page(3), page(6)])
     expect(pages.every((one) => one.artists.length === 0 && one.albums.length === 0)).toBe(true)
     expect(pages.map((one) => one.tracks.length)).toEqual([3, 3, 1])
@@ -266,7 +266,7 @@ describe('GET /search/library', () => {
     const [getLucky] = await db.select().from(recordings).where(eq(recordings.title, 'Get Lucky'))
     await db.insert(recordingArtists).values({ recordingId: getLucky!.id, position: 1, artistId: guest.id, creditedName: guest.name })
     expect((await search('pharrell')).artists).toEqual([])
-    const global = await app.inject({ url: '/api/v1/search/library?q=pharrell&scope=server', headers: user.headers })
-    expect(body(global, SearchResults).artists.map((artist) => artist.name)).toEqual(['Pharrell Williams'])
+    const global = await app.inject({ url: '/api/v1/search?catalog=false&q=pharrell&scope=server', headers: user.headers })
+    expect(body(global, SearchResponse).library.artists.map((artist) => artist.name)).toEqual(['Pharrell Williams'])
   })
 })

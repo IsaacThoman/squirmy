@@ -1,4 +1,4 @@
-import { SearchResults } from '@squirmy/contracts'
+import { SearchResponse } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -23,11 +23,12 @@ describe('universal search scopes', () => {
   })
   afterAll(async () => { await app.close() })
 
-  const search = async (q: string, options: Record<string, string> = {}, as = user, route = 'library') =>
+  const answer = async (q: string, options: Record<string, string> = {}, as = user) =>
     body(await app.inject({
-      url: `/api/v1/search/${route}?${new URLSearchParams({ q, scope: 'server', ...options })}`,
+      url: `/api/v1/search?${new URLSearchParams({ q, scope: 'server', ...options })}`,
       headers: as.headers,
-    }), SearchResults)
+    }), SearchResponse)
+  const search = async (...args: Parameters<typeof answer>) => (await answer(...args)).library
 
   it('pages the viewer’s and public playlists by name without leaking private playlists', async () => {
     const own = await createPlaylist(user.id, { name: 'Café Selections A', isPublic: false })
@@ -116,6 +117,6 @@ describe('universal search scopes', () => {
     expect(combined.tracks.map(({ id }) => id)).toEqual([hi.tracks[0]!.recordingId])
     expect((await search('facet', filters, other)).tracks).toEqual([])
     expect((await search('facet', { quality: 'lossless', decade: '1990' })).tracks).toHaveLength(2)
-    expect((await search('facet', filters, user, 'catalog')).provider).toBeNull()
+    expect(await answer('facet', filters)).toMatchObject({ catalog: null, catalogStatus: 'ready' })
   })
 })
