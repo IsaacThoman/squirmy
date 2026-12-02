@@ -29,7 +29,7 @@
  * into that row once it is empty.
  *
  * - **Album detail first.** An album with no track list from a source gets it fetched
- *   (`ensureAlbumDetail`) before anything is placed on it, because an album with files
+ *   (`completeAlbumDetail`) before anything is placed on it, because an album with files
  *   keeps the track list it has. While a source could still answer, a file younger than
  *   {@link timing.detailWaitMs} waits (it plays meanwhile) and the sweep tries again.
  * - **The same song under two rows.** When the album does not list the file's recording
@@ -55,7 +55,7 @@ import { getServerSettings } from '../../lib/settings.js'
 import { matchKey } from '../../lib/text.js'
 import { canonicalRelease } from '../catalog/availability.js'
 import { resolveMerged, resolveOne } from '../catalog/redirects.js'
-import { ensureAlbumDetail } from '../enrichment/detail.js'
+import { completeAlbumDetail } from '../enrichment/detail.js'
 import { lockCatalog } from '../library/cleanup.js'
 import { placeFiles, type Placement } from '../matching/index.js'
 import { announce } from '../matching/match.js'
@@ -144,7 +144,7 @@ class Lookup {
     const [row] = await db.execute<{ sourced: boolean }>(sql`select ${sourced} as sourced from albums a where a.id = ${current}`)
     if (row?.sourced) return current
     // Never throws, and waits a few seconds at most.
-    await ensureAlbumDetail(current)
+    await completeAlbumDetail(current)
     const after = await resolveOne('albums', current)
     if (after) this.detailed.add(after)
     return after

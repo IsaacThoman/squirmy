@@ -29,8 +29,11 @@ export type TrackAvailability = z.infer<typeof TrackAvailability>
 export const AlbumAvailability = z.enum(['none', 'on_demand', 'partial', 'full'])
 export type AlbumAvailability = z.infer<typeof AlbumAvailability>
 
-/** Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. */
-export const ART_SIZES = [96, 300, 600, 1200] as const
+/**
+ * Pixel sizes served by `GET /api/v1/art/:id/:size`. Images are square WebP. 160 is for list
+ * rows: a cover of up to 53 points at 3x, a third of the bytes of 300.
+ */
+export const ART_SIZES = [96, 160, 300, 600, 1200] as const
 export type ArtSize = (typeof ART_SIZES)[number]
 
 export const Artwork = z.object({
@@ -277,8 +280,11 @@ export const AlbumDetail = AlbumSummary.extend({
   liked: z.boolean(),
   wanted: z.boolean(),
   /**
-   * True when the page was answered while its detail (track list, edition) was still
-   * being fetched: what it shows is not final, and an invalidation of the album follows.
+   * True when the page was answered while the album's track list was still being fetched
+   * (the server knew of the album but not its songs): what it shows is not final, and an
+   * invalidation of the album follows. Ask again with `wait` (`DetailQuery`) to be answered
+   * as soon as there is more. An album with a track list is answered at once and never
+   * pending; a stale one is refreshed behind the answer, and invalidated if it changed.
    * Absent otherwise.
    */
   detailPending: z.literal(true).optional(),
@@ -340,6 +346,20 @@ export const ArtistSection = z.object({
 })
 export type ArtistSection = z.infer<typeof ArtistSection>
 
+/** The longest `wait` of `DetailQuery`, in milliseconds. */
+export const MAX_DETAIL_WAIT_MS = 20_000
+
+/**
+ * Query of `GET /albums/:id` and `GET /artists/:id`. `wait`: the client saw the page
+ * `detailPending` and asks to be answered when there is more instead of polling. The server
+ * holds the request on the fetch in progress until it lands, has something to show (an
+ * album's track list, a page of an artist's discography), or `wait` milliseconds pass (at
+ * most `MAX_DETAIL_WAIT_MS`), then answers the page as it is then. Without it, or for a page
+ * that is not pending, the answer is immediate.
+ */
+export const DetailQuery = z.object({ wait: z.coerce.number().int().min(0).max(MAX_DETAIL_WAIT_MS).optional() })
+export type DetailQuery = z.infer<typeof DetailQuery>
+
 /** Query of `GET /artists/:id/releases`: one section of the artist page, paged. */
 export const ArtistReleasesQuery = PageQuery.extend({ section: ArtistSectionKey })
 export type ArtistReleasesQuery = z.infer<typeof ArtistReleasesQuery>
@@ -374,9 +394,10 @@ export const ArtistDetail = ArtistSummary.extend({
    */
   radio: z.boolean(),
   /**
-   * As on `AlbumDetail`: the profile and discography are still being fetched. The page
-   * shows what is known (a provider's discography first, then MusicBrainz's as it comes
-   * in), and invalidations of the artist follow as it fills in.
+   * As on `AlbumDetail`, for an artist the server had never filled in: the profile and
+   * discography are still being fetched. The page shows what is known (a provider's
+   * discography first, then MusicBrainz's as it comes in), and invalidations of the artist
+   * follow as it fills in. Ask again with `wait` to be answered at the next of those.
    */
   detailPending: z.literal(true).optional(),
 })

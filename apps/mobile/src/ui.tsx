@@ -43,7 +43,7 @@ const material: Record<string, AndroidSymbol> = {
   'hearingdevice.ear': 'hearing', 'ear': 'hearing', 'tv': 'tv', 'display': 'desktop_mac', 'desktopcomputer': 'desktop_mac', 'airplayaudio': 'cast_connected',
   'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
-  'arrow.uturn.backward': 'undo', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle_outline',
+  'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle_outline',
   'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
   'exclamationmark.triangle': 'warning_amber', 'eye': 'visibility', 'folder': 'folder',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',

@@ -20,7 +20,7 @@ import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
 import {
-  useAvailability, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
+  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
 } from '../downloads/DownloadsProvider';
 import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { announce, useBriefFailures } from '../inlineFeedback';
@@ -273,7 +273,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const data = album.data ?? kept;
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
-  const { canPlay, offline, viewer } = useAvailability();
+  const { offline, viewer } = useAvailabilityFlags();
   const download = useDownloadActions();
   const liked = useLiked('album', id, data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -303,8 +303,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const similar = useSimilarMix({ type: 'album', id }, {
     enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
   });
+  const discs = data?.discs;
+  const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  const playable = useAnyPlayable(tracks);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
-  const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
@@ -319,7 +321,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       setChecking(false);
     }
   };
-  const playable = tracks.some(canPlay);
   // The wantlist is for music this viewer can't play; for someone who may fetch music nothing is.
   const unavailable = !awaiting && !playable;
   // Added and removed alike, worded as on web. A refused change was set back; for a few seconds
@@ -395,7 +396,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     onBack={onBack} bottomInset={bottomInset}>
     {/* The songs first, as on web; then what the record's back says, and any description. The header counts them. */}
     <View style={styles.albumTracks}>
-      {tracks.length ? <AlbumDiscs discs={data.discs} album={data} onPlay={start => play(undefined, start)} onTrackMenu={track => onTrackMenu(track)} />
+      {tracks.length ? <AlbumDiscs discs={data.discs} album={data} context={context} onPlay={start => play(undefined, start)}
+        onContinue={start => actions.continueFrom(tracks, start, context)} onTrackMenu={track => onTrackMenu(track)} />
         : awaiting && !overdue ? <View style={styles.lookingUp} accessible accessibilityLabel="Looking up the songs">
           <ActivityIndicator color={colors.muted} />
           <Text style={styles.lookingUpText}>Looking up the songs…</Text>
@@ -442,16 +444,18 @@ function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
   const columns = chunk(shown, similarRows);
   // One column fills the page but for a glimpse of the next; a single column takes the whole width.
   const columnWidth = columns.length > 1 ? width - songListInset * 2 - 30 : width - songListInset * 2;
+  const context: PlaybackContext = { type: 'mix', id: mix.id, title: mix.name };
   const play = (track: TrackSummary) => {
     tapFeedback();
-    actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context: { type: 'mix', id: mix.id, title: mix.name } });
+    actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context });
   };
   return <View style={styles.section}>
     <SectionTitle title="Similar songs" onPress={onOpen} />
     <ScrollView horizontal showsHorizontalScrollIndicator={false} decelerationRate="fast" snapToInterval={columnWidth + similarGap}
       contentContainerStyle={styles.similarColumns}>
       {columns.map((column, index) => <View key={index} style={{ width: columnWidth }}>
-        <SongList tracks={column} noSwipes onPlay={start => play(column[start]!)} onTrackMenu={onTrackMenu} />
+        <SongList tracks={column} noSwipes context={context} onPlay={start => play(column[start]!)}
+          onContinue={start => actions.continueFrom(mix.tracks, mix.tracks.indexOf(column[start]!), context)} onTrackMenu={onTrackMenu} />
       </View>)}
     </ScrollView>
   </View>;
@@ -459,18 +463,18 @@ function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
 
 /**
  * An album's songs, under a heading per disc when there is more than one, as each disc's
- * numbering starts again at 1. `onPlay` takes the index in the whole album.
+ * numbering starts again at 1. `onPlay` and `onContinue` take the index in the whole album.
  */
-function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
-  discs: readonly AlbumDetail['discs'][number][]; album: Pick<AlbumDetail, 'id' | 'artistCredit'>;
-  onPlay: (start: number) => void; onTrackMenu: (track: TrackSummary) => void;
+function AlbumDiscs({ discs, album, context, onPlay, onContinue, onTrackMenu }: {
+  discs: readonly AlbumDetail['discs'][number][]; album: Pick<AlbumDetail, 'id' | 'artistCredit'>; context: PlaybackContext;
+  onPlay: (start: number) => void; onContinue: (start: number) => void; onTrackMenu: (track: TrackSummary) => void;
 }) {
   const styles = useStyles();
   const filled = discs.filter(disc => disc.tracks.length);
   const page = useMemo(() => ({ id: album.id, artistCredit: album.artistCredit }), [album.id, album.artistCredit]);
   if (filled.length <= 1) {
     const tracks = filled[0]?.tracks ?? [];
-    return <SongList tracks={tracks} numbered album={page} onPlay={onPlay} onTrackMenu={onTrackMenu} />;
+    return <SongList tracks={tracks} numbered album={page} context={context} onPlay={onPlay} onContinue={onContinue} onTrackMenu={onTrackMenu} />;
   }
   let offset = 0;
   return <>
@@ -481,7 +485,8 @@ function AlbumDiscs({ discs, album, onPlay, onTrackMenu }: {
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.discHeader}>
           {discHeading(disc)}
         </Text>
-        <SongList tracks={disc.tracks} numbered album={page} onPlay={index => onPlay(start + index)} onTrackMenu={onTrackMenu} />
+        <SongList tracks={disc.tracks} numbered album={page} context={context} onPlay={index => onPlay(start + index)}
+          onContinue={index => onContinue(start + index)} onTrackMenu={onTrackMenu} />
       </View>;
     })}
   </>;
@@ -528,7 +533,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   props: PageProps;
 }) {
   const actions = usePlaybackActions();
-  const { canPlay } = useAvailability();
+  const playable = useAnyPlayable(tracks);
   /** The whole list, loading the rest of it first when it is shown in part. */
   const withAll = (shuffle: boolean, start: number | undefined, run: (all: readonly TrackSummary[]) => void) => {
     if (playAll) playAll.run(start, shuffle, run);
@@ -538,10 +543,10 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     tapFeedback();
     withAll(Boolean(shuffle), start, all => actions.playTracks(all, { start, shuffle, context }));
   };
-  const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined,
+  const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined, context,
     onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track) };
   // The ⋯ menu plays the whole list, as an album's does.
-  const menu = playActions(tracks.some(canPlay), {
+  const menu = playActions(playable, {
     play: shuffle => play(shuffle),
     enqueue: placement => withAll(false, undefined, all => {
       actions.enqueue(all, placement);
@@ -602,7 +607,6 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const data = isNotFound(playlist.error) ? undefined : playlist.data ?? kept;
   const actions = usePlaybackActions();
   const { offline } = useRealtime();
-  const { canPlay } = useAvailability();
   const edits = usePlaylistActions();
   // A removal, move or deletion the server refused: put back, and said under the header.
   const failure = usePlaylistFailure(id);
@@ -613,6 +617,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     playlist.data?.items.map(item => item.track), () => download.playlist(playlist.data!));
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
+  const playable = useAnyPlayable(tracks);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const mine = Boolean(data) && data!.ownerId === viewer && Boolean(playlist.data) && !offline;
@@ -629,6 +634,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const songListProps: SongListProps = {
     tracks,
     addedByNames: names,
+    context: data ? { type: 'playlist', id: data.id, title: data.name } : undefined,
     onPlay: start => play(undefined, start),
     onTrackMenu: (track, index) => onTrackMenu(track, editsItems ? { id, itemId: itemIds[index]! } : undefined),
     playlist: editsItems ? {
@@ -654,7 +660,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   ]);
   // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
   const menu = [
-    ...playActions(tracks.some(canPlay), {
+    ...playActions(playable, {
       play: shuffle => play(shuffle),
       enqueue: placement => {
         actions.enqueue(tracks, placement);
@@ -710,7 +716,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const api = useSignedInApi();
   const artist = useArtist(id);
   const actions = usePlaybackActions();
-  const { offline, viewer } = useAvailability();
+  const { offline, viewer } = useAvailabilityFlags();
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
   const starts = useStartGuard();
@@ -796,10 +802,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     {kept && !saved && kept.tracks.length > 0 && <TrackSection title="Downloaded Songs"
       onSeeAll={kept.tracks.length > songLimit ? () => onOpen(link('songs', `downloaded-artist~${id}`)) : undefined}>
       <SongList tracks={kept.tracks.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onTrackMenu={track => onTrackMenu(track)}
-        onPlay={start => actions.playTracks(kept.tracks, { start, context })} />
+        context={context} onPlay={start => actions.playTracks(kept.tracks, { start, context })} onContinue={start => actions.continueFrom(kept.tracks, start, context)} />
     </TrackSection>}
     {placeholder ? <ActivityIndicator style={styles.more} accessibilityLabel="Loading" /> : <ArtistBody artist={data} blocked={blocked} downloadedId={saved ? id : undefined} link={link} onOpen={onOpen}
-      onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
+      context={context} onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
   </DetailPage>;
 }
 
@@ -808,16 +814,18 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
  * artists, then About. Each rail stops at `railLimit` tiles, with "See all" for the rest: a
  * long discography (thousands of releases for a composer) mounted in full froze the app.
  */
-function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTrackMenu }: {
-  downloadedId?: string; artist: ArtistDetail; blocked: boolean; onPlay: (start: number) => void;
+function ArtistBody({ artist, blocked, downloadedId, link, onOpen, context, onPlay, onTrackMenu }: {
+  downloadedId?: string; artist: ArtistDetail; blocked: boolean; context: PlaybackContext; onPlay: (start: number) => void;
 } & Pick<PageProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const styles = useStyles();
+  const actions = usePlaybackActions();
   const top = artist.topTracks;
   const groups = useMemo(() => releaseGroups(artist), [artist]);
   return <>
     {top.length > 0 && <TrackSection title={downloadedId ? 'Downloaded Songs' : 'Top Songs'}
       onSeeAll={top.length > songLimit ? () => onOpen(link('songs', downloadedId ? `downloaded-artist~${downloadedId}` : songsId('top', artist.id))) : undefined}>
-      <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onPlay={onPlay} onTrackMenu={track => onTrackMenu(track)} />
+      <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} context={context} onPlay={onPlay}
+        onContinue={start => actions.continueFrom(top, start, context)} onTrackMenu={track => onTrackMenu(track)} />
     </TrackSection>}
     {groups.map(group => <View key={group.key} style={styles.section}>
       <SectionTitle title={group.title}
@@ -849,7 +857,7 @@ function ArtistBody({ artist, blocked, downloadedId, link, onOpen, onPlay, onTra
 export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const [artistId, key] = splitId(id);
   const artist = useArtist(artistId);
-  const { viewer } = useAvailability();
+  const { viewer } = useAvailabilityFlags();
   const { setArtistBlocked } = useLibraryActions();
   const blocked = Boolean(artist.data?.blocked) || isArtistBlocked(artistId, viewer);
   const group = useMemo(() => artist.data && releaseGroups(artist.data).find(item => item.key === key), [artist.data, key]);

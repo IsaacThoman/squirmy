@@ -56,22 +56,23 @@ export function swipeOffset(translationX: number, width: number, canNext: boolea
   return Math.max(-width, Math.min(width, translationX));
 }
 
-type Entries = Pick<SessionState, 'current' | 'repeat' | 'autoplay'>
-  & Pick<SessionQueue, 'queue' | 'autoplayQueue' | 'playedInCycle'>;
+type Entries = Pick<SessionState, 'current' | 'repeat' | 'autoplay' | 'fromManual'>
+  & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue' | 'playedInCycle'>;
 
 const playable = (entry: QueueEntry) => entry.state !== 'failed';
 
 /**
- * The entry `next` would start, as the session reducer picks it: the queue (already in
- * shuffled order with shuffle on), then a new repeat-all cycle, then the autoplay queue.
- * Repeat one does not hold a skip on the same song. Null when `next` would only pause.
+ * The entry `next` would start, as the session reducer picks it: Next in queue, the rest of
+ * the context (already in shuffled order with shuffle on), then a new repeat-all cycle of the
+ * context, then the autoplay queue. Repeat one does not hold a skip on the same song. Null
+ * when `next` would only pause.
  */
 export function nextEntry(session: Entries): QueueEntry | null {
   if (!session.current) return null;
-  const queued = session.queue.find(playable);
+  const queued = session.manual.find(playable) ?? session.queue.find(playable);
   if (queued) return queued;
   if (session.repeat === 'all') {
-    const again = [...session.playedInCycle, session.current].find(entry => playable(entry) && !entry.queued);
+    const again = [...session.playedInCycle, ...(session.fromManual ? [] : [session.current])].find(playable);
     if (again) return again;
   }
   if (session.autoplay) return session.autoplayQueue.find(playable) ?? null;

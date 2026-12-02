@@ -13,6 +13,12 @@ const state = (parts: Partial<TrackActionState> = {}): TrackActionState => ({
 const ids = (...args: Parameters<typeof trackActions>) => trackActions(...args).map(action => action.id);
 
 describe('trackActions', () => {
+  it('offers Continue from here first, only for the song playing from another list', () => {
+    expect(ids(track(), state({ current: 'playing' }), { continueHere: true })[0]).toBe('continue');
+    expect(ids(track(), state({ current: 'playing' }))).not.toContain('continue');
+  });
+
+
   it('opens a song’s similar mix beside Start radio even when transport cannot play', () => {
     const actions = trackActions(track(), state({ playable: false }));
     const radioAt = actions.findIndex(action => action.id === 'radio');
