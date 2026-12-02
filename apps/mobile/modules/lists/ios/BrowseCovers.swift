@@ -36,10 +36,28 @@ final class CoverImageView: UIView {
   private var operation: SDWebImageCombinedOperation?
   private var icon: (name: String, size: CGFloat, color: UIColor)?
 
+  /**
+   * Its corners, rounded as React Native rounds a view (circular arcs, not the continuous curve).
+   * The image clips itself and the surface behind it is a rounded background, so no layer with
+   * sublayers clips them: that would cost the GPU an offscreen pass for every cover on screen.
+   */
+  var radius: CGFloat = 0 {
+    didSet {
+      layer.cornerRadius = radius
+      imageView.layer.cornerRadius = radius
+    }
+  }
+
+  /** Which corners are rounded: a mosaic's covers round only the corner they are in. */
+  var roundedCorners: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner] {
+    didSet {
+      layer.maskedCorners = roundedCorners
+      imageView.layer.maskedCorners = roundedCorners
+    }
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // Rounded as React Native rounds a view (circular arcs), not with the continuous curve.
-    clipsToBounds = true
     imageView.contentMode = .scaleAspectFill
     imageView.clipsToBounds = true
     imageView.layer.minificationFilter = .trilinear
@@ -125,6 +143,7 @@ final class CoverImageView: UIView {
 final class CollectionCoverView: UIView {
   private let single = CoverImageView()
   private var tiles: [CoverImageView] = []
+  /** A built-in list's gradient, clipped to its corners; its rings are drawn above it rather than in it, so it clips nothing but itself. */
   private let gradient = CAGradientLayer()
   private let rings = [CALayer(), CALayer()]
   private let symbolView = UIImageView()
@@ -145,7 +164,7 @@ final class CollectionCoverView: UIView {
     for ring in rings {
       ring.borderColor = UIColor(hex: "#FFF8FF50").cgColor
       ring.borderWidth = 1 / UIScreen.main.scale
-      gradient.addSublayer(ring)
+      layer.addSublayer(ring)
     }
     symbolView.contentMode = .scaleAspectFit
     addSubview(symbolView)
@@ -169,7 +188,7 @@ final class CollectionCoverView: UIView {
     let isGradient = !isMosaic && covers.isEmpty && art.gradient != nil
     // The cover itself, or the mosaic's frame (the surface shows until its covers load).
     single.isHidden = isGradient
-    single.layer.cornerRadius = radius
+    single.radius = radius
     if isMosaic {
       single.clear(surface: colors.surface)
       while tiles.count < 4 {
@@ -177,8 +196,11 @@ final class CollectionCoverView: UIView {
         single.addSubview(tile)
         tiles.append(tile)
       }
-      for (tile, cover) in zip(tiles, covers.prefix(4)) {
+      let corners: [CACornerMask] = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+      for (index, (tile, cover)) in zip(tiles, covers.prefix(4)).enumerated() {
         tile.isHidden = false
+        tile.radius = radius
+        tile.roundedCorners = corners[index]
         tile.setIcon("music.note", size: max(14, size / 2 * 0.34), color: colors.quiet, surface: colors.surface)
         tile.setCover(cover)
       }
@@ -193,6 +215,7 @@ final class CollectionCoverView: UIView {
       }
     }
     gradient.isHidden = !isGradient
+    rings.forEach { $0.isHidden = !isGradient }
     symbolView.isHidden = !isGradient
     if isGradient {
       CATransaction.begin()
@@ -221,7 +244,6 @@ final class CollectionCoverView: UIView {
     for (index, tile) in tiles.enumerated() {
       let column = index % 2, row = index / 2
       tile.frame = CGRect(x: edges[column], y: edges[row], width: edges[column + 1] - edges[column], height: edges[row + 1] - edges[row])
-      tile.layer.cornerRadius = 0
     }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
