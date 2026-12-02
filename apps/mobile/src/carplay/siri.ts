@@ -1,5 +1,5 @@
-import { mergeSearch, playlistScore, type ApiClient, type SearchItem, type Viewer } from '@squirmy/client-core';
-import type { PlaylistSummary, SearchKind, SearchResults, TrackSummary } from '@squirmy/contracts';
+import { mergeSearch, searchPollMs, playlistScore, type ApiClient, type SearchItem, type Viewer } from '@squirmy/client-core';
+import type { PlaylistSummary, SearchKind, TrackSummary } from '@squirmy/contracts';
 import type { PlayOptions, PlaybackActions } from '../playback';
 import type { MediaIntent } from './bridge';
 
@@ -51,23 +51,16 @@ async function findMedia(intent: MediaIntent, context: MediaContext): Promise<Se
     const type: SearchKind | undefined = intent.mediaType === 'track' || intent.mediaType === 'artist' || intent.mediaType === 'album'
       ? intent.mediaType : undefined;
     const params = { q: query, type, limit: 12 };
-    const library = api.search.library(params, { signal }).catch(() => undefined);
-    // Local music can answer immediately while the catalog lookup is still running.
-    const catalogRequest = api.search.catalog(params, { signal }).catch(() => undefined);
-    let timer: number | ReturnType<typeof setTimeout> | undefined;
-    const catalog = Promise.race<SearchResults | undefined>([
-      catalogRequest,
-      new Promise<undefined>(resolve => { timer = setTimeout(resolve, 1200); }),
-    ]);
-    const [local, remote] = await Promise.all([library, catalog]);
-    clearTimeout(timer);
     const usable = (item: SearchItem | null) => item && (!type || item.type === type)
       && (item.type !== 'track' || canPlay(item.track));
-    const merged = mergeSearch(local, remote, viewer, { query });
-    result = usable(merged.top) ? merged.top! : merged.items.find(usable);
-    if (!result && !remote && valid()) {
-      const full = mergeSearch(local, await catalogRequest, viewer, { query });
-      result = usable(full.top) ? full.top! : full.items.find(usable);
+    let answer = await api.search.find(params, { signal }).catch(() => undefined);
+    while (answer && valid()) {
+      const merged = mergeSearch(answer.library, answer.catalog, viewer, { query });
+      result = usable(merged.top) ? merged.top! : merged.items.find(usable);
+      if (result || answer.catalogStatus !== 'pending' || Date.now() + searchPollMs >= intent.expiresAt) break;
+      await new Promise(resolve => setTimeout(resolve, searchPollMs));
+      if (!valid()) break;
+      answer = await api.search.find(params, { signal }).catch(() => undefined);
     }
   }
   return valid() ? result : undefined;

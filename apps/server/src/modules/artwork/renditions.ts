@@ -20,7 +20,7 @@ const Params = z.object({
 })
 
 /** The sizes grids and lists ask for, rendered as soon as an image is stored (`artwork.render`). */
-export const PRERENDERED_SIZES: readonly ArtSize[] = [96, 300, 600]
+export const PRERENDERED_SIZES: readonly ArtSize[] = [96, 160, 300, 600]
 
 /** Renders in progress, so concurrent requests for one rendition share a single render. */
 const rendering = new Map<string, Promise<Buffer>>()
