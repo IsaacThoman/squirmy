@@ -57,18 +57,29 @@ final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
   }
 }
 
-/** A control that dims what it shows while pressed (SwiftUI's plain button style) and says when a finger lands. */
+/**
+ * A control that dims what it shows while pressed (SwiftUI's plain button style) and says when a
+ * finger lands on its cover (`pressArea`), as the React tile's cover did: a drag that starts on a
+ * row's title to scroll the list starts no page loading.
+ */
 class BrowsePressControl: UIControl {
   var dims: [UIView] = []
   var onTap: (() -> Void)?
   var onPressIn: (() -> Void)?
+  /** Where a finger landing says so (`onPressIn`); anywhere on the control without one. */
+  weak var pressArea: UIView?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addTarget(self, action: #selector(tapped), for: .touchUpInside)
-    addTarget(self, action: #selector(landed), for: .touchDown)
     isAccessibilityElement = true
     accessibilityTraits = .button
+  }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    let began = super.beginTracking(touch, with: event)
+    if began, pressArea.map({ $0.bounds.contains(touch.location(in: $0)) }) ?? true { onPressIn?() }
+    return began
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -91,7 +102,6 @@ class BrowsePressControl: UIControl {
   }
 
   @objc private func tapped() { onTap?() }
-  @objc private func landed() { onPressIn?() }
 
   override var isEnabled: Bool {
     didSet { accessibilityTraits = isEnabled ? .button : [.button, .notEnabled] }
@@ -184,6 +194,7 @@ final class TileView: BrowsePressControl {
     addSubview(cover)
     _ = titles
     dims = [cover, titles.title, titles.subtitle, titles.pin]
+    pressArea = cover
     menu.preview = self
     onTap = { [weak self] in
       guard let self, let tile = self.tile else { return }
@@ -310,6 +321,7 @@ final class CollectionRowCell: UICollectionViewCell {
     _ = titles
     button.addSubview(chevron)
     button.dims = [cover, titles.title, titles.subtitle, titles.pin, chevron]
+    button.pressArea = cover
     contentView.addSubview(menuButton)
     menuButton.showsMenuAsPrimaryAction = true
     contentView.addSubview(separator)
