@@ -1,13 +1,15 @@
 import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Platform } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
-import { AuthField, AuthLink, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
+import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
+import { useApprovalSocket } from './approval';
 import { ConnectError, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
@@ -66,10 +68,10 @@ export function ConnectScreen() {
   </AuthPage>;
 }
 
-type Mode = 'signIn' | 'register';
+type Mode = 'signIn' | 'signUp';
 
 export function SignInScreen() {
-  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, register, addAccount } = useAccount();
+  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount } = useAccount();
   const sso = useMutation({
     mutationFn: signInWithSso,
     onSuccess: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
@@ -85,7 +87,6 @@ export function SignInScreen() {
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const serverUrl = state.status === 'signIn' ? state.server.url : '';
-  const [inviteCode, setInviteCode] = useState('');
   const [remembered] = useState(() => lastUsername(serverUrl));
   const [username, setUsername] = useState(remembered);
   const [password, setPassword] = useState('');
@@ -106,7 +107,7 @@ export function SignInScreen() {
   const attempt = useMutation({
     mutationFn: async () => {
       if (challenge) return signInWithCode(challenge, code);
-      return mode === 'signIn' ? signIn(username, password) : register(inviteCode, username, password);
+      return mode === 'signIn' ? signIn(username, password) : signUp(username, password);
     },
     onSuccess: result => {
       if (result?.twoFactor) {
@@ -136,9 +137,10 @@ export function SignInScreen() {
 
   const { server, notice } = state;
   const changeServer = () => { if (!passkey.isPending) addAccount(); };
-  const registering = mode === 'register';
-  const inviteRequired = server.registrationRequiresInvite;
-  const ready = Boolean(username.trim() && password && (!registering || !inviteRequired || inviteCode.trim()));
+  // Sign-up makes a password account, which could not sign in while passwords are off.
+  const canSignUp = server.newAccounts !== 'off' && server.passwordLogin !== false;
+  const registering = mode === 'signUp' && canSignUp;
+  const ready = Boolean(username.trim() && password);
   // Shown until the next attempt: on iOS, changing a section's footer rebuilds its fields,
   // which would cut off typing in the password field.
   const ssoName = server.ssoName ?? 'single sign-on';
@@ -200,18 +202,15 @@ export function SignInScreen() {
   return <AuthPage title={registering ? 'Create an account' : 'Sign in'}
     // A keychain that refused here won't keep this sign-in either, so the page says so before it is typed.
     message={notice ?? (unsaved ? unsavedSignIn : registering
-      ? inviteRequired ? `Use the invite code you were given to join ${server.name}.` : `Create an account on ${server.name}.`
+      ? server.newAccounts === 'approval'
+        ? `Create an account on ${server.name}. An admin approves new accounts before they can listen.`
+        : `Create an account on ${server.name}.`
       : `Sign in to listen to ${server.name}.`)}>
     <AuthServer server={server} onChange={changeServer} />
-    {registering && <AuthSection footer={inviteRequired
-      ? 'Ask the person who runs this server for an invite code.'
-      : 'An invite code can give your account more permissions. You can leave it empty.'}>
-      <AuthField kind="code" placeholder={inviteRequired ? 'Invite code' : 'Invite code (optional)'} value={inviteCode} onChange={setInviteCode} autoFocus
-        onSubmit={() => usernameField.current?.focus()} />
-    </AuthSection>}
-    <AuthSection footer={error ?? warning} tone={error ? 'error' : 'note'}>
+    <AuthSection footer={error ?? warning ?? (registering ? 'Usernames are letters, numbers, dots, dashes and underscores. Passwords are at least 8 characters.' : null)}
+      tone={error ? 'error' : 'note'}>
       <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
-        autoFocus={!registering && !remembered} onSubmit={() => passwordField.current?.focus()} />
+        autoFocus={!remembered || registering} onSubmit={() => passwordField.current?.focus()} />
       <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder="Password" value={password}
         onChange={setPassword} onSubmit={submit} autoFocus={!registering && Boolean(remembered)} />
     </AuthSection>
@@ -219,17 +218,46 @@ export function SignInScreen() {
       busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
     {passkeyButton}
     {ssoButton}
-    <AuthSection>
-      <AuthLink title={registering ? 'I already have an account' : inviteRequired ? 'Join with an invite code' : 'Create an account'}
-        icon={registering ? 'person.crop.circle' : 'ticket'} onPress={() => {
+    {(canSignUp || registering) && <AuthSection>
+      <AuthLink title={registering ? 'I already have an account' : 'Create an account'}
+        icon={registering ? 'person.crop.circle' : 'person.crop.circle.badge.plus'} onPress={() => {
           if (attempt.isPending || sso.isPending || passkey.isPending) return;
           attempt.reset();
           passkey.reset();
           sso.reset();
           // A password typed to sign in is not one chosen for a new account.
           clearPassword();
-          setMode(registering ? 'signIn' : 'register');
+          setMode(registering ? 'signIn' : 'signUp');
         }} />
+    </AuthSection>}
+  </AuthPage>;
+}
+
+/**
+ * Signed in to an account an admin has not approved yet: what the admin wants waiting people to
+ * know, and the two things a waiting account can do. A socket of its own hears the approval,
+ * and the app opens.
+ */
+export function PendingScreen() {
+  const { state, signOut } = useAccount();
+  const router = useRouter();
+  useApprovalSocket();
+  if (state.status !== 'pending') return null;
+  const { server, user } = state;
+  const confirmSignOut = () => {
+    void Haptics.selectionAsync();
+    Alert.alert(`Sign out of ${server.name}?`, 'You can sign back in at any time to see whether you’re approved.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign Out', style: 'destructive', onPress: signOut },
+    ]);
+  };
+  return <AuthPage title="Waiting for approval" message={`An admin of ${server.name} needs to approve your account. This screen opens the app as soon as they do.`}>
+    <AuthSection footer={`Signed in as ${user.username}.`}>
+      <AuthNote text={server.pendingMessage} />
+    </AuthSection>
+    <AuthSection>
+      <AuthLink title="Sign Out" icon="rectangle.portrait.and.arrow.right" onPress={confirmSignOut} />
+      <AuthLink title="Delete Account" icon="trash" destructive onPress={() => router.push('/delete-account')} />
     </AuthSection>
   </AuthPage>;
 }
