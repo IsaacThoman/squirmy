@@ -1,6 +1,7 @@
 import { formatBytes, GIGABYTE, plural, reduceSession, type Session } from '@squirmy/client-core';
 import type { PlaybackDescriptor, QueueEntry, StreamProfile, StreamQuality, TrackSummary } from '@squirmy/contracts';
 import { checkIntervalMs, type NetworkKind } from '../downloads/model';
+import type { DeviceNoun } from '../thisDevice';
 
 /**
  * One recording kept by the streaming cache, in one quality. Unlike a download nobody
@@ -302,7 +303,7 @@ export function plan(input: PlanInput): Plan {
 }
 
 /** The device a Storage setting speaks of. Apple TV keeps no downloads, and calls its accounts profiles. */
-export type CacheDevice = 'iPhone' | 'phone' | 'Apple TV';
+export type CacheDevice = DeviceNoun;
 
 const hasDownloads = (device: CacheDevice) => device !== 'Apple TV';
 

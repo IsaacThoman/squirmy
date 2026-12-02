@@ -4,6 +4,7 @@ import { useAccountStorage } from '../account/storageUsage';
 import { SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
 import { accountNote, cacheNote, limitOptions, signedOutNote, useStorageSection } from './settings';
+import { deviceNoun } from '../thisDevice';
 
 /**
  * The Storage section of Settings. Its limit is picked like Settings' other values, by tapping anywhere on the row.
@@ -31,7 +32,7 @@ export function StorageSection() {
         <Button label="Remove Downloads for This Server" role="destructive" onPress={removeDownloads}
           modifiers={[disabled(!downloads.count), accessibilityLabel(`Remove ${title}’s downloads for ${account.server.name}`)]} />
         {removeAccount && <Button label="Remove Account" role="destructive" onPress={removeAccount}
-          modifiers={[accessibilityLabel(`Remove ${title} on ${account.server.name} from this iPhone`)]} />}
+          modifiers={[accessibilityLabel(`Remove ${title} on ${account.server.name} from this ${deviceNoun()}`)]} />}
       </Section>
     ))}
   </>;

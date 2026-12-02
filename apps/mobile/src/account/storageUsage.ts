@@ -10,8 +10,9 @@ import { cacheUsage, removeStreamingCache } from '../streamingCache/database';
 import type { CacheSummary } from '../streamingCache/manager';
 import { useAccount } from './AccountProvider';
 import { otherAccountsBytes, usageLine, type AccountChoice, type Usage } from './accounts';
+import { deviceNoun } from '../thisDevice';
 
-const device = Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'phone';
+const device = deviceNoun();
 const none: Usage = { bytes: 0, count: 0 };
 const noSubscription = () => () => undefined;
 const noSummary = (): CacheSummary | null => null;
