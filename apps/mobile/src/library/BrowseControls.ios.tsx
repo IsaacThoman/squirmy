@@ -1,21 +1,18 @@
-import { Fragment, useImperativeHandle, useRef } from 'react';
+import { useImperativeHandle, useMemo, useState } from 'react';
+import { Button, Divider, Host, HStack, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
-  Button, Divider, Grid, Host, HStack, Menu, RNHostView, Section, Spacer, Text, TextField, VStack, ZStack, useNativeState,
-  type TextFieldRef,
-} from '@expo/ui/swift-ui';
-import {
-  accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, background, buttonBorderShape, buttonStyle, clipShape, disabled, dynamicTypeSize, fixedSize,
-  font, foregroundStyle, frame, kerning, lineLimit, menuIndicator, offset, padding, shadow, truncationMode,
-  rotationEffect, submitLabel, textInputAutocapitalization,
+  accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
+import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
-import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
+import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreCardProps, GenreGridProps,
-  LinkedButtonProps, RowAction, SearchFieldProps, TileActionProps, TitleMenuProps,
+  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LinkedButtonProps, RowAction, SearchFieldProps,
+  TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
 import { radii, unavailableOpacity, useColors } from '../theme';
@@ -23,7 +20,6 @@ import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
 const labelFont = font({ textStyle: 'subheadline', weight: 'semibold' });
-const iconGlass = [buttonStyle('glass'), buttonBorderShape('circle')] as const;
 /** Between the tiles of a grid row. */
 const gridGap = 12;
 /** Between a tile's cover and its titles, and between its title and subtitle. */
@@ -34,66 +30,49 @@ const titleSpacing = 2;
  * tile's width) and one of subtitle.
  */
 const typicalText = 54;
+/** A genre card's tilted cover. */
+const genreCover = 85;
 
+/**
+ * The search field, drawn natively (`SearchFieldView`): it keeps its own text as the person types
+ * and says each change (`onChange`); `inputRef` focuses it, puts the keyboard away, or sets its
+ * text.
+ */
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
   const colors = useColors();
-  const nativeRef = useRef<TextFieldRef>(null);
-  const fieldText = useNativeState(value);
-  const setText = (text: string) => {
-    fieldText.value = text;
-    onChange(text);
-  };
+  const [initialText] = useState(value);
+  const [requests, setRequests] = useState<{ focus: number; blur: number; text?: { request: number; text: string } }>({ focus: 0, blur: 0 });
   useImperativeHandle(inputRef, () => ({
-    focus: () => { void nativeRef.current?.focus(); },
-    blur: () => { void nativeRef.current?.blur(); },
-    setText,
-  }), [fieldText, onChange]);
-
+    focus: () => setRequests(last => ({ ...last, focus: last.focus + 1 })),
+    blur: () => setRequests(last => ({ ...last, blur: last.blur + 1 })),
+    setText: (text: string) => {
+      setRequests(last => ({ ...last, text: { request: (last.text?.request ?? 0) + 1, text } }));
+      onChange(text);
+    },
+  }), [onChange]);
+  if (!SearchFieldView) return null;
   return <Host ignoreSafeArea="container" style={styles.search}>
-    <HStack spacing={9} modifiers={[
-      padding({ horizontal: 12 }), frame({ height: 46 }), background(colors.surface), clipShape('roundedRectangle', radii.row),
-    ]}>
-      <Symbol name="magnifyingglass" size={17} color={colors.muted} />
-      <TextField ref={nativeRef} text={fieldText} onTextChange={onChange} placeholder={placeholder} autoFocus={autoFocus}
-        modifiers={[accessibilityLabel(placeholder), autocorrectionDisabled(), textInputAutocapitalization('never'),
-          submitLabel('search'), font({ textStyle: 'body' }), frame({ maxWidth: Infinity })]} />
-      {!!value.length && <IconButton label="Clear search" symbol="xmark.circle.fill" size={17} width={44} height={44}
-        color={colors.muted} onPress={() => setText('')} />}
-    </HStack>
+    <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
+      focusRequest={requests.focus} blurRequest={requests.blur} surfaceColor={colors.surface} mutedColor={colors.muted} radius={radii.row}
+      onChangeText={event => onChange(event.nativeEvent.text)} />
   </Host>;
-}
-
-/** A chevron that leads somewhere ("See all ›") follows its title, as the system's disclosure does. */
-function trailingIcon(icon: string, title: string | undefined) {
-  return Boolean(title) && icon === 'chevron.right';
 }
 
 export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButtonProps) {
   const colors = useColors();
-  const useGlass = glass && isLiquidGlassAvailable();
+  if (!BrowseButtonView) return null;
   return <Host ignoreSafeArea="container" matchContents>
-    <Button modifiers={[...(useGlass ? iconGlass : [plainButton]), accessibilityLabel(label)]} onPress={onPress}>
-      <HStack spacing={6} modifiers={[frame({ minWidth: useGlass ? 30 : 44, minHeight: useGlass ? 30 : 44 }), hitShape]}>
-        {icon && !trailingIcon(icon, title) && <Symbol name={icon} size={title ? 14 : 19} color={title ? colors.accent : colors.text} />}
-        {title && <Text modifiers={[labelFont, foregroundStyle(colors.accent)]}>{title}</Text>}
-        {icon && trailingIcon(icon, title) && <Symbol name={icon} size={14} color={colors.accent} />}
-      </HStack>
-    </Button>
+    <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
+      textColor={colors.text} accentColor={colors.accent} onPress={onPress} />
   </Host>;
 }
 
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
+  const entries = useMemo(() => options.map(option => ({ value: option, label: option })), [options]);
+  if (!SortMenuView) return null;
   return <Host ignoreSafeArea="container" matchContents>
-    <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`Sort library, ${value}`)]}
-      label={<HStack spacing={6} modifiers={[frame({ minHeight: 44 }), hitShape, dynamicTypeSize({ max: 'accessibility1' })]}>
-        <Symbol name="arrow.up.arrow.down" size={14} color={colors.muted} />
-        {/* Stops growing before it would push the grid/list switch beside it off the screen. */}
-        <Text modifiers={[labelFont, foregroundStyle(colors.muted), lineLimit(1)]}>{value}</Text>
-      </HStack>}>
-      {options.map(option => <Button key={option} label={option} systemImage={option === value ? 'checkmark' : undefined}
-        onPress={() => onChange(option)} />)}
-    </Menu>
+    <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />
   </Host>;
 }
 
@@ -106,21 +85,14 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
   const size = 37 * Math.min(fontScale, displayFontScale);
-  const buttons = (options: readonly T[]) => options.map(option => <Button key={option} label={label(option)}
-    systemImage={option === value ? 'checkmark' : undefined} onPress={() => onChange(option)} />);
+  const menu = useMemo(() => sections.map(section => ({
+    ...section.title ? { title: section.title } : {},
+    options: section.options.map(option => ({ value: option, label: label(option) })),
+  })), [label, sections]);
+  if (!TitleMenuView) return null;
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    <HStack spacing={0}>
-      <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(title), accessibilityHint(hint), accessibilityAddTraits(['isHeader'])]}
-        label={<HStack spacing={7} modifiers={[frame({ minHeight: 48 }), hitShape]}>
-          <Text modifiers={[font({ size, weight: 'heavy' }), kerning(-1.65), foregroundStyle(colors.text), lineLimit(2)]}>{title}</Text>
-          <Symbol name="chevron.down" size={Math.round(size * 0.45)} color={colors.accent} />
-        </HStack>}>
-        {sections.map((section, index) => section.title
-          ? <Section key={section.title} title={section.title}>{buttons(section.options)}</Section>
-          : <Fragment key={index}>{buttons(section.options)}</Fragment>)}
-      </Menu>
-      <Spacer minLength={0} />
-    </HStack>
+    <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} accentColor={colors.accent}
+      onSelect={event => onChange(event.nativeEvent.value as T)} />
   </Host>;
 }
 
@@ -241,39 +213,20 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
   </VStack>;
 }
 
+/** Search's genres, drawn natively (`GenreGridView`): one view for the grid and its covers. */
 export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
-  return <TileGrid items={items} columns={columns} verticalSpacing={12} render={item => <GenreTileButton {...item} />} />;
-}
-
-function TileGrid<T extends { id: string }>({ items, columns, verticalSpacing, render }: {
-  items: readonly T[]; columns: number; verticalSpacing: number; render: (item: T) => React.ReactElement;
-}) {
-  const rows = Array.from({ length: Math.ceil(items.length / columns) },
-    (_, index) => items.slice(index * columns, (index + 1) * columns));
-  // React Native handles screen insets. Keep the grid anchored while its host scrolls through them.
+  const colors = useColors();
+  const source = useArtworkSources();
+  const cards = useMemo(() => items.map(({ id, title, color, width, artwork }) => {
+    const cover = artwork ? source(artwork, genreCover) : undefined;
+    return { id, title, color, width, ...cover ? { cover } : {} };
+  }), [items, source]);
+  const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
+  if (!GenreGridView) return null;
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    <Grid alignment="topLeading" horizontalSpacing={12} verticalSpacing={verticalSpacing}>
-      {rows.map(row => <Grid.Row key={row[0].id}>
-        {row.map(item => <Fragment key={item.id}>{render(item)}</Fragment>)}
-      </Grid.Row>)}
-    </Grid>
+    <GenreGridView items={cards} columns={columns} surfaceColor={colors.surface} quietColor={colors.quiet} radius={radii.row} coverRadius={radii.tile}
+      onPress={event => press.get(event.nativeEvent.id)?.()} />
   </Host>;
-}
-
-function GenreTileButton({ title, color, width, cover, onPress }: GenreCardProps) {
-  return <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(`Browse ${title}`)]}>
-    {/* At least 106 tall, taller when the name needs it: a large text size wraps it instead of cutting it. */}
-    <ZStack alignment="bottomTrailing" modifiers={[
-      frame({ minWidth: width, maxWidth: width, minHeight: 106 }), background(color), clipShape('roundedRectangle', radii.row), hitShape,
-    ]}>
-      <ZStack modifiers={[rotationEffect(19), offset({ x: 8, y: 16 })]}>
-        <HostedCover cover={cover} size={85} />
-      </ZStack>
-      <Text modifiers={[font({ textStyle: 'headline' }), foregroundStyle('#F5F2FF'), padding({ top: 12, leading: 12, trailing: 8, bottom: 12 }),
-        frame({ maxWidth: Infinity, alignment: 'topLeading' }), fixedSize({ horizontal: false, vertical: true }),
-        frame({ maxWidth: Infinity, maxHeight: Infinity, alignment: 'topLeading' }), shadow({ radius: 6, color: '#00000080' })]}>{title}</Text>
-    </ZStack>
-  </Button>;
 }
 
 const styles = StyleSheet.create({
