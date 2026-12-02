@@ -12,7 +12,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { retryFailedAfterMs } from '../artwork/index.js'
-import { albumAvailability, inLibraryAlbum, inLibraryRecording, saved, trackAvailability } from './availability.js'
+import { albumAvailability, inLibraryArtist, inLibraryRecording, trackAvailability } from './availability.js'
 import { resolveMerged } from './redirects.js'
 import { placeholderArtist, remoteAsset, uuidArray } from './sql.js'
 
@@ -261,9 +261,9 @@ export async function albumSummaries(albumIds: readonly string[]): Promise<Album
 }
 
 /**
- * Summaries of artists, in input order. `inLibrary` is true when `userId` saved the artist,
- * or it is credited on an album in their library (without a user, on a collection album).
- * Being featured on a track, or credited on music fetched for playing, does not count.
+ * Summaries of artists, in input order. `inLibrary` is true when `userId` hearted the artist,
+ * or the collection counts for them and credits it (`inLibraryArtist`; without a user, credited
+ * on a collection album). A saved album or liked song does not bring its artists in.
  */
 export async function artistSummaries(artistIds: readonly string[], userId: string | null = null): Promise<ArtistSummary[]> {
   const resolved = await resolveMerged('artists', artistIds)
@@ -272,9 +272,7 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   const rows = await db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; inLibrary: boolean; blocked: boolean }>(sql`
     select a.id, a.mbid, a.name,
       art.id as "artworkId", art.color as "artworkColor", art.thumbhash as "artworkThumbhash",
-      (${userId ? sql`${saved('artist', 'a.id', userId)} or ` : sql``}exists (
-        select 1 from album_artists aa where aa.artist_id = a.id and ${inLibraryAlbum('aa.album_id', userId)}
-      )) as "inLibrary",
+      ${inLibraryArtist('a.id', userId)} as "inLibrary",
       ${userId ? sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)` : sql`false`} as blocked
     from artists a left join assets art on art.id = a.image_asset_id and ${servable('art')}
       -- A placeholder (Various Artists) is no one: a picture a store or search gave it

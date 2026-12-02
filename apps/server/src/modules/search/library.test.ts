@@ -83,7 +83,10 @@ describe('GET /search library results', () => {
     const global = await app.inject({ url: '/api/v1/search?catalog=false&q=scope+collection&scope=server', headers: savesOnly.headers })
     expect(ids(body(global, SearchResponse).library)).toEqual(matches(collected))
 
+    // A saved album brings its songs, not its artist: only the artist's heart does.
     await db.insert(likes).values({ userId: savesOnly.id, entityType: 'album', entityId: cached.albumId })
+    expect(ids(await search('scope cached', savesOnly))).toEqual([[], [cached.albumId], [cached.tracks[0]!.recordingId]])
+    await db.insert(likes).values({ userId: savesOnly.id, entityType: 'artist', entityId: cached.artist.id })
     expect(ids(await search('scope cached', savesOnly))).toEqual(matches(cached))
     expect(ids(await search('scope cached', user))).toEqual([[], [], []])
   })
