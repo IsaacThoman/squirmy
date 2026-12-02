@@ -131,8 +131,8 @@ final class ClockTicker {
  * second turns.
  */
 final class ScrubberTimesView: ExpoView {
-  private let elapsed = UILabel()
-  private let remaining = UILabel()
+  private let elapsed = TimeText()
+  private let remaining = TimeText()
   private lazy var ticker = ClockTicker(view: self, tolerance: 0.005) { [weak self] in
     self?.tick()
   }
@@ -179,6 +179,7 @@ final class ScrubberTimesView: ExpoView {
       for label in [elapsed, remaining] {
         UIView.transition(with: label, duration: duration, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]) {
           self.paint()
+          label.layer.displayIfNeeded()
         }
       }
     }
@@ -190,7 +191,6 @@ final class ScrubberTimesView: ExpoView {
     let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
     for label in [elapsed, remaining] {
       label.font = font
-      label.numberOfLines = 1
       addSubview(label)
     }
     paint()
@@ -245,12 +245,80 @@ final class ScrubberTimesView: ExpoView {
   private func place() {
     let rightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
     for (label, leading) in [(elapsed, true), (remaining, false)] {
-      let size = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+      let size = label.measured
       let left = leading != rightToLeft
       label.layer.anchorPoint = CGPoint(x: left ? 0 : 1, y: 0)
       label.bounds = CGRect(origin: .zero, size: size)
       label.center = CGPoint(x: left ? bounds.minX : bounds.maxX, y: bounds.minY)
     }
+  }
+}
+#endif
+
+#if os(iOS)
+/**
+ * One line of text drawn as React Native draws a `Text`: TextKit's layout manager without the
+ * font's leading, no padding, the glyphs drawn from the top left. A `UILabel` set the same
+ * font a third of a point higher than the text it replaces.
+ */
+final class TimeText: UIView {
+  private let storage = NSTextStorage()
+  private let layout = NSLayoutManager()
+  private let container = NSTextContainer(size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+
+  var text = "" {
+    didSet {
+      if text != oldValue {
+        update()
+      }
+    }
+  }
+  var font = UIFont.systemFont(ofSize: 12) {
+    didSet { update() }
+  }
+  var textColor = UIColor.secondaryLabel {
+    didSet {
+      if textColor != oldValue {
+        update()
+      }
+    }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isOpaque = false
+    backgroundColor = .clear
+    isUserInteractionEnabled = false
+    isAccessibilityElement = true
+    accessibilityTraits = .staticText
+    container.lineFragmentPadding = 0
+    layout.usesFontLeading = false
+    layout.addTextContainer(container)
+    storage.addLayoutManager(layout)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  /** The text's size, rounded up to whole pixels as React Native rounds a text's frame. */
+  var measured: CGSize {
+    layout.ensureLayout(for: container)
+    let used = layout.usedRect(for: container).size
+    let scale = window?.screen.scale ?? UIScreen.main.scale
+    return CGSize(width: (used.width * scale).rounded(.up) / scale, height: (used.height * scale).rounded(.up) / scale)
+  }
+
+  private func update() {
+    storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: textColor]))
+    accessibilityLabel = text
+    setNeedsDisplay()
+  }
+
+  override func draw(_ rect: CGRect) {
+    let range = layout.glyphRange(for: container)
+    layout.drawBackground(forGlyphRange: range, at: .zero)
+    layout.drawGlyphs(forGlyphRange: range, at: .zero)
   }
 }
 #endif
