@@ -10,6 +10,10 @@ public final class ListsModule: Module {
     Name("SquirmyLists")
 
 #if os(iOS)
+    OnCreate {
+      DispatchQueue.main.async { ListZoom.install() }
+    }
+
     AsyncFunction("setSnapshot") { (listId: String, json: String) in
       let snapshot = try JSONDecoder().decode(ListSnapshot.self, from: Data(json.utf8))
       DispatchQueue.main.async { ListRegistry.shared.setSnapshot(listId, snapshot) }
@@ -38,6 +42,23 @@ public final class ListsModule: Module {
     Function("homeShift") { (listId: String) -> Double? in
       ListRegistry.shared.shift(listId)
     }
+
+    /** Where a tile's cover is in the window, as `[x, y, width, height]`, while it is on screen; for the bench's scenarios. */
+    AsyncFunction("tileFrame") { (listId: String, tile: String) -> [Double]? in
+      guard let frame = ListRegistry.shared.existing(listId)?.view?.windowFrame(tile) else { return nil }
+      return [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)
+    }.runOnQueue(.main)
+
+    /** The tiles on screen, top to bottom, as `{ tile, item, frame }`; for the bench's scenarios. */
+    AsyncFunction("visibleTiles") { (listId: String) -> [[String: Any]] in
+      guard let view = ListRegistry.shared.existing(listId)?.view else { return [] }
+      return view.visibleTiles().map { ["tile": $0.tile, "item": $0.item, "frame": [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height].map(Double.init)] }
+    }.runOnQueue(.main)
+
+    /** Scrolls the list back to its top, as a tab tapped again does. */
+    AsyncFunction("scrollToTop") { (listId: String) in
+      ListRegistry.shared.existing(listId)?.view?.scrollToTop(animated: true)
+    }.runOnQueue(.main)
 
     View(ListView.self) {
       Events("onAction", "onMove", "onMenuRequest", "onVisibleRange", "onRest")

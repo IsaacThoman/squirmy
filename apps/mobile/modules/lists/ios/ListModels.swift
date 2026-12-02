@@ -148,6 +148,9 @@ struct ItemContent: Decodable, Equatable {
   // toggles
   var toggles: [ToggleSpec]?
 
+  /** A row of the browse screens: tiles, a rail, a collection's row or a section's title (`BrowseContent`). */
+  var browse: BrowseContent?
+
   // song
   var song: SongContent?
 }

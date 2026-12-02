@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { edgeStops } from './edgeStops';
+import { edgeStops, scrollEdgeBlur, scrollEdgeReveal } from './edgeStops';
 
 const alpha = (stop: string) => parseInt(stop.slice(7), 16);
 
@@ -19,5 +19,19 @@ describe('edgeStops', () => {
       expect(alphas[index]!).toBeLessThanOrEqual(alphas[index - 1]!);
       expect(alphas[index - 1]! - alphas[index]!).toBeLessThan(40);
     }
+  });
+});
+
+describe('scrollEdgeReveal', () => {
+  it('shows a status bar edge over the 12 points after the content reaches the bottom of its blur', () => {
+    // The blur covers 86 % of a 62 pt status bar; content 12 pt below the bar reaches its bottom after 62 − 53.32 + 12 points.
+    const [from, to] = scrollEdgeReveal(62, 14, 12);
+    expect(from).toBeCloseTo(62 - 62 * 0.86 + 12);
+    expect(to - from).toBe(12);
+  });
+
+  it('measures an edge under a pinned header from two thirds of its fade', () => {
+    expect(scrollEdgeBlur(0, 12)).toBe(8);
+    expect(scrollEdgeReveal(0, 12)).toEqual([-8, 4]);
   });
 });

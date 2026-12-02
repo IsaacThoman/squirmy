@@ -1,5 +1,6 @@
 import { queryKeys } from '@squirmy/contracts';
 import { router, type Href } from 'expo-router';
+import { Lists } from '../../../modules/lists';
 import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
 import { releasesId, songsId } from '../../library/pageIds';
@@ -96,8 +97,22 @@ async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', k
   await ctx.back();
 }
 
+/** The tiles on screen in the native list named `name` (iOS), top to bottom; null where there is none. */
+async function nativeTiles(ctx: Ctx, name: string) {
+  const listId = ctx.find.nativeListId(name);
+  if (!listId || !Lists) return null;
+  return (await Lists.visibleTiles(listId)).map(({ tile, item, frame: [x, y, width, height] }) => ({ tile, item, rect: { x, y, width, height } }));
+}
+
 /** The first tile on screen that opens a page of `kind`: its id and the centre of its cover. */
 async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
+  // In the native list every tile of a category is of its kind, but for the built-in lists.
+  const native = await nativeTiles(ctx, 'library');
+  if (native) {
+    const hit = native.find(({ tile }) => tile !== 'liked' && tile !== 'recent');
+    if (!hit) throw new Error(`No ${kind} tile on screen`);
+    return { id: hit.tile, at: { x: hit.rect.x + hit.rect.width / 2, y: hit.rect.y + hit.rect.height / 2 } };
+  }
   const sources = await ctx.find.findComponent('ZoomSource');
   for (const { fiber, rect } of sources.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)) {
     for (let node = fiber.return; node; node = node.return) {
@@ -134,6 +149,15 @@ export const scenarios: Record<string, Scenario> = {
   },
 
   'home.rail.fling': async ctx => {
+    // The native Home: its first rail's covers, flung across their middle.
+    const native = await nativeTiles(ctx, 'home');
+    const first = native?.find(({ item }) => item.startsWith('rail:'));
+    if (first) {
+      const y = first.rect.y + first.rect.height / 2;
+      ctx.notes.railY = y;
+      await ctx.fling('fling', { direction: 'left', count: 4, at: { x: ctx.screen.width / 2, y } });
+      return;
+    }
     const tiles = await ctx.find.findAll(/./);
     // The first rail: a row of tiles below the page title, found as the first text with a sibling to its right.
     const rail = tiles.find(({ rect }) => rect.y > 150 && tiles.some(other => Math.abs(other.rect.y - rect.y) < 2 && other.rect.x > rect.x + 100));
