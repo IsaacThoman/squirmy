@@ -1,4 +1,4 @@
-import { UpdateServerSettings, type LibraryRoot, type ServerSettings, type SsoTestResult } from '@squirmy/contracts'
+import { UpdateServerSettings, type LibraryRoot, type NewAccounts, type ServerSettings, type SsoTestResult } from '@squirmy/contracts'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -17,8 +17,8 @@ import { DraftField, SaveStatus, type SavePatch, type SaveState } from './DraftF
 import { SettingRow } from './Panel'
 
 type Save = SavePatch<UpdateServerSettings>
-type Toggle = 'musicBrainzEnabled' | 'coverArtArchiveEnabled' | 'deezerEnabled' | 'wikidataEnabled' | 'lrclibEnabled' | 'registrationRequiresInvite' | 'wantlistEnabled' | 'sonicAnalysisEnabled'
-  | 'ssoEnabled' | 'ssoAutoCreateUsers' | 'passwordLoginDisabled'
+type Toggle = 'musicBrainzEnabled' | 'coverArtArchiveEnabled' | 'deezerEnabled' | 'wikidataEnabled' | 'lrclibEnabled' | 'accountDeletionEnabled' | 'wantlistEnabled' | 'sonicAnalysisEnabled'
+  | 'ssoEnabled' | 'passwordLoginDisabled'
 type Secret = 'listenBrainz' | 'acoustId' | 'fanart' | 'lastFm' | 'sso'
 
 type ServerSettingsProps = {
@@ -66,9 +66,7 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
           {toggle('wantlistEnabled', 'Wantlist', 'Lets people keep a list of music the server does not have yet. Off hides it everywhere; wants are kept for when it is back on.')}
         </Section>
 
-        <Section title="Registration">
-          {toggle('registrationRequiresInvite', 'Require an invite to join', 'Off lets anyone who can reach this server create an account.')}
-        </Section>
+        <AccountSettings settings={settings} onSave={onSave} toggle={toggle} />
 
         <SsoSettings settings={settings} onSave={onSave} onTest={onTestSso} secret={secret('sso', settings.ssoClientSecretSet, 'Client secret', 'From the provider, for a confidential client. Stored encrypted.')} toggle={toggle} />
 
@@ -121,6 +119,33 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
   )
 }
 
+const newAccountOptions = [
+  { value: 'approval', label: 'Need approval' },
+  { value: 'open', label: 'Open' },
+  { value: 'off', label: 'Off' },
+] as const
+
+const newAccountNotes: Record<NewAccounts, string> = {
+  approval: 'Anyone who can reach this server can sign up, and waits until an admin approves them in Users.',
+  open: 'Anyone who can reach this server can sign up and listen right away.',
+  off: 'Nobody can sign up. Add people yourself in Users.',
+}
+
+/** Who can join, what they are told while they wait, and whether they can leave on their own. */
+function AccountSettings({ settings, onSave, toggle }: { settings: ServerSettings; onSave: Save; toggle: (key: Toggle, label: string, description?: string) => ReactNode }) {
+  return (
+    <Section title="Accounts" description="Single sign-on follows these too.">
+      <SettingRow label="New accounts" description={newAccountNotes[settings.newAccounts]}>
+        {save => <Select label="New accounts" className="w-44" value={settings.newAccounts} options={newAccountOptions} onValueChange={value => void save(() => onSave({ newAccounts: value }))} />}
+      </SettingRow>
+      <Row htmlFor="pending-message" label="Message while waiting" description="Shown to people waiting for approval, with ways to sign out or delete their account. Say how to reach you.">
+        <DraftField id="pending-message" field="pendingMessage" value={settings.pendingMessage} schema={UpdateServerSettings} onSave={onSave} multiline className="w-80 max-w-full" />
+      </Row>
+      {toggle('accountDeletionEnabled', 'Let people delete their accounts', 'From their settings, with their password. Off, only an admin can delete an account.')}
+    </Section>
+  )
+}
+
 /** OpenID Connect: the provider, who may come in, and whether passwords still work. */
 function SsoSettings({ settings, onSave, onTest, secret, toggle }: {
   settings: ServerSettings
@@ -159,8 +184,7 @@ function SsoSettings({ settings, onSave, onTest, secret, toggle }: {
       {text('sso-scopes', 'ssoScopes', 'Scopes', 'Must include openid. Add groups if your provider needs it to send them.')}
       {text('sso-username', 'ssoUsernameClaim', 'Username claim', 'Where a new account’s username comes from. An email address gives the part before the @.')}
       {text('sso-groups-claim', 'ssoGroupsClaim', 'Groups claim', 'The claim listing someone’s groups. A dotted path reaches into nested claims, such as realm_access.roles.')}
-      {text('sso-groups', 'ssoAllowedGroups', 'Allowed groups', 'Only people in one of these groups (separated by commas) may sign in. Empty lets in everyone the provider accepts.')}
-      {toggle('ssoAutoCreateUsers', 'Create accounts', 'Makes a member account for someone the provider accepts who has none here. Off, an admin adds people first; an account with the same verified email address is connected on its own.')}
+      {text('sso-groups', 'ssoAllowedGroups', 'Allowed groups', 'Only people in one of these groups (separated by commas) may sign in. Empty lets in everyone the provider accepts. Someone with no account here gets one as New accounts says; an account with the same verified email address is connected on its own.')}
       <Row
         label="Test the provider"
         description={result
@@ -170,7 +194,7 @@ function SsoSettings({ settings, onSave, onTest, secret, toggle }: {
         <Button size="sm" variant="outline" pending={test.pending} onClick={() => void runTest()}>Test</Button>
       </Row>
       {toggle('ssoEnabled', 'Offer single sign-on', 'Shows “Sign in with …” on the sign-in page and lets people connect their accounts in their settings.')}
-      {toggle('passwordLoginDisabled', 'Turn off password sign-in', 'Sign-in offers only single sign-on and passkeys, and joining with an invite is off. App passwords for Subsonic apps keep working. Needs single sign-on connected to your own account. If it breaks, set SQUIRMY_ADMIN_PASSWORD_LOGIN=true on the server to let admins in with their password.')}
+      {toggle('passwordLoginDisabled', 'Turn off password sign-in', 'Sign-in offers only single sign-on and passkeys, and signing up with a password is off. App passwords for Subsonic apps keep working. Needs single sign-on connected to your own account. If it breaks, set SQUIRMY_ADMIN_PASSWORD_LOGIN=true on the server to let admins in with their password.')}
     </Section>
   )
 }

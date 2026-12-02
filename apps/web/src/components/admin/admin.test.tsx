@@ -317,8 +317,28 @@ describe('users admin', () => {
   } as User
   const securityProps = { security: null, onShowSecurity: vi.fn(), onRevokeUserSession: ok(), onRevokeUserSessions: ok(), onResetTwoFactor: ok() }
   const render = (onUpdateUser: (userId: string, patch: object) => Promise<unknown>) => renderWithApp(
-    <UsersAdmin users={[user]} invites={[]} currentUserId={id(51)} inviteLink={() => ''} onCreateUser={ok()} onUpdateUser={onUpdateUser} onDeleteUser={ok()} onCreateInvite={vi.fn()} onRevokeInvite={ok()} {...securityProps} />,
+    <UsersAdmin users={[user]} currentUserId={id(51)} onCreateUser={ok()} onUpdateUser={onUpdateUser} onDeleteUser={ok()} onApproveUser={ok()} {...securityProps} />,
   )
+
+  it('lists accounts waiting for approval apart, to approve with a role or deny', async () => {
+    const waiting: User = { ...user, id: id(52), username: 'juno', displayName: null, role: 'pending', disabled: false }
+    const onApproveUser = vi.fn(async () => ({ ...waiting, role: 'member' }))
+    const onDeleteUser = vi.fn(async () => ({ ok: true }))
+    renderWithApp(<UsersAdmin users={[waiting, user]} currentUserId={id(51)} onCreateUser={ok()} onUpdateUser={ok()} onDeleteUser={onDeleteUser} onApproveUser={onApproveUser} {...securityProps} />)
+    const panel = screen.getByRole('heading', { name: /Waiting for approval/ }).closest('section') ?? document.body
+    expect(within(panel as HTMLElement).getByText('@juno', { exact: false })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manage juno' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Approve…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Approve @juno?' })
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Can upload music' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    expect(onApproveUser).toHaveBeenCalledWith(waiting.id, { role: 'member', canUpload: true, canAcquire: false })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Deny @juno?' })).getByRole('button', { name: 'Deny' }))
+    expect(onDeleteUser).toHaveBeenCalledWith(waiting.id)
+  })
 
   it('sets a user\'s email, for single sign-on to find them', async () => {
     const onUpdateUser = vi.fn(async () => user)
@@ -340,7 +360,7 @@ describe('users admin', () => {
       const [shown, setShown] = useState<string | null>(null)
       return (
         <UsersAdmin
-          users={[user]} invites={[]} currentUserId={id(51)} inviteLink={() => ''} onCreateUser={ok()} onUpdateUser={ok()} onDeleteUser={ok()} onCreateInvite={vi.fn()} onRevokeInvite={ok()}
+          users={[user]} currentUserId={id(51)} onCreateUser={ok()} onUpdateUser={ok()} onDeleteUser={ok()} onApproveUser={ok()}
           {...securityProps} onRevokeUserSession={onRevokeUserSession} onResetTwoFactor={onResetTwoFactor}
           security={shown ? { userId: shown, data } : null}
           onShowSecurity={next => { onShowSecurity(next); setShown(next) }}
@@ -394,7 +414,7 @@ describe('users admin', () => {
   })
 
   it('shows which users have explicit content turned off', () => {
-    renderWithApp(<UsersAdmin users={[{ ...user, explicitRestricted: true }]} invites={[]} currentUserId={id(51)} inviteLink={() => ''} onCreateUser={ok()} onUpdateUser={ok()} onDeleteUser={ok()} onCreateInvite={vi.fn()} onRevokeInvite={ok()} {...securityProps} />)
+    renderWithApp(<UsersAdmin users={[{ ...user, explicitRestricted: true }]} currentUserId={id(51)} onCreateUser={ok()} onUpdateUser={ok()} onDeleteUser={ok()} onApproveUser={ok()} {...securityProps} />)
     expect(within(screen.getByText('@sam').closest('tr')!).getAllByText('No explicit').length).toBeGreaterThan(0)
   })
 })

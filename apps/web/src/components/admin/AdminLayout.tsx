@@ -16,7 +16,7 @@ const sections = [
   { to: '/admin/file-health', label: 'File health' },
   { to: '/admin/search-index', label: 'Search index' },
   { to: '/admin/providers', label: 'Providers' },
-  { to: '/admin/users', label: 'Users & invites' },
+  { to: '/admin/users', label: 'Users' },
   { to: '/admin/sharing', label: 'Sharing' },
   { to: '/admin/settings', label: 'Server settings' },
   { to: '/admin/integrations', label: 'Integrations' },
