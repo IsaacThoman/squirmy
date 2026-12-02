@@ -228,11 +228,14 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
   });
 
   const ids = useMemo(() => new Map(shaped.map(section => [section.id, section.ids])), [shaped]);
+  // Whether the song playing is one of the rows: only then do its bars need to know when Now Playing covers them.
+  const playingHere = useMemo(() => session.trackId !== null && shaped.some(section => section.rows.some(row => row.track.id === session.trackId)),
+    [session.trackId, shaped]);
   const rowOf = useCallback((id: string) => {
     const found = latest.current.byId.get(id);
     return found && { row: found.row, songs: songsOf(found.section) };
   }, [songsOf]);
-  return { ids, items, onAction, onMenuRequest, onVisibleRange, menus, rowOf };
+  return { ids, items, onAction, onMenuRequest, onVisibleRange, menus, rowOf, playingHere };
 }
 
 const defaultListSection = (id: string) => `section:${id}`;
