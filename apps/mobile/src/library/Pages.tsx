@@ -613,6 +613,14 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
 
 function LikedScreen(props: PageProps) {
   const liked = useLikedTracks();
+  // The device's library holds every liked song: the page opens with the first of them and
+  // takes the rest once its push has finished, so its list is laid out whole once, out of the
+  // zoom's way, and doesn't grow (and lay out every row again) as it is scrolled.
+  const settled = useTransitionSettled();
+  const { showAll } = liked;
+  useEffect(() => {
+    if (settled) showAll?.();
+  }, [settled, showAll]);
   const playAll = usePlayAll({ list: liked, fetchPage: likedPage, tracksOf: items => [...items] });
   const kept = useDownloadedLikes();
   const download = useDownloadActions();
