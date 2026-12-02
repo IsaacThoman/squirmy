@@ -14,14 +14,26 @@ export function warn(message: string, error?: unknown) {
 
 const pendingKeys = new Map<string, QueryKey>()
 let flushTimer: NodeJS.Timeout | undefined
+let lastFlushAt = 0
+/** A change after a quiet spell goes out this soon, gathering what comes with it. */
+const firstFlushMs = 500
+/**
+ * While changes keep coming (a scan or an import ingests hundreds of albums a minute), they
+ * go out at most this often. Each invalidation of the library has every client refetch
+ * what shows it; at the old half second, a scan kept phones refetching their lists
+ * continuously. The last changes go out at most this long after they were made.
+ */
+const burstFlushMs = 4000
 
 /**
- * Invalidates query keys for every client, coalesced over half a second: a scan ingests
- * hundreds of albums a minute, and each would otherwise make every open screen refetch.
+ * Invalidates query keys for every client, coalesced: half a second after a change that
+ * follows a quiet spell, then at most every four seconds while changes keep coming.
  */
 export function invalidateSoon(keys: readonly QueryKey[]) {
   for (const key of keys) pendingKeys.set(JSON.stringify(key), key)
-  flushTimer ??= setTimeout(() => void flushInvalidations(), 500).unref()
+  if (flushTimer) return
+  const delay = Math.max(firstFlushMs, burstFlushMs - (Date.now() - lastFlushAt))
+  flushTimer = setTimeout(() => void flushInvalidations(), delay).unref()
 }
 
 export async function flushInvalidations() {
@@ -29,7 +41,9 @@ export async function flushInvalidations() {
   flushTimer = undefined
   const keys = [...pendingKeys.values()]
   pendingKeys.clear()
-  if (keys.length > 0) await invalidate('all', keys).catch((error: unknown) => warn('Could not send invalidations', error))
+  if (keys.length === 0) return
+  lastFlushAt = Date.now()
+  await invalidate('all', keys).catch((error: unknown) => warn('Could not send invalidations', error))
 }
 
 const progressTimers = new Map<string, NodeJS.Timeout>()
@@ -50,6 +64,8 @@ export async function publishProbeProgress(rootId: string) {
     waiting: sql<number>`(count(*) filter (where ${mediaFiles.probeStage} = 0 and ${mediaFiles.probeError} is null))::int`,
   }).from(mediaFiles).where(and(eq(mediaFiles.rootId, rootId), isNull(mediaFiles.missingSince)))
   const { total = 0, waiting = 0 } = counts ?? {}
+  // The root is done: what its last files changed goes out now, not at the next beat.
+  if (waiting === 0) await flushInvalidations()
   await publish('admins', { type: 'scan.progress', rootId, phase: waiting > 0 ? 'probing' : 'idle', processed: total - waiting, total })
 }
 

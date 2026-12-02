@@ -2,7 +2,7 @@ import type { AuthResponse } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import Bench from '../../../modules/bench';
+import Bench, { type DeviceInfo } from '../../../modules/bench';
 import { useAccount } from '../../account/AccountProvider';
 import { findServer } from '../../account/server';
 import { usePlaybackActions, useSessionRuntime } from '../../playback';
@@ -28,6 +28,8 @@ type BenchEnv = {
   rep: number;
   label: string;
   host: string | null;
+  /** The gesture driver's loopback address on a phone (see Host). */
+  driver: string | null;
   fixtures: Fixtures;
 };
 
@@ -48,6 +50,7 @@ function readEnv(): BenchEnv {
     rep: Number(env.SQUIRMY_BENCH_REP ?? 0),
     label: env.SQUIRMY_BENCH_LABEL ?? '',
     host: env.SQUIRMY_BENCH_HOST ?? null,
+    driver: env.SQUIRMY_BENCH_DRIVER ?? null,
     fixtures,
   };
 }
@@ -119,8 +122,8 @@ export function BenchRunner() {
   useEffect(() => {
     if (!signedIn || !api || !session || started.current || !env.scenarios.length) return;
     started.current = true;
-    const host = new Host(env.host);
-    network.ignored = env.host;
+    const host = new Host(env.host, env.driver);
+    network.ignored = [env.host, env.driver].filter((url): url is string => Boolean(url));
     void runAll(env, host, () => ({
       queryClient, api, actions: latest.current.actions, closePlayer: latest.current.close,
       session: latest.current.session!, host, fixtures: env.fixtures, conditions: [],
@@ -140,6 +143,8 @@ type Result = {
   bundle: string;
   user: string | undefined;
   platform: string;
+  /** At the scenario's start; `thermalEnd` is the heat at its end (a phone slows down when hot). */
+  device?: DeviceInfo & { thermalEnd?: string };
   startedAt: string;
   launch?: Record<string, number | null>;
   phases: Record<string, Phase>;
@@ -170,7 +175,7 @@ async function runAll(env: BenchEnv, host: Host, deps: () => Omit<Deps, 'conditi
     const result: Result = {
       scenario, base, conditions, run: env.run, rep: env.rep, label: env.label,
       bundle: process.env.EXPO_PUBLIC_SQUIRMY_BENCH_COMMIT ?? '', user: env.user,
-      platform: `${Platform.OS} ${String(Platform.Version)}`, startedAt: new Date().toISOString(),
+      platform: `${Platform.OS} ${String(Platform.Version)}`, device: Bench?.device(), startedAt: new Date().toISOString(),
       phases: {}, notes: ctx.notes, memoryMB: 0,
     };
     try {
@@ -191,6 +196,7 @@ async function runAll(env: BenchEnv, host: Host, deps: () => Omit<Deps, 'conditi
       result.error = error instanceof Error ? `${error.message}` : String(error);
     }
     result.phases = ctx.phases;
+    if (result.device) result.device.thermalEnd = Bench?.device().thermal;
     result.memoryMB = round((Bench?.memory() ?? 0) / 1024 / 1024);
     await save(env, host, `${scenario}.json`, result);
   }

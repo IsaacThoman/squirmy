@@ -98,9 +98,15 @@ export type NativeSongRowProps = {
   heartLabel: string;
   heartSelected: boolean;
   heartColor?: string;
+  /** "Continue from here", left of the heart, on the row of the song playing from another list; no button without it. */
+  continueLabel?: string;
+  /** Its SF Symbol. */
+  continueIcon?: string;
+  continueColor?: string;
   /** The row was tapped. */
   onPlay: () => void;
   onHeart: () => void;
+  onContinue?: () => void;
   onSelect: (event: { nativeEvent: { id: string } }) => void;
   modifiers?: ModifierConfig[];
   /** The number or the cover: one Expo UI view. */

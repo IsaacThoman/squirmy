@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { eq } from 'drizzle-orm'
@@ -6,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../database/client.js'
 import { httpCache, rateLimits } from '../database/schema.js'
 import { useTestDatabase } from '../test/database.js'
+import { inLane } from './lane.js'
 import { cachedFetch, ProviderError, publicDispatcher, rateLimit, RefusedUrlError, requestPublic, userAgent } from './http.js'
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>
@@ -148,6 +150,48 @@ describe('lib/http', () => {
 
     // A key of its own has no queue to wait behind.
     expect(await rateLimit('test:other', interval)).toBe(0)
+  })
+
+  it('lets a request someone waits on go ahead of background requests, spaced all the same', async () => {
+    const interval = 200
+    const started = Date.now()
+    const order: string[] = []
+    const at = new Map<string, number>()
+    const take = (name: string, lane: 'interactive' | 'background') => rateLimit('test:lanes', interval, lane).then(() => {
+      order.push(name)
+      at.set(name, Date.now() - started)
+    })
+    // One slot taken now, and a job waiting for the next.
+    await take('first', 'interactive')
+    const job = take('job', 'background')
+    await sleep(50)
+    // A page asks after the job, and goes first.
+    const page = take('page', 'interactive')
+    await Promise.all([job, page])
+    expect(order).toEqual(['first', 'page', 'job'])
+    expect(at.get('page')!).toBeGreaterThanOrEqual(interval - 5)
+    expect(at.get('job')!).toBeGreaterThanOrEqual(2 * interval - 5)
+  })
+
+  it('moves a background request to the interactive lane when someone starts waiting on it', async () => {
+    const interval = 200
+    const finished: string[] = []
+    const take = (name: string, lane: 'interactive' | 'background') => rateLimit('test:upgrade', interval, lane).then(() => finished.push(name))
+    await take('first', 'interactive')
+    let lane: 'interactive' | 'background' = 'background'
+    const run = inLane(() => lane, () => rateLimit('test:upgrade', interval)).then(() => finished.push('run'))
+    // It looked once and sleeps until the next slot frees.
+    await sleep(30)
+    // Pages keep the next slots taken: in the background lane the run would wait them all out.
+    const pages = [take('b', 'interactive'), take('c', 'interactive')]
+    await sleep(70)
+    lane = 'interactive'
+    await sleep(200)
+    pages.push(take('d', 'interactive'))
+    await Promise.all([run, ...pages])
+    // A page started waiting on the run: it reserved the next slot at its next look, ahead of a later page.
+    expect([...finished.slice(0, 3)].sort()).toEqual(['b', 'c', 'first'])
+    expect(finished.slice(3)).toEqual(['run', 'd'])
   })
 
   it('rate-limits each network attempt of cachedFetch but not cache hits', async () => {

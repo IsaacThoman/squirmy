@@ -8,6 +8,7 @@ import { db } from '../database/client.js'
 import { httpCache } from '../database/schema.js'
 import { isPublicAddress } from './address.js'
 import { AppError } from './errors.js'
+import { currentLane, type Lane } from './lane.js'
 import { getVersion } from './version.js'
 
 /** A response as cachedFetch returns it, from the network or from `http_cache`. */
@@ -113,24 +114,63 @@ export function setRateLimitsEnabled(enabled: boolean) {
 }
 
 /**
- * Reserves the next request slot for `key` and waits until it. The reservation is one
- * upsert on `rate_limits`, so callers in any process queue in the order the database
- * sees them and are spaced at least `intervalMs` apart. Returns how long it waited, in
- * milliseconds.
+ * Longest a background request sleeps before it looks again, so a run a page starts
+ * waiting on moves to the interactive lane within this long.
  */
-export async function rateLimit(key: string, intervalMs: number): Promise<number> {
+const backgroundRecheckMs = 1000
+
+/**
+ * Waits for a request slot on `key`, spaced at least `intervalMs` from every other request
+ * on it, in any process: `rate_limits` holds the earliest time the next one may start.
+ * Returns how long it waited, in milliseconds.
+ *
+ * Two lanes share the spacing (`lib/lane.ts`). An interactive request reserves the next
+ * slot at once, so interactive callers queue in the order the database sees them. A
+ * background request never reserves ahead: it takes a slot only when one is free now, and
+ * otherwise sleeps until the next one and asks again. So whatever background work is
+ * queued, a request a person waits on is at most one slot behind a background request
+ * already on its way, and the provider sees no more than one request per interval.
+ */
+export async function rateLimit(key: string, intervalMs: number, lane: Lane = currentLane()): Promise<number> {
   const interval = sql`(${intervalMs}::double precision * interval '1 millisecond')`
-  const rows = await db.execute<{ wait_ms: number }>(sql`
-    with clock as (select clock_timestamp() as now)
-    insert into rate_limits as r (key, next_at)
-    select ${key}, now + ${interval} from clock
-    on conflict (key) do update set next_at = greatest(r.next_at, (select now from clock)) + ${interval}
-    returning (extract(epoch from r.next_at - (select now from clock)) * 1000 - ${intervalMs}::double precision)::double precision as wait_ms
-  `)
-  const wait = Number(rows[0]?.wait_ms ?? 0)
-  if (wait <= 0) return 0
-  await sleep(wait)
-  return wait
+  if (lane === 'interactive') {
+    const rows = await db.execute<{ wait_ms: number }>(sql`
+      with clock as (select clock_timestamp() as now)
+      insert into rate_limits as r (key, next_at)
+      select ${key}, now + ${interval} from clock
+      on conflict (key) do update set next_at = greatest(r.next_at, (select now from clock)) + ${interval}
+      returning (extract(epoch from r.next_at - (select now from clock)) * 1000 - ${intervalMs}::double precision)::double precision as wait_ms
+    `)
+    const wait = Number(rows[0]?.wait_ms ?? 0)
+    if (wait <= 0) return 0
+    await sleep(wait)
+    return wait
+  }
+  const started = Date.now()
+  for (;;) {
+    // Claims the slot when it is free now; else reads when it frees. The update re-checks its
+    // condition after waiting on a concurrent claim's row lock, so one of two callers wins.
+    const [row] = await db.execute<{ claimed: boolean; wait_ms: number | null }>(sql`
+      with claimed as (
+        update rate_limits set next_at = clock_timestamp() + ${interval}
+        where key = ${key} and next_at <= clock_timestamp()
+        returning 1
+      ), inserted as (
+        insert into rate_limits (key, next_at)
+        select ${key}, clock_timestamp() + ${interval} where not exists (select 1 from claimed)
+        on conflict (key) do nothing
+        returning 1
+      )
+      select exists (select 1 from claimed) or exists (select 1 from inserted) as claimed,
+        (select extract(epoch from next_at - clock_timestamp()) * 1000 from rate_limits where key = ${key})::double precision as wait_ms
+    `)
+    if (row?.claimed) return Date.now() - started
+    // A page may start waiting on this run meanwhile: it then reserves like one.
+    const wait = Math.min(Math.max(Number(row?.wait_ms ?? 0), 1), backgroundRecheckMs)
+    // A little jitter, so background callers waiting on one slot do not all ask at once.
+    await sleep(wait + Math.random() * 20)
+    if (currentLane() === 'interactive') return (Date.now() - started) + await rateLimit(key, intervalMs, 'interactive')
+  }
 }
 
 /**

@@ -25,9 +25,9 @@ import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
-import { queueItemEntry, queueListSnapshot, queuePosition, type QueuePart } from './queueList';
+import { queueItemEntry, queueListSnapshot, queuePartEntries, queuePosition, type QueuePart } from './queueList';
 import type { QueueProps } from './QueuePage';
-import { queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
+import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
 import { PLAYBACK_SPEEDS } from './speed';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { usePlaybackStatus } from './usePlaybackStatus';
@@ -49,9 +49,9 @@ const AnimatedList = NativeList && Animated.createAnimatedComponent(NativeList);
 
 /**
  * Laid out and scrolled as Apple Music's queue, in a native list (`modules/lists`): it rests on
- * the song playing, with Shuffle, Repeat and Autoplay below it as one row of toggles, then Up
- * next ("Continue Playing") and the Autoplay suggestions as headed lists whose rows carry
- * reorder handles. The history is above, out of view: scrolled into and let go of partway, the
+ * the song playing, with Shuffle, Repeat and Autoplay below it as one row of toggles, then Next
+ * in queue (the songs queued by hand, while there are any), Next from (the rest of what plays,
+ * under its name) and the Autoplay suggestions as headed lists whose rows carry reorder handles. The history is above, out of view: scrolled into and let go of partway, the
  * page settles back on the song playing or a full screen into the history. The heading of the
  * part in view pins to the top, under the toggles once the song playing has scrolled away. A
  * row is the song and one menu button, which holds what its heart did with the rest of its
@@ -85,7 +85,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       const range = ranges?.[part] ?? (part === 'history' ? [count - firstRows, count - 1] : [0, firstRows - 1]);
       return index >= range[0] - firstRows && index <= range[1] + firstRows;
     };
-    const counts = { history: queue.history.length, upNext: queue.queue.length, autoplay: queue.autoplayQueue.length };
+    const counts = { history: queue.history.length, manual: queue.manual.length, upNext: queue.queue.length, autoplay: queue.autoplayQueue.length };
     return queueListSnapshot({
       queue, modes, nowPlaying: nowItem,
       // Only rows near the view load their songs; the others show what is already at hand.
@@ -161,7 +161,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
             { text: 'Cancel', style: 'cancel' },
             { text: 'Clear history', style: 'destructive', onPress: actions.clearHistory },
           ]);
-        } else if (event.item === 'heading:upNext') {
+        } else if (event.item === 'heading:manual') {
           actions.clearQueue();
         }
         return;
@@ -231,8 +231,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
 }
 
 function findEntry(queue: ReturnType<typeof useSessionQueue>, part: QueuePart, entryId: string): QueueEntry | undefined {
-  const entries = part === 'history' ? queue.history : part === 'upNext' ? queue.queue : queue.autoplayQueue;
-  return entries.find(entry => entry.id === entryId);
+  return queuePartEntries(queue, part).find(entry => entry.id === entryId);
 }
 
 /** Re-renders when song summaries arrive, so rows that were loading show their songs. */
@@ -287,13 +286,13 @@ function useQueueHandlers() {
   const { run } = useTrackActionRunner();
   return useMemo(() => ({
     run,
-    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { total, autoplay }: QueuePosition) => {
+    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { total, list }: QueuePosition) => {
       switch (queuedEntryCommand(action.id)) {
         case 'playEntry': return actions.playQueueEntry(entry.id);
-        case 'promote': return actions.promote(entry, track, autoplay);
+        case 'promote': return actions.promote(entry, track, joinsQueue(list));
         case 'moveToEnd':
-          if (!autoplay) return actions.moveInQueue(entry.id, total - 1);
-          // A suggestion joins the end of the queue and leaves the suggestions, as Play next takes it to the front.
+          if (!joinsQueue(list)) return actions.moveInQueue(entry.id, total - 1);
+          // A song of the context or a suggestion joins the end of Next in queue and leaves its own list, as Play next takes it to the front.
           actions.enqueue([track], 'last');
           return actions.removeFromQueue(entry.id);
         default: return run(track, action);

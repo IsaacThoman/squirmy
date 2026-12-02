@@ -21,7 +21,7 @@ import { reportQueued } from './queued';
 import { shareLink } from './shareLink';
 import { radioStartingNotice, trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
 
-export { trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
+export { continueAction, trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
 
 /** Radios started from a song's menu, which closes before the radio arrives. */
 const radioStarts = createStartGuard();

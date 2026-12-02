@@ -10,7 +10,7 @@ import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
-import { ensureAlbumDetail } from '../enrichment/detail.js'
+import { completeAlbumDetail } from '../enrichment/detail.js'
 
 // What a provider covers, and whether it is one that plays albums before their track lists are known.
 const coverage = vi.hoisted(() => ({ onDemand: new Set<string>(), tracklessAlbums: false }))
@@ -24,7 +24,9 @@ vi.mock('../enrichment/detail.js', () => ({
   artistRadioTracks: vi.fn(async () => []),
   ensureArtistDetail: vi.fn(async () => true),
   ensureLyrics: vi.fn(async () => {}),
-  ensureAlbumDetail: vi.fn(async (albumId: string) => {
+  ensureAlbumDetail: vi.fn(async () => true),
+  warmAlbums: vi.fn(async () => {}),
+  completeAlbumDetail: vi.fn(async (albumId: string) => {
     const [album] = await db.select().from(albums).where(eq(albums.id, albumId))
     const recordingId = newId()
     await db.insert(recordings).values({
@@ -52,7 +54,7 @@ describe('radio from music on demand', () => {
   beforeEach(() => {
     coverage.onDemand.clear()
     coverage.tracklessAlbums = false
-    vi.mocked(ensureAlbumDetail).mockClear()
+    vi.mocked(completeAlbumDetail).mockClear()
   })
 
   /** An artist none of whose music is on the server, with a provider covering all of it. */
@@ -116,14 +118,14 @@ describe('radio from music on demand', () => {
     // A provider that needs a track list to know what it has offers nothing here.
     expect((await page(requester.headers, artist.id)).radio).toBe(false)
     expect(errorCode(await radio(requester.headers, 'artist', artist.id), 409)).toBe('nothing_playable')
-    expect(ensureAlbumDetail).not.toHaveBeenCalled()
+    expect(completeAlbumDetail).not.toHaveBeenCalled()
 
     coverage.tracklessAlbums = true
     expect((await page(requester.headers, artist.id)).radio).toBe(true)
-    vi.mocked(ensureAlbumDetail).mockClear()
+    vi.mocked(completeAlbumDetail).mockClear()
     const response = body(await radio(requester.headers, 'artist', artist.id), RadioResponse)
     // Studio albums first, then the rest, newest first.
-    expect(vi.mocked(ensureAlbumDetail).mock.calls.map(([id]) => id)).toEqual([studio.albumId, single.albumId])
+    expect(vi.mocked(completeAlbumDetail).mock.calls.map(([id]) => id)).toEqual([studio.albumId, single.albumId])
     expect(response.tracks[0]!.state).toBe('preparing')
     expect(coverage.onDemand.has(response.tracks[0]!.trackId)).toBe(true)
   })
