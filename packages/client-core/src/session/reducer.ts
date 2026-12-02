@@ -61,7 +61,9 @@ export function createInitialSession(): Session {
     repeat: 'off',
     autoplay: true,
     context: null,
+    fromManual: false,
     volumes: {},
+    manual: [],
     queue: [],
     history: [],
     autoplayQueue: [],
@@ -72,8 +74,8 @@ export function createInitialSession(): Session {
 
 /** Splits a session into its wire halves. */
 export function splitSession(session: Session): { state: SessionState; queue: SessionQueue } {
-  const { queue, history, autoplayQueue, playOrder, playedInCycle, ...state } = session
-  return { state, queue: { queue, history, autoplayQueue, playOrder, playedInCycle } }
+  const { manual, queue, history, autoplayQueue, playOrder, playedInCycle, ...state } = session
+  return { state, queue: { manual, queue, history, autoplayQueue, playOrder, playedInCycle } }
 }
 
 /** Joins the wire halves back into a session. */
@@ -86,7 +88,8 @@ export function joinSession(state: SessionState, queue: SessionQueue): Session {
  * `session:queue`. The reducer keeps unchanged lists by identity, so this is cheap.
  */
 export function queueChanged(previous: Session, next: Session): boolean {
-  return previous.queue !== next.queue
+  return previous.manual !== next.manual
+    || previous.queue !== next.queue
     || previous.history !== next.history
     || previous.autoplayQueue !== next.autoplayQueue
     || previous.playOrder !== next.playOrder
@@ -180,8 +183,9 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       if (!start) return s
       const at = order.indexOf(start)
       const upcoming = shuffle ? [...order.slice(at + 1), ...order.slice(0, at)] : order.slice(at + 1)
+      // What the user queued by hand stays: it plays after the started track, before the rest.
       return {
-        ...startEntry(s, start, now, true),
+        ...startEntry(s, start, now, true, false),
         queue: upcoming,
         shuffle,
         playOrder: shuffle ? entries.map(entry => entry.id) : [],
@@ -194,37 +198,35 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
         context: command.context ?? null,
       }
     }
+    case 'continueFrom':
+      return continueFrom(s, command, context)
     case 'enqueue': {
       // Refused whole rather than cut short, so the client and the server agree on it.
-      if (s.queue.length + command.tracks.length > QUEUE_LIMIT) return s
-      const entries = command.tracks.map(seed => ({ ...toEntry(seed, context.nextId()), queued: true }))
-      const ids = entries.map(entry => entry.id)
-      const first = command.placement === 'next'
-      return {
-        ...s,
-        queue: first ? [...entries, ...s.queue] : [...s.queue, ...entries],
-        playOrder: !s.shuffle ? s.playOrder : first ? [...ids, ...s.playOrder] : [...s.playOrder, ...ids],
-      }
+      if (queuedCount(s) + command.tracks.length > QUEUE_LIMIT) return s
+      const entries = command.tracks.map(seed => toEntry(seed, context.nextId()))
+      return { ...s, manual: command.placement === 'next' ? [...entries, ...s.manual] : [...s.manual, ...entries] }
     }
     case 'playQueueEntry':
       return jump(s, command.entryId, now)
     case 'removeFromQueue': {
+      const manual = remove(s.manual, item => item.id === command.entryId)
       const queue = remove(s.queue, item => item.id === command.entryId)
       const autoplayQueue = remove(s.autoplayQueue, item => item.id === command.entryId)
-      if (queue === s.queue && autoplayQueue === s.autoplayQueue) return s
-      return { ...s, queue, autoplayQueue, playOrder: remove(s.playOrder, id => id === command.entryId) }
+      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue) return s
+      return { ...s, manual, queue, autoplayQueue, playOrder: queue === s.queue ? s.playOrder : remove(s.playOrder, id => id === command.entryId) }
     }
     case 'moveInQueue': {
+      const manual = moveEntry(s.manual, command.entryId, command.toIndex)
       const queue = moveEntry(s.queue, command.entryId, command.toIndex)
       const autoplayQueue = moveEntry(s.autoplayQueue, command.entryId, command.toIndex)
-      if (queue === s.queue && autoplayQueue === s.autoplayQueue) return s
-      if (!s.shuffle || queue === s.queue) return { ...s, queue, autoplayQueue }
+      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue) return s
+      if (!s.shuffle || queue === s.queue) return { ...s, manual, queue, autoplayQueue }
       // The queue's new order is the one shuffle-off restores, all of it after the current entry.
       const queued = new Set(queue.map(entry => entry.id))
-      return { ...s, queue, autoplayQueue, playOrder: [...s.playOrder.filter(id => !queued.has(id)), ...queue.map(entry => entry.id)] }
+      return { ...s, queue, playOrder: [...s.playOrder.filter(id => !queued.has(id)), ...queue.map(entry => entry.id)] }
     }
     case 'clearQueue':
-      return s.queue.length || s.playOrder.length ? { ...s, queue: [], playOrder: [] } : s
+      return s.manual.length ? { ...s, manual: [] } : s
     case 'clearHistory':
       return s.history.length ? { ...s, history: [] } : s
     case 'undo':
@@ -287,7 +289,45 @@ export function withoutSleepTimer(s: Session): Session {
 /** The sleep timer stops playback when the current entry ends: a `track` one, or a `queue` one on the queue's last entry. */
 function sleepsAtEnd(s: Session): boolean {
   const kind = s.sleepTimer?.kind
-  return kind === 'track' || (kind === 'queue' && !s.queue.some(isPlayable))
+  return kind === 'track' || (kind === 'queue' && !s.manual.some(isPlayable) && !s.queue.some(isPlayable))
+}
+
+/** How many entries count toward `QUEUE_LIMIT`: those of `manual` and `queue`. */
+export function queuedCount(s: Pick<SessionQueue, 'manual' | 'queue'>): number {
+  return s.manual.length + s.queue.length
+}
+
+/** What plays after the current entry before any repeat or suggestion: `manual`, then `queue`. */
+export function upcomingEntries(s: Pick<SessionQueue, 'manual' | 'queue'>): QueueEntry[] {
+  return s.manual.length ? [...s.manual, ...s.queue] : s.queue
+}
+
+/**
+ * Makes `tracks` the context around the current entry without touching playback: the song
+ * that plays now, seen in another list, goes on from there ("Continue from here").
+ */
+function continueFrom(s: Session, command: Extract<SessionCommand, { type: 'continueFrom' }>, context: Context): Session {
+  const current = s.current
+  if (!current || command.tracks[command.index]?.trackId !== current.trackId) return s
+  const entries = command.tracks.map((seed, index) => (index === command.index ? current : toEntry(seed, context.nextId())))
+  const before = entries.slice(0, command.index)
+  const after = entries.slice(command.index + 1)
+  const base: Session = {
+    ...s,
+    fromManual: false,
+    context: command.context,
+    autoplayQueue: s.autoplayQueue.length ? [] : s.autoplayQueue,
+  }
+  // Shuffled, the rest of the list is queued in a new order, as playTracks with shuffle would.
+  if (s.shuffle) {
+    return {
+      ...base,
+      queue: shuffleEntries([...after, ...before], command.seed),
+      playedInCycle: [],
+      playOrder: entries.map(entry => entry.id),
+    }
+  }
+  return { ...base, queue: after, playedInCycle: before.slice(-CYCLE_LIMIT), playOrder: [] }
 }
 
 /**
@@ -302,6 +342,7 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
   const playing = reason === 'failed' ? s.playing : true
 
   if (reason === 'ended' && s.repeat === 'one' && s.current && isPlayable(s.current)) {
+    // Under a fresh id, from the same list as before.
     const again = { ...s.current, id: nextId() }
     return {
       ...s,
@@ -313,25 +354,31 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
     }
   }
 
-  // Failed entries at the front of a list are dropped on the way past.
+  // What the user queued by hand comes first. Failed entries at the front of a list are
+  // dropped on the way past.
+  const manualAt = s.manual.findIndex(isPlayable)
+  if (manualAt >= 0) return { ...startEntry(s, s.manual[manualAt]!, now, playing, true), manual: s.manual.slice(manualAt + 1) }
+  const manual = s.manual.length ? [] : s.manual
+
   // Ids stay in playOrder as the entries go behind the current one: shuffle-off needs to
   // know where the current entry is in the collection.
   const queued = s.queue.findIndex(isPlayable)
-  if (queued >= 0) return { ...startEntry(s, s.queue[queued]!, now, playing), queue: s.queue.slice(queued + 1) }
+  if (queued >= 0) return { ...startEntry(s, s.queue[queued]!, now, playing, false), manual, queue: s.queue.slice(queued + 1) }
   const queue = s.queue.length ? [] : s.queue
   const playOrder = s.playOrder.length ? [] : s.playOrder
 
   if (s.repeat === 'all') {
-    // The collection comes round again; what was added with Play next is not part of it.
-    const played = s.current && isPlayable(s.current) ? [...s.playedInCycle, s.current] : s.playedInCycle
-    const again = played.filter(entry => isPlayable(entry) && !entry.queued)
+    // The context comes round again; what was queued by hand is not part of it.
+    const played = s.current && isPlayable(s.current) && !s.fromManual ? [...s.playedInCycle, s.current] : s.playedInCycle
+    const again = played.filter(isPlayable)
     const cycle = again.map(entry => ({ ...entry, id: nextId() }))
     const [first, ...rest] = cycle
     if (first) {
       const rank = ranks(s.playOrder)
       const order = again.map((entry, index) => ({ id: cycle[index]!.id, rank: rank.get(entry.id) ?? rank.size }))
       return {
-        ...startEntry(s, first, now, playing),
+        ...startEntry(s, first, now, playing, false),
+        manual,
         queue: rest,
         playOrder: s.shuffle ? order.sort((a, b) => a.rank - b.rank).map(item => item.id) : [],
         playedInCycle: [],
@@ -343,7 +390,8 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
     const suggested = s.autoplayQueue.findIndex(isPlayable)
     if (suggested >= 0) {
       return {
-        ...startEntry(s, s.autoplayQueue[suggested]!, now, playing),
+        ...startEntry(s, s.autoplayQueue[suggested]!, now, playing, false),
+        manual,
         queue,
         playOrder,
         autoplayQueue: s.autoplayQueue.slice(suggested + 1),
@@ -352,9 +400,9 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
   }
 
   if (!s.current) return s
-  if (isPreparing(s.current)) return { ...s, queue, playOrder, playing: false }
+  if (isPreparing(s.current)) return { ...s, manual, queue, playOrder, playing: false }
   const positionMs = reason === 'failed' ? 0 : s.current.durationMs || positionAt(s, now)
-  return { ...s, queue, playOrder, playing: false, positionMs, anchorAt: now, stalled: false }
+  return { ...s, manual, queue, playOrder, playing: false, positionMs, anchorAt: now, stalled: false }
 }
 
 /**
@@ -370,14 +418,19 @@ function previous(s: Session, now: number, restart: boolean): Session {
   }
   const entry = s.playedInCycle[index]!
   const back = s.current && isPlayable(s.current) ? s.current : null
+  // The current entry goes back to the list it came from.
+  const toManual = s.fromManual ? back : null
+  const toQueue = s.fromManual ? null : back
   return {
     ...s,
     current: entry,
+    fromManual: false,
     positionMs: 0,
     anchorAt: now,
     stalled: isPreparing(entry),
-    queue: back ? [back, ...s.queue] : s.queue,
-    playOrder: s.shuffle && back && !s.playOrder.includes(back.id) ? [back.id, ...s.playOrder] : s.playOrder,
+    manual: toManual ? [toManual, ...s.manual] : s.manual,
+    queue: toQueue ? [toQueue, ...s.queue] : s.queue,
+    playOrder: s.shuffle && toQueue && !s.playOrder.includes(toQueue.id) ? [toQueue.id, ...s.playOrder] : s.playOrder,
     playedInCycle: s.playedInCycle.slice(0, index),
     // Entry ids are unique outside playedInCycle: one heard before is current again.
     history: remove(s.history, item => item.id === entry.id),
@@ -385,65 +438,68 @@ function previous(s: Session, now: number, restart: boolean): Session {
 }
 
 /**
- * Plays an entry of the queue or the autoplay queue now, skipping what lies between: the
- * queue's entries go behind the current one, unplayed, so previous and repeat all still
- * reach them, except those added with Play next, which stay queued. Suggestions skipped
- * past are dropped.
+ * Plays an entry of `manual`, `queue` or the autoplay queue now. One of `manual` just leaves
+ * it. Past one of the others, the context's entries before it go behind the current one,
+ * unplayed, so previous and repeat all still reach them, and suggestions skipped past are
+ * dropped. What was queued by hand stays queued either way.
  */
 function jump(s: Session, entryId: string, now: number): Session {
+  const inManual = s.manual.findIndex(item => item.id === entryId)
+  if (inManual >= 0) {
+    const entry = s.manual[inManual]!
+    if (!isPlayable(entry)) return s
+    return { ...startEntry(s, entry, now, true, true), manual: s.manual.filter(item => item !== entry) }
+  }
   const inQueue = s.queue.findIndex(item => item.id === entryId)
   const inAutoplay = inQueue < 0 ? s.autoplayQueue.findIndex(item => item.id === entryId) : -1
   const entry = inQueue >= 0 ? s.queue[inQueue] : s.autoplayQueue[inAutoplay]
   if (!entry || !isPlayable(entry)) return s
   const skipped = inQueue >= 0 ? s.queue.slice(0, inQueue) : s.queue
-  const kept = skipped.filter(item => item.queued)
-  const passed = skipped.filter(item => !item.queued && isPlayable(item))
-  const started = startEntry(s, entry, now, true)
+  const passed = skipped.filter(isPlayable)
+  const started = startEntry(s, entry, now, true, false)
   return {
     ...started,
-    queue: inQueue >= 0 ? [...kept, ...s.queue.slice(inQueue + 1)] : kept.length === s.queue.length ? s.queue : kept,
+    queue: inQueue >= 0 ? s.queue.slice(inQueue + 1) : s.queue.length ? [] : s.queue,
     playedInCycle: passed.length ? [...started.playedInCycle, ...passed].slice(-CYCLE_LIMIT) : started.playedInCycle,
     autoplayQueue: inAutoplay >= 0 ? s.autoplayQueue.slice(inAutoplay + 1) : s.autoplayQueue,
   }
 }
 
 /**
- * Shuffles what is still to come of the collection: the queue's entries, and those behind
- * the current one that were skipped rather than heard (started after, or jumped past).
- * Entries added with Play next keep their places. `playOrder` takes the collection order:
- * what lies behind, the current entry, then the queue.
+ * Shuffles what is still to come of the context: `queue`, and the entries behind the
+ * current one that were skipped rather than heard (started after, or jumped past). `manual`
+ * keeps its order. `playOrder` takes the context order: what lies behind, the current
+ * entry, then the queue.
  */
 function shuffleOn(s: Session, seed: number): Session {
   const heard = new Set(s.history.map(entry => entry.id))
-  const unheard = s.playedInCycle.filter(entry => !entry.queued && isPlayable(entry) && !heard.has(entry.id))
+  const unheard = s.playedInCycle.filter(entry => isPlayable(entry) && !heard.has(entry.id))
   const pulled = new Set(unheard.map(entry => entry.id))
-  const behind = s.playedInCycle.filter(entry => !entry.queued)
-  const order = [...behind, ...(s.current && !s.current.queued ? [s.current] : []), ...s.queue].map(entry => entry.id)
+  const order = [...s.playedInCycle, ...(s.current && !s.fromManual ? [s.current] : []), ...s.queue].map(entry => entry.id)
   return {
     ...s,
     shuffle: true,
     playOrder: [...new Set(order)],
-    queue: fillSlots(s.queue, shuffleEntries([...unheard, ...s.queue.filter(entry => !entry.queued)], seed)),
+    queue: shuffleEntries([...unheard, ...s.queue], seed),
     playedInCycle: pulled.size ? remove(s.playedInCycle, entry => pulled.has(entry.id)) : s.playedInCycle,
   }
 }
 
 /**
- * Puts the collection back in order around the current entry, as streaming apps do: what
+ * Puts the context back in order around the current entry, as streaming apps do: what
  * comes before it lies behind it, unplayed, and what comes after is queued, including
- * entries heard while shuffled. Entries added with Play next keep their places. When the
- * current entry is not one of the collection's, only the queue is put back in order.
+ * entries heard while shuffled. `manual` is not touched. When the current entry is not one
+ * of the context's, only the queue is put back in order.
  */
 function shuffleOff(s: Session, context: Context): Session {
   const rank = ranks(s.playOrder)
-  const at = s.current ? rank.get(s.current.id) : undefined
+  const at = s.current && !s.fromManual ? rank.get(s.current.id) : undefined
   const sorted = (entries: QueueEntry[]) => [...entries].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
-  const queueEntries = s.queue.filter(entry => !entry.queued)
-  if (at === undefined) return { ...s, shuffle: false, playOrder: [], queue: fillSlots(s.queue, sorted(queueEntries)) }
-  const ranked = (entry: QueueEntry) => !entry.queued && rank.has(entry.id) && isPlayable(entry)
+  if (at === undefined) return { ...s, shuffle: false, playOrder: [], queue: sorted(s.queue) }
+  const ranked = (entry: QueueEntry) => rank.has(entry.id) && isPlayable(entry)
   const behindRanked = s.playedInCycle.filter(ranked)
   const fromBehind = new Set(behindRanked.map(entry => entry.id))
-  const collection = sorted([...behindRanked, ...queueEntries])
+  const collection = sorted([...behindRanked, ...s.queue])
   const isBefore = (entry: QueueEntry) => (rank.get(entry.id) ?? rank.size) < at
   // An entry coming back from behind may be in history, so it is queued under a fresh id.
   const after = collection.filter(entry => !isBefore(entry)).map(entry => (fromBehind.has(entry.id) ? { ...entry, id: context.nextId() } : entry))
@@ -451,32 +507,9 @@ function shuffleOff(s: Session, context: Context): Session {
     ...s,
     shuffle: false,
     playOrder: [],
-    queue: fillSlots(s.queue, after),
+    queue: after,
     playedInCycle: [...s.playedInCycle.filter(entry => !ranked(entry)), ...collection.filter(isBefore)].slice(-CYCLE_LIMIT),
   }
-}
-
-/**
- * The queue with its collection entries replaced by `entries`, in order, and those added
- * with Play next left where they are. Entries beyond the collection's places follow its
- * last one (the end, when it has none); places beyond `entries` close up.
- */
-function fillSlots(queue: QueueEntry[], entries: QueueEntry[]): QueueEntry[] {
-  const result: QueueEntry[] = []
-  let used = 0
-  let lastPlace = -1
-  for (const entry of queue) {
-    if (entry.queued) result.push(entry)
-    else if (used < entries.length) {
-      result.push(entries[used++]!)
-      lastPlace = result.length - 1
-    }
-  }
-  if (used < entries.length) {
-    const at = lastPlace >= 0 ? lastPlace + 1 : result.length
-    result.splice(at, 0, ...entries.slice(used))
-  }
-  return result
 }
 
 function ranks(order: readonly string[]): Map<string, number> {
@@ -505,6 +538,7 @@ function updateTracks(s: Session, command: Extract<ServerSessionCommand, { type:
   const next: Session = {
     ...s,
     current,
+    manual: mapEntries(s.manual, update),
     queue: mapEntries(s.queue, update),
     history: mapEntries(s.history, update),
     autoplayQueue: mapEntries(s.autoplayQueue, update),
@@ -523,6 +557,7 @@ function setEntryState(s: Session, trackId: string, state: QueueEntry['state'], 
   const next: Session = {
     ...s,
     current,
+    manual: mapEntries(s.manual, update),
     queue: mapEntries(s.queue, update),
     history: mapEntries(s.history, update),
     autoplayQueue: mapEntries(s.autoplayQueue, update),
@@ -550,6 +585,7 @@ function setBlockedTracks(s: Session, trackIds: readonly string[], blocked: bool
   const next: Session = {
     ...s,
     current,
+    manual: mapEntries(s.manual, update),
     queue: mapEntries(s.queue, update),
     history: mapEntries(s.history, update),
     autoplayQueue: mapEntries(s.autoplayQueue, update),
@@ -560,17 +596,22 @@ function setBlockedTracks(s: Session, trackIds: readonly string[], blocked: bool
   return next
 }
 
-function startEntry(s: Session, entry: QueueEntry, now: number, playing: boolean): Session {
+/**
+ * Makes `entry` current, from `manual` or not. The entry it replaces goes to `history`, and
+ * behind it in `playedInCycle` unless it was queued by hand.
+ */
+function startEntry(s: Session, entry: QueueEntry, now: number, playing: boolean, fromManual: boolean): Session {
   const finished = s.current && isPlayable(s.current) ? s.current : null
   return {
     ...s,
     current: entry,
+    fromManual,
     playing,
     positionMs: 0,
     anchorAt: now,
     stalled: isPreparing(entry),
     history: finished ? [...s.history, finished].slice(-HISTORY_LIMIT) : s.history,
-    playedInCycle: finished ? [...s.playedInCycle, finished].slice(-CYCLE_LIMIT) : s.playedInCycle,
+    playedInCycle: finished && !s.fromManual ? [...s.playedInCycle, finished].slice(-CYCLE_LIMIT) : s.playedInCycle,
   }
 }
 

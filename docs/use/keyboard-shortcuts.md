@@ -71,7 +71,7 @@ In full screen, while the controls are hidden, the first key only brings them ba
 
 ## Song lists
 
-In an album, a playlist, Liked Songs, an artist's top songs, your songs and Up next in the queue. On the search page and in the queue a click plays a song, so there songs are picked with ⌘/Ctrl-click and Shift-click alone.
+In an album, a playlist, Liked Songs, an artist's top songs, your songs and the queue's lists of songs coming up. On the search page and in the queue a click plays a song, so there songs are picked with ⌘/Ctrl-click and Shift-click alone.
 
 | Key | Action |
 |---|---|

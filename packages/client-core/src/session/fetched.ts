@@ -5,7 +5,7 @@ import type { SessionClientSnapshot } from './client.js'
 type Entries = Pick<SessionClientSnapshot, 'session' | 'queue'>
 
 function entriesOf({ session, queue }: Entries): QueueEntry[] {
-  return [session.current, ...queue.queue, ...queue.autoplayQueue, ...queue.history].filter((entry): entry is QueueEntry => entry !== null)
+  return [session.current, ...queue.manual, ...queue.queue, ...queue.autoplayQueue, ...queue.history].filter((entry): entry is QueueEntry => entry !== null)
 }
 
 /** Entries that were preparing before and are ready now: the server fetched them. */

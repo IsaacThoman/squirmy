@@ -19,8 +19,9 @@ import { songs } from '../songs.js'
 
 type Saved = { entries: string; before: string[]; client: string; at: string }
 
-/** The session's current entry and queue, by entry id. */
-const entriesOf = (snapshot: SessionSnapshot) => [snapshot.state.current, ...snapshot.queue.queue].map((entry) => entry?.id ?? '').join(',')
+/** What plays from the current entry on, by entry id: Subsonic has one list, so `manual` and `queue` flatten into it. */
+const upcoming = (snapshot: SessionSnapshot) => [...snapshot.queue.manual, ...snapshot.queue.queue]
+const entriesOf = (snapshot: SessionSnapshot) => [snapshot.state.current, ...upcoming(snapshot)].map((entry) => entry?.id ?? '').join(',')
 
 const saved = new Map<string, Saved>()
 
@@ -44,7 +45,7 @@ async function load({ user }: Context): Promise<{ queue: Payload; currentIndex: 
   // songs() leaves out what the server cannot play, so the current index is counted after it.
   const [before, rest] = await Promise.all([
     songs(user.id, (fresh?.before ?? []).map((id) => ({ id }))),
-    songs(user.id, [...(current ? [current] : []), ...snapshot.queue.queue].map((entry) => ({ id: entry.trackId, albumId: entry.albumId }))),
+    songs(user.id, [...(current ? [current] : []), ...upcoming(snapshot)].map((entry) => ({ id: entry.trackId, albumId: entry.albumId }))),
   ])
   const entry = [...before, ...rest]
   const currentIndex = current && rest[0]?.id === trackId(current.trackId) ? before.length : undefined
