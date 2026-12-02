@@ -11,7 +11,10 @@ export type ScrollEdgeProps = {
   scrollOffset?: SharedValue<number>;
   /** Space from the status bar to the scroll content when at rest. */
   contentGap?: number;
-  /** The page's colour under the edge, when it is not the app's background: an album's backdrop at the top. */
+  /**
+   * The page's colour under the edge, when it is not the app's background: an album's backdrop at the top.
+   * Only the fades take it (Reduce Transparency, a pinned header's edge); the status bar's blur is the same on every page.
+   */
   color?: string;
 };
 
