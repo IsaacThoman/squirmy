@@ -156,7 +156,7 @@ import {
   ScanRootResponse,
   type SearchFacets,
   type SearchResultKind,
-  SearchResults,
+  SearchResponse,
   ScrobblingStatus,
   ServerSettings,
   SmartPlaylistPreview,
@@ -304,7 +304,7 @@ const DeviceList = page(DeviceInfo)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
-type SearchParams = SearchFacets & { q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
+type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
 type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary }
 
 /**
@@ -397,6 +397,7 @@ export function createApiClient(options: ApiClientOptions) {
 
   const get = <T>(path: string, schema: z.ZodType<T>, query?: Query, options: CallOptions = {}) => request('GET', path, { schema, query, ...options })
   const send = <T>(method: string, path: string, schema: z.ZodType<T>, body?: unknown) => request(method, path, { schema, body })
+  const search = (query: SearchParams, options?: CallOptions) => get('/search', SearchResponse, query, options)
   const id = encodeURIComponent
 
   return {
@@ -625,8 +626,8 @@ export function createApiClient(options: ApiClientOptions) {
       jamPeople: () => get('/jams/people', JamPeople),
     },
     search: {
-      library: (query: SearchParams & { genre?: string }, options?: CallOptions) => get('/search/library', SearchResults, query, options),
-      catalog: (query: SearchParams, options?: CallOptions) => get('/search/catalog', SearchResults, query, options),
+      find: search,
+      library: async (query: Omit<SearchParams, 'catalog'>, options?: CallOptions) => (await search({ ...query, catalog: false }, options)).library,
     },
     integrations: {
       personalWebhooks: () => get('/me/webhooks', Webhook.array()),

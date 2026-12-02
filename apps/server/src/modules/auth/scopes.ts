@@ -2,7 +2,7 @@ import { API_PREFIX, type ApiTokenScope } from '@squirmy/contracts'
 import type { FastifyRequest } from 'fastify'
 
 const libraryReads = new Set([
-  '/home', '/search/library', '/search/catalog', '/library/items', '/library/albums', '/library/artists',
+  '/home', '/search', '/library/items', '/library/albums', '/library/artists',
   '/library/tracks', '/library/genres', '/genres/recommended', '/collection/albums', '/collection/artists', '/collection/tracks',
   '/artists/:id', '/artists/:id/releases', '/albums/:id', '/tracks/:id', '/tracks/:id/lyrics',
   '/me/likes/:type', '/me/history', '/playlists', '/playlists/:id', '/playlists/folders', '/playlists/:id/export',
