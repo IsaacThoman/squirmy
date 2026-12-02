@@ -1,6 +1,6 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { queueItemEntry, queueItemId, queueListSnapshot, queuePosition, type QueueListInput } from './queueList';
+import { queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queuePosition, type QueueListInput } from './queueList';
 
 function track(id: string, availability: TrackSummary['availability'] = 'server', artwork = true): TrackSummary {
   return {
@@ -168,5 +168,28 @@ describe('queue row ids', () => {
     expect(queuePosition({ queue }, 'autoplay', 'a1')).toEqual({ index: 0, total: 1, list: 'autoplay' });
     expect(queuePosition({ queue }, 'history', 'h1')).toBeUndefined();
     expect(queuePosition({ queue }, 'upNext', 'gone')).toBeUndefined();
+  });
+});
+
+describe('queueMoveIndex', () => {
+  const entries = ['a', 'b', 'c', 'd'].map(id => ({ id }));
+
+  it('places a dragged entry after the one it now follows, in the list as it is now', () => {
+    expect(queueMoveIndex(entries, 'a', 'c')).toBe(2);
+    expect(queueMoveIndex(entries, 'd', 'a')).toBe(1);
+    expect(queueMoveIndex(entries, 'c', null)).toBe(0);
+    expect(queueMoveIndex(entries, 'b', 'd')).toBe(3);
+  });
+
+  it('counts against the list after it changed during the drag, not the index the drag saw', () => {
+    // The drag put "d" after "b" in [a, b, c, d]; meanwhile "a" played and left the list.
+    expect(queueMoveIndex([{ id: 'b' }, { id: 'c' }, { id: 'd' }], 'd', 'b')).toBe(1);
+  });
+
+  it('does nothing when the entry is already there, or it or its neighbour has left', () => {
+    expect(queueMoveIndex(entries, 'b', 'a')).toBeNull();
+    expect(queueMoveIndex(entries, 'a', null)).toBeNull();
+    expect(queueMoveIndex(entries, 'gone', 'a')).toBeNull();
+    expect(queueMoveIndex(entries, 'a', 'gone')).toBeNull();
   });
 });

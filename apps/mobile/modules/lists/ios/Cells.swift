@@ -8,6 +8,8 @@ protocol ListCellDelegate: AnyObject {
   func cell(_ id: String, requestMenu menu: String, number: Int)
   func cellDidHeart(_ id: String)
   func cellDidStatusAction(_ id: String)
+  /** The row was picked up by its reorder handle, or put down. */
+  func cell(_ id: String, reordering: Bool)
 }
 
 /**
@@ -106,7 +108,7 @@ final class QueueRowCell: UICollectionViewListCell {
   private let song = PressArea()
   private let menuButton = SymbolButton(size: 19)
   private var clipTop: CGFloat = 0
-  private var content: ItemContent?
+  private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
 
   override init(frame: CGRect) {
@@ -153,9 +155,8 @@ final class QueueRowCell: UICollectionViewListCell {
     song.accessibilityLabel = content?.label
     song.accessibilityCustomActions = (content?.actions ?? []).map { action in
       UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
-        guard let self else { return false }
-        self.delegate?.cell(self.itemId, didSelect: action.id)
-        return true
+        self?.delegate?.cell(id, didSelect: action.id)
+        return self != nil
       }
     }
     if content?.menu == true {
@@ -164,12 +165,10 @@ final class QueueRowCell: UICollectionViewListCell {
       menuButton.accessibilityLabel = content?.menuLabel
       if menuButton.menu == nil {
         // The menu asks for the row the cell shows when it opens, so a recycled cell keeps its menu.
-        menuButton.menu = ListMenus.deferred(request: { [weak self] number in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, requestMenu: "row", number: number)
-        }, select: { [weak self] entry in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, didSelect: entry)
+        menuButton.menu = ListMenus.deferred(item: { [weak self] in self?.itemId ?? "" }, request: { [weak self] id, number in
+          self?.delegate?.cell(id, requestMenu: "row", number: number)
+        }, select: { [weak self] id, entry in
+          self?.delegate?.cell(id, didSelect: entry)
         })
       }
     } else {
@@ -191,8 +190,14 @@ final class QueueRowCell: UICollectionViewListCell {
     didSet { if carried != oldValue { setNeedsUpdateConfiguration() } }
   }
 
+  private var reordering = false
+
   override func updateConfiguration(using state: UICellConfigurationState) {
     super.updateConfiguration(using: state)
+    if state.isReordering != reordering {
+      reordering = state.isReordering
+      delegate?.cell(itemId, reordering: reordering)
+    }
     // A row picked up to move is drawn on the system's lifted background, as SwiftUI's List draws it.
     var lifted = state
     if carried { lifted.isReordering = true }
@@ -250,6 +255,10 @@ final class QueueRowCell: UICollectionViewListCell {
     super.prepareForReuse()
     clipTop = 0
     layer.mask = nil
+    if reordering {
+      reordering = false
+      delegate?.cell(itemId, reordering: false)
+    }
   }
 }
 
@@ -267,7 +276,7 @@ final class NowPlayingCell: UICollectionViewCell {
   private let statusButton = UIButton(type: .system)
   private let heartButton = SymbolButton(size: 20)
   private let menuButton = SymbolButton(size: 19)
-  private var content: ItemContent?
+  private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
 
   var artworkHidden = false {
@@ -321,12 +330,10 @@ final class NowPlayingCell: UICollectionViewCell {
       linksButton.accessibilityLabel = label
       linksButton.accessibilityHint = content?.linksHint
       if changedItem || linksButton.menu == nil {
-        linksButton.menu = ListMenus.deferred(request: { [weak self] number in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, requestMenu: "links", number: number)
-        }, select: { [weak self] entry in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, didSelect: entry)
+        linksButton.menu = ListMenus.deferred(item: { [weak self] in self?.itemId ?? "" }, request: { [weak self] id, number in
+          self?.delegate?.cell(id, requestMenu: "links", number: number)
+        }, select: { [weak self] id, entry in
+          self?.delegate?.cell(id, didSelect: entry)
         })
       }
       titleLabel.isAccessibilityElement = false
@@ -358,12 +365,10 @@ final class NowPlayingCell: UICollectionViewCell {
       menuButton.set(symbol: "ellipsis", color: colors.text)
       menuButton.accessibilityLabel = content?.menuLabel
       if changedItem || menuButton.menu == nil {
-        menuButton.menu = ListMenus.deferred(request: { [weak self] number in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, requestMenu: "row", number: number)
-        }, select: { [weak self] entry in
-          guard let self else { return }
-          self.delegate?.cell(self.itemId, didSelect: entry)
+        menuButton.menu = ListMenus.deferred(item: { [weak self] in self?.itemId ?? "" }, request: { [weak self] id, number in
+          self?.delegate?.cell(id, requestMenu: "row", number: number)
+        }, select: { [weak self] id, entry in
+          self?.delegate?.cell(id, didSelect: entry)
         })
       }
     } else {
@@ -425,7 +430,7 @@ final class HeadingView: UICollectionReusableView {
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   private let actionButton = UIButton(type: .system)
-  private var content: ItemContent?
+  private(set) var content: ItemContent?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -513,9 +518,11 @@ final class TogglesView: UICollectionReusableView {
   private(set) var itemId = ""
   private var buttons: [CapsuleToggle] = []
   private var toggles: [ToggleSpec] = []
+  private(set) var content: ItemContent?
 
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
+    self.content = content
     let toggles = content?.toggles ?? []
     if toggles.map(\.id) != self.toggles.map(\.id) {
       buttons.forEach { $0.removeFromSuperview() }

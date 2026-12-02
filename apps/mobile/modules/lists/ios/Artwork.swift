@@ -27,7 +27,7 @@ enum Artwork {
 
   /** A cover already decoded in memory, by this list or by expo-image. */
   static func memoryImage(_ cover: CoverSpec) -> UIImage? {
-    SDImageCache.shared.imageFromMemoryCache(forKey: key(cover))
+    return SDImageCache.shared.imageFromMemoryCache(forKey: key(cover))
   }
 
   /** The ThumbHash shown until the cover loads, decoded once per hash (a 32 px image). */
@@ -38,9 +38,18 @@ enum Artwork {
     return image
   }
 
+  /**
+   * expo-image's animated image class, which its loads decode into (`createSDWebImageContext`):
+   * a cover this list decodes first lands in the shared memory cache as the same kind of image
+   * expo-image would have put there. SDWebImage's own when expo-image's can't be found.
+   */
+  private static let animatedImageClass: AnyClass = NSClassFromString("ExpoImage.AnimatedImage") ?? SDAnimatedImage.self
+
+  /** The context expo-image loads a remote source with: its cache key, scale 1, its image class. */
   private static func context(_ cover: CoverSpec) -> [SDWebImageContextOption: Any] {
-    guard let key = cover.key else { return [:] }
-    return [.cacheKeyFilter: SDWebImageCacheKeyFilter { _ in key }]
+    var context: [SDWebImageContextOption: Any] = [.imageScaleFactor: 1.0, .animatedImageClass: animatedImageClass]
+    if let key = cover.key { context[.cacheKeyFilter] = SDWebImageCacheKeyFilter { _ in key } }
+    return context
   }
 
   /** Loads the cover; `done` runs on the main thread with the image (nil when it failed) and whether it came from memory. */
@@ -57,13 +66,6 @@ enum Artwork {
     }
   }
 
-  /** Starts loading covers a list is about to show, so they are decoded before their rows are. */
-  static func prefetch(_ covers: [CoverSpec]) -> [SDWebImageCombinedOperation] {
-    covers.compactMap { cover in
-      if memoryImage(cover) != nil { return nil }
-      return load(cover) { _, _ in }
-    }
-  }
 }
 
 /**

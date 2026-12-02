@@ -40,7 +40,7 @@ final class ListCollectionView: UICollectionView {
   var softEdge = false {
     didSet { if softEdge != oldValue { updateEdgeEffect() } }
   }
-  /** A row is being dragged to another place: the list's data waits until it is dropped. */
+  /** A row is carried by the collection view's interactive movement (a press and hold on the row). */
   private(set) var moving = false
   var onMovingEnded: (() -> Void)?
 
@@ -113,7 +113,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** The list has been put on `home` once; from then on it keeps its place as the data changes. */
   private var placed = false
   private var lastRanges: [String: [Int]] = [:]
-  private var prefetches: [IndexPath: [SDWebImageCombinedOperation]] = [:]
+  /** Covers loading ahead of the scroll, by row id. */
+  private var prefetches: [String: SDWebImageCombinedOperation] = [:]
   /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
@@ -181,7 +182,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
     hold.minimumPressDuration = 0.5
     collectionView.addGestureRecognizer(hold)
-    collectionView.onMovingEnded = { [weak self] in self?.applyPendingSnapshot() }
+    collectionView.onMovingEnded = { [weak self] in
+      self?.reorderingItems.removeAll()
+      self?.movingEnded()
+    }
     addSubview(collectionView)
     addSubview(overlay)
     overlay.clipsToBounds = true
@@ -192,7 +196,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   deinit {
     if let listId {
       let registry = ListRegistry.shared
-      DispatchQueue.main.async { if registry.store(listId).view == nil { registry.setShift(listId, nil) } }
+      DispatchQueue.main.async { if registry.existing(listId)?.view == nil { registry.setShift(listId, nil) } }
     }
   }
 
@@ -264,8 +268,36 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
   }
 
+  /**
+   * Rows the cells say are being carried (their `isReordering` state). The reorder handle and the
+   * press and hold both go through the collection view's interactive movement (checked with a log,
+   * which `ListCollectionView.moving` follows); this also holds the data back should UIKit ever
+   * carry a row another way. Cleared when the movement ends, so a cell that went away mid-drag
+   * can't hold the list's data back for good.
+   */
+  private var reorderingItems = Set<String>()
+
+  /** A row is being dragged to another place: the list's data waits until it is dropped. */
+  private var isMoving: Bool { collectionView.moving || !reorderingItems.isEmpty }
+  var isMovingRows: Bool { isMoving }
+
+  func cell(_ id: String, reordering: Bool) {
+    if reordering { reorderingItems.insert(id) } else { reorderingItems.remove(id) }
+    if !reordering { movingEnded() }
+  }
+
+  /** Once the row is down and UIKit has put it in its place, the data that came meanwhile goes in. */
+  private func movingEnded() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.isMoving else { return }
+      self.applyPendingSnapshot()
+    }
+  }
+
   func apply(snapshot next: ListSnapshot) {
-    if collectionView.moving {
+    // A snapshot applied under a carried row would pull the row out from under the finger, or
+    // trip UIKit's bookkeeping for the move: it waits, and only the latest one goes in.
+    if isMoving {
       pendingSnapshot = next
       return
     }
@@ -273,17 +305,28 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     specs = Dictionary(next.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var items: [String: String] = [:]
     var diffable = NSDiffableDataSourceSnapshot<String, String>()
-    for section in next.sections {
+    var sections = Set<String>()
+    for section in next.sections where sections.insert(section.id).inserted {
       diffable.appendSections([section.id])
-      diffable.appendItems(section.items, toSection: section.id)
-      for item in section.items { items[item] = section.id }
+      // Row ids must be unique across the list, or the data source throws: a repeated one keeps
+      // its first place. (Section ids are another namespace: the song playing's row and its
+      // section are both `now`.)
+      var seen = Set<String>()
+      let unique = section.items.filter { items[$0] == nil && seen.insert($0).inserted }
+      assert(unique.count == section.items.count, "a list's row ids repeat")
+      diffable.appendItems(unique, toSection: section.id)
+      for item in unique { items[item] = section.id }
     }
     sectionOfItem = items
+    // Heights of rows that left are forgotten; headings keep theirs.
+    let headers = Set(next.sections.compactMap(\.header))
+    heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
     // Rows added or taken away above the view (a song finishes and joins the history) leave
     // the view where it was relative to `home`, as the page kept its place on the song playing.
     let homeBefore = layout.homeY
     let offsetFromHome = placed ? homeBefore.map { collectionView.contentOffset.y - $0 } : nil
     dataSource.apply(diffable, animatingDifferences: false)
+    store?.purgeRetired(keeping: Set(items.keys).union(headers))
     layout.invalidateLayout()
     collectionView.layoutIfNeeded()
     // A section that gains or loses its second row gains or loses its reorder handles; headings
@@ -306,7 +349,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** Content for these rows and headings arrived or changed: redraw the ones on screen, and lay out again if one's height changed. */
   func itemsChanged(_ ids: [String]) {
     var relayout = false
-    for id in ids {
+    for id in ids where sectionOfItem[id] != nil || isHeader(id) {
       guard let old = heights.removeValue(forKey: id) else { continue }
       let new = isHeader(id) ? headerHeight(id, width: old.width) : itemHeight(id, width: old.width)
       if abs(new - old.height) > 0.5 { relayout = true }
@@ -678,7 +721,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       let after = transaction.finalSnapshot.itemIdentifiers(inSection: section)
       guard before != after, let moved = movedItem(before, after),
             let from = before.firstIndex(of: moved), let to = after.firstIndex(of: moved) else { continue }
-      onMove(["item": moved, "section": section, "from": from, "to": to])
+      // The row it now follows, by id: JavaScript places the entry against the queue as it is
+      // then, which an index into a list that changed meanwhile would not.
+      onMove(["item": moved, "section": section, "after": to > 0 ? after[to - 1] : NSNull(), "from": from, "to": to])
     }
     // The data source now has the new order; keep `snapshot` in step until JavaScript sends its own.
     if let current = snapshot {
@@ -687,7 +732,9 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         sections: current.sections.map { spec in spec.with(items: order.indexOfSection(spec.id) != nil ? order.itemIdentifiers(inSection: spec.id) : spec.items) },
         home: current.home, snapsToHome: current.snapsToHome, bottomPadding: current.bottomPadding)
     }
-    collectionView.endMoving()
+    // A snapshot that came during the drag has the order from before it; JavaScript sends a new
+    // one for the move (`onMove`), with whatever else changed meanwhile.
+    pendingSnapshot = nil
     layout.invalidateLayout()
   }
 
@@ -704,14 +751,45 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths {
-      guard let id = dataSource.itemIdentifier(for: indexPath), let cover = store?.items[id]?.cover else { continue }
-      let operations = Artwork.prefetch([cover])
-      if !operations.isEmpty { prefetches[indexPath] = operations }
+      guard let id = dataSource.itemIdentifier(for: indexPath), prefetches[id] == nil,
+            let cover = store?.items[id]?.cover, Artwork.memoryImage(cover) == nil else { continue }
+      prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
     }
   }
 
   func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-    for indexPath in indexPaths { prefetches.removeValue(forKey: indexPath)?.forEach { $0.cancel() } }
+    for indexPath in indexPaths {
+      guard let id = dataSource.itemIdentifier(for: indexPath) else { continue }
+      prefetches.removeValue(forKey: id)?.cancel()
+    }
+  }
+
+  // MARK: Showing rows
+
+  /**
+   * A cell UIKit prepared ahead of the scroll (cell prefetching) isn't among the visible cells
+   * that `itemsChanged` redraws: one whose row changed meanwhile is drawn again as it comes on screen.
+   */
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
+    let content = store?.items[id]
+    if let row = cell as? QueueRowCell, row.itemId != id || row.content != content {
+      configure(row, id: id)
+    } else if let now = cell as? NowPlayingCell {
+      if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
+      now.artworkHidden = !nowPlayingArtworkShown
+    }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,
+                      forElementKind elementKind: String, at indexPath: IndexPath) {
+    guard let sectionId = dataSource.sectionIdentifier(for: indexPath.section), let header = specs[sectionId]?.header else { return }
+    let content = store?.items[header]
+    if let heading = view as? HeadingView, heading.itemId != header || heading.content != content {
+      heading.configure(id: header, content: content, colors: colors, category: category)
+    } else if let toggles = view as? TogglesView, toggles.itemId != header || toggles.content != content {
+      toggles.configure(id: header, content: content, colors: colors)
+    }
   }
 
   // MARK: Actions

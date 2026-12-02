@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Lists, type ListItem, type ListSnapshot } from '../../modules/lists';
 
 let lists = 0;
@@ -20,6 +20,7 @@ export function useListId(name: string): string {
  */
 export function useListData(listId: string, snapshot: ListSnapshot, items: Readonly<Record<string, ListItem>>): { resync: () => void } {
   const sent = useRef({ items: new Map<string, string>(), snapshot: '' });
+  const [resent, setResent] = useState(0);
   useLayoutEffect(() => {
     if (!Lists) return;
     const known = sent.current.items;
@@ -45,8 +46,14 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
       for (const id of removed) known.delete(id);
       void Lists.updateItems(listId, JSON.stringify({ items: {}, removed }));
     }
-  }, [items, listId, snapshot]);
-  // A row the list moved itself (a drag) is where the user left it until the data says otherwise:
-  // the next snapshot goes out even if it is the one sent before the move.
-  return useMemo(() => ({ resync: () => { sent.current.snapshot = ''; } }), []);
+  }, [items, listId, resent, snapshot]);
+  // A row the list moved itself (a drag) stays where the user left it only if the data agrees:
+  // the snapshot goes out again at once, so a move that is refused, or that changes nothing,
+  // puts the row back.
+  return useMemo(() => ({
+    resync: () => {
+      sent.current.snapshot = '';
+      setResent(count => count + 1);
+    },
+  }), []);
 }

@@ -115,7 +115,8 @@ export type NativeListProps = ViewProps & {
   /** The song playing's artwork shows; hidden while the player's own flies to or from it. */
   nowPlayingArtworkShown?: boolean;
   onAction: (event: { nativeEvent: ListAction }) => void;
-  onMove: (event: { nativeEvent: { item: string; section: string; from: number; to: number } }) => void;
+  /** A row dragged to another place in its section: `after` is the row it now follows (null: first). */
+  onMove: (event: { nativeEvent: { item: string; section: string; after: string | null; from: number; to: number } }) => void;
   onMenuRequest: (event: { nativeEvent: { request: number; item: string; menu: 'row' | 'links' } }) => void;
   /** Rows near the view, by section: `[first, last]` indexes. */
   onVisibleRange: (event: { nativeEvent: { ranges: Record<string, [number, number]> } }) => void;

@@ -25,7 +25,7 @@ import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
-import { queueItemEntry, queueListSnapshot, queuePartEntries, queuePosition, type QueuePart } from './queueList';
+import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
 import type { QueueProps } from './QueuePage';
 import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
 import { PLAYBACK_SPEEDS } from './speed';
@@ -176,10 +176,16 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     }
   }, [actions, select, store]);
 
-  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, from, to } }) => {
-    const entry = queueItemEntry(item);
+  // The list says which row the moved one now follows; its place is worked out against the queue
+  // as it is now, which may have changed (a song ended) since the drag began.
+  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after } }) => {
     resync();
-    if (entry && from !== to) move(entry.entryId, to);
+    const entry = queueItemEntry(item);
+    if (!entry) return;
+    const neighbour = after ? queueItemEntry(after)?.entryId ?? null : null;
+    if (after && !neighbour) return;
+    const index = queueMoveIndex(queuePartEntries(latest.current.queue, entry.part), entry.entryId, neighbour);
+    if (index !== null) move(entry.entryId, index);
   }, [move, resync]);
 
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(({ nativeEvent }) => {
@@ -197,6 +203,23 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     void Lists?.provideMenu(request.request, JSON.stringify(entries));
     setRequests(current => current.filter(other => other.request !== request.request));
   }, []);
+
+  // A menu whose row left the queue between asking and this render closes empty at once.
+  useEffect(() => {
+    const gone = requests.filter(request => {
+      if (request.item === 'now') return false;
+      const entry = queueItemEntry(request.item);
+      return !entry || !findEntry(queue, entry.part, entry.entryId);
+    });
+    if (!gone.length) return;
+    for (const request of gone) void Lists?.provideMenu(request.request, '[]');
+    setRequests(current => current.filter(request => !gone.includes(request)));
+  }, [queue, requests]);
+
+  // What a row's last menu offered goes with the row.
+  useEffect(() => {
+    for (const item of selectors.current.keys()) if (!(item in items)) selectors.current.delete(item);
+  }, [items]);
 
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent }) => {
     setRanges(nativeEvent.ranges);

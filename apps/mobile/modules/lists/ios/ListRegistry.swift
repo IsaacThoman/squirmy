@@ -13,7 +13,18 @@ final class ListRegistry {
   final class Store {
     var snapshot: ListSnapshot?
     var items: [String: ItemContent] = [:]
+    /**
+     * Rows JavaScript dropped, kept until a snapshot without them is applied: one held back
+     * while a row is carried still shows them, and would otherwise show them empty.
+     */
+    var retired = Set<String>()
     weak var view: ListView?
+
+    /** Forgets the dropped rows that the snapshot just applied no longer has. */
+    func purgeRetired(keeping ids: Set<String>) {
+      for id in retired where !ids.contains(id) { items.removeValue(forKey: id) }
+      retired.subtract(retired.subtracting(ids))
+    }
   }
 
   private var stores: [String: Store] = [:]
@@ -25,6 +36,11 @@ final class ListRegistry {
     let store = Store()
     stores[listId] = store
     return store
+  }
+
+  /** The list's store, if it has one, without making one. */
+  func existing(_ listId: String) -> Store? {
+    stores[listId]
   }
 
   func release(_ listId: String) {
@@ -43,10 +59,14 @@ final class ListRegistry {
     var changed: [String] = []
     for (id, content) in update.items where store.items[id] != content {
       store.items[id] = content
+      store.retired.remove(id)
       changed.append(id)
     }
-    for id in update.removed ?? [] where store.items.removeValue(forKey: id) != nil {
-      changed.append(id)
+    for id in update.removed ?? [] where store.items[id] != nil {
+      store.retired.insert(id)
+    }
+    if store.view == nil || store.view?.isMovingRows == false {
+      store.purgeRetired(keeping: Set(store.snapshot?.sections.flatMap { [$0.header].compactMap { $0 } + $0.items } ?? []))
     }
     if !changed.isEmpty { store.view?.itemsChanged(changed) }
   }
