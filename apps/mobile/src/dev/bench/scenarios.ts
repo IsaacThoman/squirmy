@@ -114,6 +114,9 @@ async function firstTile(ctx: Ctx, kind: 'album' | 'artist' | 'playlist') {
   throw new Error(`No ${kind} tile on screen`);
 }
 
+/** A return to the app commits a few times with nothing to render; a loop commits thousands. */
+const maxEmptyCommitsOnResume = 200;
+
 export const scenarios: Record<string, Scenario> = {
   // Launch: BenchRunner measures it from the process start; nothing more to do.
   'launch.home': async () => undefined,
@@ -193,6 +196,21 @@ export const scenarios: Record<string, Scenario> = {
   'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),
   'detail.album-huge.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumHuge')), [ctx.fixture('albumHuge')], { flings: 6 }),
+  'detail.album-huge.resume': async ctx => {
+    ctx.tab('library');
+    await ctx.idle();
+    await ctx.open(page('library', 'album', ctx.fixture('albumHuge')), { forget: [ctx.fixture('albumHuge')] });
+    await ctx.fling('fling', { count: 2 });
+    const resume = await ctx.measure('resume', async () => {
+      await ctx.gesture({ kind: 'background', seconds: 3 });
+      await wait(6000);
+    });
+    // Store changes reaching the frozen screens once kept React retrying them for seconds after a return.
+    if (resume.react.emptyCommits > maxEmptyCommitsOnResume) {
+      throw new Error(`${resume.react.emptyCommits} commits that rendered nothing after the return: something on a frozen screen keeps updating`);
+    }
+    await ctx.back();
+  },
   'detail.album.invalidations': async ctx => {
     const albumId = ctx.fixture('album');
     ctx.tab('library');
