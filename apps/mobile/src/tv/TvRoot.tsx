@@ -68,6 +68,9 @@ function Routes() {
       <Stack.Protected guard={state.status === 'signIn'}>
         <Stack.Screen name="sign-in" />
       </Stack.Protected>
+      <Stack.Protected guard={state.status === 'pending'}>
+        <Stack.Screen name="pending" />
+      </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="devices" options={{ presentation: 'transparentModal', animation: 'fade', contentStyle: { backgroundColor: 'transparent' } }} />

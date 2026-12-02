@@ -16,7 +16,7 @@ import { Symbol } from '../native/Controls';
 import { useColors } from '../theme';
 import { displayAddress, serverVersion } from './address';
 import type {
-  AuthFieldProps, AuthLinkProps, AuthPageProps, AuthSectionProps, AuthServerProps, AuthSubmitProps, FieldKind,
+  AuthFieldProps, AuthLinkProps, AuthNoteProps, AuthPageProps, AuthSectionProps, AuthServerProps, AuthSubmitProps, FieldKind,
 } from './AuthForm';
 
 export type { FieldHandle } from './AuthForm';
@@ -88,13 +88,13 @@ export function AuthField({ kind, placeholder, value, onChange, onSubmit: submit
       autoFocus={focus} modifiers={modifiers} />;
 }
 
-export function AuthSubmit({ title, busyTitle, busy, disabled: off, onPress }: AuthSubmitProps) {
+export function AuthSubmit({ title, busyTitle, busy, disabled: off, destructive, onPress }: AuthSubmitProps) {
   const colors = useColors();
   // Busy keeps the accent fill (a disabled button turns gray and hides the spinner); the
   // screen ignores presses meanwhile. The row's height is fixed so the spinner moves nothing.
   return <Section modifiers={clearRow}>
     <Button onPress={onPress} modifiers={[
-      buttonStyle(isLiquidGlassAvailable() ? 'glassProminent' : 'borderedProminent'), controlSize('large'), tint(colors.accent),
+      buttonStyle(isLiquidGlassAvailable() ? 'glassProminent' : 'borderedProminent'), controlSize('large'), tint(destructive ? colors.danger : colors.accent),
       disabled(Boolean(off) && !busy), accessibilityLabel(busy ? busyTitle ?? title : title),
     ]}>
       <HStack spacing={8} modifiers={[frame({ maxWidth: Infinity, minHeight: 24, maxHeight: 24 })]}>
@@ -105,14 +105,19 @@ export function AuthSubmit({ title, busyTitle, busy, disabled: off, onPress }: A
   </Section>;
 }
 
-export function AuthLink({ title, icon, onPress }: AuthLinkProps) {
+export function AuthLink({ title, icon, destructive, onPress }: AuthLinkProps) {
   const colors = useColors();
-  return <Button onPress={onPress} modifiers={[tint(colors.accent)]}>
+  const color = destructive ? colors.danger : colors.accent;
+  return <Button onPress={onPress} modifiers={[tint(color)]}>
     <HStack spacing={10}>
-      {icon && <Symbol name={icon} size={17} color={colors.accent} />}
-      <Text modifiers={[foregroundStyle(colors.accent)]}>{title}</Text>
+      {icon && <Symbol name={icon} size={17} color={color} />}
+      <Text modifiers={[foregroundStyle(color)]}>{title}</Text>
     </HStack>
   </Button>;
+}
+
+export function AuthNote({ text }: AuthNoteProps) {
+  return <Text modifiers={[font({ textStyle: 'body' })]}>{text}</Text>;
 }
 
 export function AuthServer({ server, onChange }: AuthServerProps) {

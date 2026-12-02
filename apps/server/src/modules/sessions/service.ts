@@ -1359,7 +1359,7 @@ export function runJam(userId: string, deviceId: string | null, raw: unknown, ac
         const listed = new Set(jam.members.map(member => member.userId))
         const wanted = request.userIds.filter(id => !listed.has(id))
         const invited = wanted.length
-          ? await db.select({ id: users.id }).from(users).where(and(inArray(users.id, wanted), isNull(users.disabledAt)))
+          ? await db.select({ id: users.id }).from(users).where(and(inArray(users.id, wanted), isNull(users.disabledAt), ne(users.role, 'pending')))
           : []
         if (invited.length) {
           const hostName = jam.members.find(member => member.userId === userId)?.name ?? await nameOf(userId)
@@ -1439,7 +1439,7 @@ export async function getJamPreview(jamId: string): Promise<JamPreview> {
 /** The server's other active users, whom a host may invite (`GET /jams/people`). */
 export async function jamPeople(userId: string): Promise<JamPerson[]> {
   const rows = await db.select({ id: users.id, username: users.username, displayName: users.displayName }).from(users)
-    .where(and(ne(users.id, userId), isNull(users.disabledAt))).orderBy(asc(users.usernameKey))
+    .where(and(ne(users.id, userId), isNull(users.disabledAt), ne(users.role, 'pending'))).orderBy(asc(users.usernameKey))
   return rows.map(row => ({ userId: row.id, name: row.displayName || row.username }))
 }
 

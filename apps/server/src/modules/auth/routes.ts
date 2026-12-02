@@ -1,23 +1,23 @@
 import {
-  AuthResponse, ChangePasswordRequest, ConfirmTwoFactorRequest, CreateAppPasswordRequest, EnableTwoFactorRequest, Id, LoginRequest, PasskeyLoginRequest,
-  RegisterPasskeyRequest, RegisterRequest, RenamePasskeyRequest, SetupRequest, StartPasskeyRequest, StartTwoFactorRequest, TwoFactorLoginRequest,
-  type AccountSecurity, type AppPassword, type AppPasswordList, type AuthSessionList, type ClientDevice, type Ok, type Passkey, type PasskeyOptions,
+  AuthResponse, ChangePasswordRequest, ConfirmTwoFactorRequest, CreateAppPasswordRequest, DeleteAccountRequest, EnableTwoFactorRequest, Id, LoginRequest,
+  PasskeyLoginRequest, queryKeys, RegisterPasskeyRequest, RenamePasskeyRequest, SetupRequest, SignupRequest, StartPasskeyRequest, StartTwoFactorRequest,
+  TwoFactorLoginRequest, type AccountDeletion, type AccountSecurity, type AppPassword, type AppPasswordList, type AuthSessionList, type ClientDevice, type Ok, type Passkey, type PasskeyOptions,
   type RecoveryCodes, type SetupStatus, type SignInMethod, type TwoFactorChallenge, type TwoFactorSetup, type User,
 } from '@squirmy/contracts'
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { getConfig } from '../../config.js'
 import { db, type Executor } from '../../database/client.js'
-import { invites, users } from '../../database/schema.js'
-import { requireUser, SESSION_COOKIE, type AuthUser } from '../../lib/auth.js'
+import { users } from '../../database/schema.js'
+import { requireAccount, requireUser, SESSION_COOKIE, type AuthUser } from '../../lib/auth.js'
 import { AppError, badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js'
 import { FailureCounter, KnownPlaces } from '../../lib/failures.js'
 import { addressKey, networkKey } from '../../lib/proxy.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { getVersion } from '../../lib/version.js'
-import { disconnectSockets } from '../../realtime/index.js'
+import { disconnectSockets, invalidate } from '../../realtime/index.js'
 import {
   authenticationOptions, deletePasskey, listPasskeys, registerPasskey, registrationOptions, relyingParty, renamePasskey, verifyPasskeySignIn,
 } from './passkeys.js'
@@ -25,8 +25,8 @@ import { reauthenticate } from './reauth.js'
 import { listSsoIdentities, ssoProvider } from './sso.js'
 import { consumeChallenge, createChallenge, dropUserChallenges, failChallenge, findChallenge } from './challenges.js'
 import {
-  countUsers, createAppPassword, hasPassword, createSession, deleteAppPassword, hashPassword, insertUser, listAppPasswords, listSessions, revokeAppPasswords,
-  revokeSession, revokeUserSession, revokeUserSessions, toCurrentUser, usernameKey, verifyCredentials,
+  countUsers, createAppPassword, deleteAccount, hasOtherAdmin, hasPassword, createSession, deleteAppPassword, hashPassword, insertUser, listAppPasswords,
+  listSessions, revokeAppPasswords, revokeSession, revokeUserSession, revokeUserSessions, toCurrentUser, usernameKey, verifyCredentials,
 } from './service.js'
 import {
   disableTwoFactor, enableTwoFactor, regenerateRecoveryCodes, startTwoFactorSetup, twoFactorEnabled, twoFactorStatus, redeemSecondFactor,
@@ -115,7 +115,7 @@ export async function authRoutes(app: FastifyInstance) {
   const failuresAnywhere = new FailureCounter(30, 60_000)
   const knownPlaces = new KnownPlaces(30 * 24 * 60 * 60 * 1000)
   const setupPerIp = limiter(app, 'setup-ip', 10, (request) => addressKey(request.ip))
-  const registerPerIp = limiter(app, 'register-ip', 10, (request) => addressKey(request.ip))
+  const signupPerIp = limiter(app, 'signup-ip', 10, (request) => addressKey(request.ip))
   const passwordPerUser = limiter(app, 'password-user', 10, (request) => request.user?.id ?? addressKey(request.ip))
   const secondFactorPerIp = limiter(app, 'second-factor-ip', 20, (request) => addressKey(request.ip))
   // Wrong authenticator or recovery codes per account, wherever they come from: whoever tries
@@ -148,7 +148,8 @@ export async function authRoutes(app: FastifyInstance) {
       needsSetup: (await countUsers()) === 0,
       version: getVersion(),
       serverName: settings.serverName,
-      registrationRequiresInvite: settings.registrationRequiresInvite,
+      newAccounts: settings.newAccounts,
+      pendingMessage: settings.pendingMessage,
       wantlistEnabled: settings.wantlistEnabled,
       sharingEnabled: settings.sharingEnabled,
       passkeysAvailable: relyingParty() !== null,
@@ -236,45 +237,81 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
+  // A waiting account reads itself too: its role says when an admin has let it in.
   app.get('/auth/me', async (request, reply): Promise<User> => {
-    const user = requireUser(request)
+    const user = requireAccount(request)
     // Browsers open the app with this call; renewing the cookie keeps its expiry sliding too.
     const token = request.cookies[SESSION_COOKIE]
     if (request.viaCookie && token) setSessionCookie(request, reply, token)
     return toCurrentUser(user)
   })
 
-  app.post('/auth/register', { preHandler: registerPerIp }, async (request, reply): Promise<AuthResponse> => {
-    const body = RegisterRequest.parse(request.body)
+  app.post('/auth/signup', { preHandler: signupPerIp }, async (request, reply): Promise<AuthResponse> => {
+    const body = SignupRequest.parse(request.body)
     const settings = await getServerSettings()
     // A new account would have only a password, which could not sign in.
     if (settings.passwordLoginDisabled) throw passwordLoginDisabled()
-    if ((await countUsers()) === 0) throw conflict('Set up the server first', 'setup_required')
-    if (!body.inviteCode && settings.registrationRequiresInvite) throw badRequest('An invite code is required', 'invite_required')
-    return db.transaction(async (tx) => {
-      let invite: typeof invites.$inferSelect | undefined
-      if (body.inviteCode) {
-        // Claiming in one statement means two registrations cannot share an invite.
-        [invite] = await tx.update(invites)
-          .set({ usedAt: new Date() })
-          .where(and(
-            eq(invites.code, body.inviteCode),
-            isNull(invites.usedAt),
-            or(isNull(invites.expiresAt), gt(invites.expiresAt, new Date())),
-          ))
-          .returning()
-        if (!invite) throw badRequest('That invite code is not valid', 'invalid_invite')
-      }
+    if (settings.newAccounts === 'off') throw forbidden('This server isn’t taking new accounts. Ask its admin to add you.', 'signup_disabled')
+    const response = await db.transaction(async (tx) => {
+      // Taken with setup's lock, so the first account is always the setup wizard's admin.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('squirmy:setup'))`)
+      if ((await countUsers(tx)) === 0) throw conflict('Set up the server first', 'setup_required')
       const user = await insertUser(tx, {
         username: body.username,
         password: body.password,
-        role: invite?.role ?? 'member',
-        canUpload: invite?.canUpload ?? false,
-        canAcquire: invite?.canAcquire ?? false,
+        role: settings.newAccounts === 'open' ? 'member' : 'pending',
       })
-      if (invite) await tx.update(invites).set({ usedBy: user.id }).where(eq(invites.id, invite.id))
       return signIn(request, reply, tx, user, 'password', body.device)
     })
+    // Admins see who is waiting at once.
+    await invalidate('admins', [queryKeys.adminUsers()])
+    return response
+  })
+
+  // -------------------------------------------------------------------------
+  // Deleting your own account: approved or waiting, with the password (or the username,
+  // for an account without one) and the second factor when it is on
+  // -------------------------------------------------------------------------
+
+  async function deletionBlock(user: AuthUser): Promise<AccountDeletion['blocked']> {
+    if (!(await getServerSettings()).accountDeletionEnabled) return 'disabled'
+    if (user.role === 'admin' && !user.disabledAt && !await hasOtherAdmin(db, user.id)) return 'last_admin'
+    return null
+  }
+
+  app.get('/me/deletion', async (request): Promise<AccountDeletion> => {
+    const user = requireAccount(request)
+    return {
+      confirm: await hasPassword(user.id) ? 'password' : 'username',
+      twoFactor: await twoFactorEnabled(user.id),
+      blocked: await deletionBlock(user),
+    }
+  })
+
+  app.delete('/me', { preHandler: passwordPerUser }, async (request, reply): Promise<Ok> => {
+    const user = requireAccount(request)
+    const body = DeleteAccountRequest.parse(request.body ?? {})
+    const blocked = await deletionBlock(user)
+    if (blocked === 'disabled') throw forbidden('This server’s admin has turned off deleting accounts. Ask them to delete yours.', 'account_deletion_disabled')
+    if (blocked === 'last_admin') throw conflict('You’re the only admin. Make someone else an admin before you delete your account.', 'last_admin')
+    if (await hasPassword(user.id)) {
+      if (!body.currentPassword) throw badRequest('Enter your password', 'current_password_required')
+      await checkCurrentPassword(user, body.currentPassword)
+    } else if (!body.username || usernameKey(body.username) !== user.usernameKey) {
+      throw forbidden('Type your username as it’s shown', 'username_mismatch')
+    }
+    if (await twoFactorEnabled(user.id)) {
+      if (!body.code) throw badRequest('Enter the code from your authenticator app', 'code_required')
+      if (!await checkSecondFactor(reply, user.id, body.code)) {
+        throw forbidden('That code is not right. Use the newest code from your authenticator app, or an unused recovery code.', 'invalid_code')
+      }
+    }
+    // The same deletion as an admin's: the last admin is checked again under its lock.
+    if (!await deleteAccount(user.id)) throw unauthorized()
+    await disconnectSockets(user.id)
+    await invalidate('admins', [queryKeys.adminUsers()])
+    reply.clearCookie(SESSION_COOKIE, { path: '/' })
+    return { ok: true }
   })
 
   app.post('/auth/password', { preHandler: passwordPerUser }, async (request): Promise<Ok> => {

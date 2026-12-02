@@ -1,5 +1,5 @@
-import { CreateLibraryRootRequest, LoginRequest, RegisterRequest, SecondFactorCode, SetupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot } from '@squirmy/contracts'
-import { ArrowLeft, ArrowRight, Check, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, RotateCw, ServerCrash } from 'lucide-react'
+import { CreateLibraryRootRequest, LoginRequest, SecondFactorCode, SetupRequest, SignupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot, type NewAccounts } from '@squirmy/contracts'
+import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, RotateCw, ServerCrash, Trash2 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { z } from 'zod'
@@ -94,7 +94,8 @@ function CredentialFields({ value, onChange, errors, newPassword }: { value: Cre
 type LoginProps = {
   serverName: string
   version: string
-  inviteRequired: boolean
+  /** Offers sign-up unless the server is taking no new accounts. */
+  newAccounts: NewAccounts
   /** Why sign-in is showing, when the visitor did not sign out themselves: their session ended. */
   notice?: string | null
   onSubmit: (credentials: Credentials) => Promise<unknown>
@@ -108,7 +109,7 @@ type LoginProps = {
   ssoError?: string | null
 }
 
-export function LoginView({ serverName, version, inviteRequired, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError }: LoginProps) {
+export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError }: LoginProps) {
   const [value, setValue] = useState<Credentials>({ username: '', password: '' })
   const form = useFormSubmit(LoginRequest, onSubmit)
   const [passkeyPending, setPasskeyPending] = useState(false)
@@ -134,8 +135,8 @@ export function LoginView({ serverName, version, inviteRequired, notice, onSubmi
       title={`Sign in to ${serverName}`}
       description="Welcome back. Your music is where you left it."
       version={version}
-      // Registration makes a password account, which cannot sign in while passwords are off.
-      footer={passwordLogin ? <>{inviteRequired ? 'Have an invite?' : 'New here?'} <Link to="/register" className={quietLinkClass}>Create an account</Link></> : undefined}
+      // Sign-up makes a password account, which cannot sign in while passwords are off.
+      footer={passwordLogin && newAccounts !== 'off' ? <>New here? <Link to="/signup" className={quietLinkClass}>Create an account</Link></> : undefined}
     >
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         {notice && (
@@ -202,40 +203,73 @@ export function TwoFactorView({ serverName, version, onSubmit, onBack }: TwoFact
   )
 }
 
-type RegisterProps = {
+type SignupProps = {
   serverName: string
   version?: string
-  inviteCode: string
-  inviteRequired: boolean
-  onSubmit: (request: RegisterRequest) => Promise<unknown>
+  /** `approval`: the account waits for an admin, and the page says so before it is made. */
+  newAccounts: NewAccounts
+  onSubmit: (request: SignupRequest) => Promise<unknown>
 }
 
-const registerFields = { invalid_invite: 'inviteCode', invite_required: 'inviteCode', username_taken: 'username' }
-
-export function RegisterView({ serverName, version, inviteCode, inviteRequired, onSubmit }: RegisterProps) {
+export function SignupView({ serverName, version, newAccounts, onSubmit }: SignupProps) {
   const [value, setValue] = useState<Credentials>({ username: '', password: '' })
-  const [code, setCode] = useState(inviteCode)
-  const form = useFormSubmit(RegisterRequest, onSubmit, registerFields)
+  const form = useFormSubmit(SignupRequest, onSubmit, { username_taken: 'username' })
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    void form.submit({ ...value, inviteCode: code.trim() || undefined })
+    void form.submit(value)
   }
-  const missingInvite = inviteRequired && !code.trim()
+  const footer = <>Already have an account? <Link to="/login" className={quietLinkClass}>Sign in</Link></>
+  if (newAccounts === 'off') {
+    return (
+      <AuthFrame title={`Join ${serverName}`} description="This server isn’t taking new accounts. Ask its admin to add you." version={version} footer={footer}>
+        <Button asChild variant="primary" className="w-full"><Link to="/login">Back to sign in</Link></Button>
+      </AuthFrame>
+    )
+  }
   return (
     <AuthFrame
       title={`Join ${serverName}`}
-      description={inviteCode ? 'Someone invited you. Pick a username and password.' : inviteRequired ? 'Joining needs an invite. Paste the code from your link, then pick a username and password.' : 'Pick a username and password.'}
+      description={newAccounts === 'approval' ? 'Pick a username and password. An admin approves new accounts before they can listen.' : 'Pick a username and password.'}
       version={version}
-      footer={<>Already have an account? <Link to="/login" className={quietLinkClass}>Sign in</Link></>}
+      footer={footer}
     >
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
-        <Field label={inviteRequired ? 'Invite code' : 'Invite code (optional)'} htmlFor="invite" error={form.errors.inviteCode}>
-          <Input id="invite" value={code} onChange={event => setCode(event.target.value)} className="font-mono" autoComplete="off" spellCheck={false} aria-invalid={!!form.errors.inviteCode} aria-describedby="invite-message" required={inviteRequired} />
-        </Field>
         <CredentialFields value={value} onChange={setValue} errors={form.errors} newPassword />
         <FormError message={form.errors.form} />
-        <Button type="submit" variant="primary" className="mt-2 w-full" pending={form.pending} disabled={missingInvite}>Create account</Button>
+        <Button type="submit" variant="primary" className="mt-2 w-full" pending={form.pending}>Create account</Button>
       </form>
+    </AuthFrame>
+  )
+}
+
+type PendingProps = {
+  serverName: string
+  version?: string
+  username: string
+  /** The admin's message for people waiting. */
+  message: string
+  onSignOut: () => void
+  onDeleteAccount: () => void
+}
+
+/**
+ * Signed in, but not let in yet: what the admin wants waiting people to know, and the two
+ * things a waiting account can do. The app opens on its own once an admin approves it.
+ */
+export function PendingView({ serverName, version, username, message, onSignOut, onDeleteAccount }: PendingProps) {
+  return (
+    <AuthFrame title="Waiting for approval" description={`An admin of ${serverName} needs to approve your account.`} version={version}>
+      <div className="flex flex-col gap-4">
+        <div role="status" className="flex items-start gap-3 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
+          <Clock aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <p className="whitespace-pre-line">{message}</p>
+        </div>
+        <p className="text-sm text-muted-foreground">Signed in as <span className="font-medium text-foreground">@{username}</span>. Keep this page open: it opens the app as soon as you’re approved.</p>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row">
+          <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive sm:flex-1" onClick={onDeleteAccount}><Trash2 />Delete account</Button>
+          <Button variant="outline" className="sm:flex-1" onClick={onSignOut}><LogOut />Sign out</Button>
+        </div>
+      </div>
     </AuthFrame>
   )
 }
@@ -273,7 +307,7 @@ export function SetupAccountView({ onCreateAdmin }: { onCreateAdmin: (credential
   const [account, setAccount] = useState<Credentials>({ username: '', password: '' })
   const form = useFormSubmit(SetupRequest, onCreateAdmin, { username_taken: 'username' })
   return (
-    <SetupFrame step={0} title="Welcome to Squirmy" description="Create the admin account. You can invite everyone else later.">
+    <SetupFrame step={0} title="Welcome to Squirmy" description="Create the admin account. Everyone else can sign up once you’re done.">
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void form.submit(account) }} noValidate>
         <CredentialFields value={account} onChange={setAccount} errors={form.errors} newPassword />
         <FormError message={form.errors.form} />

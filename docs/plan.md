@@ -48,7 +48,7 @@ Library    library_roots (path, mode: read_only | managed, template)
            match_reviews, organize_batches and file_moves (undo journal),
            transcodes (cache index), imports
 
-Users      users, auth_sessions, app_passwords, invites, devices
+Users      users, auth_sessions, app_passwords, devices
            playback_sessions (state JSON, version, queue version)
            likes (the heart: library saves), ratings, playlists, playlist_items, plays, wants,
            scrobble_deliveries
@@ -202,12 +202,12 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 - Search: a search page, and a quick search dialog from any page.
 - Settings in a dialog. Appearance is light, dark or the system's, with a choice of color themes, kept per browser.
 - Audio: `HTMLAudioElement`, the Media Session API, and Web Audio gain.
-- Admin: setup wizard, library roots, job status, review queue, organize preview, users and invites, providers, everyone's uploads.
+- Admin: setup wizard, library roots, job status, review queue, organize preview, users and approvals, providers, everyone's uploads.
 - Upload by dragging in a folder or zip; Your uploads lists and deletes what you uploaded.
 
 ## Accounts and security
 
-- First run creates the admin; others join by invite. Roles are admin and member, with flags for uploading and for triggering acquisition.
+- First run creates the admin; others sign up with a username and password and wait for an admin to approve them (or join at once, as the admin chooses). Roles are admin and member, with flags for uploading and for triggering acquisition. People can delete their own accounts.
 - The server's collection is shared: everyone can find and play all of it, and Home lists it. Each user's library is what they hearted (their uploads included) and their playlists, plus the whole collection for a user who turns that on in their settings. Saves, playlists, history and the session are per user.
 - Uploaders manage what they uploaded (**Your uploads**) and admins manage everyone's (**Admin → Uploads**): deleting an upload removes its files from the server for everyone.
 - argon2 passwords and opaque session tokens stored hashed. Cookie on web, bearer token on mobile, the same token on the socket.
