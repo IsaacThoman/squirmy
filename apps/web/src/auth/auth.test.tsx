@@ -43,7 +43,7 @@ describe('route guards', () => {
     await userEvent.clear(screen.getByLabelText('Password'))
     await userEvent.type(screen.getByLabelText('Password'), 'right password')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(await screen.findByRole('heading', { name: 'Users & invites' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Users' })).toBeInTheDocument()
     expect(where()).toBe('/admin/users')
     expect(screen.getAllByText('Squirmy 0.0.0').length).toBeGreaterThan(0)
     expect((api.auth.login.mock.lastCall as unknown[] | undefined)?.[0]).toEqual(expect.objectContaining({ username: 'alex', device: expect.objectContaining({ kind: 'web' }) }))
@@ -131,19 +131,56 @@ describe('route guards', () => {
 
   it('validates with the contract schema before calling the server', async () => {
     const { services, api } = fakeServices({ user: null })
-    renderWithApp(app, '/register?invite=CODE', services)
+    renderWithApp(app, '/signup', services)
+    expect(await screen.findByText(/An admin approves new accounts/)).toBeInTheDocument()
     await userEvent.type(await screen.findByLabelText('Username'), 'a b')
     await userEvent.type(screen.getByLabelText('Password'), 'short')
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }))
     expect(screen.getByText('Letters, numbers, dots, dashes and underscores only')).toBeInTheDocument()
     expect(screen.getByText('At least 8 characters')).toBeInTheDocument()
-    expect(api.auth.register).not.toHaveBeenCalled()
-    expect(screen.getByLabelText('Invite code')).toHaveValue('CODE')
+    expect(api.auth.signup).not.toHaveBeenCalled()
   })
 
-  it('makes the invite optional when the server allows open registration', async () => {
-    renderWithApp(app, '/register', fakeServices({ user: null, status: { registrationRequiresInvite: false } }).services)
-    expect(await screen.findByLabelText('Invite code (optional)')).toBeInTheDocument()
+  it('offers sign-up only while the server takes new accounts', async () => {
+    renderWithApp(app, '/login', fakeServices({ user: null, status: { newAccounts: 'open' } }).services)
+    await userEvent.click(await screen.findByRole('link', { name: 'Create an account' }))
+    expect(await screen.findByText('Pick a username and password.')).toBeInTheDocument()
+    cleanup()
+    renderWithApp(app, '/login', fakeServices({ user: null, status: { newAccounts: 'off' } }).services)
+    expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Create an account' })).not.toBeInTheDocument()
+  })
+
+  it('shows a waiting account the admin’s message, and opens the app once it is approved', async () => {
+    const waiting = { ...users[0]!, role: 'pending' as const }
+    const { services, api, socket } = fakeServices({ user: waiting, status: { pendingMessage: 'Text Ana to get in.' } })
+    renderWithApp(app, '/library', services)
+    expect(await screen.findByRole('heading', { name: 'Waiting for approval' })).toBeInTheDocument()
+    expect(screen.getByText('Text Ana to get in.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Account, Alex Rivera' })).not.toBeInTheDocument()
+
+    // Approval asks every open page who is signed in, and closes the waiting socket.
+    api.auth.me.mockResolvedValue(users[0]!)
+    act(() => socket.serverEmit('disconnect', 'io server disconnect'))
+    expect(await screen.findByRole('button', { name: 'Account, Alex Rivera' })).toBeInTheDocument()
+    expect(where()).toBe('/library')
+  })
+
+  it('lets a waiting account delete itself with its password', async () => {
+    const { services, api } = fakeServices({ user: { ...users[0]!, role: 'pending' } })
+    renderWithApp(app, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete your account?' })
+    api.auth.deleteAccount.mockRejectedValueOnce(new ApiError(403, 'invalid_credentials', 'The current password is wrong'))
+    await userEvent.type(await within(dialog).findByLabelText('Password'), 'wrong')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete account' }))
+    expect(await within(dialog).findByText('The current password is wrong')).toBeInTheDocument()
+    await userEvent.clear(within(dialog).getByLabelText('Password'))
+    await userEvent.type(within(dialog).getByLabelText('Password'), 'right password')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete account' }))
+    expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
+    expect(screen.getByText('Your account is deleted.')).toBeInTheDocument()
+    expect(api.auth.deleteAccount).toHaveBeenLastCalledWith({ currentPassword: 'right password' })
   })
 
   it('keeps members out of admin pages', async () => {
