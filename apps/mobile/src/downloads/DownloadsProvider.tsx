@@ -13,7 +13,7 @@ import { codecsFor } from '../player/session';
 import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { artistDownload } from './artist';
-import { downloadIndex, downloadUsage } from './database';
+import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
@@ -132,14 +132,19 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       }, serverUrl),
       options: {
         quality: settings?.downloadQuality ?? 'original', wifiOnly: settings?.downloadOnWifiOnly ?? true, capBytes: savedLimit(capItem.read()), canFetch: fetches, viewer,
-        // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
-        otherBytes: otherAccountsBytes(downloadUsage(), account),
       },
     });
-    next.start();
-    tracks.prime(next.tracks());
+    // Read off the JavaScript thread; until the index is read there are no downloads, and
+    // playback waits for it (`ready`).
+    let current = true;
+    // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
+    void downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
+      .then(() => current ? next.start() : undefined)
+      .then(() => { if (current) tracks.prime(next.tracks()); })
+      .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
     setManager(next);
     return () => {
+      current = false;
       next.dispose();
       network.dispose();
       setManager(null);
