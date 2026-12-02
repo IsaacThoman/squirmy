@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -26,10 +26,15 @@ export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
   /** Whether the page is the one shown; opened again, the iOS page goes back to the song playing. */
   selected?: boolean;
-  /** The song playing, laid out by the player, for a page that shows it in its own scrolling (`queueShowsNowPlaying`). */
-  nowPlaying?: ReactNode;
-  /** Set by such a page to how far the song playing is from where it rests, as it scrolls; see `QueuePage.ios`. */
+  /** The page shows the song playing in its own scrolling (`queueShowsNowPlaying`); not in the iPad's pane. */
+  nowPlaying?: boolean;
+  /**
+   * Set by such a page to how far the song playing is from where it rests: as it comes to rest,
+   * and as the page is left, so the player's artwork starts from there. Never while it scrolls.
+   */
   nowPlayingShift?: SharedValue<number>;
+  /** 1 while the page's own artwork of the song playing shows; 0 while the player's flies to or from it. */
+  nowPlayingArtwork?: Readonly<Pick<SharedValue<number>, 'value'>>;
 };
 
 /** This page leaves the song playing to the player, above it. */

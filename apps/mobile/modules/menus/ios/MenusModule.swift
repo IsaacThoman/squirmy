@@ -8,7 +8,6 @@ public final class MenusModule: Module {
 
     ExpoUIView(ActionMenuView.self)
     ExpoUIView(SwipeRowView.self)
-    ExpoUIView(QueueRowView.self)
 #if os(iOS)
     ExpoUIView(RecycledRowsView.self)
     View(RecycledPoolView.self)
