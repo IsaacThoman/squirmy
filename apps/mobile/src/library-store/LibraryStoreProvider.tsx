@@ -6,6 +6,7 @@ import { accountKey } from '../account/accounts';
 import { useRealtime } from '../data/realtime';
 import { libraryStorage } from './database';
 import { LibraryStoreContext } from './hooks';
+import { forgetSavedPages } from '../data/cache';
 import { attachLibraryStore } from './registry';
 import { LibraryStore } from './store';
 
@@ -15,6 +16,9 @@ import { LibraryStore } from './store';
  * without it, and pages need it only once someone opens one.
  */
 const startDelayMs = 1500;
+
+/** Roots of the invalidations that move what the store keeps. */
+const syncedRoots = new Set(['library', 'likes', 'playlists']);
 
 /**
  * Runs the signed-in account's `LibraryStore`: reads it after the first screen, asks for
@@ -42,6 +46,7 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
       snapshot: query => sync().snapshot(query),
       changes: query => sync().changes(query),
       tracks: body => sync().tracks(body),
+      rows: body => sync().rows(body),
     }, libraryStorage(account));
     const detach = attachLibraryStore(queryClient, next);
     setStore(next);
@@ -70,23 +75,33 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   }, [socket, store]);
 
   // Open pages follow what a pull brought, so they need not ask the server themselves. Only
-  // pulls: this device's own patches already reached the cached pages through `applyChanges`,
-  // and the store's older copy must not undo an edit the page shows before the server has it.
-  useEffect(() => store?.onPulled(({ albums, playlists }) => {
+  // pulls: this device's own patches already reached the cached pages through `applyChanges`.
+  // A page changed here since the pull asked the server (an edit shown before the server has
+  // it) keeps what it shows: the store's copy may predate the edit. Pages the store keeps are
+  // not saved apart in the persisted cache, where an older copy would be read before them.
+  useEffect(() => store?.onPulled(({ albums, playlists, askedAt }) => {
     const index = store.index;
+    const untouched = (key: readonly unknown[]) => (queryClient.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt;
     for (const id of albums) {
       const album = index.album(id);
-      if (album) queryClient.setQueryData<AlbumDetail>(queryKeys.album(id), current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
+      if (album && untouched(queryKeys.album(id))) {
+        queryClient.setQueryData<AlbumDetail>(queryKeys.album(id), current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
+      }
     }
     for (const id of playlists) {
       const playlist = index.playlist(id);
-      if (playlist) queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(id), current => current && playlist);
+      if (playlist && untouched(queryKeys.playlist(id))) queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(id), current => current && playlist);
     }
+    forgetSavedPages(key => store.covers(key));
   }), [queryClient, store]);
 
   useEffect(() => {
     if (!store) return;
-    const stopInvalidations = onInvalidate((_keys, { seq }) => store.behind(seq));
+    const stopInvalidations = onInvalidate((keys, { seq }) => {
+      if (seq !== undefined) store.behind(seq);
+      // The server could not log the change; it still said the library moved, so ask.
+      else if (keys.some(key => syncedRoots.has(String(key[0])))) store.requestPull();
+    });
     const stopChanges = onChanges((_plan, { seq }) => store.behind(seq));
     return () => {
       stopInvalidations();

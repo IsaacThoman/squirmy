@@ -1,12 +1,12 @@
 import { planChanges } from '@squirmy/client-core';
-import { syncTrackKey, type SyncChanges, type SyncSnapshotPage } from '@squirmy/contracts';
+import { syncTrackKey, type SyncChanges, type SyncRows, type SyncSnapshotPage } from '@squirmy/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryStorage } from './database';
 import type { Dirty, LibraryIndex } from './model';
 import { LibraryStore, seqAfter, type SyncApi } from './store';
 import { album, changes, id, library, LIKED_SONGS_ID, page, playlist, track } from './testRows';
 
-const timings = { snapshotDelayMs: 100, pullDelayMs: 10, saveDelayMs: 50, retryMs: 1000 };
+const timings = { snapshotDelayMs: 100, pullDelayMs: 10, saveDelayMs: 50, retryMs: 1000, retryMaxMs: 4000, likesResyncMs: 60_000 };
 
 /** Storage that keeps what was written in memory, and can hand a saved index back. */
 function memoryStorage(saved?: (index: LibraryIndex) => void) {
@@ -27,7 +27,7 @@ function memoryStorage(saved?: (index: LibraryIndex) => void) {
   return { storage, writes };
 }
 
-function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = []) {
+function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = [], rows: SyncRows = { albums: [], artists: [], playlists: [], tracks: [] }) {
   const calls: string[] = [];
   const api: SyncApi = {
     snapshot: vi.fn(async ({ cursor }) => {
@@ -41,6 +41,10 @@ function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = []) {
     tracks: vi.fn(async ({ keys }) => {
       calls.push(`tracks ${keys.length}`);
       return { tracks: keys.map((key: string) => track(key.split('|')[0]!.slice(-12).replace(/^0+/, ''), null)) };
+    }),
+    rows: vi.fn(async ({ albums }) => {
+      calls.push(`rows ${albums.length}`);
+      return rows;
     }),
   };
   return { api, calls };
@@ -141,7 +145,7 @@ describe('LibraryStore', () => {
     await store.pull();
     expect(calls).toEqual(['changes 10', 'tracks 1']);
     expect(store.index.playlist(id('pl1'))!.items.map(item => item.track.id)).toEqual([two.id, added.id]);
-    expect(pulled.at(-1)).toEqual({ albums: [], playlists: [id('pl1')] });
+    expect(pulled.at(-1)).toEqual({ albums: [], playlists: [id('pl1')], askedAt: expect.any(Number) });
     store.stop();
   });
 
@@ -216,6 +220,109 @@ describe('LibraryStore', () => {
     expect(store.index.synced).toBe(false);
     await vi.advanceTimersByTimeAsync(1100);
     expect(store.index.synced).toBe(true);
+    store.stop();
+  });
+
+  it('asks for the rows of what the Library lists anew, once', async () => {
+    const back = track('t9', 'al9');
+    const { api, calls } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      // A scan re-added an album's files: the order names it, the change carries no row.
+      changes({ seq: '11', library: { hash: 'h2', order: { recent: [id('al1'), id('pl1'), id('al9'), id('gone'), LIKED_SONGS_ID] } } }),
+      changes({ seq: '12' }),
+    ], { albums: [album('al9', [back])], artists: [], playlists: [], tracks: [back] });
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    calls.length = 0;
+    await store.pull();
+    expect(calls).toEqual(['changes 10', 'rows 2']);
+    expect(api.rows).toHaveBeenLastCalledWith({ albums: [id('al9'), id('gone')], artists: [id('al9'), id('gone')], playlists: [id('al9'), id('gone')] });
+    expect(store.index.libraryItems('recent')!.map(item => item.kind)).toEqual(['album', 'playlist', 'album', 'liked']);
+    expect(store.index.album(id('al9'))!.discs[0]!.tracks[0]!.id).toBe(back.id);
+    // What the server would not answer is not asked for on every pull.
+    calls.length = 0;
+    await store.pull();
+    expect(calls).toEqual(['changes 11']);
+    store.stop();
+  });
+
+  it('hands the lists back to the server while its pulls fail, and tries again later', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    store.setLive(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.serves()).toBe(true);
+    const fresh = store.freshAt();
+    vi.mocked(api.changes).mockImplementation(async ({ since }) => {
+      calls.push(`changes ${since}`);
+      throw new Error('500');
+    });
+    calls.length = 0;
+    await store.pull();
+    expect(calls).toEqual(['changes 10']);
+    expect(store.serves()).toBe(false);
+    expect(store.freshAt()).toBeLessThanOrEqual(fresh);
+    // Offline, what it holds is all there is.
+    store.setLive(false);
+    expect(store.serves()).toBe(true);
+    store.setLive(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual(['changes 10', 'changes 10']);
+    // Each failure doubles the wait (2 s after the second, then 4 s), never past 4 s here.
+    await vi.advanceTimersByTimeAsync(2000 + 4000 + 4000 + 20);
+    expect(calls).toHaveLength(5);
+    vi.mocked(api.changes).mockImplementation(async ({ since }) => changes({ seq: since }));
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(store.serves()).toBe(true);
+    store.stop();
+  });
+
+  it('takes a snapshot for likes that do not add up at most once an hour', async () => {
+    const liked = { count: 5, latest: '2026-12-01T00:00:00.000Z' };
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '10' }), changes({ seq: '11', liked }), changes({ seq: '11' }), changes({ seq: '12', liked })]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    calls.length = 0;
+    const first = store.pull();
+    await vi.advanceTimersByTimeAsync(20);
+    await first;
+    expect(calls).toEqual(['changes 10', 'snapshot ', 'snapshot 1', 'changes 10']);
+    // The counts still disagree an instant later: no second snapshot within the hour.
+    calls.length = 0;
+    await store.pull();
+    expect(calls).toEqual(['changes 11']);
+    store.stop();
+  });
+
+  it('is not current after a first snapshot the server already calls too old, and asks again', async () => {
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '99', resync: true })]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toEqual(['snapshot ', 'snapshot 1', 'changes 10']);
+    expect(store.checkedAt).toBe(0);
+    // It asks again on its own; a store that is too far behind then takes a new snapshot.
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(calls.slice(3)).toEqual(['changes 10']);
+    expect(store.checkedAt).toBeGreaterThan(0);
+    store.stop();
+  });
+
+  it('asks once for song rows the server does not answer', async () => {
+    const missing = track('t8', null);
+    const { api, calls } = fakeApi([firstPage, secondPage], [changes({ seq: '10' }), changes({ seq: '11', playlists: [playlist('pl1', [two, missing])] })]);
+    vi.mocked(api.tracks).mockResolvedValue({ tracks: [] });
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    calls.length = 0;
+    await store.pull();
+    await store.pull();
+    expect(api.tracks).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['changes 10', 'changes 11']);
     store.stop();
   });
 

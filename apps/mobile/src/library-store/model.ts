@@ -220,6 +220,14 @@ export class LibraryIndex {
     }
   }
 
+  /** Albums, artists and playlists the Library's order lists that the index holds no row of. */
+  missingRows(): string[] {
+    if (!this.library) return [];
+    const ids = new Set([...this.library.pins, ...Object.values(this.library.order).flat()]);
+    ids.delete(LIKED_SONGS_ID);
+    return [...ids].filter(id => !this.albums.has(id) && !this.artists.has(id) && !this.playlists.has(id));
+  }
+
   /** Track rows a playlist lists that the index does not hold, to ask the server for. */
   missingKeys(): string[] {
     const missing = new Set<string>();
