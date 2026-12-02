@@ -63,7 +63,7 @@ import { chunk } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
-import { useTransitionSettled } from './useSettled';
+import { useTransitionSettled, useTransitionStarted } from './useSettled';
 import { firstSongs } from './firstSongs';
 
 const albumNavSize = 44;
@@ -73,6 +73,7 @@ const similarGap = 14;
 const listBatch = 14;
 const listWindow = 7;
 const gridRowKey = (row: readonly Collection[]) => row[0]!.key;
+const noTracks: readonly TrackSummary[] = [];
 
 export type PageProps = BrowseProps & { id: string; onBack: () => void };
 
@@ -143,6 +144,9 @@ function DetailPageContent({
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
+  // The push draws the cover, the titles and the buttons; what is under them follows on the frame
+  // after the zoom has started, so it never holds the zoom back.
+  const started = useTransitionStarted();
   const onArtwork = backdrop !== undefined;
   const backdropColors = useBackdrop(backdrop);
   // Beside the cover the title block gets a little under half the width; at accessibility
@@ -181,7 +185,7 @@ function DetailPageContent({
       {status}
     </View>
     {description ? <ExpandableText text={description} lines={6} /> : null}
-    {children}
+    {started && children}
     {/* Space before the first song, as an album page leaves above its list. */}
     {songs && <View style={styles.songsGap} />}
   </>;
@@ -195,7 +199,7 @@ function DetailPageContent({
       */}
     {onArtwork && <ArtworkBackdrop artwork={backdrop} />}
     {songs ? (
-      <LongSongList songs={songs.props} header={header} footer={songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
+      <LongSongList songs={started ? songs.props : { ...songs.props, tracks: noTracks }} header={header} footer={started && songs.footer} onEndReached={onEndReached} scrollOffset={scrollOffset}
         bottomInset={bottomInset} inset={songListInset} />
     ) : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}

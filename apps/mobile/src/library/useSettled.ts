@@ -28,3 +28,35 @@ export function useTransitionSettled(): boolean {
   }, [navigation, settled]);
   return settled;
 }
+
+/** If the stack says nothing about a transition starting, the page draws its rows after this long. */
+const startFallbackMs = 120;
+
+/**
+ * Whether the push that opened this page has started moving: false for the page's first render,
+ * true on the frame after the stack says its transition started. The push commits only what the
+ * zoom needs (the cover, the titles, the buttons); the first screen of rows mounts once the zoom
+ * is already moving, so a page with its data at hand never holds the zoom back. Once true it
+ * stays true.
+ */
+export function useTransitionStarted(): boolean {
+  const navigation = useNavigation();
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (started) return;
+    let frame = 0;
+    const start = () => {
+      if (!frame) frame = requestAnimationFrame(() => setStarted(true));
+    };
+    const unsubscribe = navigation.addListener('transitionStart' as never, ((event: { data?: { closing?: boolean } }) => {
+      if (!event.data?.closing) start();
+    }) as never);
+    const timer = setTimeout(start, startFallbackMs);
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [navigation, started]);
+  return started;
+}
