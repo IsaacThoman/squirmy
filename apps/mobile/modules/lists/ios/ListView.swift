@@ -37,6 +37,12 @@ final class EdgeOverlayView: UIView {
 
 /** The collection view, which turns the system's top edge effect back on for the soft edge (the app hides it everywhere). */
 final class ListCollectionView: UICollectionView {
+  /**
+   * The list lays nothing out by the safe area (its content insets are its own), and a cell's
+   * views would otherwise each work out their safe area again whenever the cell moves.
+   */
+  override var safeAreaInsets: UIEdgeInsets { .zero }
+
   var softEdge = false {
     didSet { if softEdge != oldValue { updateEdgeEffect() } }
   }
@@ -117,6 +123,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   /** The list has been put on `home` once; from then on it keeps its place as the data changes. */
   private var placed = false
   private var lastRanges: [String: [Int]] = [:]
+  /** Where the list was when the rows near the view were last looked up (list mode). */
+  private var rangesOffset: CGFloat = -.greatestFiniteMagnitude
   /** Covers loading ahead of the scroll, by row id. */
   private var prefetches: [String: SDWebImageCombinedOperation] = [:]
   /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
@@ -183,9 +191,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         self.listLayout = listLayout
         collectionView.setCollectionViewLayout(listLayout, animated: false)
         hold.isEnabled = false
+        // UIKit prepares cells ahead of the scroll in what it takes for idle time, and in the list
+        // layout each one is measured too: on a phone a batch of them ran past the frame (most of
+        // the long frames of a flung list). Cells come as they scroll in, and covers are loaded
+        // ahead from the rows near the view (`preloadCovers`).
+        collectionView.isPrefetchingEnabled = false
       } else {
         collectionView.setCollectionViewLayout(layout, animated: false)
         hold.isEnabled = true
+        collectionView.isPrefetchingEnabled = true
       }
       if let snapshot { apply(snapshot: snapshot) }
     }
@@ -533,7 +547,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let content = store?.items[id]
     let swipes = (content?.song?.leading ?? []) + (content?.song?.trailing ?? [])
     cell.configure(id: id, content: content, colors: colors, reorders: section?.reorder == true, category: category, covered: covered,
-                   separator: !isListMode, swipes: swipes.compactMap { snapshot?.swipes?[$0] })
+                   separatorTrailing: CGFloat(section?.separatorTrailing ?? 0), swipes: swipes.compactMap { snapshot?.swipes?[$0] })
   }
 
   private func isHeader(_ id: String) -> Bool {
@@ -839,12 +853,20 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let top = collectionView.contentOffset.y - viewport
     let chunk = 25
     var ranges: [String: [Int]] = [:]
-    for (section, first, last) in isListMode ? listItemRanges() : layout.itemRanges(from: top, to: top + viewport * 3) {
+    if isListMode {
+      // The rows near the view change once the list has moved by a row: looked up then, not every frame.
+      let offset = collectionView.contentOffset.y
+      guard force || abs(offset - rangesOffset) >= SongRowLayout.minHeight / 2 else { return }
+      rangesOffset = offset
+    }
+    let near = isListMode ? listItemRanges() : layout.itemRanges(from: top, to: top + viewport * 3)
+    for (section, first, last) in near {
       guard let id = dataSource.sectionIdentifier(for: section) else { continue }
       ranges[id] = [first / chunk * chunk, (last / chunk + 1) * chunk - 1]
     }
     guard force || ranges != lastRanges else { return }
     lastRanges = ranges
+    if isListMode { preloadCovers(near) }
     onVisibleRange(["ranges": ranges])
   }
 
@@ -985,16 +1007,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       config.headerMode = .none
       config.footerMode = .none
       config.headerTopPadding = 0
-      var separators = UIListSeparatorConfiguration(listAppearance: .plain)
-      separators.color = colors.stroke
-      config.separatorConfiguration = separators
+      // Song rows draw their own separators, as the list's would be (a hairline under the title):
+      // the list makes a decoration view of each separator as its row scrolls in, a cost every
+      // frame of a fling.
+      config.showsSeparators = false
       let leadingInset = CGFloat(spec.inset ?? 0)
       let trailingInset = CGFloat(spec.insetTrailing ?? spec.inset ?? 0)
-      let rowWidth = environment.container.effectiveContentSize.width - leadingInset - trailingInset
-      let separatorTrailing = CGFloat(spec.separatorTrailing ?? 0)
-      config.itemSeparatorHandler = { [weak self] indexPath, base in
-        self?.separator(indexPath, base, width: rowWidth, trailing: separatorTrailing) ?? base
-      }
       config.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeConfiguration(indexPath, edge: "leading") }
       config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in self?.swipeConfiguration(indexPath, edge: "trailing") }
       section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
@@ -1010,16 +1028,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       section.boundarySupplementaryItems = [item]
     }
     return section
-  }
-
-  /** A song row's separator starts under its title, and the song playing has none. */
-  private func separator(_ indexPath: IndexPath, _ base: UIListSeparatorConfiguration, width: CGFloat, trailing: CGFloat) -> UIListSeparatorConfiguration {
-    guard let id = dataSource.itemIdentifier(for: indexPath), let song = store?.items[id]?.song else { return base }
-    var config = base
-    config.bottomSeparatorVisibility = song.separator == false ? .hidden : .automatic
-    let leading = SongRowLayout.textX(song, category: category, scale: displayScale)
-    config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
-    return config
   }
 
   private var displayScale: CGFloat {
@@ -1142,6 +1150,33 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   // MARK: Prefetching covers
+
+  /** The rows whose covers were last loaded ahead (list mode), so a scroll step asks only when they change. */
+  private var preloaded: [[Int]] = []
+
+  /** List mode: the covers of the rows near the view (a screen either side), loaded ahead of the scroll. */
+  private func preloadCovers(_ near: [(Int, Int, Int)]) {
+    let key = near.map { [$0.0, $0.1, $0.2] }
+    guard key != preloaded else { return }
+    preloaded = key
+    var wanted = Set<String>()
+    for (section, first, last) in near where section < collectionView.numberOfSections {
+      let count = collectionView.numberOfItems(inSection: section)
+      guard count > 0, first <= last else { continue }
+      for item in max(0, first)...min(last, count - 1) {
+        guard let id = dataSource.itemIdentifier(for: IndexPath(item: item, section: section)) else { continue }
+        wanted.insert(id)
+        guard prefetches[id] == nil, let cover = store?.items[id]?.song?.cover ?? store?.items[id]?.cover,
+              Artwork.memoryImage(cover) == nil else { continue }
+        prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
+      }
+    }
+    // Loads for rows the view has left behind stop.
+    for (id, operation) in prefetches where !wanted.contains(id) {
+      operation.cancel()
+      prefetches.removeValue(forKey: id)
+    }
+  }
 
   func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     for indexPath in indexPaths {

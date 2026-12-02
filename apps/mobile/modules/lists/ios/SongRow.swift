@@ -408,8 +408,9 @@ final class SongRowCell: UICollectionViewListCell {
   private var continueButton: IconControl?
   private let heartButton = IconControl()
   private let menuButton = IconControl()
-  /** The separator, where the list doesn't draw its own (a list that pins its headings). */
-  private var separator: UIView?
+  /** The separator: a hairline under the title to the row's end (or `separatorTrailing` short of it), none under the song playing. */
+  private let separator = UIView()
+  private var separatorTrailing: CGFloat = 0
   /** VoiceOver's actions for the row: its swipe actions. */
   private var actions: [UIAccessibilityCustomAction] = []
 
@@ -426,6 +427,8 @@ final class SongRowCell: UICollectionViewListCell {
     contentView.addSubview(songArea)
     contentView.addSubview(heartButton)
     contentView.addSubview(menuButton)
+    // On the cell, not its content: while the list is editing it reaches under the reorder handle.
+    addSubview(separator)
     titleLabel.lineBreakMode = .byTruncatingTail
     detailLabel.lineBreakMode = .byTruncatingTail
     // A tap plays the song, as SwiftUI's `onTapGesture` did: a press that moved (a scroll, a
@@ -457,12 +460,12 @@ final class SongRowCell: UICollectionViewListCell {
   }
 
   /**
-   * `reorders`: the row shows the reorder handle while the list is editing. `separator`: the
-   * cell draws its own separator (the list's list mode draws the system's). `swipes`: VoiceOver's
-   * names for its swipe actions, which it offers as the row's actions.
+   * `reorders`: the row shows the reorder handle while the list is editing. `separatorTrailing`:
+   * how far before the row's end its separator stops. `swipes`: VoiceOver's names for its swipe
+   * actions, which it offers as the row's actions.
    */
   func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory, covered: Bool,
-                 separator drawsSeparator: Bool, swipes: [SwipeSpec]) {
+                 separatorTrailing: CGFloat, swipes: [SwipeSpec]) {
     itemId = id
     self.content = content
     self.colors = colors
@@ -527,18 +530,9 @@ final class SongRowCell: UICollectionViewListCell {
     menuButton.isHidden = song == nil
     menuButton.set(symbol: "ellipsis", points: 19, color: colors.text, scale: scale, size: CGSize(width: SongRowLayout.menuWidth, height: SongRowLayout.buttonHeight))
     menuButton.accessibilityLabel = song?.menuLabel
-    if drawsSeparator {
-      let view = separator ?? {
-        let view = UIView()
-        contentView.addSubview(view)
-        separator = view
-        return view
-      }()
-      view.backgroundColor = colors.stroke
-      view.isHidden = song?.separator == false
-    } else {
-      separator?.isHidden = true
-    }
+    separator.backgroundColor = colors.stroke
+    separator.isHidden = song?.separator == false
+    self.separatorTrailing = separatorTrailing
     songArea.accessibilityLabel = song?.label
     if actions.map(\.name) != swipes.map(\.title) {
       actions = swipes.map { action in
@@ -654,10 +648,11 @@ final class SongRowCell: UICollectionViewListCell {
     if let frame = layout.continueButton { continueButton?.frame = layout.centred(frame, scale: scale) }
     heartButton.frame = layout.centred(layout.heart, scale: scale)
     menuButton.frame = layout.centred(layout.menu, scale: scale)
-    if let separator {
-      let hairline = 1 / scale
-      separator.frame = CGRect(x: layout.separatorX, y: bounds.height - hairline, width: max(0, bounds.width - layout.separatorX), height: hairline)
-    }
+    // Over the row's bottom pixel, as a list's separator is, from under the title.
+    let hairline = 1 / scale
+    let start = contentView.frame.minX + layout.separatorX
+    separator.frame = CGRect(x: start, y: self.bounds.height - hairline, width: max(0, self.bounds.width - separatorTrailing - start), height: hairline)
+    if subviews.last !== separator { bringSubviewToFront(separator) }
   }
 
   /** Whether a point in the cell is on its song (the number or cover and the text), not on one of its buttons. */
