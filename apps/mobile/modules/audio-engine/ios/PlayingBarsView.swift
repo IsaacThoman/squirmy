@@ -65,7 +65,7 @@ private struct PlayingBarsLayer: UIViewRepresentable {
  * over it) or covered by Now Playing, and out of sight in the window (a row scrolled away) it
  * only looks a few times a second for the bars to come back into view.
  */
-final class PlayingBarsLayerView: UIView {
+public final class PlayingBarsLayerView: UIView {
   private let shape = CAShapeLayer()
   private var motion = PlayingBarsMotion()
   private var link: CADisplayLink?
@@ -77,7 +77,7 @@ final class PlayingBarsLayerView: UIView {
   private var scale: CGFloat = 1
   private var visible = true
 
-  override init(frame: CGRect) {
+  public override init(frame: CGRect) {
     super.init(frame: frame)
     isUserInteractionEnabled = false
     isAccessibilityElement = false
@@ -86,7 +86,7 @@ final class PlayingBarsLayerView: UIView {
     layer.addSublayer(shape)
   }
 
-  required init?(coder: NSCoder) {
+  public required init?(coder: NSCoder) {
     fatalError("init(coder:) is not used")
   }
 
@@ -94,7 +94,13 @@ final class PlayingBarsLayerView: UIView {
     link?.invalidate()
   }
 
-  func update(moving: Bool, covered: Bool, color: UIColor, scale: CGFloat) {
+  /** The size the bars are drawn at, at `scale` (1 in a phone's list). */
+  public static func size(scale: CGFloat = 1) -> CGSize {
+    let bars = CGFloat(PlayingBarsMotion.bars)
+    return CGSize(width: (PlayingBarsView.barWidth * bars + PlayingBarsView.gap * (bars - 1)) * scale, height: PlayingBarsView.height * scale)
+  }
+
+  public func update(moving: Bool, covered: Bool, color: UIColor, scale: CGFloat) {
     let fill = color.cgColor
     if shape.fillColor != fill { shape.fillColor = fill }
     if moving != self.moving {
@@ -111,13 +117,13 @@ final class PlayingBarsLayerView: UIView {
     draw()
   }
 
-  override func layoutSubviews() {
+  public override func layoutSubviews() {
     super.layoutSubviews()
     shape.frame = bounds
     draw()
   }
 
-  override func didMoveToWindow() {
+  public override func didMoveToWindow() {
     super.didMoveToWindow()
     run()
   }

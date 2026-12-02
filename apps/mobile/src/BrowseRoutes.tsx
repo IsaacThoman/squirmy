@@ -8,7 +8,7 @@ import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { frontScreen } from './frontScreen';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
-import { forgetScreen, ScreenKeyContext, showScreen } from './screenVisibility';
+import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
@@ -65,6 +65,7 @@ export function BrowseStack() {
 /**
  * Names the screen to its queries (`useScreenQueries`) and says when it is in front, so
  * realtime changes refetch only what is on screen and the screen catches up as it comes back.
+ * Its components' store subscriptions are held only while it is (`useShownSubscription`).
  * Only this re-renders when the screen moves: the screen's own components do not.
  */
 function InFront({ children }: PropsWithChildren) {
@@ -73,9 +74,13 @@ function InFront({ children }: PropsWithChildren) {
   const front = useNavigationState(state => isFront(state, route.key));
   const { visible } = use(TabContext);
   const shown = front && visible;
-  useLayoutEffect(() => showScreen(queryClient, route.key, shown), [queryClient, route.key, shown]);
+  const [screenShown] = useState(() => createScreenShown(shown));
+  useLayoutEffect(() => {
+    showScreen(queryClient, route.key, shown);
+    setScreenShown(screenShown, shown);
+  }, [queryClient, route.key, screenShown, shown]);
   useEffect(() => () => forgetScreen(route.key), [route.key]);
-  return <ScreenKeyContext value={route.key}>{children}</ScreenKeyContext>;
+  return <ScreenKeyContext value={route.key}><ScreenShownContext value={screenShown}>{children}</ScreenShownContext></ScreenKeyContext>;
 }
 
 function useBrowseProps(tab: Tab) {

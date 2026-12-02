@@ -18,6 +18,7 @@ import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
 import { KeyedValues } from './keyedValues';
 import { findTrack, remembersToDrop, withLikedTrack } from './likePatch';
 import { useRealtime } from './realtime';
+import { useShownSubscription } from '../screenVisibility';
 
 type LikeKey = `${LikeEntityType}:${string}`;
 
@@ -352,7 +353,7 @@ export function useTrackStore(): TrackStore {
 /** A track's summary from the shared store, fetched in a batch when it is not there yet. */
 export function useTrack(trackId: string | null | undefined, albumId: string | null | undefined): TrackSummary | undefined {
   const { tracks } = useLibrary();
-  return useSyncExternalStore(tracks.subscribe, () => trackId ? tracks.get(trackId, albumId ?? null) : undefined);
+  return useSyncExternalStore(useShownSubscription(tracks.subscribe), () => trackId ? tracks.get(trackId, albumId ?? null) : undefined);
 }
 
 /**
@@ -361,14 +362,14 @@ export function useTrack(trackId: string | null | undefined, albumId: string | n
  */
 export function useLiked(type: LikeEntityType, id: string | undefined, liked: boolean | undefined): boolean {
   const { likes } = useLibrary();
-  const changed = useSyncExternalStore(likes.subscribe, () => id ? likes.get(`${type}:${id}`) : undefined);
+  const changed = useSyncExternalStore(useShownSubscription(likes.subscribe), () => id ? likes.get(`${type}:${id}`) : undefined);
   return changed ?? liked ?? false;
 }
 
 /** Hearts changed here or on another device since the screens' data was loaded, by `type:id`. */
 export function useLikeChanges(): ReadonlyMap<string, boolean> {
   const { likes } = useLibrary();
-  return useSyncExternalStore(likes.subscribe, likes.all);
+  return useSyncExternalStore(useShownSubscription(likes.subscribe), likes.all);
 }
 
 /** The change to the item's heart that the server just refused, if any: the value it would not take. */

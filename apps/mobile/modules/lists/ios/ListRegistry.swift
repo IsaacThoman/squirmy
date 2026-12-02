@@ -63,9 +63,14 @@ final class ListRegistry {
       changed.append(id)
     }
     for id in update.removed ?? [] where store.items[id] != nil {
+      // A row the list still has keeps what it shows: a long list sends content only for the rows
+      // near the view, and drops the rest as the view moves on.
+      if store.view?.isListed(id) == true { continue }
       store.retired.insert(id)
     }
-    if store.view == nil || store.view?.isMovingRows == false {
+    // Every row id of a long list is thousands of strings: the set is made only when there is
+    // something to forget.
+    if !store.retired.isEmpty, store.view == nil || store.view?.isMovingRows == false {
       store.purgeRetired(keeping: Set(store.snapshot?.sections.flatMap { [$0.header].compactMap { $0 } + $0.items } ?? []))
     }
     if !changed.isEmpty { store.view?.itemsChanged(changed) }

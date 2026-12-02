@@ -17,12 +17,16 @@ export function usePlayerShown(): boolean {
   return shown;
 }
 
-/** Whether Now Playing hides the screen under it (`coversScreen`); false outside the player's transition. */
-export function usePlayerCovers(): boolean {
+/**
+ * Whether Now Playing hides the screen under it (`coversScreen`); false outside the player's
+ * transition. With `enabled` false it follows nothing and stays false: a list with no song
+ * playing in it renders nothing again as the player opens and closes.
+ */
+export function usePlayerCovers(enabled = true): boolean {
   const motion = useOptionalPlayerTransition()?.motion;
   const [covers, setCovers] = useState(false);
-  useAnimatedReaction(() => (motion ? coversScreen(motion) : false), (now, before) => {
+  useAnimatedReaction(() => (motion && enabled ? coversScreen(motion) : false), (now, before) => {
     if (now !== before) scheduleOnRN(setCovers, now);
-  });
+  }, [enabled]);
   return covers;
 }

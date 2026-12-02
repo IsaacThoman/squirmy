@@ -61,6 +61,41 @@ public final class ListsModule: Module {
       Prop("nowPlayingArtworkShown") { (view: ListView, shown: Bool) in
         view.nowPlayingArtworkShown = shown
       }
+
+      Prop("layoutMode") { (view: ListView, mode: String) in
+        view.layoutMode = mode
+      }
+
+      Prop("editing") { (view: ListView, editing: Bool) in
+        view.editing = editing
+      }
+
+      Prop("covered") { (view: ListView, covered: Bool) in
+        view.covered = covered
+      }
+
+      Prop("scrollEnabled") { (view: ListView, enabled: Bool) in
+        view.scrollEnabled = enabled
+      }
+
+      Prop("fitsContent") { (view: ListView, fits: Bool) in
+        view.fitsContent = fits
+      }
+    }
+
+    /** React Native content inside a list (`ListSlot`): a page's header, a heading, a footer, or an overlay. */
+    View(ListSlotView.self) {
+      Prop("name") { (view: ListSlotView, name: String) in
+        view.name = name
+      }
+
+      Prop("overlay") { (view: ListSlotView, overlay: Bool) in
+        view.overlay = overlay
+      }
+
+      Prop("reveal") { (view: ListSlotView, reveal: [Double]?) in
+        view.reveal = reveal
+      }
     }
 #endif
   }

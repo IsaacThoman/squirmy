@@ -1,13 +1,11 @@
-import { Host, HStack, List, ProgressView, RNHostView, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Host, HStack, List, ProgressView, Text, ZStack } from '@expo/ui/swift-ui';
 import {
-  background, clipShape, controlSize, dynamicTypeSize, environment, font, foregroundStyle, frame, listRowBackground, listRowInsets, listRowSeparator,
-  listRowSeparatorTint, listStyle, monospacedDigit, onAppear, opacity, scrollContentBackground, scrollDisabled, scrollIndicators, tint, useScrollGeometryChange,
+  background, clipShape, controlSize, dynamicTypeSize, font, foregroundStyle, frame, listRowBackground, listRowInsets, listRowSeparator,
+  listRowSeparatorTint, listStyle, monospacedDigit, opacity, scrollContentBackground, scrollDisabled, tint, useScrollGeometryChange,
 } from '@expo/ui/swift-ui/modifiers';
 import { librarySave } from '@squirmy/client-core';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Platform, useWindowDimensions, View } from 'react-native';
-import { useSharedValue } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
 import { useLiked, useLikeFailure, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
@@ -15,24 +13,26 @@ import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { downloadSymbol, unavailableReason } from '../downloads/model';
 import { NativeSongRow } from '../../modules/menus';
-import { RecycledRow, RecycledRows, type RecycledSlot } from '../native/RecycledRows';
 import { SwipeRow, type SwipeEntry } from '../native/SwipeRow';
 import { TrackCover } from '../native/Controls';
 import { menuEntriesJson, runTrackEntry, trackMenuEntries } from '../native/menuEntries';
-import { useCurrentElsewhere, useCurrentTrackId, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
+import { useCurrentElsewhere, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { isAccessibilitySize } from '../fontScale';
 import { spokenDuration } from './duration';
 import type { SongListProps } from './SongList';
 import { heartButton, heartColor } from './heart';
 import {
-  nearListEnd, pressVerb, rowsOfTrack, sameRow, songRowKey, songRows, useSongRowHandlers, type LongSongListProps, type SongListItems, type SongRowHandlers,
+  pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type SongListItems, type SongRowHandlers,
   type SongRowItem,
 } from './rows';
 import { continueAction, trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction } from './trackActions';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { PlayingBars } from '../native/PlayingBars';
 import { gutter, numberedRowLead, songListInset, songRowLead } from './shared';
+import { NativeList } from '../../modules/lists';
+import { shortListSeparatorEnd } from './songListItems';
+import { useSongListView } from './useSongListView';
 
 export type { SongListProps } from './SongList';
 
@@ -69,9 +69,7 @@ type Run = ReturnType<typeof useTrackActionRunner>['run'];
  * `inset`: the row's distance from each side of the list, which its swipe actions reach past.
  * `span`: the row's width, when its separator reaches its trailing edge rather than stopping short of it.
  */
-type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; span?: number; noSwipes?: boolean; slot?: RecycledSlot };
-/** A row of the list that is not a song: the page's header, the footer. */
-const plainRow = [listRowInsets({ top: 0, bottom: 0, leading: 0, trailing: 0 }), listRowBackground('clear'), listRowSeparator('hidden')];
+type RowProps = { item: SongRowItem; run: Run; handlers: SongRowHandlers; inset?: number; span?: number; noSwipes?: boolean };
 
 /**
  * The height for the host of a native list of `rows` rows: what the list's content measures,
@@ -87,27 +85,20 @@ function useListHeight(rows: number) {
 }
 
 /**
- * A short list, drawn whole: an album's tracklist, a rail of top songs, search results, or a
- * playlist being reordered. Long lists go through `useSongListItems` instead.
+ * A short list of songs inside a page that scrolls (an artist's top songs, a Home row, Similar
+ * songs' columns), as a native list (`modules/lists` in list mode) that doesn't scroll and is as
+ * tall as its rows (`fitsContent`): the system's separators, swipe actions and context menus, and
+ * nothing for React to draw per row. Rows sit at the list's edges, which the page insets.
  */
 export function SongList(props: SongListProps) {
-  const { tracks, playlist } = props;
-  const { run } = useTrackActionRunner();
-  const handlers = useSongRowHandlers(props, usePlaybackActions());
-  const rows = useSongRows(props);
-  const onMove = moveHandler(playlist);
-  const list = useListHeight(tracks.length);
-  // React Native handles screen insets; the list keeps every row while its host scrolls through them.
-  return (
-    <Host ignoreSafeArea="container" style={{ height: list.height }}>
-      <List modifiers={[...listModifiers, ...list.modifiers, environment({ key: 'editMode', value: playlist?.editing ? 'active' : 'inactive' })]}>
-        <List.ForEach data={rows} keyExtractor={songRowKey} recycling={false}
-          onMove={playlist && tracks.length > 1 ? onMove : undefined}>
-          {({ item }) => <SongRow item={item} run={run} handlers={handlers} noSwipes={props.noSwipes} />}
-        </List.ForEach>
-      </List>
-    </Host>
-  );
+  const sections = useMemo(() => [{ id: 'songs', songs: props, separatorTrailing: shortListSeparatorEnd }], [props]);
+  const view = useSongListView(sections, { name: 'song-list', header: false, footer: false, inset: 0, bottomPadding: 0 });
+  if (!NativeList) return null;
+  // At least as tall as its rows at the usual text size until the list says how tall they are.
+  return <View>
+    <NativeList {...view.listProps} scrollEnabled={false} fitsContent style={{ minHeight: props.tracks.length * rowHeight }} />
+    {view.menus}
+  </View>;
 }
 
 /**
@@ -126,78 +117,6 @@ function useSongRows({ tracks, numbered, playlist, album, artist, kind, addedByN
     tracks, numbered, playlist: playlistId && itemIds ? { id: playlistId, itemIds } : undefined, album, artist, kind, addedByNames, forceUnavailable, opens,
     context: contextType ? { type: contextType, id: contextId, title: contextTitle } : undefined,
   }), [album, artist, forceUnavailable, numbered, playlistId, itemIds, tracks, kind, addedByNames, opens, contextType, contextId, contextTitle]);
-}
-
-/** Moves a playlist's dragged row, from `List.ForEach`'s indices (which count the row before it is taken out). */
-function moveHandler(playlist: SongListProps['playlist']) {
-  return ([source]: number[], destination: number) => {
-    const itemId = source === undefined ? undefined : playlist?.itemIds[source];
-    if (!playlist || !itemId) return;
-    const index = destination > source! ? destination - 1 : destination;
-    if (index !== source) playlist.onMove(itemId, index);
-  };
-}
-
-/**
- * A page that is mostly a long list of songs, as one native list that scrolls the whole page.
- * The list recycles its rows: only those near the screen are drawn, and scrolling hands them
- * other songs, where a React Native list made (and threw away) a native list for every row.
- * The page's header (React Native) is the list's first row. A playlist being reordered stays
- * this one list, which drags its rows natively: drawing all of a long playlist's rows at once
- * to reorder them ran SwiftUI out of memory.
- */
-export function LongSongList({ songs, header, footer, onEndReached, scrollOffset, bottomInset, inset }: LongSongListProps) {
-  const { width } = useWindowDimensions();
-  // Inset from the screen's edges, the separator still ends under the menu button, as in a short list.
-  const span = inset ? width - inset * 2 : undefined;
-  const { tracks, playlist } = songs;
-  const { run } = useTrackActionRunner();
-  const handlers = useSongRowHandlers(songs, usePlaybackActions());
-  const rows = useSongRows(songs);
-  const colors = useColors();
-  const insets = useMemo(() => ({ leading: inset, trailing: inset }), [inset]);
-  // As a short list's rows hide theirs: the song playing has no separator under it.
-  const currentTrackId = useCurrentTrackId();
-  const hiddenSeparators = useMemo(() => rowsOfTrack(rows, currentTrackId), [currentTrackId, rows]);
-  const renderRow = useCallback(({ item, slot }: { item: SongRowItem; slot: RecycledSlot }) => (
-    <SongRow item={item} slot={slot} run={run} handlers={handlers} inset={inset} span={span} />
-  ), [handlers, inset, run, span]);
-  const endReached = useRef(onEndReached);
-  endReached.current = onEndReached;
-  const loadMore = useCallback(() => endReached.current?.(), []);
-  // Asked once per length of the list, not on every frame near its end.
-  const askedAt = useSharedValue(-1);
-  // On the UI thread, as a React Native list's scroll handler is (iOS 18 and later; before
-  // that the status bar edge stays clear, and the footer's appearance loads the next page).
-  const geometry = useScrollGeometryChange(g => {
-    'worklet';
-    scrollOffset.value = g.contentOffsetY;
-    if (askedAt.value !== g.contentHeight && g.contentHeight > g.containerHeight
-      && nearListEnd(g.contentOffsetY, g.containerHeight, g.contentHeight)) {
-      askedAt.value = g.contentHeight;
-      scheduleOnRN(loadMore);
-    }
-  });
-  const editing = Boolean(playlist?.editing);
-  // React Native lays out the screen's insets: the header starts under the status bar itself.
-  return (
-    <Host ignoreSafeArea="container" style={{ flex: 1 }}>
-      <List modifiers={[listStyle('plain'), scrollContentBackground('hidden'), scrollIndicators('hidden'), ...(geometry ? [geometry] : []),
-        ...(measuresRows ? [] : [dynamicTypeSize({ max: 'xxLarge' })]), environment({ key: 'editMode', value: editing ? 'active' : 'inactive' })]}>
-        <VStack modifiers={[...plainRow, frame({ maxWidth: Infinity })]}>
-          {/* As wide as the list: hosted in SwiftUI, React Native content is otherwise as wide as it wants, and a long title never wraps. */}
-          <RNHostView matchContents={{ vertical: true }}><View collapsable={false} style={{ width }}>{header}</View></RNHostView>
-        </VStack>
-        <RecycledRows data={rows} keyExtractor={songRowKey} estimatedItemSize={rowHeight} insets={insets} separatorTint={colors.stroke}
-          hiddenSeparators={hiddenSeparators} trailingFullSwipe={false} onMove={playlist && tracks.length > 1 ? moveHandler(playlist) : undefined}>
-          {renderRow}
-        </RecycledRows>
-        <VStack modifiers={[...plainRow, frame({ maxWidth: Infinity, minHeight: bottomInset, alignment: 'top' }), onAppear(loadMore)]}>
-          {footer ? <RNHostView matchContents={{ vertical: true }}><View collapsable={false} style={{ width }}>{footer}</View></RNHostView> : <Spacer />}
-        </VStack>
-      </List>
-    </Host>
-  );
 }
 
 /**
@@ -222,7 +141,7 @@ const SongListItem = memo(function SongListItem(props: RowProps) {
   </Host>;
 }, sameRowProps);
 
-const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, noSwipes, slot }: RowProps) {
+const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, noSwipes }: RowProps) {
   const { track, number, playlist, showArtist, album, artist } = item;
   const colors = useColors();
   const liked = useLiked('track', track.id, track.liked);
@@ -306,12 +225,7 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
       )}
     </NativeSongRow>
   );
-  // In a long list the row's insets and separator are the list's (`LongSongList`); elsewhere, modifiers on the row.
-  return slot ? (
-    <RecycledRow slot={slot} leading={leading} trailing={trailing} onSwipe={swiped}>
-      {row}
-    </RecycledRow>
-  ) : (
+  return (
     <SwipeRow leading={leading} trailing={trailing} trailingFullSwipe={false} onSelect={swiped} modifiers={[
       listRowInsets({ top: 0, bottom: 0, leading: inset, trailing: inset }),
       listRowBackground('clear'),
@@ -324,7 +238,6 @@ const SongRow = memo(function SongRow({ item, run, handlers, inset = 0, span, no
 }, sameRowProps);
 
 function sameRowProps(a: RowProps, b: RowProps) {
-  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.span === b.span && a.noSwipes === b.noSwipes && sameRow(a.item, b.item)
-    && a.slot?.itemKey === b.slot?.itemKey && a.slot?.index === b.slot?.index && a.slot?.revision === b.slot?.revision;
+  return a.run === b.run && a.handlers === b.handlers && a.inset === b.inset && a.span === b.span && a.noSwipes === b.noSwipes && sameRow(a.item, b.item);
 }
 
