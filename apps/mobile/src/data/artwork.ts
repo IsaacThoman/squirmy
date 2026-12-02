@@ -55,6 +55,30 @@ export function useArtworkImage(artwork: Artwork | null | undefined, size: numbe
   return useMemo(() => {
     const uri = kept ?? artworkUrl(serverUrl, artwork, pixels);
     if (!artwork || !uri) return null;
-    return { source: { uri, cacheKey: `${artwork.id}:${uri.slice(uri.lastIndexOf('/') + 1)}` }, placeholder: artwork.thumbhash ? { thumbhash: artwork.thumbhash } : undefined };
+    return { source: { uri, cacheKey: cacheKey(artwork.id, uri) }, placeholder: artwork.thumbhash ? { thumbhash: artwork.thumbhash } : undefined };
   }, [artwork, kept, pixels, serverUrl]);
+}
+
+/** The key expo-image caches a cover's source under, which a native list loads it under too. */
+function cacheKey(artworkId: string, uri: string): string {
+  return `${artworkId}:${uri.slice(uri.lastIndexOf('/') + 1)}`;
+}
+
+/**
+ * `useArtworkImage`'s source for many covers at once, for a native list that loads its own
+ * (`modules/lists`): the same rendition (160 px for a row), kept copy and cache key `Cover`
+ * would use, so the list and expo-image share one cache entry. The function changes when a
+ * kept cover comes or goes, or the connection does (`KeptArtwork.subscribeAll`).
+ */
+export function useArtworkSources(): (artwork: Artwork, size: number) => { uri: string; key: string; thumbhash?: string } | undefined {
+  const serverUrl = useServerUrl();
+  const store = use(KeptArtworkContext);
+  const subscribe = useCallback((listener: () => void) => (store ? store.subscribeAll(listener) : noSubscription()), [store]);
+  const version = useSyncExternalStore(subscribe, () => store?.version() ?? 0);
+  return useCallback((artwork: Artwork, size: number) => {
+    void version;
+    const pixels = size * PixelRatio.get();
+    const uri = (store ? usableCopy(store, artwork.id, pixels) : null) ?? artworkUrl(serverUrl, artwork, pixels);
+    return uri ? { uri, key: cacheKey(artwork.id, uri), ...artwork.thumbhash ? { thumbhash: artwork.thumbhash } : {} } : undefined;
+  }, [serverUrl, store, version]);
 }
