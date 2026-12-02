@@ -1,0 +1,146 @@
+import { createHash } from 'node:crypto'
+import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncPlaylist, type SyncRows, type SyncRowsRequest, type TrackSummary } from '@squirmy/contracts'
+import { sql } from 'drizzle-orm'
+import { db } from '../../database/client.js'
+import { AppError } from '../../lib/errors.js'
+import { libraryItemOrders } from '../catalog/library-items.js'
+import { albumIsMember, artistIsMember } from '../catalog/library.js'
+import { syncAlbumDetail } from '../catalog/pages.js'
+import { uuidArray } from '../catalog/sql.js'
+import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
+import { getPlaylist } from '../userdata/playlists.js'
+
+const partHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 11)
+
+/** The value of one part of the Library's All. */
+function partOf(library: Omit<SyncLibrary, 'hash'>, part: SyncLibraryPart): unknown {
+  return part === 'pins' ? library.pins : part === 'playedAt' ? library.playedAt : library.order[part]
+}
+
+/** The Library's All for the user, its `hash` one short hash per part (`syncLibraryParts`), joined. */
+export async function syncLibrary(userId: string): Promise<SyncLibrary> {
+  const library = await libraryItemOrders(userId)
+  const hash = syncLibraryParts.map((part) => partHash(partOf(library, part))).join('.')
+  return { ...library, hash }
+}
+
+/**
+ * What a client holding the Library of hash `held` needs to have `library`: the parts whose
+ * hash differs (all of them for a hash of another shape), or null when none does.
+ */
+export function libraryChange(library: SyncLibrary, held: string | undefined): SyncLibraryChange | null {
+  if (library.hash === held) return null
+  const old = held?.split('.') ?? []
+  const differs = (part: SyncLibraryPart) => old.length !== syncLibraryParts.length
+    || old[syncLibraryParts.indexOf(part)] !== library.hash.split('.')[syncLibraryParts.indexOf(part)]
+  const change: SyncLibraryChange = { hash: library.hash, order: {} }
+  if (differs('pins')) change.pins = library.pins
+  if (differs('playedAt')) change.playedAt = library.playedAt
+  for (const sort of LibraryItemsSort.options) if (differs(sort)) change.order[sort] = library.order[sort]
+  return change
+}
+
+export async function syncArtists(userId: string, ids: readonly string[]): Promise<SyncArtist[]> {
+  if (ids.length === 0) return []
+  const [artists, likes] = await Promise.all([
+    artistSummaries(ids, userId),
+    db.execute<{ id: string }>(sql`
+      select entity_id as id from likes where user_id = ${userId} and entity_type = 'artist'
+        and entity_id = any(${uuidArray(ids)})`),
+  ])
+  const liked = new Set(likes.map(({ id }) => id))
+  return artists.map((artist) => ({ ...artist, liked: liked.has(artist.id) }))
+}
+
+export async function syncAlbums(userId: string, ids: readonly string[]) {
+  const albums: SyncAlbum[] = []
+  const tracks: TrackSummary[] = []
+  for (let start = 0; start < ids.length; start += 4) {
+    const pages = await Promise.all(ids.slice(start, start + 4).map(async (id) => {
+      try {
+        const page = await syncAlbumDetail(userId, id)
+        return page.id === id ? page : null
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'album_not_found') return null
+        throw error
+      }
+    }))
+    for (const page of pages) {
+      if (!page) continue
+      const { discs, versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = page
+      albums.push({ ...album, discs: discs.map((disc) => ({
+        ...disc,
+        tracks: disc.tracks.map((track) => {
+          tracks.push(track)
+          return { key: syncTrackKey(track), position: track.position }
+        }),
+      })) })
+    }
+  }
+  return { albums, tracks }
+}
+
+export async function syncPlaylist(userId: string, id: string) {
+  try {
+    const { items, ...detail } = await getPlaylist(userId, id)
+    const playlist: SyncPlaylist = {
+      ...detail,
+      items: items.map(({ track, ...item }) => ({ ...item, key: syncTrackKey(track) })),
+    }
+    return { playlist, tracks: items.map(({ track }) => track) }
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'playlist_not_found') return null
+    throw error
+  }
+}
+
+/** Of `ids`, the albums or artists in the user's library. */
+export async function libraryMembers(userId: string, entity: 'album' | 'artist', ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const member = entity === 'album' ? albumIsMember : artistIsMember
+  const rows = await db.execute<{ id: string }>(sql`
+    select a.id from ${sql.identifier(entity === 'album' ? 'albums' : 'artists')} a where a.id = any(${uuidArray(ids)})
+      and a.merged_into_id is null and ${member('a.id', userId)}`)
+  return new Set(rows.map(({ id }) => id))
+}
+
+/** `POST /sync/rows`: the rows the Library's order lists that a client lacks, with their track rows. */
+export async function syncRows(userId: string, request: SyncRowsRequest): Promise<SyncRows> {
+  const [albumIds, artistIds] = await Promise.all([
+    libraryMembers(userId, 'album', request.albums),
+    libraryMembers(userId, 'artist', request.artists),
+  ])
+  const [albums, artists] = await Promise.all([syncAlbums(userId, [...albumIds]), syncArtists(userId, [...artistIds])])
+  const playlists: SyncPlaylist[] = []
+  const tracks = [...albums.tracks]
+  for (const id of request.playlists) {
+    const row = await syncPlaylist(userId, id)
+    if (!row) continue
+    playlists.push(row.playlist)
+    tracks.push(...row.tracks)
+  }
+  return { albums: albums.albums, artists, playlists, tracks: uniqueTracks(tracks) }
+}
+
+export function uniqueTracks(tracks: readonly TrackSummary[]): TrackSummary[] {
+  const unique = new Map<string, TrackSummary>()
+  for (const track of tracks) {
+    const key = syncTrackKey(track)
+    if (!unique.has(key)) unique.set(key, track)
+  }
+  return [...unique.values()]
+}
+
+export async function syncTracks(userId: string, keys: readonly string[]) {
+  const refs = [...new Set(keys)].flatMap((key) => {
+    const [id, albumId, extra] = key.split('|')
+    if (extra !== undefined || !id || albumId === undefined || !Id.safeParse(id).success
+      || (albumId !== '' && !Id.safeParse(albumId).success)) return []
+    return [{ id: id.toLowerCase(), albumId: albumId.toLowerCase() || null }]
+  })
+  const tracks = await alignedTrackSummaries(userId, refs)
+  return { tracks: uniqueTracks(tracks.flatMap((track, index) => {
+    const ref = refs[index]!
+    return track && track.id === ref.id && (!ref.albumId || track.album?.id === ref.albumId) ? [track] : []
+  })) }
+}
