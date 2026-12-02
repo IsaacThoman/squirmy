@@ -2,6 +2,7 @@ import type { AlbumDetail, ArtistSummary, LibraryItem, LibraryItemsSort, Playlis
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { LibraryIndex } from './model';
 import type { LibraryStore } from './store';
+import { useShownSubscription } from '../screenVisibility';
 
 /** The signed-in account's library store (`LibraryStoreProvider`), or null before it runs. */
 export const LibraryStoreContext = createContext<LibraryStore | null>(null);
@@ -19,7 +20,7 @@ const noStore = () => () => undefined;
  */
 function useStoreRead<T>(read: (index: LibraryIndex) => T | undefined): T | undefined {
   const store = useLibraryStore();
-  return useSyncExternalStore(store?.subscribe ?? noStore, () => (store ? read(store.index) : undefined));
+  return useSyncExternalStore(useShownSubscription(store?.subscribe ?? noStore), () => (store ? read(store.index) : undefined));
 }
 
 /** A library album's page from the device, less its other versions; undefined for an album outside the library. */
