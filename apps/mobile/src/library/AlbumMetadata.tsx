@@ -1,24 +1,29 @@
-import type { ReactNode } from 'react';
 import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles } from '../theme';
 
+/** A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its place. */
+export type DetailLine = { text: string; spoken?: string };
+
 /**
  * `artistLinks` makes the artist line open those artists' pages: one directly, several from a choice.
  * `beside`: the block sits beside the cover, aligned to its leading edge, as an album page's
- * does, with `details` (lines such as the quality and the song count) under the facts.
+ * does, with `details` (lines such as the format and the song count) under the facts.
  */
 export type AlbumMetadataProps = {
   title: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
-  beside?: boolean; details?: ReactNode;
+  beside?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
 };
 
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
 
 /**
- * The title block of a detail page: title, artist, and a line of facts. It is React Native
- * text rather than SwiftUI so the page lays out with its real height, even mid-bounce.
+ * The title block of a detail page: title, artist, a line of facts, and any further lines. It
+ * is React Native text rather than SwiftUI so the page lays out with its real height, even
+ * mid-bounce. Every line under the title looks the same, the artist's link included: one font,
+ * size and colour, as written. Its styles resolve here, inside the page's `ArtworkSurface`, so
+ * on a cover's backdrop they all take the artwork palette.
  */
 export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, details }: AlbumMetadataProps) {
   const plain = useStyles();
@@ -41,32 +46,31 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" onPress={openArtist} hitSlop={8} style={({ pressed }) => pressed && styles.pressed}>
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.artistLink]}>{artist}</Text>
+        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>
       </Pressable>
-      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist}>{artist}</Text>)}
-    {info ? <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.info}>{info}</Text> : null}
-    {details}
+      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>)}
+    {info ? <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{info}</Text> : null}
+    {details?.map((line, index) => line
+      ? <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>{line.text}</Text>
+      : null)}
     {menu.sheet}
   </View>;
 }
 
-// Sizes of the iOS large title, title 3 and footnote styles.
+// Sizes of the iOS large title and footnote styles. Centered under the cover: an artist's page,
+// and any page at accessibility text sizes.
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
   title: { color: colors.text, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
-  artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '500', textAlign: 'center' },
-  artistLink: { color: colors.accent, fontWeight: '600' },
-  info: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  line: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
   pressed: { opacity: 0.6 },
 }));
 
-// Beside the cover: Apple Music's album header, a title 3 over body-sized lines in the page's
-// secondary colour. The artist is a link without the accent: the line reads as one block.
+// Beside the cover: Apple Music's album header, a title 3 over subheadline-sized lines in the
+// page's secondary colour. The artist is a link without the accent: the lines read as one block.
 const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
   // Stretched, so a long title wraps within the column instead of running past the screen's edge.
   metadata: { flex: 1, alignSelf: 'auto', alignItems: 'stretch', gap: 2 },
   title: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '600', textAlign: 'left' },
-  artist: { color: colors.muted, fontSize: 17, lineHeight: 22, fontWeight: '400', textAlign: 'left' },
-  artistLink: { color: colors.muted, fontWeight: '400' },
-  info: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'left' },
+  line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'left' },
 }));
