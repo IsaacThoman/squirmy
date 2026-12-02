@@ -15,6 +15,7 @@ export const AUTOPLAY_EXCLUDE_PLAYED = 100
 type AutoplaySession = {
   autoplay: boolean
   current: QueueEntry | null
+  manual: readonly QueueEntry[]
   queue: readonly QueueEntry[]
   history: readonly QueueEntry[]
   autoplayQueue: readonly QueueEntry[]
@@ -32,10 +33,10 @@ type AutoplaySession = {
 export function autoplayRequest(session: AutoplaySession): { seeds: string[]; exclude: string[] } | null {
   const { current } = session
   if (!session.autoplay || !current || session.autoplayQueue.some(entry => entry.state !== 'failed' && !entry.blocked)) return null
-  const ahead = [...session.history, current, ...session.queue]
+  const ahead = [...session.history, current, ...session.manual, ...session.queue]
   const playableAhead = ahead.filter(entry => !entry.blocked)
   const seeds = (playableAhead.length ? playableAhead : ahead).slice(-AUTOPLAY_SEEDS).map(entry => entry.trackId)
-  const exclude = [...session.history.slice(-AUTOPLAY_EXCLUDE_PLAYED), current, ...session.queue.slice(-AUTOPLAY_EXCLUDE), ...session.autoplayQueue]
+  const exclude = [...session.history.slice(-AUTOPLAY_EXCLUDE_PLAYED), current, ...[...session.manual, ...session.queue].slice(-AUTOPLAY_EXCLUDE), ...session.autoplayQueue]
     .map(entry => entry.trackId)
   return { seeds, exclude: [...new Set(exclude)] }
 }

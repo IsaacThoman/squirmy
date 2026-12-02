@@ -25,6 +25,6 @@ export function joinSaved(
  * comparing the lists themselves is enough, and cheap.
  */
 export function sameQueue(a: SessionQueue | null, b: SessionQueue): boolean {
-  return a !== null && a.queue === b.queue && a.history === b.history && a.autoplayQueue === b.autoplayQueue
+  return a !== null && a.manual === b.manual && a.queue === b.queue && a.history === b.history && a.autoplayQueue === b.autoplayQueue
     && a.playOrder === b.playOrder && a.playedInCycle === b.playedInCycle;
 }

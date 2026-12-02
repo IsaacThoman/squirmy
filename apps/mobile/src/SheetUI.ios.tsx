@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import {
-  accessibilityAddTraits, accessibilityLabel, background, clipShape, disabled as disabledModifier, font, foregroundStyle,
+  accessibilityAddTraits, accessibilityLabel, background, clipShape, disabled as disabledModifier, fixedSize, font, foregroundStyle,
   frame, lineLimit, menuIndicator, minimumScaleFactor, multilineTextAlignment, onGeometryChange, onSubmit as onSubmitModifier, opacity, padding,
-  submitLabel, tint, truncationMode,
+  scrollDisabled, submitLabel, tint, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from './BrandMark';
@@ -21,6 +21,8 @@ const sheetTop = 22;
 const sheetSpacing = 14;
 /** Room the system keeps between the tallest sheet and the status bar. */
 const sheetTopGap = 10;
+/** A scroll view as tall as its content, which does not scroll. */
+const fitsContent = [fixedSize({ horizontal: false, vertical: true }), scrollDisabled(true)];
 
 /**
  * A sheet sized to its content. Content taller than the screen, as at the largest text sizes,
@@ -36,10 +38,6 @@ export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
   const bottomPadding = Math.max(23, bottom + 8);
   const room = height - top - sheetTopGap - sheetTop - header - sheetSpacing - bottomPadding;
   const scrolls = header > 0 && content > room;
-  // Measured in both layouts, so the sheet stops scrolling again when its content shrinks.
-  const body = <VStack alignment="leading" spacing={sheetSpacing} modifiers={[onGeometryChange(frame => setContent(frame.height))]}>
-    {children}
-  </VStack>;
   return <Host matchContents={{ vertical: true }}>
     <VStack alignment="leading" spacing={sheetSpacing} modifiers={[padding({ top: sheetTop, horizontal: 22, bottom: bottomPadding })]}>
       <HStack spacing={8} modifiers={[onGeometryChange(frame => setHeader(frame.height))]}>
@@ -47,7 +45,17 @@ export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
         <Spacer minLength={0} />
         <IconButton symbol="xmark.circle.fill" label="Close" size={26} color={colors.muted} onPress={onClose} />
       </HStack>
-      {scrolls ? <ScrollView modifiers={[frame({ height: room })]}>{body}</ScrollView> : body}
+      {/* Always in the scroll view, which only stops scrolling and takes its content's height
+          when the content fits: moved in and out of it as the content crossed the room there
+          is (rows arriving, a larger text size), the body was mounted all over again. */}
+      <ScrollView modifiers={scrolls ? [frame({ height: room })] : fitsContent}>
+        {/* Measured either way, so the sheet stops scrolling again when its content shrinks.
+            The full width, at the leading edge: a scroll view centers narrower content. */}
+        <VStack alignment="leading" spacing={sheetSpacing}
+          modifiers={[onGeometryChange(frame => setContent(frame.height)), frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+          {children}
+        </VStack>
+      </ScrollView>
     </VStack>
   </Host>;
 }

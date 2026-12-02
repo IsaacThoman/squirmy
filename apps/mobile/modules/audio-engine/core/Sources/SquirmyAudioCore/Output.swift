@@ -82,6 +82,9 @@ protocol AudioOutput: AnyObject {
   var sampleRate: Double { get set }
   /// The frame being heard now.
   func currentFrame() -> Double
+  /// Reads the frame being heard now from any thread, on the output as it is: `status()`
+  /// takes one from the feed queue and reads it without the queue.
+  var clock: () -> Double { get }
   /// 0 while stopped, otherwise the playback rate.
   var rate: Float { get }
   /// Sets the clock to `frame` and the rate, at once.
@@ -157,6 +160,13 @@ final class RendererOutput: AudioOutput {
 
   func currentFrame() -> Double {
     synchronizer.currentTime().seconds * sampleRate
+  }
+
+  // The synchronizer's timebase, which is safe to read from any thread.
+  var clock: () -> Double {
+    let timebase = synchronizer.timebase
+    let rate = sampleRate
+    return { CMTimebaseGetTime(timebase).seconds * rate }
   }
 
   var rate: Float { synchronizer.rate }

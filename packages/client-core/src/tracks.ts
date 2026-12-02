@@ -98,6 +98,7 @@ export class TrackStore {
    * Notifies once, and only when something changed.
    */
   patch(patches: EntityPatches): void {
+    if (patches.size === 0) return
     let changed = false
     for (const [key, summary] of this.cache) {
       const next = patchEntities(summary, patches)

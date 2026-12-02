@@ -1,12 +1,14 @@
-import { Button, Image, Menu, ProgressView, RNHostView } from '@expo/ui/swift-ui';
+import { Button, Image, ProgressView, RNHostView } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityLabel, background, buttonStyle, contentShape, controlSize, frame, menuIndicator, progressViewStyle, shapes, tint,
 } from '@expo/ui/swift-ui/modifiers';
-import { View } from 'react-native';
+import { View, type ColorValue } from 'react-native';
 import type { ComponentProps } from 'react';
 import type { Artwork, TrackSummary } from '@squirmy/contracts';
-import { trackActionKey, useRunTrackAction, useTrackActions, type TrackAction, type TrackActionOptions } from '../library/trackActions';
+import { useRunTrackAction, useTrackActions, type TrackAction, type TrackActionOptions } from '../library/trackActions';
 import { Cover } from '../ui';
+import { ActionMenu } from './ActionMenu';
+import { runTrackEntry, trackMenuEntries } from './menuEntries';
 import { radii, useColors } from '../theme';
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
@@ -26,7 +28,8 @@ export function IconButton({ symbol, label, size = 20, color, width = 44, height
   symbol: string;
   label: string;
   size?: number;
-  color?: string;
+  /** A palette color, or a system one (`PlatformColor`). */
+  color?: ColorValue;
   width?: number;
   height?: number;
   selected?: boolean;
@@ -62,29 +65,16 @@ export function TrackCover({ track, size = 42, radius = radii.rowCover }: { trac
   return <NativeCover artwork={track?.album?.artwork} size={size} radius={radius} />;
 }
 
-/** Actions as menu buttons. Plain elements: nothing is computed until one is chosen. */
-export function TrackActionButtons({ actions, onRun }: { actions: readonly TrackAction[]; onRun: (action: TrackAction) => void }) {
-  return <>
-    {actions.map(action => action.children
-      // A submenu, such as Rating's stars.
-      ? <Menu key={trackActionKey(action)} label={action.title} systemImage={action.icon as SymbolName}>
-        <TrackActionButtons actions={action.children} onRun={onRun} />
-      </Menu>
-      : <Button key={trackActionKey(action)} label={action.title} systemImage={action.icon as SymbolName}
-        role={action.destructive ? 'destructive' : undefined} onPress={() => onRun(action)} />)}
-  </>;
-}
-
-/** The ellipsis menu for actions a row has already described. */
+/** The ellipsis menu for actions a row has already described. `children`: Expo UI menu items after them. */
 export function TrackActionsMenu({ actions, onRun, label, color, children }: {
   actions: readonly TrackAction[]; onRun: (action: TrackAction) => void; label: string; color?: string; children?: React.ReactNode;
 }) {
   const colors = useColors();
-  return <Menu label={<Image systemName="ellipsis" size={19} color={color ?? colors.muted} modifiers={[iconFrame, hitShape]} />}
+  return <ActionMenu trigger="tap" entries={trackMenuEntries(actions)} onSelect={id => runTrackEntry(actions, id, onRun)}
+    anchor={<Image systemName="ellipsis" size={19} color={color ?? colors.muted} modifiers={[iconFrame, hitShape]} />}
     modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(label)]}>
-    <TrackActionButtons actions={actions} onRun={onRun} />
     {children}
-  </Menu>;
+  </ActionMenu>;
 }
 
 /** One track's ellipsis menu, reading what it needs itself. For a single menu, such as Now Playing's. */

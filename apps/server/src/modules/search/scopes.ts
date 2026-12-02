@@ -1,5 +1,5 @@
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
-import type { CreditSearchResult, LyricSearchResult, PlaylistSummary, SearchFacets, TrackCredit } from '@squirmy/contracts'
+import type { CreditSearchResult, PlaylistSummary, SearchFacets, TrackCredit } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { recordingOwned } from '../catalog/availability.js'
@@ -27,30 +27,6 @@ export async function searchPlaylists(userId: string, key: string, limit: number
     order by (name_key = ${key}) desc, starts_with(name_key, ${key}) desc, ${similarity} desc, name_key, id
     limit ${limit} offset ${offset}`)
   return playlistSummaries(rows.map(({ id }) => id), userId)
-}
-
-export async function searchLyrics(
-  userId: string, query: string, limit: number, offset: number, scope: 'library' | 'server', facets: SearchFacets,
-): Promise<LyricSearchResult[]> {
-  if (!(await searchIndexValidity(['lyrics_search'])).get('lyrics_search')) return []
-  const text = sql`search_lyric_text(l.plain, l.synced)`
-  const document = sql`to_tsvector('simple', ${text})`
-  const terms = sql`plainto_tsquery('simple', ${query})`
-  const eligible = scope === 'server' ? recordingOwned('t.id') : recordingIsMember('t.id', userId)
-  const rows = await db.execute<{ id: string; snippet: string }>(sql`
-    select t.id, ts_headline('simple', ${text}, ${terms},
-      'StartSel="", StopSel="", MaxWords=20, MinWords=8, MaxFragments=1') as snippet
-    from lyrics l join recordings t on t.id = l.recording_id
-    where not l.instrumental and t.merged_into_id is null and ${document} @@ ${terms} and ${eligible}
-      and ${searchFacetConditions('track', 't', userId, facets)}
-    order by ts_rank(${document}, ${terms}, 32) desc, t.id
-    limit ${limit} offset ${offset}`)
-  const tracks = await trackSummaries(userId, rows.map(({ id }) => ({ id })))
-  const byId = new Map(tracks.map((track) => [track.id, track]))
-  return rows.flatMap(({ id, snippet }) => {
-    const track = byId.get(id)
-    return track ? [{ track, snippet: snippet.replace(/\s+/gu, ' ').trim() }] : []
-  })
 }
 
 export async function searchCredits(

@@ -61,5 +61,21 @@
     "@types/react": "~19.3.0",
     "typescript": "~6.0.3",
     "vitest": "^4.1.12"
+  },
+  "expo": {
+    "autolinking": {
+      "ios": {
+        "buildFromSource": [
+          "ExpoModulesCore",
+          "ExpoModulesWorklets",
+          "ExpoModulesJSI"
+        ]
+      }
+    }
+  },
+  "reanimated": {
+    "staticFeatureFlags": {
+      "IOS_SYNCHRONOUSLY_UPDATE_UI_PROPS": true
+    }
   }
 }

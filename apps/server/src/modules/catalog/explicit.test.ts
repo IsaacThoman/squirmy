@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { AlbumDetail, HomeResponse, MixDetail, PlaybackDescriptor, RadioResponse, SearchResults, User, UserList, UserSettings } from '@squirmy/contracts'
+import { AlbumDetail, HomeResponse, MixDetail, PlaybackDescriptor, RadioResponse, SearchResponse, User, UserList, UserSettings } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -204,10 +204,10 @@ describe('explicit content controls', () => {
 
   describe('lists', () => {
     it('hides explicit songs from search', async () => {
-      const kidResults = body(await get(kid, '/search/library?q=bad%20words&scope=server'), SearchResults)
+      const kidResults = body(await get(kid, '/search?catalog=false&q=bad%20words&scope=server'), SearchResponse).library
       expect(kidResults.tracks.map((track) => track.id)).toEqual([clean.tracks[0]!.recordingId])
       expect(kidResults.ranked?.some((item) => item.id === loud.tracks[0]!.recordingId)).toBe(false)
-      const adultResults = body(await get(adult, '/search/library?q=bad%20words&scope=server'), SearchResults)
+      const adultResults = body(await get(adult, '/search?catalog=false&q=bad%20words&scope=server'), SearchResponse).library
       expect(adultResults.tracks.map((track) => track.id)).toContain(loud.tracks[0]!.recordingId)
     })
 
@@ -215,7 +215,7 @@ describe('explicit content controls', () => {
       const composer = await createArtist({ name: 'Harlow Pike' })
       await db.insert(recordingCredits).values([curses, loud].map((album) => ({ recordingId: album.tracks[0]!.recordingId, artistId: composer.id, role: 'composer' as const })))
       const credited = async (user: { headers: Record<string, string> }) =>
-        body(await get(user, '/search/library?q=harlow%20pike&type=credits&scope=server'), SearchResults).credits?.map((hit) => hit.track.id) ?? []
+        body(await get(user, '/search?catalog=false&q=harlow%20pike&type=credits&scope=server'), SearchResponse).library.credits?.map((hit) => hit.track.id) ?? []
       expect(await credited(kid)).toEqual([])
       expect((await credited(adult)).sort()).toEqual([curses.tracks[0]!.recordingId, loud.tracks[0]!.recordingId].sort())
     })

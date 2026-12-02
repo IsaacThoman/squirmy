@@ -5,7 +5,7 @@ import { donationFor, intentText, runIntent, search, type IntentDeps } from './i
 
 const track = (id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary => ({
   id, mbid: null, title: `Song ${id}`, artistCredit: 'Mira Vale', artists: [], durationMs: 1000, album: null, disc: null, position: null,
-  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 });
 const album = (id: string, availability: AlbumSummary['availability'] = 'full'): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Mira Vale', artists: [], year: null, type: 'album', artwork: null, availability,
@@ -137,29 +137,31 @@ describe('shuffling the library and starting a radio', () => {
 
 describe('search for Shortcuts and Siri', () => {
   it('lists what plays from the library and the catalog, in Search’s order, with covers from the server', async () => {
-    const library = vi.fn(async () => results({ albums: [album('a1')], tracks: [track('t1'), track('gray', 'none')] }));
-    const catalog = vi.fn(async () => results({ albums: [album('far', 'none')] }));
-    const { deps } = setup({ search: { library, catalog } });
+    const library = results({ albums: [album('a1')], tracks: [track('t1'), track('gray', 'none')] });
+    const catalog = results({ albums: [album('far', 'none')] });
+    const find = vi.fn(async () => ({ library, catalog, catalogStatus: 'ready' }));
+    const { deps } = setup({ search: { find } });
     const items = await search('album', deps);
     expect(items.map(item => item.id).sort()).toEqual(['album:a1', 'track:t1']);
     expect(items.find(item => item.id === 'track:t1')).toEqual({ id: 'track:t1', kind: 'track', title: 'Song t1', subtitle: 'Song · Mira Vale' });
   });
 
-  it('does not wait long for the catalog', async () => {
+  it('checks a pending catalog once and then returns the playable matches', async () => {
     vi.useFakeTimers();
-    const library = vi.fn(async () => results({ albums: [album('a1')] }));
-    const catalog = vi.fn(() => new Promise<SearchResults>(() => undefined));
-    const { deps } = setup({ search: { library, catalog } });
+    const library = results({ albums: [album('a1')] });
+    const find = vi.fn(async () => ({ library, catalog: null, catalogStatus: 'pending' }));
+    const { deps } = setup({ search: { find } });
     const found = search('album', deps);
-    await vi.advanceTimersByTimeAsync(1200);
+    await vi.advanceTimersByTimeAsync(500);
     await expect(found).resolves.toHaveLength(1);
+    expect(find).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 
-  it('answers nothing for an empty query, and that the server is unreachable when both searches fail', async () => {
+  it('answers nothing for an empty query, and that the server is unreachable when search fails', async () => {
     await expect(search('  ', setup().deps)).resolves.toEqual([]);
     const failing = vi.fn(async () => { throw new Error('down'); });
-    await expect(search('x', setup({ search: { library: failing, catalog: failing } }).deps)).rejects.toThrow(intentText.offline);
+    await expect(search('x', setup({ search: { find: failing } }).deps)).rejects.toThrow(intentText.offline);
   });
 });
 

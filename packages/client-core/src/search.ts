@@ -51,7 +51,7 @@ export function itemId(item: SearchItem): string {
 const unplayablePenalty = 0.7
 
 /**
- * Merges `/search/library` and `/search/catalog` into one result set. Either may be null
+ * Merges the library and catalog groups from `/search` into one result set. Either may be null
  * while it loads.
  *
  * `items` is the list a client shows: every result ordered by the servers' `ranked`
@@ -253,3 +253,6 @@ export function tooShortToSearch(query: string): boolean {
   return key.length > 0 && [...key].length < 2
 }
 
+
+/** Check a pending catalog page only while the user is still viewing that search. */
+export const searchPollMs = 500

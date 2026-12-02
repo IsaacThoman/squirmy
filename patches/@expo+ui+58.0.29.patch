@@ -1,0 +1,28 @@
+diff --git a/node_modules/@expo/ui/ios/DataListForEachView.swift b/node_modules/@expo/ui/ios/DataListForEachView.swift
+index 54537d4..f897d80 100644
+--- a/node_modules/@expo/ui/ios/DataListForEachView.swift
++++ b/node_modules/@expo/ui/ios/DataListForEachView.swift
+@@ -184,7 +184,22 @@ private struct DataListForEachSlotContent: View {
+   let axis: DataListForEachAxis
+   let window: DataListForEachWindow
+   // we use this state so swiftui re-layouts when the slot is reused for a different item
+-  @State private var showsContent = false
++  @State private var showsContent: Bool
++
++  // A row whose slot already holds its item (JS fills slots ahead of the screen) starts with
++  // it. Starting with the placeholder and swapping it in on appear gave the row a new identity
++  // each time one scrolled into view: `List` then replaced the row's cell and rebuilt its ids
++  // for every row of the data, which made scrolling cost in proportion to the list's length.
++  init(props: DataListForEachItemProps, itemKey: String, index: Int, revision: Int, estimatedSize: CGFloat, axis: DataListForEachAxis, window: DataListForEachWindow) {
++    self.props = props
++    self.itemKey = itemKey
++    self.index = index
++    self.revision = revision
++    self.estimatedSize = estimatedSize
++    self.axis = axis
++    self.window = window
++    _showsContent = State(initialValue: props.itemKey == itemKey && props.index == index && props.revision == revision)
++  }
+ 
+   private var matches: Bool {
+     props.itemKey == itemKey && props.index == index && props.revision == revision

@@ -18,7 +18,7 @@ function track(n: number, availability: TrackSummary['availability'] = 'server')
   return {
     id: id(n), mbid: null, title: `Track ${n}`, artistCredit: 'Artist', artists: [], durationMs: 1000,
     album: { id: albumId, title: 'Album', artwork: { id: id(800), color: null, thumbhash: null } },
-    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+    disc: 1, position: n, availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
   };
 }
 
@@ -229,7 +229,7 @@ function setup({ account = 'a', online = true, canFetch = false } = {}) {
     artwork: { id: id(800), color: '#112233', thumbhash: null }, availability: 'full', trackCount: count, ownedTrackCount: count,
     releaseDate: null, genres: [], description: null, label: null, durationMs: count * 1000,
     discs: [{ disc: 1, title: null, tracks: Array.from({ length: count }, (_, n) => track(n + 1, availability(n + 1))) }], liked: false, wanted: false,
-    library: null, versions: [], ownedVersions: [], versionId: null,
+    library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
   });
   const addAlbum = (count: number, availability?: Availability) => {
     const detail = album(count, availability);
@@ -301,6 +301,29 @@ describe('artist downloads', () => {
 });
 
 describe('DownloadManager queue', () => {
+  it('moves a collection’s progress on with its bytes, keeping its counts and the summary', async () => {
+    const { manager, files, settle, addAlbum } = setup();
+    addAlbum(5);
+    await settle();
+    const key = albumCollectionId(albumId);
+    const before = manager.collection(key)!;
+    const summary = manager.summary();
+    const version = manager.getVersion();
+    files.transfers[0]!.progress(500, 1000);
+    files.transfers[1]!.progress(250, 1000);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(manager.getVersion()).toBeGreaterThan(version);
+    expect(manager.summary()).toBe(summary);
+    const moved = manager.collection(key)!;
+    expect(moved).toEqual({ ...before, progress: 0.75 / 5 });
+    expect(manager.collection(key)).toBe(moved);
+
+    files.transfers[0]!.complete();
+    await settle();
+    expect(manager.summary()).not.toBe(summary);
+    expect(manager.collection(key)).toMatchObject({ done: 1, total: 5, progress: 1.25 / 5 });
+  });
+
   it('downloads an album three at a time, verifying sizes, with its cover', async () => {
     const { manager, files, index, source, settle, addAlbum } = setup();
     addAlbum(5);

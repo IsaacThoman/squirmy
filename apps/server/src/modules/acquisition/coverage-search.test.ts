@@ -1,4 +1,4 @@
-import { AcquisitionProvider, SearchResults } from '@squirmy/contracts'
+import { AcquisitionProvider } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
@@ -6,7 +6,7 @@ import { db } from '../../database/client.js'
 import { acquisitionProviders } from '../../database/schema.js'
 import { encrypt } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
-import { body, signIn } from '../../test/api.js'
+import { body, completedSearch, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { invalidateProviders } from './providers.js'
@@ -42,11 +42,12 @@ describe('an assume_available override and catalog search', () => {
     await app.close()
   })
 
-  it('shows every track and every album without a track list on demand on the first search', async () => {
+  it('shows every track and every album without a track list on demand when catalog results arrive', async () => {
     const patched = await app.inject({ method: 'PATCH', url: `/api/v1/admin/acquisition/providers/${providerId}`, headers: admin.headers, payload: { coverage: 'assume_available' } })
     expect(body(patched, AcquisitionProvider)).toMatchObject({ coverage: 'assume_available', capabilities: { coverage: 'must_resolve' } })
 
-    const results = body(await app.inject({ url: `/api/v1/search/catalog?q=${encodeURIComponent('Radiohead OK Computer')}&limit=5`, headers: fan.headers }), SearchResults)
+    const { catalog } = await completedSearch(() => app.inject({ url: '/api/v1/search?q=Radiohead+OK+Computer&limit=5', headers: fan.headers }))
+    const results = catalog!
     expect(results.tracks.length).toBeGreaterThan(0)
     expect(results.tracks.map((track) => track.availability)).toEqual(results.tracks.map(() => 'on_demand'))
     expect(results.albums.length).toBeGreaterThan(0)
