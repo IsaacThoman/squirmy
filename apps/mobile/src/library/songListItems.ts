@@ -126,6 +126,12 @@ export function songRowOfId(id: string): { section: string; key: string } | null
 /** How far ahead of what the list says is near the view rows get their content: a fling's worth. */
 export const songRowsAhead = 75;
 
+/** The first and last indexes of the rows near the view in a section of `count` rows, as `nearView` counts them (first past last for none). */
+export function nearRows(range: readonly [number, number] | undefined, count: number): readonly [number, number] {
+  const [first, last] = range ?? [0, 24];
+  return [Math.max(0, first - songRowsAhead), Math.min(count - 1, last + songRowsAhead)];
+}
+
 /** Whether the row at `index` is near the view: within `songRowsAhead` of the range the list reported (or the first rows before it has). */
 export function nearView(index: number, range: readonly [number, number] | undefined): boolean {
   const [first, last] = range ?? [0, 24];
