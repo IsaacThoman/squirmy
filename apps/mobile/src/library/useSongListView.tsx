@@ -1,10 +1,10 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { NativeListProps } from '../../modules/lists';
 import { useListData, useListId } from '../native/nativeList';
 import { usePlayerCovers } from '../player/visibility';
 import { unavailableOpacity, useColors } from '../theme';
 import { useNativeSongRows } from './nativeSongRows';
-import { playlistMoveIndex, songListSnapshot } from './songListItems';
+import { movedOrder, playlistMoveIndex, songListSnapshot, songRowOfId } from './songListItems';
 import type { SongPageSection } from './SongListPage';
 
 /** What a native list of songs is given, but its slots (`ListSlot` children) and style. */
@@ -24,16 +24,26 @@ export function useSongListView(sections: readonly SongPageSection[], { name, he
   const songSections = useMemo(() => sections.map(({ id, songs }) => ({ id, songs })), [sections]);
   const rows = useNativeSongRows(songSections, { onEndReached });
   const covered = usePlayerCovers(rows.playingHere);
+  // A playlist row dropped in a new place stays there while the playlist takes the move. The
+  // order goes out again once the playlist's own changes (`itemIds`: moved, or back if the server
+  // refuses), so the row doesn't jump back and then forward again.
+  const [dropped, setDropped] = useState<{ section: string; itemIds: readonly string[]; order: readonly string[] } | null>(null);
+  const droppedOrder = dropped && sections.find(section => section.id === dropped.section)?.songs.playlist?.itemIds === dropped.itemIds
+    ? dropped.order : null;
+  const orderOf = (id: string) => (droppedOrder && dropped?.section === id ? droppedOrder : rows.ids.get(id) ?? []);
+  const shown = useRef(orderOf);
+  shown.current = orderOf;
   // The sections' rows and how they are drawn, not the elements a page made this render.
   const shapes = sections.map(section => `${section.id}:${Boolean(section.heading)}:${section.separatorTrailing ?? 0}:${
     Boolean(section.songs.playlist && section.songs.tracks.length > 1)}`).join('|');
   const shape = useMemo(() => songListSnapshot({
     sections: sections.map(section => ({
-      id: section.id, rows: rows.ids.get(section.id) ?? [], heading: Boolean(section.heading), separatorTrailing: section.separatorTrailing,
+      id: section.id, rows: shown.current(section.id), heading: Boolean(section.heading), separatorTrailing: section.separatorTrailing,
       reorder: Boolean(section.songs.playlist && section.songs.tracks.length > 1),
     })),
     header, footer, inset, insetTrailing, bottomPadding,
-  }), [rows.ids, shapes, header, footer, inset, insetTrailing, bottomPadding]);
+    // `shown` reads `rows.ids` and the dropped order.
+  }), [rows.ids, droppedOrder, shapes, header, footer, inset, insetTrailing, bottomPadding]);
   const { resync } = useListData(listId, shape, rows.items);
   // A playlist being reordered shows its rows' handles.
   const editing = sections.some(section => section.songs.playlist?.editing);
@@ -48,16 +58,21 @@ export function useSongListView(sections: readonly SongPageSection[], { name, he
     rows.onVisibleRange(nativeEvent.ranges);
   }, [rows]);
   // A playlist row dragged by its handle: the list says which row it now follows, and the
-  // playlist moves it there; the list's order goes out again, so a refused move puts it back.
+  // playlist moves it there. A drop the playlist won't take goes back to the list's order at once.
   const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after } }) => {
-    resync();
     const moved = rows.rowOf(item);
     const playlist = moved?.songs?.playlist;
-    if (!moved?.row.playlist || !playlist) return;
     const neighbour = after ? rows.rowOf(after)?.row.playlist?.itemId ?? null : null;
-    if (after && !neighbour) return;
-    const index = playlistMoveIndex(playlist.itemIds, moved.row.playlist.itemId, neighbour);
-    if (index !== null) playlist.onMove(moved.row.playlist.itemId, index);
+    const index = moved?.row.playlist && playlist && !(after && !neighbour)
+      ? playlistMoveIndex(playlist.itemIds, moved.row.playlist.itemId, neighbour) : null;
+    const section = songRowOfId(item)?.section;
+    const order = section === undefined ? null : movedOrder(shown.current(section), item, after ?? null);
+    if (index === null || !moved?.row.playlist || !playlist || section === undefined || !order) {
+      resync();
+      return;
+    }
+    setDropped({ section, itemIds: playlist.itemIds, order });
+    playlist.onMove(moved.row.playlist.itemId, index);
   }, [resync, rows]);
 
   const theme = useMemo(() => JSON.stringify({
