@@ -235,9 +235,20 @@ export function lyricsRun(recordingId: string): Promise<void> {
   return shared(`lyrics:${recordingId}`, () => fetchLyrics(recordingId))
 }
 
-/** Look a track's lyrics up once when it has no lyrics row yet. */
-export async function ensureLyrics(recordingId: string): Promise<void> {
-  await onPage(`lyrics:${recordingId}`, () => fetchLyrics(recordingId), 'enrichment.lyrics', recordingId, { recordingId })
+/**
+ * Look a track's lyrics up once when it has no lyrics row yet, waiting at most the stub
+ * budget, or with `waitMs` (the client saw the lyrics `pending`) holding on the lookup until
+ * it ends or that long (at most `maxDetailWaitMs`). Resolves false while the lookup is still
+ * running. Never throws.
+ */
+export async function ensureLyrics(recordingId: string, { waitMs = 0 }: DetailOptions = {}): Promise<boolean> {
+  const key = `lyrics:${recordingId}`
+  const work = () => fetchLyrics(recordingId)
+  const job = 'enrichment.lyrics'
+  if (waitMs <= 0) return onPage(key, work, job, recordingId, { recordingId })
+  const run = joinRun(key, work)
+  const outcome = await holdRun(run, Math.min(waitMs, maxDetailWaitMs), job)
+  return settledOrQueued(outcome, job, recordingId, { recordingId })
 }
 
 /**

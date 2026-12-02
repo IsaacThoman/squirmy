@@ -142,7 +142,12 @@ export const TrackSummary = z.object({
   explicit: z.boolean().nullable(),
   credits: z.array(TrackCredit).optional(),
   works: z.array(TrackWork).optional(),
-  hasLyrics: z.boolean(),
+  /**
+   * True when the server has lyrics for the track, false when it has none (it looked, or
+   * lyric lookups are off), and null when it has not looked yet: `GET /tracks/:id/lyrics`
+   * looks them up, so a client asks it and shows the lyrics as loading meanwhile.
+   */
+  hasLyrics: z.boolean().nullable(),
   /**
    * True when the track is in the viewer's library: a collection file links it, the viewer
    * saved (hearted) it, or the viewer saved the album a present file of it belongs to.
@@ -357,8 +362,9 @@ export type ArtistSection = z.infer<typeof ArtistSection>
 export const MAX_DETAIL_WAIT_MS = 20_000
 
 /**
- * Query of `GET /albums/:id` and `GET /artists/:id`. `wait`: the client saw the page
- * `detailPending` and asks to be answered when there is more instead of polling. The server
+ * Query of `GET /albums/:id`, `GET /artists/:id` and `GET /tracks/:id/lyrics`. `wait`: the
+ * client saw the page `detailPending` (or the lyrics `pending`) and asks to be answered when
+ * there is more instead of polling. The server
  * holds the request on the fetch in progress until it lands, has something to show (an
  * album's track list, a page of an artist's discography), or `wait` milliseconds pass (at
  * most `MAX_DETAIL_WAIT_MS`), then answers the page as it is then. Without it, or for a page
@@ -448,6 +454,13 @@ export const Lyrics = z.object({
    * have them. Empty without synced lyrics.
    */
   lines: z.array(LyricLine),
+  /**
+   * The lookup is still running: nothing is known yet (no text, no lines), and not that the
+   * track has none. An invalidation of `queryKeys.lyrics` follows when it ends, whatever it
+   * found; clients show the lyrics as loading and ask again with `wait` (`DetailQuery`), which
+   * the server answers when the lookup ends.
+   */
+  pending: z.literal(true).optional(),
 })
 export type Lyrics = z.infer<typeof Lyrics>
 

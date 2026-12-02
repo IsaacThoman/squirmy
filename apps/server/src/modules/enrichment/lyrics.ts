@@ -13,7 +13,8 @@ const retryMissAfterMs = 30 * day
 /**
  * Looks a recording's lyrics up on LRCLIB by title, artist, album and duration when it
  * has none: synced and plain text are stored, or a `none` marker so the lookup is not
- * repeated for 30 days. Lyrics from the user's files are never replaced.
+ * repeated for 30 days. Lyrics from the user's files are never replaced. A first lookup
+ * invalidates the lyrics whatever it found, for clients the lyrics route told to wait.
  */
 export async function fetchLyrics(id: string): Promise<void> {
   if (!(await getServerSettings()).lrclibEnabled) return
@@ -45,5 +46,9 @@ export async function fetchLyrics(id: string): Promise<void> {
   }
   await db.insert(lyrics).values({ recordingId, ...values })
     .onConflictDoUpdate({ target: lyrics.recordingId, set: values, setWhere: sql`${lyrics.source} = 'none'` })
+  // Found lyrics change the track (`hasLyrics`). A first lookup that found none answers a
+  // client still waiting on a pending answer; its summary's `hasLyrics: null` reads the
+  // same as none, so the track's cached pages are left be.
   if (found) await changed([queryKeys.lyrics(recordingId), queryKeys.track(recordingId)])
+  else if (!row.source) await changed([queryKeys.lyrics(recordingId)])
 }
