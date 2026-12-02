@@ -1194,6 +1194,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       for item in max(0, first)...min(last, count - 1) {
         guard let id = dataSource.itemIdentifier(for: IndexPath(item: item, section: section)) else { continue }
         wanted.insert(id)
+        if let content = store?.items[id], content.browse != nil { wanted.formUnion(prefetchBrowseCovers(content)); continue }
         guard prefetches[id] == nil, let cover = store?.items[id]?.song?.cover ?? store?.items[id]?.cover,
               Artwork.memoryImage(cover) == nil else { continue }
         prefetches[id] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: id) }
@@ -1404,16 +1405,23 @@ extension ListView: BrowseCellDelegate {
     }
   }
 
-  /** The covers of a row of tiles or a collection's row, loaded ahead of the scroll. */
-  func prefetchBrowseCovers(_ content: ItemContent) {
-    guard let browse = content.browse else { return }
+  /**
+   * The covers of a row of tiles or a collection's row, loaded ahead of the scroll; the keys of
+   * those loads (`prefetches`), so they go on while the row stays near the view.
+   */
+  @discardableResult
+  func prefetchBrowseCovers(_ content: ItemContent) -> Set<String> {
+    guard let browse = content.browse else { return [] }
     // A rail's first few: the rest load as the rail itself scrolls (`RailCell`'s own prefetching).
     let covers = (browse.tiles ?? []).prefix(8).flatMap { $0.cover.covers ?? [] } + (browse.row?.cover.covers ?? [])
+    var keys = Set<String>()
     for cover in covers {
       let key = "cover:" + Artwork.key(cover)
+      keys.insert(key)
       guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
       prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
     }
+    return keys
   }
 
   func browseOpen(_ tile: String, in item: String) {
