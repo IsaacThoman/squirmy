@@ -1,20 +1,38 @@
 import { Link, type Href } from 'expo-router';
-import type { ReactElement, ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { handOff, type PagePreview } from '../data/handoff';
+import { prefetchPage } from '../data/queries';
+
+/** What a finger landing on a `ZoomLink`'s cover does: starts loading the page it opens. */
+const TouchStart = createContext<(() => void) | undefined>(undefined);
 
 /**
  * Pushes `href` with the iOS zoom transition. The page grows out of the `ZoomSource` inside
  * `children` and shrinks back into it when it is dismissed. `children` is one button element,
  * and the link hands it `onPress`. Elsewhere this is an ordinary push.
+ *
+ * With `preview`, the page draws its header from it on its first frame (`handOff`), and its
+ * data starts loading as soon as a finger lands on the cover, before the tap ends.
  */
-export function ZoomLink({ href, children }: { href: Href; children: ReactElement }) {
-  return <Link href={href} push asChild>{children}</Link>;
+export function ZoomLink({ href, preview, children }: { href: Href; preview?: PagePreview; children: ReactElement }) {
+  const kind = preview?.kind;
+  const id = preview?.summary.id;
+  const touchStart = useMemo(() => kind && id ? () => prefetchPage(kind, id) : undefined, [kind, id]);
+  const onPress = useCallback(() => {
+    if (preview) handOff(preview);
+  }, [preview]);
+  return <TouchStart.Provider value={touchStart}>
+    <Link href={href} push asChild onPress={onPress}>{children}</Link>
+  </TouchStart.Provider>;
 }
 
 /** The view a `ZoomLink`'s page grows out of. It must sit inside that `ZoomLink`. */
 export function ZoomSource({ style, children }: { style?: StyleProp<ViewStyle>; children: ReactNode }) {
-  // The zoom source hands its child to a Slot, which drops style arrays.
-  return <Link.AppleZoom><View collapsable={false} style={StyleSheet.flatten(style)}>{children}</View></Link.AppleZoom>;
+  const touchStart = useContext(TouchStart);
+  // The zoom source hands its child to a Slot, which drops style arrays. The cover is a React
+  // Native view inside the native button, so React Native sees the touch begin too.
+  return <Link.AppleZoom><View collapsable={false} style={StyleSheet.flatten(style)} onTouchStart={touchStart}>{children}</View></Link.AppleZoom>;
 }
 
 /**
