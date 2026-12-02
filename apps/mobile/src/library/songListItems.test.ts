@@ -1,7 +1,7 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { songRows } from './rows';
-import { nearView, playlistMoveIndex, songListItem, songListSnapshot, songRowId, songRowOfId, songRowsAhead, type SongRowState } from './songListItems';
+import { movedOrder, nearView, playlistMoveIndex, songListItem, songListSnapshot, songRowId, songRowOfId, songRowsAhead, type SongRowState } from './songListItems';
 
 function track(id: string, extra: Partial<TrackSummary> = {}): TrackSummary {
   return {
@@ -144,5 +144,19 @@ describe('playlistMoveIndex', () => {
     expect(playlistMoveIndex(ids, 'a', null)).toBeNull();
     expect(playlistMoveIndex(ids, 'x', 'a')).toBeNull();
     expect(playlistMoveIndex(ids, 'a', 'x')).toBeNull();
+  });
+});
+
+describe('movedOrder', () => {
+  const ids = ['a', 'b', 'c', 'd'];
+  it('is the order the list shows once the row is dropped', () => {
+    expect(movedOrder(ids, 'a', 'c')).toEqual(['b', 'c', 'a', 'd']);
+    expect(movedOrder(ids, 'd', null)).toEqual(['d', 'a', 'b', 'c']);
+    expect(movedOrder(ids, 'c', 'a')).toEqual(['a', 'c', 'b', 'd']);
+    expect(movedOrder(ids, 'b', 'a')).toEqual(ids);
+  });
+  it('is null for a row that isn’t there', () => {
+    expect(movedOrder(ids, 'x', 'a')).toBeNull();
+    expect(movedOrder(ids, 'a', 'x')).toBeNull();
   });
 });
