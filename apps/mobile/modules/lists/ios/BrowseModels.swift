@@ -19,8 +19,10 @@ struct BrowseContent: Decodable, Equatable {
   var title: String?
   var detail: String?
   var action: BrowseActionSpec?
-  /** Room above a section's title, in points: Home's sections stand apart. */
+  /** Room above a section's title, or above a row of pills that has none, in points: Home's sections stand apart. */
   var top: Double?
+  /** A grid's row of pills: each tile a short button, its cover at the start and its title beside it (Home's Jump back in). */
+  var pill: Bool?
 }
 
 struct BrowseActionSpec: Decodable, Equatable {

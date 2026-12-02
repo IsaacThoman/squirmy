@@ -1,0 +1,1408 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "https://musicbrainz.org/ws/2/release/49a79669-60fe-4563-a508-d3158b91b014?inc=artist-credits+labels+recordings+release-groups+isrcs+url-rels+recording-level-rels+work-level-rels+artist-rels+work-rels&fmt=json"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "json": {
+      "barcode": "644110033499",
+      "release-group": {
+        "title": "Antisocialites",
+        "primary-type": "Album",
+        "id": "1f0a3090-ae8c-4fbd-9b70-b4371961ef11",
+        "secondary-type-ids": [],
+        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+        "artist-credit": [
+          {
+            "joinphrase": "",
+            "artist": {
+              "sort-name": "Alvvays",
+              "disambiguation": "",
+              "country": "CA",
+              "name": "Alvvays",
+              "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+              "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+              "type": "Group"
+            },
+            "name": "Alvvays"
+          }
+        ],
+        "disambiguation": "",
+        "secondary-types": [],
+        "first-release-date": "2017-09-08"
+      },
+      "cover-art-archive": {
+        "darkened": false,
+        "back": false,
+        "artwork": true,
+        "front": true,
+        "count": 1
+      },
+      "status": "Official",
+      "country": "XW",
+      "disambiguation": "",
+      "title": "Antisocialites",
+      "label-info": [
+        {
+          "catalog-number": null,
+          "label": {
+            "sort-name": "Polyvinyl",
+            "disambiguation": "",
+            "name": "Polyvinyl",
+            "label-code": null,
+            "id": "2ad60482-164f-4e5c-ac78-1f5267d4fdc0",
+            "type-id": "7aaa37fe-2def-3476-b359-80245850062d",
+            "type": "Original Production"
+          }
+        }
+      ],
+      "quality": "normal",
+      "date": "2017-09-08",
+      "id": "49a79669-60fe-4563-a508-d3158b91b014",
+      "packaging": "None",
+      "relations": [
+        {
+          "target-credit": "",
+          "direction": "forward",
+          "url": {
+            "resource": "https://alvvays.bandcamp.com/album/antisocialites",
+            "id": "d1731b4b-f61c-4d5e-86fc-d99465e18607"
+          },
+          "attribute-values": {},
+          "type": "free streaming",
+          "type-id": "08445ccf-7b99-4438-9f9a-fb9ac18099ee",
+          "begin": null,
+          "attributes": [],
+          "ended": false,
+          "target-type": "url",
+          "attribute-ids": {},
+          "end": null,
+          "source-credit": ""
+        },
+        {
+          "attribute-ids": {},
+          "ended": true,
+          "target-type": "url",
+          "attributes": [],
+          "begin": null,
+          "source-credit": "",
+          "end": "2020-10-12",
+          "target-credit": "",
+          "type-id": "98e08c20-8402-4163-8970-53504bb6a1e4",
+          "attribute-values": {},
+          "type": "purchase for download",
+          "url": {
+            "resource": "https://play.google.com/store/music/album?id=Bjy2v73ljolaltf2yzk4coydz6y",
+            "id": "19ab1772-79d1-4d8f-8242-8dc4fd3e8fc0"
+          },
+          "direction": "forward"
+        },
+        {
+          "source-credit": "",
+          "end": null,
+          "attribute-ids": {},
+          "target-type": "url",
+          "ended": false,
+          "attributes": [],
+          "begin": null,
+          "type-id": "98e08c20-8402-4163-8970-53504bb6a1e4",
+          "attribute-values": {},
+          "type": "purchase for download",
+          "url": {
+            "id": "d1731b4b-f61c-4d5e-86fc-d99465e18607",
+            "resource": "https://alvvays.bandcamp.com/album/antisocialites"
+          },
+          "direction": "forward",
+          "target-credit": ""
+        }
+      ],
+      "media": [
+        {
+          "id": "c18203d0-d3ee-3221-8607-1c136b9a7f3b",
+          "tracks": [
+            {
+              "id": "a77f856f-f5c5-40e0-9744-8cc120dc65be",
+              "recording": {
+                "title": "In Undertow",
+                "id": "9357f0fc-25a1-4521-af88-18f7a7aa7c47",
+                "video": false,
+                "length": 197173,
+                "relations": [
+                  {
+                    "target-credit": "",
+                    "attribute-values": {},
+                    "type": "performance",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "ended": false,
+                    "target-type": "work",
+                    "attribute-ids": {},
+                    "begin": null,
+                    "attributes": [],
+                    "work": {
+                      "attributes": [],
+                      "relations": [
+                        {
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "direction": "backward",
+                          "target-credit": "",
+                          "source-credit": "",
+                          "end": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "disambiguation": "",
+                            "country": "CA",
+                            "name": "Alec O’Hanley",
+                            "sort-name": "O’Hanley, Alec",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person"
+                          },
+                          "ended": false,
+                          "target-type": "artist",
+                          "attributes": [],
+                          "begin": null
+                        },
+                        {
+                          "end": null,
+                          "source-credit": "",
+                          "attributes": [],
+                          "begin": null,
+                          "artist": {
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin",
+                            "sort-name": "Rankin, Molly",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person"
+                          },
+                          "attribute-ids": {},
+                          "ended": false,
+                          "target-type": "artist",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "target-credit": ""
+                        }
+                      ],
+                      "disambiguation": "",
+                      "languages": [],
+                      "title": "In Undertow",
+                      "id": "b885458b-85eb-4e83-8e43-0e2b951ac691",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "type": "Song",
+                      "language": null
+                    },
+                    "source-credit": "",
+                    "end": null
+                  }
+                ],
+                "isrcs": [
+                  "US3R41733401"
+                ],
+                "first-release-date": "2017-08",
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "name": "Alvvays",
+                    "artist": {
+                      "type": "Group",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "sort-name": "Alvvays",
+                      "name": "Alvvays",
+                      "country": "CA",
+                      "disambiguation": ""
+                    },
+                    "joinphrase": ""
+                  }
+                ]
+              },
+              "title": "In Undertow",
+              "position": 1,
+              "artist-credit": [
+                {
+                  "name": "Alvvays",
+                  "artist": {
+                    "type": "Group",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": "",
+                    "sort-name": "Alvvays"
+                  },
+                  "joinphrase": ""
+                }
+              ],
+              "number": "1",
+              "length": 197000
+            },
+            {
+              "title": "Dreams Tonite",
+              "position": 2,
+              "recording": {
+                "title": "Dreams Tonite",
+                "id": "62d151f7-7639-470b-909b-7cb2c2b603d4",
+                "video": false,
+                "length": 196026,
+                "relations": [
+                  {
+                    "target-credit": "",
+                    "type": "performance",
+                    "attribute-values": {},
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "ended": false,
+                    "target-type": "work",
+                    "attribute-ids": {},
+                    "work": {
+                      "attributes": [],
+                      "relations": [
+                        {
+                          "source-credit": "",
+                          "end": null,
+                          "artist": {
+                            "type": "Person",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "name": "Alec O’Hanley",
+                            "disambiguation": "",
+                            "country": "CA",
+                            "sort-name": "O’Hanley, Alec"
+                          },
+                          "attribute-ids": {},
+                          "target-type": "artist",
+                          "ended": false,
+                          "attributes": [],
+                          "begin": null,
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "direction": "backward",
+                          "target-credit": ""
+                        },
+                        {
+                          "type": "writer",
+                          "attribute-values": {},
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "direction": "backward",
+                          "target-credit": "",
+                          "source-credit": "",
+                          "end": null,
+                          "target-type": "artist",
+                          "ended": false,
+                          "attribute-ids": {},
+                          "artist": {
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin",
+                            "sort-name": "Rankin, Molly",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person"
+                          },
+                          "begin": null,
+                          "attributes": []
+                        }
+                      ],
+                      "disambiguation": "",
+                      "languages": [],
+                      "title": "Dreams Tonite",
+                      "type": "Song",
+                      "id": "926ce301-c412-41c0-aa89-c93b6ec9e72a",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "language": null
+                    },
+                    "begin": null,
+                    "attributes": [],
+                    "source-credit": "",
+                    "end": null
+                  }
+                ],
+                "isrcs": [
+                  "US3R41733402"
+                ],
+                "first-release-date": "2017-09-08",
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type": "Group",
+                      "disambiguation": "",
+                      "country": "CA",
+                      "name": "Alvvays",
+                      "sort-name": "Alvvays"
+                    },
+                    "name": "Alvvays"
+                  }
+                ]
+              },
+              "id": "10196209-7cda-4239-8496-a59a5a920f28",
+              "length": 196000,
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "artist": {
+                    "sort-name": "Alvvays",
+                    "disambiguation": "",
+                    "country": "CA",
+                    "name": "Alvvays",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "type": "Group"
+                  },
+                  "name": "Alvvays"
+                }
+              ],
+              "number": "2"
+            },
+            {
+              "length": 289000,
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "name": "Alvvays",
+                  "artist": {
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type": "Group",
+                    "sort-name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": "",
+                    "name": "Alvvays"
+                  }
+                }
+              ],
+              "number": "3",
+              "position": 3,
+              "title": "Plimsoll Punks",
+              "id": "9d82f011-25d7-41cf-85e6-9e99a9d7f8c2",
+              "recording": {
+                "relations": [
+                  {
+                    "type": "performance",
+                    "attribute-values": {},
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "target-credit": "",
+                    "source-credit": "",
+                    "end": null,
+                    "target-type": "work",
+                    "ended": false,
+                    "attribute-ids": {},
+                    "work": {
+                      "attributes": [],
+                      "relations": [
+                        {
+                          "attributes": [],
+                          "begin": null,
+                          "artist": {
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person",
+                            "sort-name": "O’Hanley, Alec",
+                            "disambiguation": "",
+                            "country": "CA",
+                            "name": "Alec O’Hanley"
+                          },
+                          "attribute-ids": {},
+                          "ended": false,
+                          "target-type": "artist",
+                          "end": null,
+                          "source-credit": "",
+                          "target-credit": "",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {}
+                        },
+                        {
+                          "target-credit": "",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "attributes": [],
+                          "begin": null,
+                          "artist": {
+                            "type": "Person",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "name": "Molly Rankin",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "sort-name": "Rankin, Molly"
+                          },
+                          "attribute-ids": {},
+                          "ended": false,
+                          "target-type": "artist",
+                          "end": null,
+                          "source-credit": ""
+                        }
+                      ],
+                      "disambiguation": "",
+                      "languages": [],
+                      "title": "Plimsoll Punks",
+                      "type": "Song",
+                      "id": "11f9365d-40e4-4347-972f-9851994c2336",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "language": null
+                    },
+                    "begin": null,
+                    "attributes": []
+                  }
+                ],
+                "length": 289586,
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "country": "CA",
+                      "disambiguation": "",
+                      "name": "Alvvays",
+                      "sort-name": "Alvvays",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type": "Group"
+                    },
+                    "name": "Alvvays",
+                    "joinphrase": ""
+                  }
+                ],
+                "disambiguation": "",
+                "first-release-date": "2017-09-08",
+                "isrcs": [
+                  "US3R41733403"
+                ],
+                "title": "Plimsoll Punks",
+                "video": false,
+                "id": "365a445b-e463-41f7-9e4a-d5fb10076cd9"
+              }
+            },
+            {
+              "position": 4,
+              "title": "Your Type",
+              "id": "a95ef706-5e88-4b89-868a-486d22fb84df",
+              "recording": {
+                "id": "87f1f245-7f84-4977-a4f2-8e698baa559a",
+                "video": false,
+                "title": "Your Type",
+                "isrcs": [
+                  "US3R41733404"
+                ],
+                "first-release-date": "2017-09-08",
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "disambiguation": "",
+                      "country": "CA",
+                      "name": "Alvvays",
+                      "sort-name": "Alvvays",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type": "Group"
+                    },
+                    "name": "Alvvays"
+                  }
+                ],
+                "length": 123546,
+                "relations": [
+                  {
+                    "target-credit": "",
+                    "direction": "forward",
+                    "type": "performance",
+                    "attribute-values": {},
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "work": {
+                      "language": null,
+                      "type": "Song",
+                      "id": "474ffdbf-3484-455a-b447-fa61247d5f1a",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "title": "Your Type",
+                      "languages": [],
+                      "disambiguation": "",
+                      "relations": [
+                        {
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "target-credit": "",
+                          "end": null,
+                          "source-credit": "",
+                          "attributes": [],
+                          "begin": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "type": "Person",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "sort-name": "O’Hanley, Alec",
+                            "name": "Alec O’Hanley",
+                            "disambiguation": "",
+                            "country": "CA"
+                          },
+                          "target-type": "artist",
+                          "ended": false
+                        },
+                        {
+                          "end": null,
+                          "source-credit": "",
+                          "begin": null,
+                          "attributes": [],
+                          "target-type": "artist",
+                          "ended": false,
+                          "artist": {
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin",
+                            "sort-name": "Rankin, Molly",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type": "Person"
+                          },
+                          "attribute-ids": {},
+                          "direction": "backward",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "target-credit": ""
+                        }
+                      ],
+                      "attributes": []
+                    },
+                    "begin": null,
+                    "attributes": [],
+                    "target-type": "work",
+                    "ended": false,
+                    "attribute-ids": {},
+                    "end": null,
+                    "source-credit": ""
+                  }
+                ]
+              },
+              "length": 123000,
+              "number": "4",
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "name": "Alvvays",
+                  "artist": {
+                    "type": "Group",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": "",
+                    "sort-name": "Alvvays"
+                  }
+                }
+              ]
+            },
+            {
+              "position": 5,
+              "title": "Not My Baby",
+              "id": "8335c08b-62ad-4791-a469-17635c90f79c",
+              "recording": {
+                "length": 256000,
+                "relations": [
+                  {
+                    "begin": null,
+                    "attributes": [],
+                    "work": {
+                      "language": null,
+                      "type": "Song",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "id": "49c64bec-dadf-4fc9-97ca-b78f15621591",
+                      "iswcs": [],
+                      "title": "Not My Baby",
+                      "languages": [],
+                      "disambiguation": "",
+                      "relations": [
+                        {
+                          "direction": "backward",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "target-credit": "",
+                          "end": null,
+                          "source-credit": "",
+                          "begin": null,
+                          "attributes": [],
+                          "target-type": "artist",
+                          "ended": false,
+                          "attribute-ids": {},
+                          "artist": {
+                            "type": "Person",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "name": "Alec O’Hanley",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "sort-name": "O’Hanley, Alec"
+                          }
+                        },
+                        {
+                          "target-credit": "",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "attributes": [],
+                          "begin": null,
+                          "artist": {
+                            "sort-name": "Rankin, Molly",
+                            "name": "Molly Rankin",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "type": "Person",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                          },
+                          "attribute-ids": {},
+                          "ended": false,
+                          "target-type": "artist",
+                          "end": null,
+                          "source-credit": ""
+                        }
+                      ],
+                      "attributes": []
+                    },
+                    "target-type": "work",
+                    "ended": false,
+                    "attribute-ids": {},
+                    "end": null,
+                    "source-credit": "",
+                    "target-credit": "",
+                    "direction": "forward",
+                    "attribute-values": {},
+                    "type": "performance",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0"
+                  }
+                ],
+                "isrcs": [
+                  "US3R41733405"
+                ],
+                "first-release-date": "2017-09-08",
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "sort-name": "Alvvays",
+                      "country": "CA",
+                      "disambiguation": "",
+                      "name": "Alvvays",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "type": "Group"
+                    },
+                    "name": "Alvvays"
+                  }
+                ],
+                "title": "Not My Baby",
+                "id": "d4cedd62-318b-4c94-85c4-5df1bdc08e0a",
+                "video": false
+              },
+              "length": 256000,
+              "artist-credit": [
+                {
+                  "joinphrase": "",
+                  "name": "Alvvays",
+                  "artist": {
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "type": "Group",
+                    "sort-name": "Alvvays",
+                    "disambiguation": "",
+                    "country": "CA",
+                    "name": "Alvvays"
+                  }
+                }
+              ],
+              "number": "5"
+            },
+            {
+              "length": 168000,
+              "artist-credit": [
+                {
+                  "artist": {
+                    "type": "Group",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "sort-name": "Alvvays",
+                    "name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": ""
+                  },
+                  "name": "Alvvays",
+                  "joinphrase": ""
+                }
+              ],
+              "number": "6",
+              "title": "Hey",
+              "position": 6,
+              "id": "35996707-bc54-42d4-a54d-7b946b209292",
+              "recording": {
+                "id": "33766568-20c3-4c0a-bb60-d79a6b91b0d8",
+                "video": false,
+                "title": "Hey",
+                "isrcs": [
+                  "US3R41733406"
+                ],
+                "first-release-date": "2017-09-08",
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "type": "Group",
+                      "sort-name": "Alvvays",
+                      "country": "CA",
+                      "disambiguation": "",
+                      "name": "Alvvays"
+                    },
+                    "name": "Alvvays",
+                    "joinphrase": ""
+                  }
+                ],
+                "disambiguation": "",
+                "length": 168746,
+                "relations": [
+                  {
+                    "attribute-ids": {},
+                    "target-type": "work",
+                    "ended": false,
+                    "work": {
+                      "title": "Hey",
+                      "languages": [],
+                      "language": null,
+                      "id": "3fdf9a5f-a3fb-442a-8e4f-2db36f720090",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "type": "Song",
+                      "relations": [
+                        {
+                          "ended": false,
+                          "target-type": "artist",
+                          "artist": {
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type": "Person",
+                            "sort-name": "O’Hanley, Alec",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Alec O’Hanley"
+                          },
+                          "attribute-ids": {},
+                          "begin": null,
+                          "attributes": [],
+                          "source-credit": "",
+                          "end": null,
+                          "target-credit": "",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "direction": "backward"
+                        },
+                        {
+                          "end": null,
+                          "source-credit": "",
+                          "begin": null,
+                          "attributes": [],
+                          "ended": false,
+                          "target-type": "artist",
+                          "artist": {
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type": "Person",
+                            "disambiguation": "",
+                            "country": "CA",
+                            "name": "Molly Rankin",
+                            "sort-name": "Rankin, Molly"
+                          },
+                          "attribute-ids": {},
+                          "direction": "backward",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "target-credit": ""
+                        }
+                      ],
+                      "attributes": [],
+                      "disambiguation": ""
+                    },
+                    "attributes": [],
+                    "begin": null,
+                    "source-credit": "",
+                    "end": null,
+                    "target-credit": "",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "attribute-values": {},
+                    "type": "performance",
+                    "direction": "forward"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "447bacaf-08a5-488c-a1cb-84c0a517af85",
+              "recording": {
+                "isrcs": [
+                  "US3R41733407"
+                ],
+                "first-release-date": "2017-09-08",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "name": "Alvvays",
+                    "artist": {
+                      "type": "Group",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Alvvays",
+                      "disambiguation": "",
+                      "country": "CA",
+                      "sort-name": "Alvvays"
+                    }
+                  }
+                ],
+                "disambiguation": "",
+                "length": 197706,
+                "relations": [
+                  {
+                    "source-credit": "",
+                    "end": null,
+                    "ended": false,
+                    "target-type": "work",
+                    "attribute-ids": {},
+                    "begin": null,
+                    "attributes": [],
+                    "work": {
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "id": "e1b85729-f9b0-453a-8197-e1c31264c9ae",
+                      "iswcs": [],
+                      "type": "Song",
+                      "language": null,
+                      "languages": [],
+                      "title": "Lollipop (Ode to Jim)",
+                      "disambiguation": "",
+                      "attributes": [],
+                      "relations": [
+                        {
+                          "attributes": [],
+                          "begin": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person",
+                            "sort-name": "O’Hanley, Alec",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Alec O’Hanley"
+                          },
+                          "ended": false,
+                          "target-type": "artist",
+                          "end": null,
+                          "source-credit": "",
+                          "target-credit": "",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {}
+                        },
+                        {
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "target-credit": "",
+                          "end": null,
+                          "source-credit": "",
+                          "attributes": [],
+                          "begin": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin",
+                            "sort-name": "Rankin, Molly",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person"
+                          },
+                          "target-type": "artist",
+                          "ended": false
+                        }
+                      ]
+                    },
+                    "attribute-values": {},
+                    "type": "performance",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "target-credit": ""
+                  }
+                ],
+                "id": "3d80485b-455b-4d02-9cb9-ab7c80198501",
+                "video": false,
+                "title": "Lollipop (Ode to Jim)"
+              },
+              "title": "Lollipop (Ode to Jim)",
+              "position": 7,
+              "number": "7",
+              "artist-credit": [
+                {
+                  "artist": {
+                    "type": "Group",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": "",
+                    "sort-name": "Alvvays"
+                  },
+                  "name": "Alvvays",
+                  "joinphrase": ""
+                }
+              ],
+              "length": 197000
+            },
+            {
+              "length": 183000,
+              "artist-credit": [
+                {
+                  "artist": {
+                    "type": "Group",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "name": "Alvvays",
+                    "disambiguation": "",
+                    "country": "CA",
+                    "sort-name": "Alvvays"
+                  },
+                  "name": "Alvvays",
+                  "joinphrase": ""
+                }
+              ],
+              "number": "8",
+              "position": 8,
+              "title": "Already Gone",
+              "recording": {
+                "relations": [
+                  {
+                    "direction": "forward",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "attribute-values": {},
+                    "type": "performance",
+                    "target-credit": "",
+                    "end": null,
+                    "source-credit": "",
+                    "work": {
+                      "languages": [],
+                      "title": "Already Gone",
+                      "type": "Song",
+                      "id": "b84ed358-1b73-4f77-a2bf-705dcfc15fb4",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [
+                        "T-922.528.337-4"
+                      ],
+                      "language": null,
+                      "attributes": [],
+                      "relations": [
+                        {
+                          "direction": "backward",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "target-credit": "",
+                          "end": null,
+                          "source-credit": "",
+                          "begin": null,
+                          "attributes": [],
+                          "ended": false,
+                          "target-type": "artist",
+                          "artist": {
+                            "name": "Alec O’Hanley",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "sort-name": "O’Hanley, Alec",
+                            "type": "Person",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df"
+                          },
+                          "attribute-ids": {}
+                        },
+                        {
+                          "target-type": "artist",
+                          "ended": false,
+                          "attribute-ids": {},
+                          "artist": {
+                            "type": "Person",
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "name": "Molly Rankin",
+                            "disambiguation": "",
+                            "country": "CA",
+                            "sort-name": "Rankin, Molly"
+                          },
+                          "begin": null,
+                          "attributes": [],
+                          "source-credit": "",
+                          "end": null,
+                          "target-credit": "",
+                          "type": "writer",
+                          "attribute-values": {},
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "direction": "backward"
+                        }
+                      ],
+                      "disambiguation": ""
+                    },
+                    "attributes": [],
+                    "begin": null,
+                    "attribute-ids": {},
+                    "ended": false,
+                    "target-type": "work"
+                  }
+                ],
+                "length": 183653,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "name": "Alvvays",
+                    "artist": {
+                      "sort-name": "Alvvays",
+                      "disambiguation": "",
+                      "country": "CA",
+                      "name": "Alvvays",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type": "Group"
+                    },
+                    "joinphrase": ""
+                  }
+                ],
+                "isrcs": [
+                  "US3R41733408"
+                ],
+                "first-release-date": "2017-09-08",
+                "title": "Already Gone",
+                "video": false,
+                "id": "68873ad7-3249-4018-980e-263ce1295035"
+              },
+              "id": "1c299b16-bcf5-4714-b1a0-6be3f2e7bd51"
+            },
+            {
+              "recording": {
+                "relations": [
+                  {
+                    "source-credit": "",
+                    "end": null,
+                    "attribute-ids": {},
+                    "ended": false,
+                    "target-type": "work",
+                    "attributes": [],
+                    "begin": null,
+                    "work": {
+                      "title": "Saved by a Waif",
+                      "languages": [],
+                      "language": null,
+                      "type": "Song",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "id": "ea1c74f8-bb52-4c5c-9f9b-75cc495b579f",
+                      "relations": [
+                        {
+                          "target-credit": "",
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "attributes": [],
+                          "begin": null,
+                          "artist": {
+                            "type": "Person",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "sort-name": "O’Hanley, Alec",
+                            "name": "Alec O’Hanley",
+                            "country": "CA",
+                            "disambiguation": ""
+                          },
+                          "attribute-ids": {},
+                          "target-type": "artist",
+                          "ended": false,
+                          "end": null,
+                          "source-credit": ""
+                        },
+                        {
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "direction": "backward",
+                          "target-credit": "",
+                          "source-credit": "",
+                          "end": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person",
+                            "sort-name": "Rankin, Molly",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin"
+                          },
+                          "ended": false,
+                          "target-type": "artist",
+                          "attributes": [],
+                          "begin": null
+                        }
+                      ],
+                      "attributes": [],
+                      "disambiguation": ""
+                    },
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "type": "performance",
+                    "attribute-values": {},
+                    "direction": "forward",
+                    "target-credit": ""
+                  }
+                ],
+                "length": 179480,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "artist": {
+                      "type": "Group",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "name": "Alvvays",
+                      "disambiguation": "",
+                      "country": "CA",
+                      "sort-name": "Alvvays"
+                    },
+                    "name": "Alvvays",
+                    "joinphrase": ""
+                  }
+                ],
+                "isrcs": [
+                  "US3R41733409"
+                ],
+                "first-release-date": "2017-09-08",
+                "title": "Saved by a Waif",
+                "video": false,
+                "id": "0a668d99-cad4-4af3-b02f-f7ae11fb53d7"
+              },
+              "id": "e2d3cb76-03ed-4fde-952c-6f34c3305d88",
+              "title": "Saved by a Waif",
+              "position": 9,
+              "number": "9",
+              "artist-credit": [
+                {
+                  "name": "Alvvays",
+                  "artist": {
+                    "type": "Group",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "sort-name": "Alvvays",
+                    "name": "Alvvays",
+                    "country": "CA",
+                    "disambiguation": ""
+                  },
+                  "joinphrase": ""
+                }
+              ],
+              "length": 179000
+            },
+            {
+              "position": 10,
+              "title": "Forget About Life",
+              "id": "703fb105-2219-46c5-801b-20dc87b0078f",
+              "recording": {
+                "title": "Forget About Life",
+                "video": false,
+                "id": "6ac065e4-0f0a-4f0b-b8f3-d76a1989a08e",
+                "relations": [
+                  {
+                    "source-credit": "",
+                    "end": null,
+                    "target-type": "work",
+                    "ended": false,
+                    "attribute-ids": {},
+                    "begin": null,
+                    "attributes": [],
+                    "work": {
+                      "disambiguation": "",
+                      "relations": [
+                        {
+                          "direction": "backward",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "target-credit": "",
+                          "end": null,
+                          "source-credit": "",
+                          "attributes": [],
+                          "begin": null,
+                          "attribute-ids": {},
+                          "artist": {
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Alec O’Hanley",
+                            "sort-name": "O’Hanley, Alec",
+                            "id": "e6ce60d3-f08d-4f02-837c-5a3022df17fd",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person"
+                          },
+                          "ended": false,
+                          "target-type": "artist"
+                        },
+                        {
+                          "artist": {
+                            "id": "3dda6037-415b-4ac3-9476-86db3385550a",
+                            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+                            "type": "Person",
+                            "sort-name": "Rankin, Molly",
+                            "country": "CA",
+                            "disambiguation": "",
+                            "name": "Molly Rankin"
+                          },
+                          "attribute-ids": {},
+                          "ended": false,
+                          "target-type": "artist",
+                          "attributes": [],
+                          "begin": null,
+                          "source-credit": "",
+                          "end": null,
+                          "target-credit": "",
+                          "type-id": "a255bca1-b157-4518-9108-7b147dc3fc68",
+                          "attribute-values": {},
+                          "type": "writer",
+                          "direction": "backward"
+                        }
+                      ],
+                      "attributes": [],
+                      "language": null,
+                      "type": "Song",
+                      "id": "a74cafda-b9ff-4ed1-97a4-fbc6a5b2b826",
+                      "type-id": "f061270a-2fd6-32f1-a641-f0f8676d14e6",
+                      "iswcs": [],
+                      "title": "Forget About Life",
+                      "languages": []
+                    },
+                    "attribute-values": {},
+                    "type": "performance",
+                    "type-id": "a3005666-a872-32c3-ad06-98af558e99b0",
+                    "direction": "forward",
+                    "target-credit": ""
+                  }
+                ],
+                "length": 162906,
+                "disambiguation": "",
+                "artist-credit": [
+                  {
+                    "joinphrase": "",
+                    "artist": {
+                      "sort-name": "Alvvays",
+                      "name": "Alvvays",
+                      "country": "CA",
+                      "disambiguation": "",
+                      "type": "Group",
+                      "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+                      "id": "99450990-b24e-4132-bb68-235f8c3e2564"
+                    },
+                    "name": "Alvvays"
+                  }
+                ],
+                "first-release-date": "2017-09-08",
+                "isrcs": [
+                  "US3R41733410"
+                ]
+              },
+              "length": 162000,
+              "number": "10",
+              "artist-credit": [
+                {
+                  "name": "Alvvays",
+                  "artist": {
+                    "sort-name": "Alvvays",
+                    "name": "Alvvays",
+                    "disambiguation": "",
+                    "country": "CA",
+                    "type": "Group",
+                    "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+                    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b"
+                  },
+                  "joinphrase": ""
+                }
+              ]
+            }
+          ],
+          "track-offset": 0,
+          "position": 1,
+          "title": "",
+          "track-count": 10,
+          "format-id": "907a28d9-b3b2-3ef6-89a8-7b18d91d4794",
+          "format": "Digital Media"
+        }
+      ],
+      "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+      "artist-credit": [
+        {
+          "joinphrase": "",
+          "name": "Alvvays",
+          "artist": {
+            "type": "Group",
+            "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+            "id": "99450990-b24e-4132-bb68-235f8c3e2564",
+            "sort-name": "Alvvays",
+            "name": "Alvvays",
+            "country": "CA",
+            "disambiguation": ""
+          }
+        }
+      ],
+      "text-representation": {
+        "language": "eng",
+        "script": "Latn"
+      },
+      "packaging-id": "119eba76-b343-3e02-a292-f0f00644bb9b",
+      "asin": null,
+      "release-events": [
+        {
+          "area": {
+            "sort-name": "[Worldwide]",
+            "name": "[Worldwide]",
+            "disambiguation": "",
+            "iso-3166-1-codes": [
+              "XW"
+            ],
+            "type": null,
+            "type-id": null,
+            "id": "525d4e18-3d00-31b9-a58b-a146a916de8f"
+          },
+          "date": "2017-09-08"
+        }
+      ]
+    }
+  }
+}

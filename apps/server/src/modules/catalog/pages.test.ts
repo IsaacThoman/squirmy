@@ -12,6 +12,7 @@ import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { ensureAlbumDetail, ensureArtistDetail } from '../enrichment/detail.js'
+import { recordCollectionPlay } from '../sessions/collection-plays.js'
 import { sectionOf, standingRows } from './pages.js'
 
 vi.mock('../enrichment/detail.js', () => ({
@@ -355,6 +356,7 @@ describe('catalog pages', () => {
     const liked = await createAlbum({ title: 'Liked' })
     const wanted = await createAlbum({ title: 'Wanted' })
     const skipped = await createAlbum({ title: 'Skipped' })
+    await recordCollectionPlay(fresh.id, { type: 'album', id: played.albumId, title: 'Played' }, Date.now() - 10 * 60_000)
     await createPlay({ userId: fresh.id, recordingId: played.tracks[0]!.recordingId, albumId: played.albumId, minutesAgo: 10 })
     await createPlay({ userId: fresh.id, recordingId: played.tracks[1]!.recordingId, albumId: played.albumId, minutesAgo: 5 })
     await createPlay({ userId: fresh.id, recordingId: played.tracks[1]!.recordingId, albumId: played.albumId, minutesAgo: 1 })
