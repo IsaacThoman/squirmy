@@ -1,13 +1,12 @@
 #if os(iOS)
 import SDWebImage
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /** What a browse cell sends back to its list: actions only, by the collection's key (`TileSpec.id`). */
 protocol BrowseCellDelegate: AnyObject {
   /** A tile or row was tapped: open its page. `item` is the list row it is in. */
   func browseOpen(_ tile: String, in item: String)
-  /** A finger landed on it: its page can start loading. */
-  func browsePressIn(_ tile: String, in item: String)
   func browseRequestMenu(_ tile: String, number: Int)
   func browse(_ tile: String, didSelect entry: String)
   /** A section title's button ("See all"). */
@@ -58,16 +57,34 @@ final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
 }
 
 /**
- * A control that dims what it shows while pressed (SwiftUI's plain button style) and says when a
- * finger lands on its cover (`pressArea`), as the React tile's cover did: a drag that starts on a
- * row's title to scroll the list starts no page loading.
+ * Hears a finger land on the list at once, before the scroll view hands the touch to a cell (it
+ * waits, to tell a tap from a scroll), and takes no part in what the touch then does.
  */
+final class TouchDownObserver: UIGestureRecognizer, UIGestureRecognizerDelegate {
+  var onTouchDown: ((CGPoint) -> Void)?
+
+  init() {
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesBegan = false
+    delaysTouchesEnded = false
+    delegate = self
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    if let touch = touches.first, let view { onTouchDown?(touch.location(in: view)) }
+    state = .failed
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+    true
+  }
+}
+
+/** A control that dims what it shows while pressed, as SwiftUI's plain button style does. */
 class BrowsePressControl: UIControl {
   var dims: [UIView] = []
   var onTap: (() -> Void)?
-  var onPressIn: (() -> Void)?
-  /** Where a finger landing says so (`onPressIn`); anywhere on the control without one. */
-  weak var pressArea: UIView?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -76,11 +93,6 @@ class BrowsePressControl: UIControl {
     accessibilityTraits = .button
   }
 
-  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-    let began = super.beginTracking(touch, with: event)
-    if began, pressArea.map({ $0.bounds.contains(touch.location(in: $0)) }) ?? true { onPressIn?() }
-    return began
-  }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
@@ -194,15 +206,10 @@ final class TileView: BrowsePressControl {
     addSubview(cover)
     _ = titles
     dims = [cover, titles.title, titles.subtitle, titles.pin]
-    pressArea = cover
     menu.preview = self
     onTap = { [weak self] in
       guard let self, let tile = self.tile else { return }
       self.delegate?.browseOpen(tile.id, in: self.item)
-    }
-    onPressIn = { [weak self] in
-      guard let self, let tile = self.tile, tile.zoom == true else { return }
-      self.delegate?.browsePressIn(tile.id, in: self.item)
     }
   }
 
@@ -279,6 +286,14 @@ final class TileRowCell: UICollectionViewCell {
     tiles.first { !$0.isHidden && $0.tile?.id == tile }?.cover
   }
 
+  /** The tile whose cover is at `point`, if it opens a page: a finger landing there starts loading it. */
+  func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
+    for view in tiles where !view.isHidden && view.tile?.zoom == true && view.cover.bounds.contains(view.cover.convert(point, from: self)) {
+      return view.tile.map { ($0.id, itemId) }
+    }
+    return nil
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     let height = contentView.bounds.height - BrowseMetrics.gridRowGap
@@ -321,7 +336,6 @@ final class CollectionRowCell: UICollectionViewCell {
     _ = titles
     button.addSubview(chevron)
     button.dims = [cover, titles.title, titles.subtitle, titles.pin, chevron]
-    button.pressArea = cover
     contentView.addSubview(menuButton)
     menuButton.showsMenuAsPrimaryAction = true
     contentView.addSubview(separator)
@@ -329,10 +343,6 @@ final class CollectionRowCell: UICollectionViewCell {
     button.onTap = { [weak self] in
       guard let self, let row = self.content?.browse?.row else { return }
       self.delegate?.browseOpen(row.id, in: self.itemId)
-    }
-    button.onPressIn = { [weak self] in
-      guard let self, let row = self.content?.browse?.row, row.zoom == true else { return }
-      self.delegate?.browsePressIn(row.id, in: self.itemId)
     }
   }
 
@@ -404,6 +414,12 @@ final class CollectionRowCell: UICollectionViewCell {
       chevron.frame = CGRect(x: buttonWidth - image.size.width, y: (height - image.size.height) / 2, width: image.size.width, height: image.size.height)
     }
     separator.frame = CGRect(x: size + BrowseMetrics.rowSpacing, y: height, width: bounds.width - size - BrowseMetrics.rowSpacing, height: hairline)
+  }
+
+  /** This row's collection, when `point` is on its cover and it opens a page. */
+  func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
+    guard let row = content?.browse?.row, row.zoom == true, cover.bounds.contains(cover.convert(point, from: self)) else { return nil }
+    return (row.id, itemId)
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
@@ -550,7 +566,7 @@ final class BrowseTitleCell: UICollectionViewCell {
   }
 }
 
-/** A rail's own scroll: a tile hears a finger land at once, and a drag that starts on it still scrolls. */
+/** A rail's own scroll: a drag that starts on a tile still scrolls. */
 final class RailCollectionView: UICollectionView {
   override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
@@ -604,7 +620,6 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
     layout.sectionInset = UIEdgeInsets(top: 0, left: Self.gutter, bottom: 0, right: Self.gutter)
     rail = RailCollectionView(frame: .zero, collectionViewLayout: layout)
     super.init(frame: frame)
-    rail.delaysContentTouches = false
     rail.backgroundColor = .clear
     // A tile taller than the rail (further along than it was measured over) draws past its bottom.
     rail.clipsToBounds = false
@@ -661,6 +676,14 @@ final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollec
   func cover(of tile: String) -> UIView? {
     for case let cell as RailTileCell in rail.visibleCells where cell.tile.tile?.id == tile { return cell.tile.cover }
     return nil
+  }
+
+  /** The tile whose cover is at `point`, if it opens a page. */
+  func pressTarget(at point: CGPoint) -> (tile: String, item: String)? {
+    guard !rail.isDecelerating, let indexPath = rail.indexPathForItem(at: rail.convert(point, from: self)),
+          let cell = rail.cellForItem(at: indexPath) as? RailTileCell, let tile = cell.tile.tile, tile.zoom == true,
+          cell.tile.cover.bounds.contains(cell.tile.cover.convert(point, from: self)) else { return nil }
+    return (tile.id, itemId)
   }
 
   /** The tiles on screen, for a scenario to aim at. */

@@ -50,18 +50,6 @@ final class ListCollectionView: UICollectionView {
   private(set) var moving = false
   var onMovingEnded: (() -> Void)?
 
-  /**
-   * A browse list's tiles hear a finger land at once, as React Native's scroll view let them (their
-   * page starts loading then), and a drag that starts on one still scrolls the list.
-   */
-  var landsOnControls = false {
-    didSet { delaysContentTouches = !landsOnControls }
-  }
-
-  override func touchesShouldCancel(in view: UIView) -> Bool {
-    landsOnControls || super.touchesShouldCancel(in: view)
-  }
-
   override func didMoveToWindow() {
     super.didMoveToWindow()
     updateEdgeEffect()
@@ -439,7 +427,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       return
     }
     snapshot = next
-    collectionView.landsOnControls = next.sections.contains { BrowseRegistrations.kinds.contains($0.kind ?? "") }
+    installBrowseTouches(next)
     specs = Dictionary(next.sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var items: [String: String] = [:]
     var diffable = NSDiffableDataSourceSnapshot<String, String>()
@@ -1487,6 +1475,33 @@ extension ListView: BrowseCellDelegate {
       for (tile, view) in views { found.append((tile, item, view.convert(view.bounds, to: window))) }
     }
     return found.sorted { $0.2.minY == $1.2.minY ? $0.2.minX < $1.2.minX : $0.2.minY < $1.2.minY }
+  }
+
+  /**
+   * A browse list hears a finger land on a tile's cover at once (its page starts loading then), as
+   * React Native's scroll view let the React tile hear it. Its cells still get their touches as a
+   * scroll view delays them, so a fling over song rows touches none of them.
+   */
+  fileprivate func installBrowseTouches(_ snapshot: ListSnapshot) {
+    guard snapshot.sections.contains(where: { BrowseRegistrations.kinds.contains($0.kind ?? "") }),
+          !(collectionView.gestureRecognizers ?? []).contains(where: { $0 is TouchDownObserver }) else { return }
+    let observer = TouchDownObserver()
+    observer.onTouchDown = { [weak self] point in self?.browseTouchDown(at: point) }
+    collectionView.addGestureRecognizer(observer)
+  }
+
+  private func browseTouchDown(at point: CGPoint) {
+    // A finger that lands to stop a fling opens nothing.
+    guard !collectionView.isDecelerating, let indexPath = collectionView.indexPathForItem(at: point), let cell = collectionView.cellForItem(at: indexPath) else { return }
+    let local = cell.convert(point, from: collectionView)
+    let target: (tile: String, item: String)?
+    switch cell {
+    case let cell as TileRowCell: target = cell.pressTarget(at: local)
+    case let cell as RailCell: target = cell.pressTarget(at: local)
+    case let cell as CollectionRowCell: target = cell.pressTarget(at: local)
+    default: target = nil
+    }
+    if let target { browsePressIn(target.tile, in: target.item) }
   }
 
   /** Back to the top, as a tab tapped again does. */
