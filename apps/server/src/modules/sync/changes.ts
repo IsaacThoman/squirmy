@@ -8,7 +8,7 @@ import { trackSummaries, type TrackRef } from '../catalog/summaries.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { playlistTrackRefs } from '../userdata/playlists.js'
 import { changeLimit, currentSeq, readLog } from './log.js'
-import { syncAlbums, syncArtists, syncLibrary, syncPlaylist, uniqueTracks } from './rows.js'
+import { libraryChange, syncAlbums, syncArtists, syncLibrary, syncPlaylist, uniqueTracks } from './rows.js'
 
 type Entry = NonNullable<Awaited<ReturnType<typeof readLog>>['entries']>[number]
 
@@ -156,8 +156,7 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
 
   if (entries.some(({ entity }) => entity === 'library')
     || response.removedAlbums.length || response.removedArtists.length || response.removedPlaylists.length) {
-    const library = await syncLibrary(userId)
-    if (library.hash !== query.library) response.library = library
+    response.library = libraryChange(await syncLibrary(userId), query.library)
   }
   if (entries.some(({ entity }) => entity === 'likes')) response.liked = await likedSummary(userId)
   return response
