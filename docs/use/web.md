@@ -88,7 +88,7 @@ From **Made for you** to **Most played**, the rows that hold what you usually pl
 
 Before you type, **Recently viewed** shows results you opened or played from Search. Use **×** beside a result to remove it, or **Clear all** to clear the list. Browse-by-genre tiles open your albums filtered to that genre. With neither, the page says what it is for. Recently viewed results are kept in this browser for your account.
 
-Album, artist, playlist and mix pages show a **Back to** breadcrumb when opened from another browsing page. **Back to Search** restores the same query, filters, and scroll position.
+Album, artist, playlist (Liked Songs too) and mix pages show a **Back to** breadcrumb when opened from another browsing page. **Back to Search** restores the same query, filters, and scroll position.
 
 ### Search and commands
 
