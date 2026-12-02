@@ -69,6 +69,14 @@ describe('createApiClient', () => {
     await expect(loose.catalog.trackSummaries({ tracks: [] })).resolves.toEqual({ tracks: [{ id: 'nope' }] })
   })
 
+  it('checks a snapshot page’s frame but takes its rows as they are', async () => {
+    const page = { seq: '4', library: null, albums: [{ id: 'kept as sent' }], artists: [], playlists: [], likes: [], tracks: [{ id: 'nope' }], nextCursor: null }
+    const api = createApiClient({ baseUrl: '', fetch: respond(200, page) })
+    await expect(api.sync.snapshot()).resolves.toEqual(page)
+    const broken = createApiClient({ baseUrl: '', fetch: respond(200, { ...page, seq: 4 }) })
+    await expect(broken.sync.snapshot()).rejects.toThrow()
+  })
+
   it('throws ApiError with the server code and calls onUnauthorized on 401', async () => {
     const onUnauthorized = vi.fn()
     const api = createApiClient({
@@ -113,6 +121,23 @@ describe('createApiClient', () => {
       `POST /api/v1/albums/${id}/acquire?origin=download`,
       `POST /api/v1/tracks/${id}/acquire?albumId=${id}&origin=library`,
       'GET /api/v1/imports?kind=acquisition',
+    ])
+  })
+
+  it('pages library sync, reads changes and hydrates track keys', async () => {
+    const rows = { seq: '123', albums: [], artists: [], playlists: [], likes: [], library: null, tracks: [] }
+    const fetch = respond(200, { tracks: [track] })
+    fetch.mockImplementationOnce(respond(200, { ...rows, nextCursor: 'page-2' }))
+    fetch.mockImplementationOnce(respond(200, { ...rows, resync: false, removedAlbums: [], removedArtists: [], removedPlaylists: [], liked: null }))
+    const api = createApiClient({ baseUrl: '', fetch })
+    expect((await api.sync.snapshot({ cursor: 'page-1' })).nextCursor).toBe('page-2')
+    expect((await api.sync.changes({ since: '123', library: 'library-hash' })).seq).toBe('123')
+    const keys = [`${id}|`]
+    expect((await api.sync.tracks({ keys })).tracks).toEqual([track])
+    expect(fetch.mock.calls.map(([url, init]) => [init.method, url, init.body])).toEqual([
+      ['GET', '/api/v1/sync/snapshot?cursor=page-1', undefined],
+      ['GET', '/api/v1/sync/changes?since=123&library=library-hash', undefined],
+      ['POST', '/api/v1/sync/tracks', JSON.stringify({ keys })],
     ])
   })
 
@@ -212,8 +237,12 @@ describe('the route manifest', () => {
     const api = createApiClient({ baseUrl: '', fetch, validate: false, xhr, formData: () => ({ append: () => {} }) })
     for (const [name, method] of methodsOf(api)) {
       calls.length = 0
-      // Every path parameter becomes "p", and bodies and queries are left out.
+      // Every path parameter becomes "p"; methods that validate input need valid bodies or queries.
       if (name === 'userdata.importHistory') await method('lastfm', { name: 'history.csv', data: 'scrobbles' })
+      else if (name === 'sync.snapshot') await method()
+      else if (name === 'sync.changes') await method({ since: '0' })
+      else if (name === 'sync.tracks') await method({ keys: [] })
+      else if (name === 'sync.rows') await method({})
       else await method('p', 'p')
       const [verb, pattern] = apiRoutes[name as keyof typeof apiRoutes].split(' ') as [string, string]
       expect(calls, name).toEqual([`${verb} /api/v1${pattern.replace(/:\w+/g, 'p')}`])
