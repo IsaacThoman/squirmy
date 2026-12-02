@@ -6,8 +6,9 @@ const joinsLibrary = (type: LikeEntityType) => type === 'track' || type === 'art
 
 /**
  * What a heart change shows at once, as the `patch` the server then sends. A saved track or
- * artist is in the library; after a removal only the server knows whether it still is (on the
- * collection, on a saved album), so `inLibrary` waits for its patch.
+ * artist is in the library; after a removal only the server knows whether it still is (a song
+ * of a saved album, or the server's collection for a user who includes it), so `inLibrary`
+ * waits for its patch.
  */
 export function heartFields(type: LikeEntityType, liked: boolean): EntityFields {
   return liked && joinsLibrary(type) ? { liked, inLibrary: true } : { liked }
