@@ -121,8 +121,8 @@ type DetailProps = {
    * background under the collection's tint.
    */
   backdrop?: Artwork | null;
-  /** Lines under the facts, such as the quality and the song count. With them the title block sits beside the cover. */
-  details?: ReactNode;
+  /** Lines under the facts, such as the format and the song count. With them the title block sits beside the cover. */
+  details?: AlbumMetadataProps['details'];
 };
 
 /**
@@ -175,7 +175,7 @@ function DetailPageContent({
     <CollectionCover item={item} size={artSize} radius={artRadius} />
   </ZoomTarget>;
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
-    details={details && <View style={beside ? styles.besideDetails : styles.centeredDetails}>{details}</View>} />;
+    details={details} />;
   const header = <>
     <View style={[styles.header, { paddingTop: top + albumNavSize + (beside ? 18 : 12) }]}>
       {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
@@ -263,12 +263,6 @@ function TrackSection({ title, detail, onSeeAll, children }: { title: string; de
     <SectionTitle title={title} detail={detail} onPress={onSeeAll} style={styles.trackListTitle} />
     {children && <View style={styles.trackList}>{children}</View>}
   </View>;
-}
-
-/** The count in a page's header, in Apple Music's small capitals: "11 SONGS · 41 MIN". VoiceOver reads it as written. */
-function SongCountLine({ text }: { text: string }) {
-  const styles = useStyles();
-  return <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.songCount} accessibilityLabel={text}>{text.toUpperCase()}</Text>;
 }
 
 function share(message: string) {
@@ -400,12 +394,12 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
-    details={<>
-      {/* The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name. */}
-      {format && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText} accessibilityLabel={format.accessibilityLabel}>{format.label}</Text>}
-      {note && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.detailText}>{note}</Text>}
-      {tracks.length > 0 && <SongCountLine text={songCount(tracks, data.durationMs)} />}
-    </>}
+    details={[
+      // The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name.
+      format && { text: format.label, spoken: format.accessibilityLabel },
+      note ? { text: note } : null,
+      tracks.length > 0 && { text: songCount(tracks, data.durationMs) },
+    ]}
     buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
     nav={[
       // The heart saves the album to the library. The placeholder does not know whether it is saved.
@@ -589,7 +583,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   });
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
-    details={tracks.length > 0 && <SongCountLine text={songCount(tracks, undefined, complete)} />}
+    details={[tracks.length > 0 && { text: songCount(tracks, undefined, complete) }]}
     nav={[
       download?.nav ?? false,
       menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
@@ -717,8 +711,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playlistItem = playlistCollection(data, link);
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
     // The tile's summary counts the songs too, so the header is the same before and after they load.
-    details={tracks.length > 0 ? <SongCountLine text={songCount(tracks, data.durationMs)} />
-      : placeholder && data.trackCount > 0 && <SongCountLine text={songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true })} />}
+    details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs) }
+      : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }) }]}
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
     description={data.description}
     status={<>{failure && <FailureLine message={failure} />}{control.status}</>}
@@ -1114,11 +1108,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
   besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
-  besideDetails: { alignSelf: 'stretch', gap: 3, marginTop: 4 },
-  centeredDetails: { alignItems: 'center', gap: 3, marginTop: 4 },
-  detailText: { color: colors.muted, fontSize: 15, lineHeight: 20 },
-  // Apple Music's count under the facts: small capitals, spaced, a step quieter than the facts.
-  songCount: { color: colors.muted, fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.6, marginTop: 2 },
   albumTracks: { marginTop: 22, marginHorizontal: songListInset },
   songsGap: { height: 18 },
   similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
