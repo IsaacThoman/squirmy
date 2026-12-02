@@ -198,6 +198,7 @@ final class TileView: BrowsePressControl {
   private(set) var tile: TileSpec?
   private var size: CGFloat = 0
   private var category = UIContentSizeCategory.large
+  private var pill = false
   weak var delegate: BrowseCellDelegate? {
     didSet { menu.delegate = delegate }
   }
@@ -218,14 +219,33 @@ final class TileView: BrowsePressControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory) {
+  func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory, pill: Bool = false) {
     self.item = item
-    let changed = tile != self.tile || size != self.size || category != self.category
+    let changed = tile != self.tile || size != self.size || category != self.category || pill != self.pill
     self.tile = tile
     self.size = size
     self.category = category
-    cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
+    self.pill = pill
     titles.configure(tile, colors: colors, category: category, titleLines: BrowseMetrics.titleLines(category), subtitleLines: BrowseMetrics.subtitleLines(category))
+    if pill {
+      // A pill: its cover as tall as it (inset when round), and two lines of its title beside it with no subtitle.
+      cover.configure(tile.cover, size: pillCoverSide(tile), colors: colors, dim: tile.dim == true)
+      let font = BrowseMetrics.pillTitleFont(category)
+      titles.title.numberOfLines = 2
+      titles.title.attributedText = BrowseMetrics.lines(tile.title, font: font, spacing: 0, color: tile.dim == true ? colors.fadedTitle : .label)
+      titles.title.lineBreakMode = .byTruncatingTail
+      backgroundColor = colors.chip
+      layer.cornerRadius = BrowseMetrics.pillRadius
+      layer.cornerCurve = .continuous
+      clipsToBounds = true
+    } else {
+      cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
+      backgroundColor = nil
+      layer.cornerRadius = 0
+      clipsToBounds = false
+    }
+    titles.subtitle.isHidden = pill
+    if pill { titles.pin.isHidden = true }
     // A station while another starts, or offline: it takes no touches, and looks as it did.
     isEnabled = tile.disabled != true
     accessibilityLabel = tile.label ?? tile.title
@@ -244,9 +264,26 @@ final class TileView: BrowsePressControl {
     if changed { setNeedsLayout() }
   }
 
+  /** A pill's cover: as tall as the pill, or inset from its edges when round (an artist's). */
+  private func pillCoverSide(_ tile: TileSpec) -> CGFloat {
+    let height = BrowseMetrics.pillTileHeight(category)
+    return tile.cover.round == true ? height - BrowseMetrics.pillInset * 2 : height
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     guard let tile else { return }
+    if pill {
+      let height = bounds.height
+      let side = pillCoverSide(tile)
+      let inset = tile.cover.round == true ? BrowseMetrics.pillInset : 0
+      cover.frame = CGRect(x: inset, y: (height - side) / 2, width: side, height: side)
+      let x = inset + side + BrowseMetrics.pillTextGap
+      let width = max(0, bounds.width - x - BrowseMetrics.pillTextGap)
+      let titleHeight = ceil(titles.title.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+      titles.title.frame = CGRect(x: x, y: (height - titleHeight) / 2, width: width, height: titleHeight)
+      return
+    }
     cover.frame = CGRect(x: 0, y: 0, width: size, height: size)
     let titleHeight = BrowseMetrics.titleHeight(tile.title, width: size, lines: BrowseMetrics.titleLines(category), category: category)
     let subtitleHeight = BrowseMetrics.subtitleHeight(tile.subtitle, width: size - BrowseMetrics.pinWidth(tile.pinned),
@@ -263,12 +300,14 @@ final class TileRowCell: UICollectionViewCell {
   private(set) var content: ItemContent?
   private var tiles: [TileView] = []
   private var size: CGFloat = 0
+  private var pill = false
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     itemId = id
     self.content = content
     let specs = content?.browse?.tiles ?? []
     size = CGFloat(content?.browse?.size ?? 0)
+    pill = content?.browse?.pill == true
     while tiles.count < specs.count {
       let tile = TileView()
       contentView.addSubview(tile)
@@ -278,7 +317,7 @@ final class TileRowCell: UICollectionViewCell {
       tile.delegate = delegate
       if index < specs.count {
         tile.isHidden = false
-        tile.configure(specs[index], size: size, item: id, colors: colors, category: category)
+        tile.configure(specs[index], size: size, item: id, colors: colors, category: category, pill: pill)
       } else {
         tile.isHidden = true
       }
@@ -302,9 +341,12 @@ final class TileRowCell: UICollectionViewCell {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let height = contentView.bounds.height - BrowseMetrics.gridRowGap
+    // A row of pills may have room above it, standing in for a section title it has none of.
+    let top = pill ? CGFloat(content?.browse?.top ?? 0) : 0
+    let height = contentView.bounds.height - top - (pill ? BrowseMetrics.pillGap : BrowseMetrics.gridRowGap)
+    let gap = pill ? BrowseMetrics.pillGap : BrowseMetrics.tileGap
     for (index, tile) in tiles.enumerated() where !tile.isHidden {
-      tile.frame = CGRect(x: CGFloat(index) * (size + BrowseMetrics.tileGap), y: 0, width: size, height: max(0, height))
+      tile.frame = CGRect(x: CGFloat(index) * (size + gap), y: top, width: size, height: max(0, height))
     }
   }
 
