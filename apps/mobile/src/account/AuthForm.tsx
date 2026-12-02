@@ -25,9 +25,11 @@ export type AuthFieldProps = {
   autoFocus?: boolean;
   ref?: Ref<FieldHandle>;
 };
-/** `busyTitle` replaces the title while `busy`, next to a spinner. */
-export type AuthSubmitProps = { title: string; busyTitle?: string; busy?: boolean; disabled?: boolean; onPress: () => void };
-export type AuthLinkProps = { title: string; icon?: string; onPress: () => void };
+/** `busyTitle` replaces the title while `busy`, next to a spinner. `destructive` is red, for deleting an account. */
+export type AuthSubmitProps = { title: string; busyTitle?: string; busy?: boolean; disabled?: boolean; destructive?: boolean; onPress: () => void };
+export type AuthLinkProps = { title: string; icon?: string; destructive?: boolean; onPress: () => void };
+/** A paragraph in a section, such as the admin's message to people waiting for approval. */
+export type AuthNoteProps = { text: string };
 export type AuthServerProps = { server: Server; onChange: () => void };
 
 const inputProps: Record<FieldKind, TextInputProps> = {
@@ -74,23 +76,29 @@ export function AuthField({ kind, placeholder, value, onChange, onSubmit, autoFo
     style={styles.input} {...inputProps[kind]} />;
 }
 
-export function AuthSubmit({ title, busyTitle, busy, disabled, onPress }: AuthSubmitProps) {
+export function AuthSubmit({ title, busyTitle, busy, disabled, destructive, onPress }: AuthSubmitProps) {
   const colors = useColors();
   const styles = useStyles();
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={disabled || busy}
-    onPress={onPress} style={({ pressed }) => [styles.submit, disabled && !busy && styles.disabled, pressed && styles.pressed]}>
+    onPress={onPress} style={({ pressed }) => [styles.submit, destructive && { backgroundColor: colors.danger }, disabled && !busy && styles.disabled, pressed && styles.pressed]}>
     {busy && <ActivityIndicator size="small" color={colors.onAccent} />}
     <Text style={styles.submitTitle}>{busy ? busyTitle ?? title : title}</Text>
   </Pressable>;
 }
 
-export function AuthLink({ title, icon, onPress }: AuthLinkProps) {
+export function AuthLink({ title, icon, destructive, onPress }: AuthLinkProps) {
   const colors = useColors();
   const styles = useStyles();
+  const color = destructive ? colors.danger : colors.accent;
   return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
-    {icon && <Icon name={icon} size={17} color={colors.accent} />}
-    <Text style={styles.linkTitle}>{title}</Text>
+    {icon && <Icon name={icon} size={17} color={color} />}
+    <Text style={[styles.linkTitle, { color }]}>{title}</Text>
   </Pressable>;
+}
+
+export function AuthNote({ text }: AuthNoteProps) {
+  const styles = useStyles();
+  return <Text style={styles.note}>{text}</Text>;
 }
 
 export function AuthServer({ server, onChange }: AuthServerProps) {
@@ -127,6 +135,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   pressed: { opacity: 0.72 },
   link: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   linkTitle: { color: colors.accent, fontSize: 15, fontWeight: '600' },
+  note: { color: colors.text, fontSize: 15, lineHeight: 21, padding: 14 },
   server: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
   serverIcon: { width: 36, height: 36, borderRadius: 8, backgroundColor: colors.selection, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1, gap: 2 },

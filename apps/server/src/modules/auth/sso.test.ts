@@ -43,7 +43,7 @@ describe('single sign-on', () => {
     ssoIssuerUrl: provider.issuer,
     ssoClientId: provider.clientId,
     ssoClientSecret: provider.clientSecret,
-    ssoAutoCreateUsers: false,
+    newAccounts: 'off',
     ssoAllowedGroups: '',
     passwordLoginDisabled: false,
     ...patch,
@@ -97,7 +97,7 @@ describe('single sign-on', () => {
   })
 
   it('creates an account when allowed, with the code flow, PKCE, state and nonce', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     const first = await roundTrip({ sub: 'u-ada', preferred_username: 'ada', name: 'Ada Lovelace', email: 'ada@example.com', email_verified: true }, '?next=/album/x')
     const authorize = new URL(location(first.start))
     expect(Object.fromEntries(authorize.searchParams)).toMatchObject({ client_id: 'squirmy', response_type: 'code', scope: 'openid profile email', code_challenge_method: 'S256' })
@@ -118,9 +118,21 @@ describe('single sign-on', () => {
     expect(body(await call({ url: '/api/v1/auth/me', headers: bearer(sessionCookie(again.callback)!.value) }), User).id).toBe(me.id)
   })
 
-  it('refuses someone without an account unless creating them is on, and a taken username', async () => {
+  it('makes a new account wait for approval when the server’s new accounts need it', async () => {
+    await settings({ newAccounts: 'approval' })
+    const first = await roundTrip({ sub: 'u-wait', preferred_username: 'wait' })
+    expect(first.to).toBe('/')
+    const headers = bearer(sessionCookie(first.callback)!.value)
+    expect(body(await call({ url: '/api/v1/auth/me', headers }), User)).toMatchObject({ username: 'wait', role: 'pending' })
+    expect(errorCode(await call({ url: '/api/v1/auth/sessions', headers }), 403)).toBe('pending_approval')
+    // Signing in again finds the same waiting account.
+    const again = await roundTrip({ sub: 'u-wait', preferred_username: 'wait' })
+    expect(body(await call({ url: '/api/v1/auth/me', headers: bearer(sessionCookie(again.callback)!.value) }), User).role).toBe('pending')
+  })
+
+  it('refuses someone without an account while new accounts are off, and a taken username', async () => {
     expect((await roundTrip({ sub: 'u-nobody', preferred_username: 'nobody' })).to).toBe('/login?sso_error=sso_no_account')
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     await insertUser(db, { username: 'taken', password, role: 'member' })
     expect((await roundTrip({ sub: 'u-taken', preferred_username: 'TAKEN' })).to).toBe('/login?sso_error=sso_username_taken')
     expect((await roundTrip({ sub: 'u-bad', preferred_username: '@@' })).to).toBe('/login?sso_error=sso_username_invalid')
@@ -149,14 +161,14 @@ describe('single sign-on', () => {
   })
 
   it('requires an allowed group, from the ID token or userinfo', async () => {
-    await settings({ ssoAutoCreateUsers: true, ssoAllowedGroups: 'music, admins' })
+    await settings({ newAccounts: 'open', ssoAllowedGroups: 'music, admins' })
     expect((await roundTrip({ sub: 'u-outsider', preferred_username: 'outsider', groups: ['other'] })).to).toBe('/login?sso_error=sso_not_allowed')
     provider.userinfo.set('u-member', { groups: ['music'] })
     expect((await roundTrip({ sub: 'u-member', preferred_username: 'member' })).to).toBe('/')
   })
 
   it('refuses a callback without the browser cookie, a reused state, a forged ID token and a cancelled sign-in', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     const start = await call({ url: '/api/v1/auth/sso/start' })
     const back = provider.approve(location(start), { sub: 'u-linus', preferred_username: 'linus' })
     // Another browser (a link sent to someone else) has no cookie for it.
@@ -184,26 +196,26 @@ describe('single sign-on', () => {
   })
 
   it('refuses a wrong client secret', async () => {
-    await settings({ ssoAutoCreateUsers: true, ssoClientSecret: 'not-the-secret' })
+    await settings({ newAccounts: 'open', ssoClientSecret: 'not-the-secret' })
     expect((await roundTrip({ sub: 'u-secret', preferred_username: 'secret' })).to).toBe('/login?sso_error=sso_failed')
   })
 
   it('lands only on paths of this app', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     for (const next of ['//evil.example.com', 'https://evil.example.com', '/\\evil.example.com']) {
       expect((await roundTrip({ sub: 'u-next', preferred_username: 'next' }, `?next=${encodeURIComponent(next)}`)).to).toBe('/')
     }
   })
 
   it('refuses a disabled account', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     await roundTrip({ sub: 'u-off', preferred_username: 'off' })
     await db.update(users).set({ disabledAt: new Date() }).where(eq(users.usernameKey, 'off'))
     expect((await roundTrip({ sub: 'u-off', preferred_username: 'off' })).to).toBe('/login?sso_error=account_disabled')
   })
 
   it('hands the iOS app a one-time code for its own scheme only', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     expect(errorCode(await call({ url: '/api/v1/auth/sso/start?client=native&redirect=https://evil.example.com' }), 400)).toBe('invalid_redirect')
     expect(errorCode(await call({ url: '/api/v1/auth/sso/start?client=native&redirect=squirmy://elsewhere' }), 400)).toBe('invalid_redirect')
 
@@ -225,7 +237,7 @@ describe('single sign-on', () => {
     expect(signedIn.user.username).toBe('phone')
     expect(errorCode(await call({ method: 'POST', url: '/api/v1/auth/sso/exchange', payload: { code: next, verifier, device } }), 401)).toBe('invalid_challenge')
 
-    await settings({ ssoAutoCreateUsers: false })
+    await settings({ newAccounts: 'off' })
     expect((await roundTrip({ sub: 'u-new-app', preferred_username: 'y' }, `?client=native&redirect=${encodeURIComponent('squirmy://auth/sso')}`)).to).toBe('squirmy://auth/sso?error=sso_no_account')
   })
 
@@ -256,7 +268,7 @@ describe('single sign-on', () => {
   })
 
   it('keeps the only way into an account', async () => {
-    await settings({ ssoAutoCreateUsers: true })
+    await settings({ newAccounts: 'open' })
     const trip = await roundTrip({ sub: 'u-only', preferred_username: 'only' })
     const headers = bearer(sessionCookie(trip.callback)!.value)
     const [identity] = body(await call({ url: '/api/v1/auth/security', headers }), AccountSecurity).ssoIdentities
@@ -282,7 +294,7 @@ describe('single sign-on', () => {
 
     expect(errorCode(await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'listener', password } }), 403)).toBe('password_login_disabled')
     expect(errorCode(await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'margaret', password } }), 403)).toBe('password_login_disabled')
-    expect(errorCode(await call({ method: 'POST', url: '/api/v1/auth/register', payload: { username: 'newbie', password, inviteCode: 'x' } }), 403)).toBe('password_login_disabled')
+    expect(errorCode(await call({ method: 'POST', url: '/api/v1/auth/signup', payload: { username: 'newbie', password } }), 403)).toBe('password_login_disabled')
     // Single sign-on cannot be switched off from under it.
     expect(errorCode(await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers, payload: { ssoEnabled: false } }), 409)).toBe('sso_required')
 

@@ -5,8 +5,8 @@ import {
 } from './accounts';
 import type { Server } from './server';
 
-const home: Server = { url: 'https://music.home', name: 'Home', version: '1.0.0', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false };
-const club: Server = { url: 'http://192.168.1.20:4747', name: 'Club', version: '1.2.0', registrationRequiresInvite: false, wantlistEnabled: true, sharingEnabled: true };
+const home: Server = { url: 'https://music.home', name: 'Home', version: '1.0.0', newAccounts: 'approval' as const, pendingMessage: 'Hang on.', wantlistEnabled: false, sharingEnabled: false };
+const club: Server = { url: 'http://192.168.1.20:4747', name: 'Club', version: '1.2.0', newAccounts: 'open' as const, pendingMessage: 'Hang on.', wantlistEnabled: true, sharingEnabled: true };
 
 function user(id: string, username = id): User {
   return { id, username, displayName: null, role: 'member', canAcquire: false } as unknown as User;
@@ -55,6 +55,15 @@ describe('AccountStore', () => {
     const again = store(backend).store;
     expect(await again.load()).toEqual({ server: home, token: 't1', user: user('u1', 'ada') });
     expect(again.getSnapshot()).toMatchObject([{ key: accountKey(home.url, 'u1'), signedIn: true, current: true }]);
+  });
+
+  it('keeps an account waiting for approval, so the next launch still waits signed in', async () => {
+    const { store: accounts, backend } = store();
+    await accounts.load();
+    const waiting = { ...user('u1', 'ada'), role: 'pending' } as User;
+    accounts.follow({ status: 'pending', server: home, token: 't1', user: waiting });
+    await settle();
+    expect(await store(backend).store.load()).toEqual({ server: home, token: 't1', user: waiting });
   });
 
   it('keeps every account signed in to, with its own token, and the one in use first', async () => {

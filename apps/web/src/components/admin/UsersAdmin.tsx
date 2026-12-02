@@ -1,13 +1,12 @@
-import { CreateInviteRequest, CreateUserRequest, Password, UpdateUserRequest, type Invite, type User, type UserRole, type UserSecurity } from '@squirmy/contracts'
-import { Check, Copy, KeyRound, MonitorSmartphone, MoreHorizontal, Pencil, Plus, ShieldCheck, ShieldOff, Ticket, Trash2, UserCheck, UserPlus, UserX } from 'lucide-react'
+import { ApproveUserRequest, CreateUserRequest, Password, UpdateUserRequest, type AssignableRole, type User, type UserSecurity } from '@squirmy/contracts'
+import { Check, KeyRound, MonitorSmartphone, MoreHorizontal, Pencil, ShieldCheck, ShieldOff, Trash2, UserCheck, UserPlus, UserX } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { useFormSubmit } from '@/api/errors'
 import { SessionList } from '@/components/settings/SessionList'
 import { Button } from '@/components/ui/button'
-import { CopyField } from '@/components/ui/copy-field'
 import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
-import { Badge, EmptyState, Separator, Skeleton } from '@/components/ui/feedback'
+import { Badge, Separator, Skeleton } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { Field, Input } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
@@ -18,21 +17,20 @@ import { formatDate, formatRelative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { AdminHeader, DialogForm } from './AdminLayout'
 import { useNote } from './note'
-import { cardClass, DataTable, InlineNote, OptionGroup, OptionRow, Panel, Td, Th, Tr } from './Panel'
+import { DataTable, InlineNote, OptionGroup, OptionRow, Panel, Td, Th, Tr } from './Panel'
 
 type UsersAdminProps = {
   /** Undefined while loading. */
   users: User[] | undefined
-  invites: Invite[] | undefined
   currentUserId: string
-  inviteLink: (invite: Invite) => string
   onCreateUser: (request: z.input<typeof CreateUserRequest>) => Promise<unknown>
   onUpdateUser: (userId: string, patch: UpdateUserRequest) => Promise<unknown>
+  /** Deletes an account; denying one that waits for approval is the same. */
   onDeleteUser: (userId: string) => Promise<unknown>
-  onCreateInvite: (request: CreateInviteRequest) => Promise<Invite>
-  onRevokeInvite: (inviteId: string) => Promise<unknown>
-  /** Said in place of each table's rows when its first read failed; the other table stays usable. */
-  failures?: Partial<Record<'users' | 'invites', ReactNode>>
+  /** Lets an account waiting for approval in, with the role and permissions picked. */
+  onApproveUser: (userId: string, request: ApproveUserRequest) => Promise<unknown>
+  /** Said in place of the rows when the first read failed. */
+  failures?: Partial<Record<'users', ReactNode>>
   /** The user whose sign-ins are shown, and what the page read of them (undefined while loading). */
   security: { userId: string; data: UserSecurity | undefined; failure?: ReactNode } | null
   onShowSecurity: (userId: string | null) => void
@@ -41,12 +39,12 @@ type UsersAdminProps = {
   onResetTwoFactor: (userId: string) => Promise<unknown>
 }
 
-type UserDialog = { kind: 'edit' | 'password' | 'disable' | 'delete'; user: User } | { kind: 'create' | 'invite' } | { kind: 'revoke'; invite: Invite }
+type UserDialog = { kind: 'edit' | 'password' | 'disable' | 'delete' | 'approve' | 'deny'; user: User } | { kind: 'create' }
 
 const roleOptions = [{ value: 'member', label: 'Member' }, { value: 'admin', label: 'Admin' }] as const
 
 export function UsersAdmin({
-  users, invites, currentUserId, inviteLink, onCreateUser, onUpdateUser, onDeleteUser, onCreateInvite, onRevokeInvite, failures,
+  users, currentUserId, onCreateUser, onUpdateUser, onDeleteUser, onApproveUser, failures,
   security, onShowSecurity, onRevokeUserSession, onRevokeUserSessions, onResetTwoFactor,
 }: UsersAdminProps) {
   const [dialog, setDialog] = useState<UserDialog | null>(null)
@@ -65,15 +63,49 @@ export function UsersAdmin({
     setNoted(user.id)
     setNote({ tone: 'info', text: 'Password changed. They were signed out everywhere.' })
   }
+  const waiting = users?.filter(user => user.role === 'pending')
+  const members = users?.filter(user => user.role !== 'pending')
   return (
     <div>
-      <AdminHeader title="Users & invites" description="Everyone shares one library. Likes, playlists, history and playback are each person’s own.">
-        <Button size="sm" variant="outline" onClick={() => setDialog({ kind: 'create' })}><UserPlus />Add user</Button>
-        <Button size="sm" variant="primary" onClick={() => setDialog({ kind: 'invite' })}><Plus />Invite someone</Button>
+      <AdminHeader title="Users" description="Everyone shares one library. Likes, playlists, history and playback are each person’s own.">
+        <Button size="sm" variant="primary" onClick={() => setDialog({ kind: 'create' })}><UserPlus />Add user</Button>
       </AdminHeader>
 
       <div className="flex flex-col gap-7">
-        <Panel title={<>Users{users && <span className="ml-1.5 font-normal tabular text-muted-foreground">{users.length}</span>}</>}>
+        {!!waiting?.length && (
+          <Panel
+            title={<>Waiting for approval<span className="ml-1.5 font-normal tabular text-muted-foreground">{waiting.length}</span></>}
+            description="They signed up and can’t listen until you approve them."
+          >
+            <DataTable>
+              <tbody>
+                {waiting.map(user => (
+                  <Tr key={user.id}>
+                    <Td className="w-full max-w-0">
+                      <span className="flex items-center gap-2.5">
+                        <Avatar user={user} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{name(user)}</span>
+                          <span className="block truncate text-xs text-muted-foreground" title={`@${user.username}`}>@{user.username} · signed up {formatRelative(user.createdAt)}</span>
+                        </span>
+                      </span>
+                    </Td>
+                    <Td className="py-1">
+                      <span className="flex items-center justify-end gap-1">
+                        <Button size="sm" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setDialog({ kind: 'deny', user })}>
+                          <UserX className="sm:hidden" /><span className="max-sm:sr-only">Deny</span>
+                        </Button>
+                        <Button size="sm" variant="primary" onClick={() => setDialog({ kind: 'approve', user })}><Check />Approve…</Button>
+                      </span>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </DataTable>
+          </Panel>
+        )}
+
+        <Panel title={<>Users{members && <span className="ml-1.5 font-normal tabular text-muted-foreground">{members.length}</span>}</>}>
           <DataTable>
             <thead>
               <tr className="border-b">
@@ -84,8 +116,8 @@ export function UsersAdmin({
               </tr>
             </thead>
             <tbody>
-              {!users && <LoadingRows columns={4} failure={failures?.users} />}
-              {users?.map(user => {
+              {!members && <LoadingRows columns={4} failure={failures?.users} />}
+              {members?.map(user => {
                 const access = (
                   <>
                     <Badge tone={user.role === 'admin' ? 'accent' : 'neutral'} className="capitalize">{user.role}</Badge>
@@ -99,9 +131,7 @@ export function UsersAdmin({
                     {/* The one column that gives way: it takes what the others leave and cuts long names short. */}
                     <Td className="w-full max-w-0">
                       <span className="flex items-center gap-2.5">
-                        <span aria-hidden className={cn('flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-medium', user.role === 'admin' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground', user.disabled && 'opacity-50')}>
-                          {name(user).slice(0, 1).toUpperCase()}
-                        </span>
+                        <Avatar user={user} />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-2">
                             <span className={cn('truncate font-medium', user.disabled && 'text-muted-foreground line-through')}>{name(user)}</span>
@@ -139,56 +169,18 @@ export function UsersAdmin({
           </DataTable>
         </Panel>
 
-        <Panel title="Invites" description="Share a link. Each one works once.">
-          {invites?.length === 0 ? (
-            <EmptyState className={cn(cardClass, 'py-10')} icon={<Ticket />} title="No invites" description="Create one to let someone join." />
-          ) : (
-            <DataTable>
-              <thead>
-                <tr className="border-b">
-                  <Th className="w-full">Code</Th>
-                  <Th className="max-sm:hidden">Role</Th>
-                  <Th className="max-sm:hidden">Status</Th>
-                  <Th><span className="sr-only">Actions</span></Th>
-                </tr>
-              </thead>
-              <tbody>
-                {!invites && <LoadingRows columns={4} failure={failures?.invites} />}
-                {invites?.map(invite => {
-                  const state = inviteState(invite)
-                  const status = state === 'used' ? `Used by @${invite.usedBy}` : invite.expiresAt ? `${state === 'expired' ? 'Expired' : 'Expires'} ${formatRelative(invite.expiresAt)}` : 'Never expires'
-                  const badges = (
-                    <>
-                      <Badge tone={invite.role === 'admin' ? 'accent' : 'neutral'} className="capitalize">{invite.role}</Badge>
-                      {state === 'expired' && <Badge tone="outline">Expired</Badge>}
-                    </>
-                  )
-                  return (
-                    <Tr key={invite.id}>
-                      <Td className="w-full max-w-0">
-                        <code className={cn('block truncate font-mono text-xs', state !== 'open' && 'text-muted-foreground')}>{invite.code}</code>
-                        <span className="mt-0.5 block truncate text-xs text-muted-foreground sm:hidden">{status}</span>
-                        <span className="mt-1.5 flex flex-wrap gap-1 sm:hidden">{badges}</span>
-                      </Td>
-                      <Td className="max-sm:hidden"><span className="flex items-center gap-1">{badges}</span></Td>
-                      <Td className="whitespace-nowrap text-muted-foreground max-sm:hidden">{status}</Td>
-                      <Td className="py-1">
-                        <span className="flex items-center justify-end gap-1">
-                          {state === 'open' && <CopyLinkButton link={inviteLink(invite)} />}
-                          {state !== 'used' && <Button size="sm" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setDialog({ kind: 'revoke', invite })}><Trash2 className="sm:hidden" /><span className="max-sm:sr-only">{state === 'open' ? 'Revoke' : 'Remove'}</span></Button>}
-                        </span>
-                      </Td>
-                    </Tr>
-                  )
-                })}
-              </tbody>
-            </DataTable>
-          )}
-        </Panel>
       </div>
 
       <CreateUserDialog open={dialog?.kind === 'create'} onOpenChange={close} onCreate={onCreateUser} />
-      <InviteDialog open={dialog?.kind === 'invite'} onOpenChange={close} onCreate={onCreateInvite} inviteLink={inviteLink} />
+      {dialog?.kind === 'approve' && <ApproveDialog user={dialog.user} onOpenChange={close} onApprove={request => onApproveUser(dialog.user.id, request)} />}
+      <ConfirmDialog
+        open={dialog?.kind === 'deny'}
+        onOpenChange={close}
+        title={dialog?.kind === 'deny' ? `Deny @${dialog.user.username}?` : ''}
+        description="Their account is deleted and they’re signed out. They can sign up again while new accounts are open."
+        confirmLabel="Deny"
+        onConfirm={() => dialog?.kind === 'deny' ? onDeleteUser(dialog.user.id) : Promise.resolve()}
+      />
       {dialog?.kind === 'edit' && <EditUserDialog user={dialog.user} isSelf={dialog.user.id === currentUserId} onOpenChange={close} onSave={patch => onUpdateUser(dialog.user.id, patch)} />}
       {dialog?.kind === 'password' && <ResetPasswordDialog user={dialog.user} onOpenChange={close} onReset={password => resetPassword(dialog.user, password)} />}
       <ConfirmDialog
@@ -219,14 +211,6 @@ export function UsersAdmin({
           onResetTwoFactor={() => onResetTwoFactor(security.userId)}
         />
       )}
-      <ConfirmDialog
-        open={dialog?.kind === 'revoke'}
-        onOpenChange={close}
-        title={dialog?.kind === 'revoke' ? `Revoke ${dialog.invite.code}?` : ''}
-        description="The link stops working. Accounts already made with it stay."
-        confirmLabel="Revoke"
-        onConfirm={() => dialog?.kind === 'revoke' ? onRevokeInvite(dialog.invite.id) : Promise.resolve()}
-      />
     </div>
   )
 }
@@ -294,9 +278,12 @@ function UserSecurityDialog({ user, isSelf, security, failure, onOpenChange, onR
   )
 }
 
-function inviteState(invite: Invite, now = Date.now()): 'open' | 'used' | 'expired' {
-  if (invite.usedBy) return 'used'
-  return invite.expiresAt && Date.parse(invite.expiresAt) <= now ? 'expired' : 'open'
+function Avatar({ user }: { user: User }) {
+  return (
+    <span aria-hidden className={cn('flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-medium', user.role === 'admin' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground', user.disabled && 'opacity-50')}>
+      {(user.displayName ?? user.username).slice(0, 1).toUpperCase()}
+    </span>
+  )
 }
 
 function LoadingRows({ columns, failure }: { columns: number; failure?: ReactNode }) {
@@ -308,13 +295,7 @@ function LoadingRows({ columns, failure }: { columns: number; failure?: ReactNod
   ))
 }
 
-function CopyLinkButton({ link }: { link: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = () => navigator.clipboard.writeText(link).then(() => setCopied(true), () => {})
-  return <Button size="sm" variant="ghost" onClick={() => void copy()}>{copied ? <Check /> : <Copy />}<span className="max-sm:sr-only">{copied ? 'Copied' : 'Copy link'}</span></Button>
-}
-
-type Access = { role: UserRole; canUpload: boolean; canAcquire: boolean }
+type Access = { role: AssignableRole; canUpload: boolean; canAcquire: boolean }
 
 function AccessFields({ value, onChange, roleLocked }: { value: Access; onChange: (value: Access) => void; roleLocked?: ReactNode }) {
   return (
@@ -337,7 +318,7 @@ function ExplicitField({ value, onChange }: { value: boolean; onChange: (explici
   )
 }
 
-const newUser = { username: '', password: '', displayName: '', role: 'member' as UserRole, canUpload: false, canAcquire: false, explicitRestricted: false, email: '' }
+const newUser = { username: '', password: '', displayName: '', role: 'member' as AssignableRole, canUpload: false, canAcquire: false, explicitRestricted: false, email: '' }
 
 function CreateUserDialog({ open, onOpenChange, onCreate }: { open: boolean; onOpenChange: (open: boolean) => void; onCreate: UsersAdminProps['onCreateUser'] }) {
   const [value, setValue] = useState(newUser)
@@ -354,7 +335,7 @@ function CreateUserDialog({ open, onOpenChange, onCreate }: { open: boolean; onO
   }
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent title="Add a user" description="Make an account directly and pass on the password. An invite lets them choose their own.">
+      <DialogContent title="Add a user" description="Make an account directly and pass on the password. They can change it in their settings.">
         <DialogForm onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel="Add user">
           <Field label="Username" htmlFor="new-username" error={form.errors.username}>
             <Input id="new-username" value={value.username} onChange={event => setValue({ ...value, username: event.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} aria-invalid={!!form.errors.username} autoFocus />
@@ -379,7 +360,7 @@ function CreateUserDialog({ open, onOpenChange, onCreate }: { open: boolean; onO
 }
 
 function EditUserDialog({ user, isSelf, onOpenChange, onSave }: { user: User; isSelf: boolean; onOpenChange: (open: boolean) => void; onSave: (patch: UpdateUserRequest) => Promise<unknown> }) {
-  const [value, setValue] = useState({ displayName: user.displayName ?? '', email: user.email ?? '', role: user.role, canUpload: user.canUpload, canAcquire: user.canAcquire, explicitRestricted: user.explicitRestricted })
+  const [value, setValue] = useState({ displayName: user.displayName ?? '', email: user.email ?? '', role: (user.role === 'admin' ? 'admin' : 'member') as AssignableRole, canUpload: user.canUpload, canAcquire: user.canAcquire, explicitRestricted: user.explicitRestricted })
   const form = useFormSubmit(UpdateUserRequest, onSave, { email_taken: 'email' })
   const submit = async () => {
     if (await form.submit({ ...value, displayName: value.displayName.trim() || null, email: value.email.trim() || null })) onOpenChange(false)
@@ -425,42 +406,21 @@ function ResetPasswordDialog({ user, onOpenChange, onReset }: { user: User; onOp
   )
 }
 
-type Expiry = '1' | '7' | '14' | '30' | 'never'
-const expiryOptions = [{ value: '1', label: 'In a day' }, { value: '7', label: 'In 7 days' }, { value: '14', label: 'In 14 days' }, { value: '30', label: 'In 30 days' }, { value: 'never', label: 'Never' }] as const
-
-function InviteDialog({ open, onOpenChange, onCreate, inviteLink }: { open: boolean; onOpenChange: (open: boolean) => void; onCreate: UsersAdminProps['onCreateInvite']; inviteLink: UsersAdminProps['inviteLink'] }) {
+/** Lets someone who signed up in, as what the admin picks; they can listen at once. */
+function ApproveDialog({ user, onOpenChange, onApprove }: { user: User; onOpenChange: (open: boolean) => void; onApprove: (request: ApproveUserRequest) => Promise<unknown> }) {
   const [access, setAccess] = useState<Access>({ role: 'member', canUpload: false, canAcquire: false })
-  const [expiry, setExpiry] = useState<Expiry>('14')
-  const [created, setCreated] = useState<Invite | null>(null)
-  const form = useFormSubmit(CreateInviteRequest, async request => setCreated(await onCreate(request)))
-  const close = (next: boolean) => {
-    onOpenChange(next)
-    if (!next) {
-      setCreated(null)
-      form.reset()
-    }
+  const form = useFormSubmit(ApproveUserRequest, onApprove)
+  const submit = async () => {
+    if (await form.submit(access)) onOpenChange(false)
   }
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent
-        title={created ? 'Send this link' : 'Invite someone'}
-        description={created ? `It works once${created.expiresAt ? `, until ${formatDate(created.expiresAt)}` : ''}. They choose their own username and password.` : 'They choose their own username and password when they open the link.'}
-      >
-        {created ? (
-          <div className="flex flex-col gap-4">
-            <CopyField value={inviteLink(created)} label="Invite link" />
-            <DialogFooter><DialogClose asChild><Button variant="outline">Done</Button></DialogClose></DialogFooter>
-          </div>
-        ) : (
-          <DialogForm onSubmit={() => void form.submit({ ...access, expiresInDays: expiry === 'never' ? null : Number(expiry) })} errors={form.errors} pending={form.pending} submitLabel="Create invite">
-            <OptionGroup>
-              <AccessFields value={access} onChange={setAccess} />
-              <OptionRow label="Link expires">
-                <Select label="Link expires" size="sm" value={expiry} onValueChange={setExpiry} options={expiryOptions} />
-              </OptionRow>
-            </OptionGroup>
-          </DialogForm>
-        )}
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent title={`Approve @${user.username}?`} description="Their app opens as soon as you do. You can change this later from Edit.">
+        <DialogForm onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel="Approve">
+          <OptionGroup>
+            <AccessFields value={access} onChange={setAccess} />
+          </OptionGroup>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   )

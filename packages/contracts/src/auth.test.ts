@@ -3,13 +3,18 @@ import { AuthSession, PairingUserCode, PollTvPairing, SetupStatus, StartTvPairin
 
 describe('setup status', () => {
   const status = {
-    needsSetup: false, version: '1.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: false,
+    needsSetup: false, version: '1.0.0', serverName: 'Squirmy', newAccounts: 'approval', pendingMessage: 'Hang on', wantlistEnabled: false,
     sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true,
   }
 
   it('reports the wantlist as the server says', () => {
     expect(SetupStatus.parse({ ...status, wantlistEnabled: true }).wantlistEnabled).toBe(true)
     expect(SetupStatus.safeParse({ ...status, wantlistEnabled: 'on' }).success).toBe(false)
+  })
+
+  it('names who may sign up', () => {
+    expect(SetupStatus.parse({ ...status, newAccounts: 'open' }).newAccounts).toBe('open')
+    expect(SetupStatus.safeParse({ ...status, newAccounts: 'invite' }).success).toBe(false)
   })
 
   it('needs every field', () => {

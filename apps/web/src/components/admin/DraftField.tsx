@@ -3,7 +3,7 @@ import { useState } from 'react'
 import type { z } from 'zod'
 import { errorMessage, errorsFromIssues } from '@/api/errors'
 import { Spinner } from '@/components/ui/feedback'
-import { Input } from '@/components/ui/input'
+import { Input, Textarea } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
 /** Saves a settings patch; a refusal rejects, and the control that sent it says why. */
@@ -24,6 +24,8 @@ type DraftFieldProps<P extends object, K extends keyof P & string> = {
   placeholder?: string
   format?: (value: P[K]) => string
   parse?: (text: string) => unknown
+  /** A few lines of text, saved when the field is left; Enter starts a new line. */
+  multiline?: boolean
 }
 
 const asText = (value: unknown) => String(value ?? '')
@@ -35,7 +37,7 @@ const asText = (value: unknown) => String(value ?? '')
  * on the right, under the label on the left.
  */
 export function DraftField<P extends object, K extends keyof P & string>({
-  id, field, value, schema, onSave, className, unit, type = 'text', inputMode, step, placeholder, format = asText, parse,
+  id, field, value, schema, onSave, className, unit, type = 'text', inputMode, step, placeholder, format = asText, parse, multiline,
 }: DraftFieldProps<P, K>) {
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string>()
@@ -57,7 +59,17 @@ export function DraftField<P extends object, K extends keyof P & string>({
   return (
     <div className="flex min-w-0 max-w-full flex-col items-start gap-1 @xl:items-end">
       <div className="flex max-w-full items-center gap-2">
-        <Input
+        {multiline ? (
+          <Textarea
+            id={id} placeholder={placeholder}
+            value={draft ?? format(value)}
+            onChange={event => setDraft(event.target.value)}
+            onBlur={() => void commit()}
+            aria-invalid={!!error}
+            aria-describedby={error ? `${id}-error` : undefined}
+            className={className}
+          />
+        ) : <Input
           id={id} type={type} inputMode={inputMode} step={step} min={type === 'number' ? 0 : undefined} placeholder={placeholder}
           value={draft ?? format(value)}
           onChange={event => setDraft(event.target.value)}
@@ -66,7 +78,7 @@ export function DraftField<P extends object, K extends keyof P & string>({
           aria-invalid={!!error}
           aria-describedby={error ? `${id}-error` : undefined}
           className={cn(type === 'number' && 'tabular', className)}
-        />
+        />}
         {unit && <span className="w-7 shrink-0 text-xs text-muted-foreground">{unit}</span>}
       </div>
       {error && <p id={`${id}-error`} className="max-w-80 text-xs text-destructive @xl:text-right">{error}</p>}
