@@ -57,6 +57,18 @@ describe('deviceRows', () => {
     ]);
   });
 
+  it('calls an iPad an iPad, here and on the other devices it is listed on', () => {
+    const iPad: DeviceInfo = { id: 'ipad', name: 'iPad', kind: 'ipad', canPlay: true, isActive: false, isCurrent: true, lastSeenAt: Date.now() };
+    expect(deviceRows([iPad, phone], iPad, idle).map(row => [row.name, row.subtitle, row.icon])).toEqual([
+      ['This iPad', 'This device', 'ipad'],
+      ['Isa’s iPhone', 'iPhone', 'iphone'],
+    ]);
+    expect(deviceRows([phone, iPad], phone, idle).map(row => [row.name, row.subtitle, row.icon])).toEqual([
+      ['This iPhone', 'This device', 'iphone'],
+      ['iPad', 'iPad', 'ipad'],
+    ]);
+  });
+
   it('lists this device even before the server has', () => {
     expect(deviceRows([], phone, idle).map(row => row.id)).toEqual(['phone']);
   });

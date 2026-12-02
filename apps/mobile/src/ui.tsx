@@ -9,14 +9,14 @@ import { radii, useColors } from './theme';
 type AppleSymbol = Extract<ComponentProps<typeof SymbolView>['name'], string>;
 
 const material: Record<string, AndroidSymbol> = {
-  'laptopcomputer.and.iphone': 'devices', 'arrow.down': 'arrow_downward', 'arrow.up.arrow.down': 'swap_vert',
+  'laptopcomputer.and.iphone': 'devices', 'laptopcomputer.and.ipad': 'devices', 'arrow.down': 'arrow_downward', 'arrow.up.arrow.down': 'swap_vert',
   'checkmark': 'check', 'checkmark.circle.fill': 'check_circle', 'chevron.down': 'expand_more',
   'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right',
   'chevron.up.chevron.down': 'unfold_more', 'clock.arrow.circlepath': 'history',
   'ellipsis': 'more_horiz', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
   'backward.end.fill': 'skip_previous', 'heart': 'favorite_border', 'heart.fill': 'favorite',
-  'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone',
+  'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac',
   'laptopcomputer': 'laptop_mac', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
   'plus': 'add', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',

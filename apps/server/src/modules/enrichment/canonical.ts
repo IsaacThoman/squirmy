@@ -28,6 +28,8 @@ const otherMix = (release: MbReleaseSummary) =>
   /\b(dolby|atmos|spatial|surround|binaural|360|quadraphonic|5\.1|7\.1|instrumentals?|a ?cappella|acapella|karaoke|sped up|slowed)\b/i
     .test(`${release.disambiguation} ${release.title}`)
 
+const digitalFormat = /^digital media$/i
+
 /** What identifies the edition a store album is, as far as it is known. */
 export type EditionHint = {
   /** The MusicBrainz release the store links to. */
@@ -49,8 +51,11 @@ const digits = (barcode: string | null | undefined) => barcode?.trim().replace(/
  *    does not stand for the album (a tie goes to the count with the earliest release).
  * 3. Of those, the album's own mix before another (Dolby Atmos, instrumental), uncensored
  *    before clean or edited pressings, CD or digital releases over vinyl and cassettes,
- *    whose sides split discs oddly; then the earliest date (the original edition); then
- *    the MBID, so the choice is stable.
+ *    whose sides split discs oddly; then the earliest date (the original edition); then a
+ *    digital release over a CD out the same day; then the MBID, so the choice is stable.
+ *    The digital release is what stores sell and what providers fetch: a CD's track list
+ *    can carry versions only the CD has (Heaven Knows has a solo "Nice to meet you" and a
+ *    longer "Feelings" on CD), which no provider can supply, so they stayed gray.
  *
  * With a hint (a store album identified as part of the group: "SOS Deluxe: LANA", the
  * 3am edition of "Midnights") the edition it names: the release it links to, else the
@@ -70,6 +75,7 @@ export function chooseCanonicalRelease(releases: readonly MbReleaseSummary[], hi
     censored(release) ? 1 : 0,
     release.media.length > 0 && release.media.every((medium) => preferredFormat.test(medium.format ?? '')) ? 0 : 1,
     dateOrder(release.date),
+    release.media.length > 0 && release.media.every((medium) => digitalFormat.test(medium.format ?? '')) ? 0 : 1,
     release.mbid,
   ] as const
   const first = (list: readonly MbReleaseSummary[]) => [...list].sort((a, b) => {

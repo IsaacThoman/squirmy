@@ -1,5 +1,6 @@
 import { mergeSearch, searchItemKey, type SearchFilter, type SearchItem, type Viewer } from '@squirmy/client-core';
 import type { PlaylistSummary, SearchResults } from '@squirmy/contracts';
+import type { DeviceNoun } from '../thisDevice';
 
 /** The filters above the results, as the segmented control names them. */
 export const searchFilterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' };
@@ -61,7 +62,7 @@ export type SearchNoticeText = { icon: string; title: string; description: strin
  * spinner) and `catalogNote` (a line over the rows, `catalogNoteText`).
  */
 export function searchNoticeText(notice: ReturnType<typeof searchNotice>, { term, filter, device }: {
-  term: string; filter: SearchFilter; device: 'iPhone' | 'phone' | 'Apple TV';
+  term: string; filter: SearchFilter; device: DeviceNoun;
 }): SearchNoticeText | null {
   switch (notice) {
     case 'offline': return device === 'Apple TV'

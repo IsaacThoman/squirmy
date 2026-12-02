@@ -5,6 +5,7 @@ import { uuid } from 'expo';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { deviceKind, deviceNoun } from '../thisDevice';
 import { AccountStore, type AccountBackend } from './accounts';
 import { Keychain } from './keychain';
 
@@ -71,9 +72,9 @@ export async function clientDevice(): Promise<ClientDevice> {
       id = uuid.v4();
       await keychain.set(deviceKey, id);
     }
-    const name = (Device.deviceName || Device.modelName || (Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'Phone')).slice(0, 80);
-    const kind = Platform.isTV ? 'tv' : Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'other';
-    return { id, name, kind };
+    const noun = deviceNoun();
+    const name = (Device.deviceName || Device.modelName || (noun === 'phone' ? 'Phone' : noun)).slice(0, 80);
+    return { id, name, kind: deviceKind() };
   })();
   return device;
 }

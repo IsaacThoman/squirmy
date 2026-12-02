@@ -10,6 +10,7 @@ import { announce } from './inlineFeedback';
 import { jamFailure, usePlaybackState } from './playback';
 import { jamIdFrom } from './player/jam';
 import { SheetAction, SheetField, SheetFrame, SheetNote, SheetPickerRow, SheetRow, SheetRows } from './SheetUI';
+import { deviceNoun } from './thisDevice';
 
 const policies: readonly { value: JamQueuePolicy; label: string }[] = [
   { value: 'everyone', label: 'Everyone' },
@@ -62,7 +63,7 @@ function StartJam({ detached, busy, run }: { detached: boolean; busy: string | n
     if (!jamId) return Alert.alert('That isn’t an invite link', 'Paste the link someone shared with you.');
     void run('join', { action: 'join', jamId });
   };
-  if (detached) return <SheetNote>This iPhone plays separately. Rejoin your other devices to listen together.</SheetNote>;
+  if (detached) return <SheetNote>{`This ${deviceNoun()} plays separately. Rejoin your other devices to listen together.`}</SheetNote>;
   return <>
     <SheetNote>Invite people on this server to hear what you play, each on their own device, in step. You choose what plays.</SheetNote>
     <SheetAction title={busy === 'start' ? 'Starting…' : 'Start listening together'} disabled={busy !== null} onPress={() => void run('start', { action: 'start' })} />

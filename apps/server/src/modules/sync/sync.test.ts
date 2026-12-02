@@ -134,8 +134,10 @@ describe('library sync', () => {
     const saved = await getChanges(user.headers, first.seq, hash)
     expect(saved.albums.map((album) => album.id)).toEqual([albumId])
     expect(saved.tracks.map(syncTrackKey)).toContain(key)
-    expect(saved.artists.map((artist) => artist.id)).toEqual([own.artist.id])
+    // A saved album does not bring its artist into the library: only the artist's heart does.
+    expect(saved.artists).toEqual([])
     expect(saved.library!.order.title).toContain(albumId)
+    expect(saved.library!.order.title).not.toContain(own.artist.id)
 
     await likeEntity(user.id, 'track', id)
     const liked = await getChanges(user.headers, saved.seq)
@@ -175,7 +177,7 @@ describe('library sync', () => {
     await unlikeEntity(user.id, 'album', albumId)
     const unsaved = await getChanges(user.headers, deleted.seq, deleted.library!.hash)
     expect(unsaved.removedAlbums).toEqual([albumId])
-    expect(unsaved.removedArtists).toEqual([own.artist.id])
+    expect(unsaved.removedArtists).toEqual([])
     expect(unsaved.library?.order.title).not.toContain(albumId)
     await invalidate({ user: user.id }, [queryKeys.libraryItems()])
     const redundant = await getChanges(user.headers, unsaved.seq, unsaved.library!.hash)
@@ -185,6 +187,13 @@ describe('library sync', () => {
     const unliked = await getChanges(user.headers, redundant.seq)
     expect(unliked.likes).toEqual([{ id, key, likedAt: null }])
     expect(unliked.tracks).toEqual([])
+
+    await likeEntity(user.id, 'artist', own.artist.id)
+    const followed = await getChanges(user.headers, unliked.seq)
+    expect(followed.artists.map((artist) => artist.id)).toEqual([own.artist.id])
+    await unlikeEntity(user.id, 'artist', own.artist.id)
+    const unfollowed = await getChanges(user.headers, followed.seq)
+    expect(unfollowed.removedArtists).toEqual([own.artist.id])
   })
 
   it('handles old playlists gaining and losing visibility', async () => {
@@ -276,6 +285,7 @@ describe('library sync', () => {
     const own = await createAlbum()
     const outside = await createAlbum()
     await likeEntity(user.id, 'album', own.albumId)
+    await likeEntity(user.id, 'artist', own.artist.id)
     const playlist = await createPlaylist(user.id, { name: 'Mine' })
     await addPlaylistItems(user.id, playlist.id, [{ trackId: outside.tracks[0]!.recordingId, albumId: outside.albumId }])
     const hidden = await createPlaylist(other.id, { name: 'Private' })

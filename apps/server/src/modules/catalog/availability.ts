@@ -85,7 +85,7 @@ export type Membership = {
   albums: Map<string, 'collection' | 'saved' | null>
   /** `TrackSummary.inLibrary`. */
   recordings: Map<string, boolean>
-  /** `ArtistSummary.inLibrary`: saved, or credited on an album in the library. */
+  /** `ArtistSummary.inLibrary`: hearted, or the collection counts and credits it (`inLibraryArtist`). */
   artists: Map<string, boolean>
 }
 
@@ -107,8 +107,7 @@ export async function membership(userId: string, ids: { albums?: readonly string
     recordings.length === 0 ? [] : db.execute<{ id: string; inLibrary: boolean }>(sql`
       select r.id, ${inLibraryRecording('r.id', userId)} as "inLibrary" from recordings r where r.id = any(${uuidArray(recordings)})`),
     artists.length === 0 ? [] : db.execute<{ id: string; inLibrary: boolean }>(sql`
-      select ar.id, (${saved('artist', 'ar.id', userId)}
-        or exists (select 1 from album_artists aa where aa.artist_id = ar.id and ${inLibraryAlbum('aa.album_id', userId)})) as "inLibrary"
+      select ar.id, ${inLibraryArtist('ar.id', userId)} as "inLibrary"
       from artists ar where ar.id = any(${uuidArray(artists)})`),
   ])
   return {
@@ -131,6 +130,19 @@ export function saved(type: 'album' | 'recording' | 'artist', entity: string, us
 export function inLibraryAlbum(album: string, userId: string | null): SQL {
   const owned = sql`(${collectionCounts(userId)} and exists (select 1 from media_files collected where collected.album_id = ${sql.raw(album)} and ${collectionFile('collected')}))`
   return userId ? sql`(${owned} or ${saved('album', album, userId)})` : owned
+}
+
+/**
+ * SQL condition: the artist id expression is in the user's library: the user hearted it,
+ * or the collection counts for them and it is credited on an album with a collection file.
+ * A saved album or liked song does not bring its artists in: only the heart does. Without a
+ * user, collection only (the artists of the server's music).
+ */
+export function inLibraryArtist(artist: string, userId: string | null): SQL {
+  const collected = sql`(${collectionCounts(userId)} and exists (
+    select 1 from album_artists aa join media_files collected on collected.album_id = aa.album_id
+    where aa.artist_id = ${sql.raw(artist)} and ${collectionFile('collected')}))`
+  return userId ? sql`(${saved('artist', artist, userId)} or ${collected})` : collected
 }
 
 /**

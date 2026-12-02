@@ -58,7 +58,7 @@ A smart playlist plays and shuffles from its **⋯** menu like any playlist. Its
 
 Home shows the rows the server sends, in its order. A row with nothing in it is left out. New listeners can start with **Stations** and **New on this server**.
 
-- **Jump back in**: the albums, playlists, artists, **Liked Songs**, mixes and radios you last played from, newest first, each once. A song played from Search, Home or your history counts for its album; songs a radio or a mix played count for the radio or the mix. Playing a radio's card starts that radio again.
+- **Jump back in**: where you last started playing from, in the same order as the Library's **Recently played** ([What counts as played](#what-counts-as-played)), whether or not it's in your library: albums, artists, playlists, **Liked Songs**, mixes, radios and stations. A song started from Search, a song row on Home or your history counts for none of them. What you can no longer open or play is left out: a deleted playlist or one no longer shared with you, a blocked artist and their albums, an album with nothing you can play. Playing a radio's card starts that radio again.
 - **Stations** plays radio by mood, decade, or **Deep cuts**, which favors less-played songs and overlooked tracks from saved artists. Select a station to start it. Its card shows the opening song’s album cover when available. Home only shows stations with music you can play.
 - **Made for you**: up to six mixes, each a few artists you play that belong together (by their genres, by similar-artist data, by what you play in the same sittings, and by how alike they sound once the server has [analysed](../server/sonic-analysis.md#how-mixes-use-it) them), with your favourite songs by them and songs like them, ordered so tempo, key and energy flow from one song to the next. They are named after their slot and their leading genres, such as **Mix 1 · Indie Folk, Folk**, and made again each morning, so a mix stays the same all day. Open one for its page: **⋯** plays it, shuffles it, queues it or adds it to a playlist (a mix changes every day; a playlist made from it does not). Mixes need some listening first; until then the row is not there.
 - **Because you listened to** an artist you played a lot this month: similar artists with music on your server.
@@ -193,9 +193,9 @@ Your library is what you saved with the heart, the music you uploaded, and your 
 
 To have all of the server's music in your library as well, turn on **Settings → Library → Show all of this server’s music in your library**. It is off unless you turn it on; libraries used to hold all of it, so after this change a library holds only what its owner hearted and uploaded until they turn it on.
 
-- **The heart** is on every song (in lists, search results, the queue and its history, at any window size; a narrow row cuts the title short and drops the album, date added and length before it), in an album's and an artist's header, in the player bar and in **Now Playing**. It saves the song, album or artist to your library at once; if the server refuses, the heart goes back and says **Couldn't save. Try again.** beside itself for a few seconds. A song you save is in **Liked Songs** and under **Songs**; an album under **Albums**, with its songs; an artist under **Artists**. When the server can fetch music for you, it fetches anything an album or song is missing behind it. Click the heart again to remove it; your playlists and history keep it.
+- **The heart** is on every song (in lists, search results, the queue and its history, at any window size; a narrow row cuts the title short and drops the album, date added and length before it), in an album's and an artist's header, in the player bar and in **Now Playing**. It saves the song, album or artist to your library at once; if the server refuses, the heart goes back and says **Couldn't save. Try again.** beside itself for a few seconds. A song you save is in **Liked Songs** and under **Songs**; an album under **Albums**, with its songs; an artist under **Artists**. An artist is in your library only when you heart the artist: saving an album or a song doesn't add who made it, and the artist's page says **In your library** only then. When the server can fetch music for you, it fetches anything an album or song is missing behind it. Click the heart again to remove it; your playlists and history keep it.
 - Menus have **Save to library** or **Remove from library**, which does the same as the heart.
-- With **Show all of this server’s music in your library** on, music on your server is in your library whether or not you heart it, and its heart shows only your own save.
+- With **Show all of this server’s music in your library** on, music on your server is in your library whether or not you heart it, and so are the artists of its albums; a heart shows only your own save.
 
 Until you save something, **All** shows Liked Songs alone.
 
@@ -205,10 +205,11 @@ Until you save something, **All** shows Liked Songs alone.
 
 ### What counts as played
 
-Library's **Recently played** follows what you start playing from and what you add, on any of your devices, and moves on your other open devices as you play:
+Library's **Recently played** and Home's **Jump back in** follow what you start playing from and what you add, on any of your devices, and move on your other open devices as you play. **Recently played** lists what is in your library; **Jump back in** also lists what isn't, and mixes, radios and stations:
 
 - A collection is played when you play a song on its page, or use **Play** or **Shuffle** in an album’s, a playlist’s or Liked Songs’ **⋯** menu. Playing an album or playlist from its card counts too, as does playing one of an artist’s Top songs.
-- A song started from Search, Home, a radio or your history counts for none of them, not even its album, because you didn't start it from there.
+- Starting a mix, a radio or a station counts for that mix, radio or station (in **Jump back in**).
+- A song started from Search, a song row on Home or your history counts for none of them, not even its album, because you didn't start it from there.
 - Playback that goes on by itself (the next song, Autoplay), **Next**, **Previous**, and resuming after a pause change nothing.
 - Adding something counts too: an album or artist you heart, Liked Songs when you heart a song, a playlist you create, and an album you upload go to the top. Taking a heart back with Undo puts it back where it was, and hearting something already in your library doesn't move it.
 
@@ -313,6 +314,6 @@ The server's version is at the bottom of each admin page, in **Settings → Abou
 
 ## Not there yet
 
-- **A history page.** Recent listening is under **History** in the queue panel and in Home's **Jump back in**.
+- **A history page.** Recent listening is under **History** in the queue panel, and where you started it in Home's **Jump back in**.
 
 See [keyboard shortcuts](./keyboard-shortcuts.md).

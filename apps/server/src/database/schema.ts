@@ -1183,15 +1183,18 @@ export const homePicks = pgTable('home_picks', {
 })
 
 /**
- * When the user last started playback from a collection: an album, artist or playlist
- * page, or Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid). Written by the
- * sessions module when a `playTracks` command names one as its context; the Library's
- * "Recently played" order reads it. One row per collection, so it stays small however much
- * is played. Album and artist rows follow merges; rows of deleted entities are never members.
+ * When the user last started playback from a place: an album, artist or playlist page,
+ * Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid), a mix, the radio of a song
+ * (`track-radio`, the song's id) or an artist (`artist-radio`, the artist's id), or a station
+ * (`station`, `md5` of its id `preset:…` as a uuid). Written by the sessions module when a
+ * `playTracks` command names one as its context. The Library's "Recently played" order reads
+ * the albums, artists, playlists and Liked Songs; Home's Jump back in reads every kind. One
+ * row per place, so it stays small however much is played. Album and artist rows follow
+ * merges; rows of deleted entities are never members.
  */
 export const collectionPlays = pgTable('collection_plays', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked'>().notNull(),
+  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'track-radio' | 'artist-radio' | 'station'>().notNull(),
   entityId: uuid('entity_id').notNull(),
   playedAt: at('played_at').notNull().defaultNow(),
 }, (t) => [
