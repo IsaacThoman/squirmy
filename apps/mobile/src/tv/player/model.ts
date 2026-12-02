@@ -19,12 +19,13 @@ export type Slot = { entry: QueueEntry; offset: number };
  */
 export function carouselSlots(
   session: Pick<SessionState, 'current' | 'autoplay'>,
-  queue: Pick<SessionQueue, 'queue' | 'history' | 'autoplayQueue'>,
+  queue: Pick<SessionQueue, 'manual' | 'queue' | 'history' | 'autoplayQueue'>,
 ): Slot[] {
   if (!session.current) return [];
   const { history } = queue;
   const before = history.map((entry, index) => ({ entry, offset: index - history.length }));
-  const ahead = (session.autoplay ? [...queue.queue, ...queue.autoplayQueue] : queue.queue)
+  const upcoming = [...queue.manual, ...queue.queue];
+  const ahead = (session.autoplay ? [...upcoming, ...queue.autoplayQueue] : upcoming)
     .map((entry, index) => ({ entry, offset: index + 1 }));
   return [...before, { entry: session.current, offset: 0 }, ...ahead];
 }
@@ -68,14 +69,15 @@ export function canFocusCover(offset: number, centre: number, view: Panel = 'que
 export const carouselReturnMs = 5000;
 
 /**
- * Where a cover ahead of the song playing sits in what plays next, for its menu's moves: in the
- * queue, or among the autoplay suggestions that follow it. Undefined for the song playing and
- * the songs played.
+ * Where a cover ahead of the song playing sits in what plays next, for its menu's moves: among
+ * the songs queued by hand (`manual` of them), the rest of the context (`context`), or the
+ * autoplay suggestions that follow. Undefined for the song playing and the songs played.
  */
-export function queuePlace(offset: number, queued: number, suggested: number): QueuePosition | undefined {
+export function queuePlace(offset: number, manual: number, context: number, suggested: number): QueuePosition | undefined {
   if (offset <= 0) return undefined;
-  if (offset <= queued) return { index: offset - 1, total: queued, autoplay: false };
-  return { index: offset - 1 - queued, total: suggested, autoplay: true };
+  if (offset <= manual) return { index: offset - 1, total: manual, list: 'manual' };
+  if (offset <= manual + context) return { index: offset - 1 - manual, total: context, list: 'context' };
+  return { index: offset - 1 - manual - context, total: suggested, list: 'autoplay' };
 }
 
 /** What selecting a cover does: play or pause the song playing, go back, or play another song now. */

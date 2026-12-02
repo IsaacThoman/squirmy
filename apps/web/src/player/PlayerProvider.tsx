@@ -341,7 +341,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       status.show({ message: 'Only the host can choose what plays', detail: 'You can still add songs to the queue if they let everyone.', tone: 'error', key: ACTION_STATUS }, STATUS_ERROR_MS)
       return true
     }
-    return {
+    const self: PlayerControls = {
       togglePlay: () => {
         // The player shows Play while the browser holds the audio back, so pressing it plays.
         if (engine.isBlocked()) return engine.unlock()
@@ -402,6 +402,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         })
         picked.set(byName ? latest().session.current?.id ?? null : null)
       },
+      continueFrom: (tracks, index, context) => {
+        if (hostChooses()) return
+        const current = latest().session.current
+        if (!current || tracks[index]?.id !== current.trackId) return
+        // The row's own song stays whatever it is: it is playing.
+        const candidates = tracks.flatMap((track, at) => (at === index || keepInQueue(track) ? [{ track, at, blocked: at !== index && isTrackBlocked(track, viewer) }] : []))
+        const row = candidates.findIndex(candidate => candidate.at === index)
+        // Too long for one command, the list goes on from the row, as playTracks does.
+        const from = candidates.length <= MAX_SEEDS ? 0 : row
+        const sent = candidates.slice(from, from + MAX_SEEDS)
+        store.prime(tracks)
+        dispatch({ type: 'continueFrom', tracks: sent.map(candidate => seedOf(candidate.track, candidate.blocked)), index: row - from, seed: randomSeed(), context })
+      },
       enqueue: (tracks, placement, toIndex) => {
         const unblocked = tracks.filter(playable)
         if (!unblocked.length) return
@@ -421,9 +434,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const kept = tracks.length > 1 ? tracks.filter(keepInQueue) : unblocked
         const seeds = kept.slice(0, MAX_SEEDS).map(track => seedOf(track, isTrackBlocked(track, viewer)))
         store.prime(tracks)
-        const before = shown(latest().queue.queue)
+        const before = shown(latest().queue.manual)
         const at = toIndex === undefined ? undefined : Math.max(0, Math.min(toIndex, before.length))
-        // The session adds only before or after Up next; a place between is the moves that follow.
+        // The session adds only before or after Next in queue; a place between is the moves that follow.
         const where = at === 0 ? 'next' : at === undefined ? placement : 'last'
         const first = unblocked[0]!
         const message = unblocked.length > 1 ? `Added ${unblocked.length} songs to the queue` : where === 'next' ? `“${first.title}” plays next` : `Added “${first.title}” to the queue`
@@ -438,21 +451,28 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             dispatch({ type: 'undo', commandId })
             return
           }
-          const still = new Set(latest().queue.queue.map(entry => entry.id))
+          const still = new Set(latest().queue.manual.map(entry => entry.id))
           for (const entry of added) if (still.has(entry.id)) dispatch({ type: 'removeFromQueue', entryId: entry.id })
         })
         if (at === undefined || at === 0 || at === before.length) return
-        const known = new Set(latest().queue.queue.map(entry => entry.id))
+        const known = new Set(latest().queue.manual.map(entry => entry.id))
         for (const entry of before) known.delete(entry.id)
-        added = latest().queue.queue.filter(entry => known.has(entry.id))
+        added = latest().queue.manual.filter(entry => known.has(entry.id))
         added.forEach((entry, offset) => {
-          const list = latest().queue.queue
+          const list = latest().queue.manual
           const target = shown(list)[at + offset]
           if (target && target.id !== entry.id) {
             dispatch({ type: 'moveInQueue', entryId: entry.id, toIndex: list.indexOf(target) })
             moves += 1
           }
         })
+      },
+      queueEntry: (entryId, track, placement) => {
+        const before = latest().queue.manual.length
+        self.enqueue([track], placement)
+        // The song leaves its own list once it is in Next in queue, rather than playing twice.
+        // In someone's jam that is the host's, so a member's pick stays a copy.
+        if (latest().queue.manual.length > before && !followsJam(latest().session)) dispatch({ type: 'removeFromQueue', entryId })
       },
       startRadio: seed => {
         if (!hostChooses()) startRadio(seed)
@@ -465,25 +485,26 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         else {
           // History is not playable in place: queue the track again and play that entry.
           dispatch({ type: 'enqueue', tracks: [{ trackId: past.trackId, albumId: past.albumId, durationMs: past.durationMs }], placement: 'next' })
-          const added = latest().queue.queue[0]
+          const added = latest().queue.manual[0]
           if (added) dispatch({ type: 'playQueueEntry', entryId: added.id })
         }
         picked.set(latest().session.current?.id ?? null)
       },
       removeEntry: entryId => {
         const { queue: lists } = latest()
-        const title = titleOf([...lists.queue, ...lists.autoplayQueue].find(entry => entry.id === entryId))
+        const title = titleOf([...lists.manual, ...lists.queue, ...lists.autoplayQueue].find(entry => entry.id === entryId))
         undoable({ type: 'removeFromQueue', entryId }, title ? `Removed “${title}”` : 'Removed from the queue')
       },
       moveEntry: (entryId, toIndex) => {
         const { queue: lists } = latest()
-        const list = lists.queue.some(entry => entry.id === entryId) ? lists.queue : lists.autoplayQueue
+        const list = [lists.manual, lists.queue, lists.autoplayQueue].find(entries => entries.some(entry => entry.id === entryId))
+        if (!list) return
         const target = shown(list)[toIndex]
         if (target) dispatch({ type: 'moveInQueue', entryId, toIndex: list.indexOf(target) })
       },
       clearQueue: () => {
         if (followsJam(latest().session)) return
-        if (latest().queue.queue.length) undoable({ type: 'clearQueue' }, 'Queue cleared')
+        if (latest().queue.manual.length) undoable({ type: 'clearQueue' }, 'Queue cleared')
         else dispatch({ type: 'clearQueue' })
       },
       clearHistory: () => {
@@ -504,6 +525,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       forgetPlayback: trackId => client.forgetPlayback(trackId),
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
+    return self
   }, [client, engine, listening, clock, store, tab, startRadio, viewer, picked, status, invites, downloads])
 
   usePlaybackNotices(client, store, status)
@@ -527,6 +549,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     repeat: session.repeat,
     autoplay: session.autoplay,
     context: session.context,
+    manual: hydrate(store, queue.manual),
     queue: hydrate(store, queue.queue),
     history: hydrate(store, queue.history),
     autoplayQueue: hydrate(store, queue.autoplayQueue),

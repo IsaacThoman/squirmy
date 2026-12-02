@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextLabel, searchContext } from './context.js'
+import { contextLabel, isOtherContext, nextFromTitle, searchContext } from './context.js'
 
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
@@ -17,5 +17,26 @@ describe('contextLabel', () => {
     expect(contextLabel({ type: 'other', id: null, title: null })).toBeNull()
     expect(contextLabel({ type: 'album', id: 'a', title: ' ' })).toBeNull()
     expect(contextLabel(null)).toBeNull()
+  })
+})
+
+describe('nextFromTitle', () => {
+  it('names where the rest of the queue comes from, and says Next up without a name', () => {
+    expect(nextFromTitle({ type: 'album', id: 'a', title: 'Blue' })).toBe('Next from: Blue')
+    expect(nextFromTitle({ type: 'liked', id: null, title: null })).toBe('Next from: Liked Songs')
+    expect(nextFromTitle({ type: 'other', id: null, title: null })).toBe('Next up')
+    expect(nextFromTitle(null)).toBe('Next up')
+  })
+})
+
+describe('isOtherContext', () => {
+  it('compares the kind and id of a list with the session\'s', () => {
+    const album = { type: 'album' as const, id: 'a' }
+    expect(isOtherContext(album, { type: 'liked', id: null })).toBe(true)
+    expect(isOtherContext(album, { type: 'album', id: 'b' })).toBe(true)
+    expect(isOtherContext(album, null)).toBe(true)
+    expect(isOtherContext(album, { type: 'album', id: 'a' })).toBe(false)
+    expect(isOtherContext({ type: 'liked', id: null }, { type: 'liked', id: null })).toBe(false)
+    expect(isOtherContext(null, album)).toBe(false)
   })
 })
