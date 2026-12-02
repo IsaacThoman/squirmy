@@ -1,0 +1,688 @@
+#if os(iOS)
+import SDWebImage
+import UIKit
+
+/** What a browse cell sends back to its list: actions only, by the collection's key (`TileSpec.id`). */
+protocol BrowseCellDelegate: AnyObject {
+  /** A tile or row was tapped: open its page. `item` is the list row it is in. */
+  func browseOpen(_ tile: String, in item: String)
+  /** A finger landed on it: its page can start loading. */
+  func browsePressIn(_ tile: String, in item: String)
+  func browseRequestMenu(_ tile: String, number: Int)
+  func browse(_ tile: String, didSelect entry: String)
+  /** A section title's button ("See all"). */
+  func browseAction(_ item: String)
+  /** Where a rail was scrolled to, kept while its cell shows another rail. */
+  var railOffsets: [String: CGFloat] { get set }
+}
+
+/** A long press that shows the collection's menu, its entries asked of JavaScript as it opens. */
+final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
+  weak var delegate: BrowseCellDelegate?
+  var tileId = ""
+  /** The view lifted while the menu shows. */
+  weak var preview: UIView?
+
+  func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+    let id = tileId
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+      ListMenus.deferred(item: { id }, request: { [weak self] id, number in
+        self?.delegate?.browseRequestMenu(id, number: number)
+      }, select: { [weak self] id, entry in
+        self?.delegate?.browse(id, didSelect: entry)
+      })
+    }
+  }
+
+  func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                              highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+    targetedPreview(interaction)
+  }
+
+  func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                              dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+    targetedPreview(interaction)
+  }
+
+  private func targetedPreview(_ interaction: UIContextMenuInteraction) -> UITargetedPreview? {
+    guard let view = preview ?? interaction.view, view.window != nil else { return nil }
+    // As SwiftUI's `contextMenu` lifts a plain button: the tile itself, on no platter of its own.
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    parameters.visiblePath = UIBezierPath(rect: view.bounds)
+    return UITargetedPreview(view: view, parameters: parameters)
+  }
+}
+
+/** A control that dims what it shows while pressed (SwiftUI's plain button style) and says when a finger lands. */
+class BrowsePressControl: UIControl {
+  var dims: [UIView] = []
+  var onTap: (() -> Void)?
+  var onPressIn: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    addTarget(self, action: #selector(landed), for: .touchDown)
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  /** The opacity each dimmed view had before the press, which a gray tile's cover keeps. */
+  private var undimmed: [ObjectIdentifier: CGFloat] = [:]
+
+  override var isHighlighted: Bool {
+    didSet {
+      guard isHighlighted != oldValue else { return }
+      for view in dims {
+        if isHighlighted {
+          undimmed[ObjectIdentifier(view)] = view.alpha
+          view.alpha *= 0.55
+        } else if let alpha = undimmed.removeValue(forKey: ObjectIdentifier(view)) {
+          view.alpha = alpha
+        }
+      }
+    }
+  }
+
+  @objc private func tapped() { onTap?() }
+  @objc private func landed() { onPressIn?() }
+
+  override func accessibilityActivate() -> Bool {
+    onTap?()
+    return true
+  }
+}
+
+/** The titles of a tile or row: the title, and the subtitle with a pin before it when pinned. */
+final class CollectionTitles {
+  let title = UILabel()
+  let subtitle = UILabel()
+  let pin = UIImageView()
+
+  init(in view: UIView) {
+    for label in [title, subtitle] {
+      label.isUserInteractionEnabled = false
+      label.isAccessibilityElement = false
+      view.addSubview(label)
+    }
+    title.lineBreakMode = .byTruncatingMiddle
+    subtitle.lineBreakMode = .byTruncatingTail
+    pin.isUserInteractionEnabled = false
+    view.addSubview(pin)
+  }
+
+  func configure(_ tile: TileSpec, colors: ListColors, category: UIContentSizeCategory, titleLines: Int, subtitleLines: Int) {
+    let dim = tile.dim == true
+    let titleFont = BrowseMetrics.titleFont(category)
+    let subtitleFont = BrowseMetrics.subtitleFont(category)
+    title.numberOfLines = titleLines
+    title.attributedText = BrowseMetrics.lines(tile.title, font: titleFont, spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont),
+                                               color: dim ? colors.fadedTitle : .label)
+    // Cut in the middle, on the last line: editions of a release differ at the end of the title.
+    title.lineBreakMode = .byTruncatingMiddle
+    subtitle.numberOfLines = subtitleLines
+    subtitle.attributedText = BrowseMetrics.lines(tile.subtitle, font: subtitleFont, spacing: BrowseMetrics.lineSpacing(.footnote, category, font: subtitleFont),
+                                                  color: dim ? colors.fadedCredit : colors.muted)
+    subtitle.lineBreakMode = .byTruncatingTail
+    pin.isHidden = tile.pinned != true
+    if tile.pinned == true {
+      pin.image = UIImage(systemName: "pin.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.pinSize))?
+        .withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+    }
+  }
+
+  /**
+   * Lays the titles out from `origin`, `width` wide, the title then the subtitle 2 (a row's 3) under
+   * it. Each label is as tall as it measures itself (with the room after its last line), so its
+   * text starts at its top rather than being centred in the height worked out for it.
+   */
+  func layout(at origin: CGPoint, width: CGFloat, titleHeight: CGFloat, subtitleHeight: CGFloat, spacing: CGFloat) {
+    let fits = CGSize(width: width, height: .greatestFiniteMagnitude)
+    title.frame = CGRect(x: origin.x, y: origin.y, width: width, height: max(titleHeight, ceil(title.sizeThatFits(fits).height)))
+    let y = origin.y + titleHeight + spacing
+    let lead = pin.isHidden ? 0 : BrowseMetrics.pinSize + BrowseMetrics.pinGap
+    let subtitleFits = CGSize(width: max(0, width - lead), height: .greatestFiniteMagnitude)
+    subtitle.frame = CGRect(x: origin.x + lead, y: y, width: max(0, width - lead), height: max(subtitleHeight, ceil(subtitle.sizeThatFits(subtitleFits).height)))
+    if !pin.isHidden, let size = pin.image?.size {
+      pin.frame = CGRect(x: origin.x + (BrowseMetrics.pinSize - size.width) / 2, y: y + (subtitleHeight - size.height) / 2, width: size.width, height: size.height)
+    }
+  }
+}
+
+/**
+ * A collection as a tile (`TileButton`): its cover, then its title (up to four lines, five at
+ * accessibility sizes, cut in the middle, where editions of a release differ) and subtitle.
+ * A tap opens it, zooming out of the cover; a long press shows its menu.
+ */
+final class TileView: BrowsePressControl {
+  let cover = CollectionCoverView()
+  private lazy var titles = CollectionTitles(in: self)
+  private let menu = TileMenuInteraction()
+  private var interaction: UIContextMenuInteraction?
+  private(set) var tile: TileSpec?
+  private var size: CGFloat = 0
+  private var category = UIContentSizeCategory.large
+  weak var delegate: BrowseCellDelegate? {
+    didSet { menu.delegate = delegate }
+  }
+  /** The list row it is in. */
+  var item = ""
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(cover)
+    _ = titles
+    dims = [cover, titles.title, titles.subtitle, titles.pin]
+    menu.preview = self
+    onTap = { [weak self] in
+      guard let self, let tile = self.tile else { return }
+      self.delegate?.browseOpen(tile.id, in: self.item)
+    }
+    onPressIn = { [weak self] in
+      guard let self, let tile = self.tile, tile.zoom == true else { return }
+      self.delegate?.browsePressIn(tile.id, in: self.item)
+    }
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory) {
+    self.item = item
+    let changed = tile != self.tile || size != self.size || category != self.category
+    self.tile = tile
+    self.size = size
+    self.category = category
+    cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
+    titles.configure(tile, colors: colors, category: category, titleLines: BrowseMetrics.titleLines(category), subtitleLines: BrowseMetrics.subtitleLines(category))
+    // A station while another starts, or offline: it takes no touches, and looks as it did.
+    isEnabled = tile.disabled != true
+    accessibilityLabel = tile.label ?? tile.title
+    menu.tileId = tile.id
+    if tile.menu == true, interaction == nil {
+      let interaction = UIContextMenuInteraction(delegate: menu)
+      addInteraction(interaction)
+      self.interaction = interaction
+    } else if tile.menu != true, let interaction {
+      removeInteraction(interaction)
+      self.interaction = nil
+    }
+    if changed { setNeedsLayout() }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let tile else { return }
+    cover.frame = CGRect(x: 0, y: 0, width: size, height: size)
+    let titleHeight = BrowseMetrics.titleHeight(tile.title, width: size, lines: BrowseMetrics.titleLines(category), category: category)
+    let subtitleHeight = BrowseMetrics.subtitleHeight(tile.subtitle, width: size - BrowseMetrics.pinWidth(tile.pinned),
+                                                      lines: BrowseMetrics.subtitleLines(category), category: category)
+    titles.layout(at: CGPoint(x: 0, y: size + BrowseMetrics.tileSpacing), width: size, titleHeight: titleHeight,
+                  subtitleHeight: subtitleHeight, spacing: BrowseMetrics.titleSpacing)
+  }
+}
+
+/** A row of a grid of tiles: up to a row's worth, side by side, top-aligned, with the grid's gap under them. */
+final class TileRowCell: UICollectionViewCell {
+  weak var delegate: BrowseCellDelegate?
+  private(set) var itemId = ""
+  private(set) var content: ItemContent?
+  private var tiles: [TileView] = []
+  private var size: CGFloat = 0
+
+  func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    itemId = id
+    self.content = content
+    let specs = content?.browse?.tiles ?? []
+    size = CGFloat(content?.browse?.size ?? 0)
+    while tiles.count < specs.count {
+      let tile = TileView()
+      contentView.addSubview(tile)
+      tiles.append(tile)
+    }
+    for (index, tile) in tiles.enumerated() {
+      tile.delegate = delegate
+      if index < specs.count {
+        tile.isHidden = false
+        tile.configure(specs[index], size: size, item: id, colors: colors, category: category)
+      } else {
+        tile.isHidden = true
+      }
+    }
+    setNeedsLayout()
+  }
+
+  /** The cover of `tile`, when this row shows it. */
+  func cover(of tile: String) -> UIView? {
+    tiles.first { !$0.isHidden && $0.tile?.id == tile }?.cover
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let height = contentView.bounds.height - BrowseMetrics.gridRowGap
+    for (index, tile) in tiles.enumerated() where !tile.isHidden {
+      tile.frame = CGRect(x: CGFloat(index) * (size + BrowseMetrics.tileGap), y: 0, width: size, height: max(0, height))
+    }
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+
+/**
+ * A collection as a list row (`RowButton`): its cover, title (two lines, cut in the middle) and
+ * subtitle, then a chevron, or with a menu its ⋯ (a long press on the row opens the same menu).
+ * A separator under it starts where the titles do.
+ */
+final class CollectionRowCell: UICollectionViewCell {
+  weak var delegate: BrowseCellDelegate? {
+    didSet { menu.delegate = delegate }
+  }
+  private(set) var itemId = ""
+  private(set) var content: ItemContent?
+  private let button = BrowsePressControl()
+  let cover = CollectionCoverView()
+  private lazy var titles = CollectionTitles(in: button)
+  private let chevron = UIImageView()
+  private let menuButton = SymbolButton(size: 19)
+  private let separator = UIView()
+  private let menu = TileMenuInteraction()
+  private var interaction: UIContextMenuInteraction?
+  private var category = UIContentSizeCategory.large
+  private var size: CGFloat = 0
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    contentView.addSubview(button)
+    button.addSubview(cover)
+    _ = titles
+    button.addSubview(chevron)
+    button.dims = [cover, titles.title, titles.subtitle, titles.pin, chevron]
+    contentView.addSubview(menuButton)
+    menuButton.showsMenuAsPrimaryAction = true
+    contentView.addSubview(separator)
+    menu.preview = button
+    button.onTap = { [weak self] in
+      guard let self, let row = self.content?.browse?.row else { return }
+      self.delegate?.browseOpen(row.id, in: self.itemId)
+    }
+    button.onPressIn = { [weak self] in
+      guard let self, let row = self.content?.browse?.row, row.zoom == true else { return }
+      self.delegate?.browsePressIn(row.id, in: self.itemId)
+    }
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    itemId = id
+    self.content = content
+    self.category = category
+    guard let row = content?.browse?.row else { return }
+    size = CGFloat(content?.browse?.size ?? 50)
+    cover.configure(row.cover, size: size, colors: colors, dim: row.dim == true)
+    titles.configure(row, colors: colors, category: category, titleLines: 2, subtitleLines: 1)
+    button.accessibilityLabel = row.label ?? row.title
+    // An earlier search's results, faded while the next load, take no touches.
+    button.isEnabled = row.disabled != true
+    menuButton.isEnabled = row.disabled != true
+    separator.backgroundColor = BrowseMetrics.separator
+    let hasMenu = row.menu == true
+    chevron.isHidden = hasMenu
+    if !hasMenu {
+      chevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.chevronSize))?
+        .withTintColor(colors.muted, renderingMode: .alwaysOriginal)
+    }
+    menuButton.isHidden = !hasMenu
+    menu.tileId = row.id
+    if hasMenu {
+      menuButton.set(symbol: "ellipsis", color: colors.muted)
+      menuButton.accessibilityLabel = row.menuLabel ?? "More options for \(row.title)"
+      // Asks for the row the cell shows as it opens, so a recycled cell keeps its menu.
+      if menuButton.menu == nil {
+        menuButton.menu = ListMenus.deferred(item: { [weak self] in self?.content?.browse?.row?.id ?? "" }, request: { [weak self] id, number in
+          self?.delegate?.browseRequestMenu(id, number: number)
+        }, select: { [weak self] id, entry in
+          self?.delegate?.browse(id, didSelect: entry)
+        })
+      }
+      if interaction == nil {
+        let interaction = UIContextMenuInteraction(delegate: menu)
+        button.addInteraction(interaction)
+        self.interaction = interaction
+      }
+    } else if let interaction {
+      button.removeInteraction(interaction)
+      self.interaction = nil
+    }
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let row = content?.browse?.row else { return }
+    let bounds = contentView.bounds
+    let hairline = BrowseMetrics.hairline
+    let height = bounds.height - hairline
+    let hasMenu = row.menu == true
+    let buttonWidth = bounds.width - (hasMenu ? BrowseMetrics.rowMenuWidth : 0)
+    button.frame = CGRect(x: 0, y: 0, width: buttonWidth, height: height)
+    menuButton.frame = CGRect(x: buttonWidth, y: (height - 44) / 2, width: BrowseMetrics.rowMenuWidth, height: 44)
+    cover.frame = CGRect(x: 0, y: (height - size) / 2, width: size, height: size)
+    let textWidth = BrowseMetrics.rowTextWidth(row, size: size, width: bounds.width)
+    let titleHeight = BrowseMetrics.titleHeight(row.title, width: textWidth, lines: 2, category: category)
+    let subtitleHeight = BrowseMetrics.subtitleHeight(row.subtitle, width: textWidth - BrowseMetrics.pinWidth(row.pinned), lines: 1, category: category)
+    let textHeight = titleHeight + BrowseMetrics.rowTitleSpacing + subtitleHeight
+    titles.layout(at: CGPoint(x: size + BrowseMetrics.rowSpacing, y: (height - textHeight) / 2), width: textWidth,
+                  titleHeight: titleHeight, subtitleHeight: subtitleHeight, spacing: BrowseMetrics.rowTitleSpacing)
+    if let image = chevron.image, !chevron.isHidden {
+      chevron.frame = CGRect(x: buttonWidth - image.size.width, y: (height - image.size.height) / 2, width: image.size.width, height: image.size.height)
+    }
+    separator.frame = CGRect(x: size + BrowseMetrics.rowSpacing, y: height, width: bounds.width - size - BrowseMetrics.rowSpacing, height: hairline)
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+
+/** A section's title (`SectionTitle`): bold, with "See all ›" at the end when the section leads somewhere. */
+final class BrowseTitleCell: UICollectionViewCell {
+  weak var delegate: BrowseCellDelegate?
+  private(set) var itemId = ""
+  private(set) var content: ItemContent?
+  private let titleLabel = UILabel()
+  private let detailLabel = UILabel()
+  private let action = BrowsePressControl()
+  private let actionLabel = UILabel()
+  private let actionIcon = UIImageView()
+  private var category = UIContentSizeCategory.large
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    titleLabel.accessibilityTraits = .header
+    contentView.addSubview(titleLabel)
+    contentView.addSubview(detailLabel)
+    contentView.addSubview(action)
+    action.addSubview(actionLabel)
+    action.addSubview(actionIcon)
+    actionLabel.isUserInteractionEnabled = false
+    actionIcon.isUserInteractionEnabled = false
+    action.dims = [actionLabel, actionIcon]
+    action.onTap = { [weak self] in
+      guard let self else { return }
+      self.delegate?.browseAction(self.itemId)
+    }
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    itemId = id
+    self.content = content
+    self.category = category
+    let browse = content?.browse
+    titleLabel.attributedText = NSAttributedString(string: browse?.title ?? "", attributes: [
+      .font: BrowseMetrics.sectionFont(category), .kern: BrowseMetrics.sectionKern, .foregroundColor: colors.text,
+    ])
+    detailLabel.isHidden = browse?.detail == nil
+    detailLabel.font = BrowseMetrics.sectionDetailFont(category)
+    detailLabel.textColor = colors.quiet
+    detailLabel.text = browse?.detail
+    if let spec = browse?.action {
+      action.isHidden = false
+      action.accessibilityLabel = spec.label
+      actionLabel.font = BrowseMetrics.titleFont(category)
+      actionLabel.textColor = colors.accent
+      actionLabel.text = spec.title
+      actionIcon.image = spec.icon.flatMap {
+        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))?.withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+      }
+    } else {
+      action.isHidden = true
+    }
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let browse = content?.browse else { return }
+    let bounds = contentView.bounds
+    let top = CGFloat(browse.top ?? 0)
+    let font = BrowseMetrics.sectionFont(category)
+    let lineHeight = BrowseMetrics.pixels(font.lineHeight)
+    let titleWidth = BrowseMetrics.textWidth(browse.title ?? "", font: font, kern: BrowseMetrics.sectionKern)
+    guard let spec = browse.action else {
+      titleLabel.frame = CGRect(x: 0, y: top, width: min(titleWidth, bounds.width), height: lineHeight)
+      if !detailLabel.isHidden {
+        // On the title's baseline, 10 after it.
+        let size = detailLabel.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+        let baseline = top + font.ascender
+        detailLabel.frame = CGRect(x: titleLabel.frame.maxX + 10, y: baseline - detailLabel.font.ascender, width: ceil(size.width), height: ceil(size.height))
+      }
+      return
+    }
+    let actionWidth = BrowseMetrics.actionWidth(spec, category: category)
+    if titleWidth <= bounds.width - actionWidth - 10 {
+      let band = max(44, lineHeight)
+      titleLabel.frame = CGRect(x: 0, y: top + (band - lineHeight) / 2, width: titleWidth, height: lineHeight)
+      action.frame = CGRect(x: bounds.width - actionWidth, y: top + (band - 44) / 2, width: actionWidth, height: 44)
+    } else {
+      titleLabel.frame = CGRect(x: 0, y: top, width: bounds.width, height: lineHeight)
+      action.frame = CGRect(x: 0, y: top + lineHeight + 2, width: actionWidth, height: 44)
+    }
+    let label = ceil(actionLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 44)).width)
+    let icon = actionIcon.image?.size ?? .zero
+    let contentWidth = label + (icon.width > 0 ? 6 + icon.width : 0)
+    let x = (actionWidth - contentWidth) / 2
+    actionLabel.frame = CGRect(x: x, y: 0, width: label, height: 44)
+    actionIcon.frame = CGRect(x: x + label + 6, y: (44 - icon.height) / 2, width: icon.width, height: icon.height)
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+
+/** A rail's own scroll: a tile hears a finger land at once, and a drag that starts on it still scrolls. */
+final class RailCollectionView: UICollectionView {
+  override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
+/** A tile in a rail. */
+final class RailTileCell: UICollectionViewCell {
+  let tile = TileView()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    clipsToBounds = false
+    contentView.clipsToBounds = false
+    contentView.addSubview(tile)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    tile.frame = contentView.bounds
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+
+/**
+ * A rail (`CollectionRail`): tiles in a row that scrolls sideways, from the page's gutter, a
+ * collection view of its own inside the list's cell. It keeps where it was scrolled to while its
+ * cell shows another rail and comes back to it.
+ */
+final class RailCell: UICollectionViewCell, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
+  weak var delegate: BrowseCellDelegate?
+  private(set) var itemId = ""
+  private(set) var content: ItemContent?
+  private let layout = UICollectionViewFlowLayout()
+  private let rail: RailCollectionView
+  private var tiles: [TileSpec] = []
+  private var size: CGFloat = 0
+  private var colors: ListColors?
+  private var category = UIContentSizeCategory.large
+  private var prefetches: [String: SDWebImageCombinedOperation] = [:]
+  /** The page's gutter, before the first tile and after the last. */
+  static let gutter: CGFloat = 22
+
+  override init(frame: CGRect) {
+    layout.scrollDirection = .horizontal
+    layout.minimumLineSpacing = BrowseMetrics.tileGap
+    layout.minimumInteritemSpacing = 0
+    layout.sectionInset = UIEdgeInsets(top: 0, left: Self.gutter, bottom: 0, right: Self.gutter)
+    rail = RailCollectionView(frame: .zero, collectionViewLayout: layout)
+    super.init(frame: frame)
+    rail.delaysContentTouches = false
+    rail.backgroundColor = .clear
+    // A tile taller than the rail (further along than it was measured over) draws past its bottom.
+    rail.clipsToBounds = false
+    clipsToBounds = false
+    contentView.clipsToBounds = false
+    rail.showsHorizontalScrollIndicator = false
+    rail.alwaysBounceHorizontal = true
+    rail.contentInsetAdjustmentBehavior = .never
+    rail.dataSource = self
+    rail.delegate = self
+    rail.prefetchDataSource = self
+    rail.register(RailTileCell.self, forCellWithReuseIdentifier: "tile")
+    contentView.addSubview(rail)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    let sameRail = id == itemId
+    if !sameRail { saveOffset() }
+    itemId = id
+    self.content = content
+    let next = content?.browse?.tiles ?? []
+    let nextSize = CGFloat(content?.browse?.size ?? 131)
+    let changed = next != tiles || nextSize != size || category != self.category || colors.text !== self.colors?.text
+    tiles = next
+    size = nextSize
+    self.colors = colors
+    self.category = category
+    if changed {
+      // The rail's height (`railHeight`); a taller tile's titles draw past the cell's bottom.
+      layout.itemSize = CGSize(width: size, height: BrowseMetrics.railHeight(content?.browse ?? BrowseContent(), width: contentView.bounds.width > 0 ? contentView.bounds.width : UIScreen.main.bounds.width, category: category))
+      rail.reloadData()
+    }
+    if !sameRail {
+      rail.layoutIfNeeded()
+      rail.contentOffset = CGPoint(x: delegate?.railOffsets[id] ?? 0, y: 0)
+    }
+  }
+
+  private func saveOffset() {
+    guard !itemId.isEmpty else { return }
+    delegate?.railOffsets[itemId] = rail.contentOffset.x
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    saveOffset()
+    prefetches.values.forEach { $0.cancel() }
+    prefetches.removeAll()
+  }
+
+  /** The cover of `tile`, when it is on screen in this rail. */
+  func cover(of tile: String) -> UIView? {
+    for case let cell as RailTileCell in rail.visibleCells where cell.tile.tile?.id == tile { return cell.tile.cover }
+    return nil
+  }
+
+  /** The tiles on screen, for a scenario to aim at. */
+  var visibleTiles: [TileView] {
+    rail.visibleCells.compactMap { ($0 as? RailTileCell)?.tile }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if rail.frame != contentView.bounds { rail.frame = contentView.bounds }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+    tiles.count
+  }
+
+  func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+    let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "tile", for: indexPath)
+    if let cell = cell as? RailTileCell, indexPath.item < tiles.count, let colors {
+      cell.tile.delegate = delegate
+      cell.tile.configure(tiles[indexPath.item], size: size, item: itemId, colors: colors, category: category)
+    }
+    return cell
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { saveOffset() }
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate { saveOffset() }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+    for indexPath in indexPaths where indexPath.item < tiles.count {
+      for cover in tiles[indexPath.item].cover.covers ?? [] {
+        let key = Artwork.key(cover)
+        guard prefetches[key] == nil, Artwork.memoryImage(cover) == nil else { continue }
+        prefetches[key] = Artwork.load(cover) { [weak self] _, _ in self?.prefetches.removeValue(forKey: key) }
+      }
+    }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+    for indexPath in indexPaths where indexPath.item < tiles.count {
+      for cover in tiles[indexPath.item].cover.covers ?? [] {
+        prefetches.removeValue(forKey: Artwork.key(cover))?.cancel()
+      }
+    }
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+/** A line of text under the row before it, two lines at most: what in a song a search matched. */
+final class BrowseNoteCell: UICollectionViewCell {
+  private(set) var itemId = ""
+  private(set) var content: ItemContent?
+  private let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    label.numberOfLines = 2
+    label.lineBreakMode = .byTruncatingTail
+    contentView.addSubview(label)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    itemId = id
+    self.content = content
+    label.font = BrowseMetrics.noteFont(category)
+    label.textColor = colors.muted
+    label.text = content?.browse?.detail
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let bounds = contentView.bounds
+    let height = label.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+    label.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(ceil(height), max(0, bounds.height - BrowseMetrics.noteGap)))
+  }
+
+  override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    layoutAttributes
+  }
+}
+#endif

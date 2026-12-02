@@ -15,6 +15,8 @@ Pod::Spec.new do |s|
   # Covers load through the same image cache as expo-image (`SDImageCache.shared`), so a cover
   # one has drawn is already there for the other.
   s.dependency 'SDWebImage'
+  # A tile's cover is the source of expo-router's zoom transition (`LinkZoomExternalSources`, patched in).
+  s.ios.dependency 'ExpoRouter'
   # Song rows draw the playing bars with the audio engine's own layer (`PlayingBarsLayerView`).
   s.dependency 'SquirmyAudioEngine'
 
