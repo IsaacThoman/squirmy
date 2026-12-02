@@ -1,5 +1,5 @@
 // Walks the account flows in real Chromium against a server that has not been set up yet:
-// setup, sign out and in, invites and registration, admin-only pages, the settings dialog
+// setup, sign out and in, sign-up and approval, admin-only pages, the settings dialog
 // (opening it, its sections, the Last.fm return said in Scrobbling), appearance kept across reloads with no
 // flash of the wrong colors, password changes, app passwords, server settings, the app shell
 // (folding and resizing the sidebar, the phone drawer) and the reconnect notice.
@@ -92,7 +92,6 @@ await context.addInitScript(() => {
 })
 const page = await context.newPage()
 page.on('pageerror', error => console.log(`page error: ${error.message}`))
-let inviteLink = null
 
 await step('setup wizard', async () => {
   await page.goto(`${base}/library/albums`)
@@ -153,29 +152,24 @@ await step('a signed-out visit returns to where it was going', async () => {
   await other.close()
 })
 
-await step('invites', async () => {
-  await page.goto(`${base}/admin/users`)
-  await heading(page, 'Users & invites').waitFor()
-  await page.getByRole('button', { name: 'Invite someone' }).click()
-  await page.getByRole('button', { name: 'Create invite' }).click()
-  const link = page.getByLabel('Invite link')
-  await link.waitFor()
-  inviteLink = await link.inputValue()
-  check('an invite gives a copyable link', inviteLink.includes('/register?invite='), inviteLink)
-  await page.getByRole('button', { name: 'Done' }).click()
-})
-
-await step('register with the invite', async () => {
+await step('sign up and wait for approval', async () => {
   const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const guest = await other.newPage()
-  await guest.goto(inviteLink)
+  await guest.goto(`${base}/login`)
+  await guest.getByRole('link', { name: 'Create an account' }).click()
   await heading(guest, 'Join Squirmy').waitFor()
-  check('the invite code is filled in', (await guest.getByLabel('Invite code').inputValue()) === new URL(inviteLink).searchParams.get('invite'))
   await guest.getByLabel('Username').fill(member.username)
   await guest.getByLabel('Password').fill(member.password)
   await guest.getByRole('button', { name: 'Create account' }).click()
+  await heading(guest, 'Waiting for approval').waitFor()
+  check('signing up waits for an admin', true)
+
+  await page.goto(`${base}/admin/users`)
+  await heading(page, 'Users').waitFor()
+  await page.getByRole('button', { name: 'Approve…' }).click()
+  await page.getByRole('dialog', { name: `Approve @${member.username}?` }).getByRole('button', { name: 'Approve' }).click()
   await heading(guest, 'Listen now').waitFor()
-  check('registering signs the new user in', path(guest) === '/')
+  check('approval opens the app on the waiting page by itself', path(guest) === '/')
   check('members get no Admin link', await guest.getByRole('link', { name: /^Admin/ }).count() === 0)
   await guest.getByRole('button', { name: /^Account, / }).click()
   await guest.getByRole('menuitem', { name: 'Settings' }).waitFor()
@@ -192,13 +186,6 @@ await step('register with the invite', async () => {
     check(`a member cannot open ${route}`, true)
   }
   await other.close()
-
-  const reuse = await fetch(`${base}/api/v1/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Squirmy-Request': '1' },
-    body: JSON.stringify({ inviteCode: new URL(inviteLink).searchParams.get('invite'), username: 'robin', password: 'another member' }),
-  })
-  check('an invite works once', reuse.status === 400)
 })
 
 await step('the settings dialog', async () => {
@@ -431,7 +418,7 @@ await step('the admin panel', async () => {
   await page.getByRole('heading', { name: 'Admin', level: 1 }).waitFor()
   check('Admin panel in the account menu opens the admin library', true)
   const nav = page.getByRole('navigation', { name: 'Admin sections' })
-  const sections = { 'Library': 'library', 'Review queue': 'reviews', 'Organize': 'organize', 'Search index': 'search-index', 'Providers': 'providers', 'Users & invites': 'users', 'Server settings': 'settings', 'Jobs': 'jobs' }
+  const sections = { 'Library': 'library', 'Review queue': 'reviews', 'Organize': 'organize', 'Search index': 'search-index', 'Providers': 'providers', 'Users': 'users', 'Server settings': 'settings', 'Jobs': 'jobs' }
   const listed = (await nav.getByRole('link').allTextContents()).map(text => text.trim())
   check('the header lists every admin section', listed.join() === Object.keys(sections).join(), listed.join(' · '))
   const missed = []

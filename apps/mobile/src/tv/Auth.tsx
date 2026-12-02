@@ -9,6 +9,7 @@ import { displayAddress, isExposedHttp } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { signInErrorMessage } from '../account/auth';
 import { ConnectError, findServer } from '../account/server';
+import { useApprovalSocket } from '../account/approval';
 import { lastUsername, rememberUsername } from '../account/storage';
 import { Button } from './Button';
 import { Focusable } from './Focusable';
@@ -131,7 +132,6 @@ export function TvConnectScreen() {
   </AuthCard>;
 }
 
-type Mode = 'signIn' | 'register';
 
 function TvPairingScreen({ onPassword }: { onPassword?: () => void }) {
   const { state, addAccount } = useAccount();
@@ -166,20 +166,18 @@ export function TvSignInScreen() {
 }
 
 function TvPasswordSignIn({ onPair }: { onPair?: () => void }) {
-  const { state, unsaved, signIn, signInWithCode, register, addAccount } = useAccount();
-  const [mode, setMode] = useState<Mode>('signIn');
+  const { state, unsaved, signIn, signInWithCode, addAccount } = useAccount();
   // Set once the password was right and the account wants a code from an authenticator app too.
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const serverUrl = state.status === 'signIn' ? state.server.url : '';
   const [remembered] = useState(() => lastUsername(serverUrl));
-  const [inviteCode, setInviteCode] = useState('');
   const [username, setUsername] = useState(remembered);
   const [password, setPassword] = useState('');
   const attempt = useMutation({
     mutationFn: async () => {
       if (challenge) return signInWithCode(challenge, code);
-      return mode === 'signIn' ? signIn(username, password) : register(inviteCode, username, password);
+      return signIn(username, password);
     },
     onSuccess: result => {
       if (result?.twoFactor) setChallenge(result.twoFactor);
@@ -196,9 +194,7 @@ function TvPasswordSignIn({ onPair }: { onPair?: () => void }) {
   });
   if (state.status !== 'signIn') return null;
   const { server, notice } = state;
-  const registering = mode === 'register';
-  const inviteRequired = server.registrationRequiresInvite;
-  const ready = Boolean(username.trim() && password && (!registering || !inviteRequired || inviteCode.trim()));
+  const ready = Boolean(username.trim() && password);
   const error = attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
   const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
   const submit = () => {
@@ -226,29 +222,39 @@ function TvPasswordSignIn({ onPair }: { onPair?: () => void }) {
       </View>
     </AuthCard>;
   }
-  return <AuthCard title={registering ? 'Create an account' : 'Sign in'}
-    message={notice ?? (unsaved ? unsavedSignIn : registering
-      ? inviteRequired ? `Use the invite code you were given to join ${server.name}.` : `Create an account on ${server.name}.`
-      : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
-    {registering && <Field label={inviteRequired ? 'Invite code' : 'Invite code (optional)'} value={inviteCode} onChange={setInviteCode} hasTVPreferredFocus />}
-    <Field label="Username" value={username} onChange={setUsername} kind="username" hasTVPreferredFocus={!registering && !remembered} />
-    <Field label="Password" value={password} onChange={setPassword} secure kind={registering ? 'newPassword' : 'password'}
-      hasTVPreferredFocus={!registering && Boolean(remembered)} onSubmit={submit} />
+  // New accounts are made on a phone or in a browser; the TV only signs in.
+  return <AuthCard title="Sign in"
+    message={notice ?? (unsaved ? unsavedSignIn : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
+    <Field label="Username" value={username} onChange={setUsername} kind="username" hasTVPreferredFocus={!remembered} />
+    <Field label="Password" value={password} onChange={setPassword} secure kind="password"
+      hasTVPreferredFocus={Boolean(remembered)} onSubmit={submit} />
     <Note text={error ?? warning} error={Boolean(error)} />
     {/* The main action straight under the fields, so moving down from the password reaches it. */}
     <View style={styles.actions}>
       {attempt.isPending
         ? <ActivityIndicator color={colors.secondary} />
-        : <Button label={registering ? 'Create Account' : 'Sign In'} prominent disabled={!ready} onPress={submit} style={styles.primary} />}
+        : <Button label="Sign In" prominent disabled={!ready} onPress={submit} style={styles.primary} />}
     </View>
     <View style={styles.secondary}>
-      <Button label={registering ? 'I Have an Account' : inviteRequired ? 'Join with Invite' : 'Create Account'} onPress={() => {
-        attempt.reset();
-        setPassword('');
-        setMode(registering ? 'signIn' : 'register');
-      }} />
       {onPair && <Button label="Use Phone" onPress={onPair} />}
       <Button label="Change Server" onPress={addAccount} />
+    </View>
+  </AuthCard>;
+}
+
+/**
+ * An account an admin has not approved yet, signed in with its password on the TV. The
+ * approval opens the app here as on the phone.
+ */
+export function TvPendingScreen() {
+  const { state, signOut } = useAccount();
+  useApprovalSocket();
+  if (state.status !== 'pending') return null;
+  const { server, user } = state;
+  return <AuthCard title="Waiting for approval" message={`An admin of ${server.name} needs to approve ${user.username} before you can listen.`}>
+    <Text style={styles.pendingMessage}>{server.pendingMessage}</Text>
+    <View style={styles.secondary}>
+      <Button label="Sign Out" hasTVPreferredFocus onPress={signOut} />
     </View>
   </AuthCard>;
 }
@@ -276,4 +282,5 @@ const styles = StyleSheet.create({
   code: { ...type.title2, fontVariant: ['tabular-nums'], letterSpacing: 5 },
   secondary: { flexDirection: 'row', justifyContent: 'center', gap: 28, marginTop: 40 },
   placeholderFocused: { color: colors.onFocusedTertiary },
+  pendingMessage: { ...type.body, textAlign: 'center' },
 });

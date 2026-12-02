@@ -42,7 +42,7 @@ const LAZY_DEV_PAGE_MS = 15_000
 
 const signedOut: [string, string][] = [
   ['/login', 'Sign in to Squirmy'],
-  ['/register?invite=ABC', 'Join Squirmy'],
+  ['/signup', 'Join Squirmy'],
 ]
 
 describe('pages', () => {

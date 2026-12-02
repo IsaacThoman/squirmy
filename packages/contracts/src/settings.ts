@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_PENDING_MESSAGE, NewAccounts } from './auth.js'
 import { Id } from './common.js'
 import { NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import { SharePlayback } from './share.js'
@@ -89,7 +90,12 @@ export const ServerSettings = z.object({
   fileHealthIntervalDays: z.number().int().min(0).max(365).default(7),
   missingFileGraceDays: z.number().int().min(0).max(365).default(14),
   transcodeCacheMaxBytes: z.number().int().min(0).default(10 * 1024 ** 3),
-  registrationRequiresInvite: z.boolean().default(true),
+  /** Who may sign up, and whether an admin approves them first. See `NewAccounts`. */
+  newAccounts: NewAccounts.default('approval'),
+  /** Shown to a `pending` account while it waits for an admin. */
+  pendingMessage: z.string().max(2000).default(DEFAULT_PENDING_MESSAGE),
+  /** Whether people can delete their own accounts (`DELETE /me`). Admins can always delete accounts. */
+  accountDeletionEnabled: z.boolean().default(true),
   /** Managed root imports are filed into. Null means the only managed root, when there is exactly one. */
   importRootId: Id.nullable().default(null),
   /**
@@ -132,8 +138,6 @@ export const ServerSettings = z.object({
   ssoGroupsClaim: z.string().default('groups'),
   /** Groups allowed to sign in, separated by commas or spaces. Empty lets in everyone the provider accepts. */
   ssoAllowedGroups: z.string().default(''),
-  /** Makes an account for someone the provider accepts who has none here yet. */
-  ssoAutoCreateUsers: z.boolean().default(false),
   /** Password sign-in off: single sign-on and passkeys only. SQUIRMY_ADMIN_PASSWORD_LOGIN lets admins back in. */
   passwordLoginDisabled: z.boolean().default(false),
   /** Where the provider sends people back, to register with it. Null without PUBLIC_URL. Read only. */
@@ -164,7 +168,9 @@ export const UpdateServerSettings = z.object({
   fileHealthIntervalDays: z.number().int().min(0).max(365),
   missingFileGraceDays: z.number().int().min(0).max(365),
   transcodeCacheMaxBytes: z.number().int().min(0),
-  registrationRequiresInvite: z.boolean(),
+  newAccounts: NewAccounts,
+  pendingMessage: z.string().trim().max(2000),
+  accountDeletionEnabled: z.boolean(),
   importRootId: Id.nullable(),
   inboxPath: z.string().nullable(),
   importMaxFileBytes: z.number().int().min(1),
@@ -180,7 +186,6 @@ export const UpdateServerSettings = z.object({
   ssoUsernameClaim: z.string().trim().min(1).max(100),
   ssoGroupsClaim: z.string().trim().min(1).max(100),
   ssoAllowedGroups: z.string().max(2000),
-  ssoAutoCreateUsers: z.boolean(),
   passwordLoginDisabled: z.boolean(),
   ssoClientSecret: z.string().nullable(),
   sharingEnabled: z.boolean(),

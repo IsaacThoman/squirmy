@@ -141,7 +141,7 @@ await step('setup wizard starts from the configured folder', async () => {
 await step('version', async () => {
   const { version } = await get('/setup/status')
   await page.goto(`${base}/admin/users`)
-  await heading('Users & invites').waitFor()
+  await heading('Users').waitFor()
   check('admin shows the server version', await page.getByText(`Squirmy ${version}`).filter({ visible: true }).first().isVisible(), version)
   const signedOut = await browser.newContext()
   const login = await signedOut.newPage()

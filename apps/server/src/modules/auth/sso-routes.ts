@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Id, LinkSsoRequest, SsoExchangeRequest, type AuthResponse, type Ok, type SsoLinkStart } from '@squirmy/contracts'
+import { Id, LinkSsoRequest, queryKeys, SsoExchangeRequest, type AuthResponse, type Ok, type SsoLinkStart } from '@squirmy/contracts'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import { requireUser } from '../../lib/auth.js'
 import { hashToken, randomToken } from '../../lib/crypto.js'
 import { badRequest, forbidden, notFound, unauthorized } from '../../lib/errors.js'
 import { addressKey } from '../../lib/proxy.js'
+import { invalidate } from '../../realtime/index.js'
 import { consumeChallenge, createChallenge } from './challenges.js'
 import { reauthenticate } from './reauth.js'
 import { isHttps, limiter, setSessionCookie, signIn } from './routes.js'
@@ -148,12 +149,14 @@ export async function ssoRoutes(app: FastifyInstance) {
         if (!await linkSsoIdentity(owner.id, identity)) return fail('sso_linked_elsewhere')
         user = owner
       } else {
-        if (!provider.autoCreateUsers) return fail('sso_no_account')
+        // Made as the server makes every new account: waiting for an admin, a member, or not at all.
+        if (provider.newAccounts === 'off') return fail('sso_no_account')
         const username = usernameFromClaims(identity.claims, provider.usernameClaim)
         if (!username) return fail('sso_username_invalid')
         if (await usernameTaken(username)) return fail('sso_username_taken')
         const displayName = typeof identity.claims.name === 'string' ? identity.claims.name.slice(0, 80) : null
-        user = await insertSsoUser({ username, displayName, email, identity })
+        user = await insertSsoUser({ username, displayName, email, identity, role: provider.newAccounts === 'open' ? 'member' : 'pending' })
+        await invalidate('admins', [queryKeys.adminUsers()])
       }
     }
     if (user.disabledAt) return fail('account_disabled')
