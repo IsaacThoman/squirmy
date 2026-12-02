@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
-import { forgetScreen, isHeld, isShownQuery, ownQuery, showScreen } from './screenVisibility';
+import { createScreenShown, forgetScreen, isHeld, isShownQuery, ownQuery, setScreenShown, showScreen, whileShown } from './screenVisibility';
 
 describe('screen visibility', () => {
   it('counts a query on screen when a screen in front or something outside the screens shows it', () => {
@@ -38,5 +38,40 @@ describe('screen visibility', () => {
     expect(fetched).toEqual(['a']);
     stops.forEach(stop => stop());
     forgetScreen('page');
+  });
+
+  it('holds a store subscription only while its screen is shown, and looks at the store once as it comes back', () => {
+    const listeners = new Set<() => void>();
+    const store = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+    const screen = createScreenShown(true);
+    const calls: string[] = [];
+    const release = whileShown(store.subscribe, screen)(() => calls.push('check'));
+    expect(listeners.size).toBe(1);
+    // Behind another screen (frozen): the store's changes reach nothing.
+    setScreenShown(screen, false);
+    expect(listeners.size).toBe(0);
+    for (const listener of [...listeners]) listener();
+    expect(calls).toEqual([]);
+    // Back in front: subscribed again, and one look at what changed meanwhile.
+    setScreenShown(screen, true);
+    expect(listeners.size).toBe(1);
+    expect(calls).toEqual(['check']);
+    setScreenShown(screen, true);
+    expect(calls).toEqual(['check']);
+    release();
+    expect(listeners.size).toBe(0);
+    expect(screen.followers.size).toBe(0);
+  });
+
+  it('subscribes a component mounted behind another screen only once that screen is shown', () => {
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+    const screen = createScreenShown(false);
+    const release = whileShown(subscribe, screen)(() => undefined);
+    expect(listeners.size).toBe(0);
+    setScreenShown(screen, true);
+    expect(listeners.size).toBe(1);
+    release();
+    expect(listeners.size).toBe(0);
   });
 });
