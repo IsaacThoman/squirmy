@@ -38,7 +38,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const collectionDim = useCollectionDim();
   const actions = usePlaybackActions();
   const { width, fontScale } = useWindowDimensions();
-  useImperativeHandle(handle, () => ({ scrollToTop: () => void Lists?.scrollToTop(listId) }), [listId]);
+  useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
 
   // Each songs section's first few, played with the rest of the section.
   const songSections = useMemo(() => sections.flatMap(section => {

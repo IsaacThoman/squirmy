@@ -247,7 +247,7 @@ type ListsModule = {
   /** How far `home` is below the top of the list's view right now, or null. */
   homeShift(listId: string): number | null;
   /** Scrolls the list back to its top, as a tab tapped again does. */
-  scrollToTop(listId: string): Promise<void>;
+  scrollToTop(listId: string, animated: boolean): Promise<void>;
   /** Where a tile's cover is in the window, `[x, y, width, height]`, while it is on screen (the bench's scenarios). */
   tileFrame(listId: string, tile: string): Promise<[number, number, number, number] | null>;
   /** The tiles and rows on screen, top to bottom (the bench's scenarios). */

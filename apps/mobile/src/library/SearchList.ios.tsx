@@ -32,12 +32,13 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const songSections = useMemo(() => runs.flatMap(run => run.kind !== 'songs' ? [] : [{
     id: run.id,
     songs: {
-      ...songs, tracks: run.tracks,
+      // An earlier search's results, faded, offer no swipe actions.
+      ...songs, tracks: run.tracks, noSwipes: stale,
       onPlay: index => songs.onPlay(run.start + index),
       ...songs.onUnavailable ? { onUnavailable: (index: number) => songs.onUnavailable?.(run.start + index) } : {},
       ...songs.onContinue ? { onContinue: (index: number) => songs.onContinue?.(run.start + index) } : {},
     } satisfies SongListProps,
-  }]), [runs, songs]);
+  }]), [runs, songs, stale]);
   const rows = useNativeSongRows(songSections);
 
   const { snapshot, data } = useMemo(() => {

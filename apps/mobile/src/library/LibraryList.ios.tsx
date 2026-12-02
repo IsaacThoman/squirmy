@@ -34,7 +34,7 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
   const theme = useListTheme();
   const source = useArtworkSources();
   const actionsFor = useCollectionActions();
-  useImperativeHandle(handle, () => ({ scrollToTop: () => void Lists?.scrollToTop(listId) }), [listId]);
+  useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
   const hasSongs = songs.tracks.length > 0;
   // Collections come first, so the songs' end loads the next page only where there are only songs (the Songs category).
   const rows = useNativeSongRows(useMemo(() => hasSongs ? [{ id: ids.songs, songs }] : [], [hasSongs, songs]),
