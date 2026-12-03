@@ -452,7 +452,7 @@ describe('subsonic media', () => {
       lossless: false, bitrate: 192_000, sampleRate: 48_000, bitDepth: null, channels: 6,
     }).where(eq(mediaFiles.id, track!.fileId!))
     const id = `tr-${track!.recordingId}`
-    for (const params of [{ format: 'opus' }, { format: 'opus', maxBitRate: 48 }, { format: 'aac', timeOffset: 1 }]) {
+    for (const params of [{ format: 'opus' }, { format: 'opus', maxBitRate: 48 }, { format: 'aac', timeOffset: 1 }] as Record<string, string | number>[]) {
       const response = await get('stream', { id, ...params })
       expect(response.statusCode).toBe(200)
       expect((await probe(response)).streams[0]).toMatchObject({ codec_name: params.format, channels: 2 })

@@ -6,12 +6,12 @@ import { createAlbum } from '../test/factories.js'
 import { db } from './client.js'
 import { mediaFiles } from './schema.js'
 
-/** Migration 0050, replayed from its file against rows the old probe wrote. */
-describe('migration 0050_dolby_channels', () => {
+/** Migration 0056, replayed from its file against rows the old probe wrote. */
+describe('migration 0056_dolby_channels', () => {
   useTestDatabase()
 
   const replay = async () => {
-    const file = await readFile(new URL('../../drizzle/0050_dolby_channels.sql', import.meta.url), 'utf8')
+    const file = await readFile(new URL('../../drizzle/0056_dolby_channels.sql', import.meta.url), 'utf8')
     // Twice, since a migration's data fix must be idempotent.
     for (let run = 0; run < 2; run++) for (const statement of file.split('--> statement-breakpoint')) await db.execute(sql.raw(statement))
   }
