@@ -386,9 +386,11 @@ function NowPlaying() {
   }));
   // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
   // rises by half the room the artwork leaves, as the artwork and title sit that far down from the top.
+  // In the compact Queue and Lyrics views the content uses that room, so the transport stays below it.
   const transportLiftStyle = useAnimatedStyle(() => {
     const size = artSize + (artSizeBesidePane - artSize) * (docked ? paneProgress.value : 0);
-    return { transform: [{ translateY: tablet ? -Math.max(0, deckHeight - size - artworkRoom) / 2 : 0 }] };
+    const lift = tablet ? Math.max(0, deckHeight - size - artworkRoom) / 2 : 0;
+    return { transform: [{ translateY: -lift * (1 - detail.value) }] };
   });
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
 
