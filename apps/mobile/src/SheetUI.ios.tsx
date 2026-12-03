@@ -255,7 +255,8 @@ export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLen
 export function SheetAction({ title, disabled, onPress }: SheetActionProps) {
   const colors = useColors();
   return <Button onPress={onPress} modifiers={[plainButton, disabledModifier(disabled), accessibilityLabel(title)]}>
-    <Text modifiers={[font({ size: 15, weight: 'bold' }), foregroundStyle(colors.onAccent), frame({ maxWidth: Infinity, minHeight: 48 }),
+    <Text modifiers={[font({ textStyle: 'subheadline', weight: 'bold' }), foregroundStyle(colors.onAccent),
+      multilineTextAlignment('center'), padding({ horizontal: 12, vertical: 8 }), frame({ maxWidth: Infinity, minHeight: 48 }),
       background(colors.accent), clipShape('capsule'), hitShape, ...(disabled ? [opacity(0.45)] : [])]}>{title}</Text>
   </Button>;
 }
