@@ -24,6 +24,16 @@ type FragmentedEncoder = Omit<EncoderSpec, 'bitrate'> & {
   packetFrames?: number
 }
 
+/**
+ * Every encode is mono or stereo. A multichannel source (5.1 E-AC-3 "Dolby Atmos" from a
+ * provider, a 5.1 FLAC) is downmixed with ffmpeg's standard matrix: libopus refuses 5.1(side)
+ * without a mapping family, MP3 holds two channels at most, and the AAC and FLAC encoders
+ * would otherwise write six channels that clients route to stereo however they like.
+ * Format negotiation picks stereo for any layout wider than that and leaves mono and stereo
+ * alone, so this does not depend on the channel count the probe stored.
+ */
+export const stereoDownmix = 'aformat=channel_layouts=mono|stereo'
+
 export const mp4Options = { movflags: '+delay_moov+default_base_moof', use_editlist: '0', frag_duration: '500000' }
 const mp4 = ['-f', 'mp4', ...Object.entries(mp4Options).flatMap(([key, value]) => [`-${key}`, value]), '-strict', 'experimental']
 

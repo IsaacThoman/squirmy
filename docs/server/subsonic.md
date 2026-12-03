@@ -92,6 +92,7 @@ By default an app gets the original file, with byte ranges, so seeking works.
 - Live encodes share the server's encoders with the other transcodes (at most half the CPU cores, at least two). When all are busy, `stream` immediately answers a Subsonic error (code 0) asking to try again shortly. Each user's live encodes have a limit of three and count toward the combined limit of four concurrent encodes.
 - `timeOffset` starts a transcode that many seconds in, for apps that seek while transcoding.
 - `estimateContentLength=true` sends a Content-Length for transcodes, estimated from the duration and bitrate.
+- Every transcode, live or cached, is mono or stereo: a surround file (a 5.1 Dolby Atmos download) is mixed down to stereo, and `getTranscodeDecision` reports two channels for it.
 
 Apps that negotiate streaming send their client profiles to `getTranscodeDecision`. Squirmy checks the advertised containers, codecs, limits and the account’s Wi-Fi streaming quality, since the request carries no network type. It can select HTTP streaming profiles including AAC, Opus and FLAC in fragmented MP4. If the decision requires a transcode, pass its `transcodeParams` to `getTranscodeStream` with the same media ID. The `offset` is in seconds. Negotiated streams use the shared encoder queue at playback priority by default.
 

@@ -132,7 +132,8 @@ function targetDetails(file: MediaFile, source: StreamDetails, profile: Transcod
     protocol: 'http',
     container: container(target.extension),
     codec: target.codec,
-    audioChannels: target.codec === 'mp3' && source.audioChannels ? Math.min(2, source.audioChannels) : source.audioChannels,
+    // Every encode downmixes to stereo (`stereoDownmix`).
+    audioChannels: source.audioChannels ? Math.min(2, source.audioChannels) : source.audioChannels,
     audioBitrate: target.bitrate,
     audioSamplerate: outputSampleRate(file, profile),
     audioBitdepth: outputBitDepth(file, profile),
