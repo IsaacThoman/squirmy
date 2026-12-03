@@ -1,7 +1,6 @@
 import { useNavigation, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { closeSheet } from './closeSheet';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { EmptyState, gutter } from './library/shared';
@@ -32,8 +31,8 @@ export function PageError({ error, retry }: ErrorBoundaryProps) {
   const styles = useStyles();
   const router = useRouter();
   const navigation = useNavigation();
-  const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(8);
+  const { contentTop: top } = floatingNav;
   useLogged('A page', error);
   // The page's own stack: the router's root state may not have the page in it yet when the
   // error is in the page's first render, and would say there is nothing to go back to.
