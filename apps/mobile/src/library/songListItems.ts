@@ -1,5 +1,6 @@
 import { librarySave } from '@squirmy/client-core';
 import type { ListCover, ListItem, ListSection, ListSnapshot, ListSong, ListSwipe } from '../../modules/lists';
+import type { DownloadMark } from '../downloads/model';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import type { LoadingPhase } from '../player/loading';
 import { spokenDuration } from './duration';
@@ -30,8 +31,8 @@ export type SongRowState = {
   playable: boolean;
   /** Why it can't play (`unavailableReason`), when it can't. */
   reason?: string;
-  /** The download's SF Symbol (`downloadSymbol`). */
-  mark?: string | null;
+  /** The download's mark (`trackMark`). */
+  mark?: DownloadMark | null;
   /** `playing` or `paused` while it is the current song. */
   current: 'playing' | 'paused' | null;
   loading: LoadingPhase;

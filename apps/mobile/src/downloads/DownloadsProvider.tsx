@@ -17,7 +17,8 @@ import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
-  albumCollectionId, artistCollectionId, canPlay, likedId, playlistCollectionId, savedLimit, type CollectionDownload, type CollectionKind, type TrackDownload,
+  albumCollectionId, artistCollectionId, canPlay, collectionMark, likedId, markKey, playlistCollectionId, savedLimit, tileDownloadId,
+  type CollectionDownload, type CollectionKind, type DownloadMark, type TrackDownload,
 } from './model';
 import { useShownSubscription } from '../screenVisibility';
 
@@ -241,6 +242,30 @@ export function useTrackDownload(trackId: string | undefined): TrackDownload | u
 export function useCollectionDownload(id: string): CollectionDownload | undefined {
   const manager = useDownloadManager();
   return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collection(id));
+}
+
+/**
+ * The download mark of a tile (`collectionMark`) by its kind and key. It changes only when a
+ * mark does: a ring moves in steps (`markProgress`), not with every byte, so the grids that
+ * show it are not built again four times a second while something downloads.
+ */
+export function useCollectionMarks(): (item: { kind: string; key: string }) => DownloadMark | undefined {
+  const manager = useDownloadManager();
+  const signature = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager
+    ? manager.summary().collections.map(row => `${row.id}=${markKey(collectionMark(manager.collection(row.id)))}`).join('|')
+    : '');
+  return useMemo(() => {
+    const marks = new Map<string, DownloadMark>();
+    // Read again whenever `signature` changes, which is when a mark does.
+    for (const row of signature && manager ? manager.summary().collections : []) {
+      const mark = collectionMark(manager?.collection(row.id));
+      if (mark) marks.set(row.id, mark);
+    }
+    return (item: { kind: string; key: string }) => {
+      const id = tileDownloadId(item.kind, item.key);
+      return id === null ? undefined : marks.get(id);
+    };
+  }, [manager, signature]);
 }
 
 export function useDownloadsSummary() {
