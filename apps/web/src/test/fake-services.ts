@@ -12,7 +12,7 @@ import {
   albumDetail, allTracks, artistDetail, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
   searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
-import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, invites, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
+import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
 
 type Listener = (...args: never[]) => void
 
@@ -233,13 +233,15 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: true, sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
       }),
       login: vi.fn(async () => ({ user: currentUser, token: 'token' })),
-      register: vi.fn(async () => ({ user: currentUser, token: 'token' })),
+      signup: vi.fn(async () => ({ user: currentUser, token: 'token' })),
+      deletion: vi.fn(async () => ({ confirm: 'password' as 'password' | 'username', twoFactor: false, blocked: null as 'disabled' | 'last_admin' | null })),
+      deleteAccount: vi.fn(async () => ({ ok: true as const })),
       setup: vi.fn(async () => ({ user: currentUser, token: 'token' })),
       logout: vi.fn(async () => ({ ok: true as const })),
       changePassword: vi.fn(async () => ({ ok: true as const })),
@@ -285,8 +287,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       revokeUserSessions: vi.fn(async () => ({ ok: true as const })),
       resetTwoFactor: vi.fn(async () => ({ ok: true as const })),
       testSso: vi.fn(async () => ({ ok: true, issuer: 'https://sso.example.com', message: 'Found https://sso.example.com.' })),
-      invites: vi.fn(async () => list(invites)),
-      createInvite: vi.fn(async () => invites[0]),
+      approveUser: vi.fn(async (userId: string) => ({ ...users.find(user => user.id === userId)!, role: 'member' as const })),
       deleteInvite: vi.fn(async () => ({ ok: true as const })),
       settings: vi.fn(async () => serverSettings),
       updateSettings: vi.fn(async (patch: object) => ({ ...serverSettings, ...patch })),

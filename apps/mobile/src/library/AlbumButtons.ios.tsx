@@ -33,7 +33,8 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
       role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />)
     : choices && <NavChoices choices={choices} />;
   return (
-    <Host style={{ width: 44, height: 44 }}>
+    // Over the safe area on iPad, in the tab bar's row (`useFloatingNav`): the host must not move its button out of it.
+    <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>
       {/* A menu, such as an album's ⋯, is the system's own, as on a song row. */}
       {items
         ? <Menu label={content} modifiers={[...look, menuIndicator('hidden')]}>{items}</Menu>
@@ -66,7 +67,7 @@ export function BrowseBackButton({ onPress }: { onPress: () => void }) {
   // its content by 7 on each side, so the plain button pads itself to match.
   const fixedSize = dynamicTypeSize({ max: 'large' });
   return (
-    <Host matchContents={{ horizontal: true }} style={{ height: 44 }}>
+    <Host ignoreSafeArea="container" matchContents={{ horizontal: true }} style={{ height: 44 }}>
       <Button onPress={onPress} modifiers={glass
         ? [buttonStyle('glass'), buttonBorderShape('capsule'), fixedSize, accessibilityLabel(`Back to ${source}`)]
         : [buttonStyle('plain'), background(colors.surface), clipShape('capsule'), fixedSize, accessibilityLabel(`Back to ${source}`)]}>

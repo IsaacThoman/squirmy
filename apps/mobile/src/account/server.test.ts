@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 const status = {
-  needsSetup: false, version: '1.4.0', serverName: 'Home', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false,
+  needsSetup: false, version: '1.4.0', serverName: 'Home', newAccounts: 'approval' as const, pendingMessage: 'Hang on.', wantlistEnabled: false, sharingEnabled: false,
   passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true,
 };
 
@@ -57,7 +57,7 @@ describe('findServer', () => {
   it('returns the server name and version', async () => {
     const { asked, fetch } = serve({ 'https://music.example.com': { status: 200, body: status } });
     await expect(findServer('music.example.com/', fetch)).resolves.toEqual({
-      url: 'https://music.example.com', name: 'Home', version: '1.4.0', registrationRequiresInvite: true, wantlistEnabled: false, sharingEnabled: false,
+      url: 'https://music.example.com', name: 'Home', version: '1.4.0', newAccounts: 'approval' as const, pendingMessage: 'Hang on.', wantlistEnabled: false, sharingEnabled: false,
     });
     expect(asked).toEqual(['https://music.example.com', 'http://music.example.com']);
   });

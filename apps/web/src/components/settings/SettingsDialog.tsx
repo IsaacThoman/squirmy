@@ -2,7 +2,7 @@ import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
-import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, User as UserIcon, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
 import { shareLinkDetail } from '@/components/share/share-detail'
@@ -21,6 +21,7 @@ import { modKey } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { WebhookSettings } from '../integrations/WebhookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
+import { DeleteAccountDialog, type DeleteAccountProps } from './DeleteAccountDialog'
 import { HistoryTransfer } from './HistoryTransfer'
 import { SecuritySettings, type SecuritySettingsProps } from './SecuritySettings'
 import { SoundSettings } from './SoundSettings'
@@ -113,6 +114,8 @@ export type SettingsDialogProps = {
   /** Only where the server lets this user rename themselves. */
   onRename?: (displayName: string | null) => Promise<unknown>
   onLogout: () => void
+  /** Settings → Account → Delete account: its dialog, opened from there. */
+  deleteAccount?: Omit<DeleteAccountProps, 'username' | 'serverName'>
   /** Admins get a link to the admin panel under the sections. */
   onOpenAdmin?: () => void
   /** Whoever may upload gets a link to Your uploads in the Library section. */
@@ -137,7 +140,7 @@ const SAVED_MS = 2500
 /** The user's settings in a dialog: sections down the left, the chosen one on the right. */
 export function SettingsDialog({
   open, onOpenChange, section, onSectionChange, user, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
-  scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
+  scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, deleteAccount, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
   errors, lastFm, passwordChanged,
 }: SettingsDialogProps) {
   // The field shows the new name; "Saved" beside it says it reached the device lists.
@@ -330,6 +333,11 @@ export function SettingsDialog({
                 <Row label="Sign out of this browser">
                   <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
                 </Row>
+                {deleteAccount && (
+                  <Row label="Delete account" description="Deletes your likes, playlists and history on this server, and signs you out everywhere.">
+                    <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => deleteAccount.onOpenChange(true)}><Trash2 />Delete account…</Button>
+                  </Row>
+                )}
               </Panel>
             )}
 
@@ -455,6 +463,7 @@ export function SettingsDialog({
         <CreateAppPasswordDialog open={dialog === 'app-password'} onOpenChange={close} onCreate={onCreateAppPassword} admin={user.role === 'admin'} />
         <ChangePasswordDialog open={dialog === 'password'} onOpenChange={close} onChange={onChangePassword} />
         {onRename && <RenameDialog key={user.displayName ?? ''} open={dialog === 'rename'} onOpenChange={close} current={user.displayName} onRename={onRename} />}
+        {deleteAccount && <DeleteAccountDialog {...deleteAccount} username={user.username} serverName={serverName} />}
         <ListenBrainzDialog open={dialog === 'listenbrainz'} onOpenChange={close} onConnect={onConnectListenBrainz} currentUrl={scrobbling?.services.find(service => service.target === 'listenbrainz')?.apiUrl} />
         <ConfirmDialog
           open={!!disconnecting}

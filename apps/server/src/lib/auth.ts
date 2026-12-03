@@ -17,7 +17,24 @@ declare module 'fastify' {
 
 export const SESSION_COOKIE = 'squirmy_session'
 
+/** Refused to a `pending` account everywhere but its own account. */
+export function pendingApproval() {
+  return forbidden('Your account is waiting for an admin to approve it.', 'pending_approval')
+}
+
+/**
+ * The signed-in user, who may use the server: an account still waiting for an admin is
+ * 403 `pending_approval`. Only the routes a waiting account needs (its own account, signing
+ * out, deleting itself) use `requireAccount` instead.
+ */
 export function requireUser(request: FastifyRequest): AuthUser {
+  const user = requireAccount(request)
+  if (user.role === 'pending') throw pendingApproval()
+  return user
+}
+
+/** The signed-in user, approved or not. */
+export function requireAccount(request: FastifyRequest): AuthUser {
   if (!request.user) throw unauthorized()
   return request.user
 }
