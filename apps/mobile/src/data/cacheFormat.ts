@@ -1,4 +1,5 @@
 import { hydrate, type DehydratedState, type QueryClient } from '@tanstack/react-query';
+import type { AlbumDetail } from '@squirmy/contracts';
 import { isDetailKey } from './cacheBudget';
 
 type DehydratedQuery = DehydratedState['queries'][number];
@@ -113,5 +114,22 @@ export function hydrateSaved(queryClient: QueryClient, line: string): void {
     hydrate(queryClient, { queries: [JSON.parse(line) as DehydratedQuery], mutations: [] });
   } catch {
     // A damaged line: that page loads as if it was never saved.
+  }
+}
+
+/**
+ * A library album's page as the library store made it (`current`), with what only the saved
+ * answer (`line`) has: the album's other versions and More by, which the store does not keep.
+ * The songs and the rest stay the store's, which the sync keeps current, as a saved copy may
+ * be older. Undefined when the saved line adds nothing: not an album page, or unreadable.
+ */
+export function withSavedParts(queryKey: readonly unknown[], current: unknown, line: string): unknown {
+  if (queryKey[0] !== 'album' || queryKey.length !== 2 || typeof current !== 'object' || current === null) return undefined;
+  try {
+    const saved = (JSON.parse(line) as DehydratedQuery).state.data as Partial<Pick<AlbumDetail, 'versions' | 'moreBy'>> | undefined;
+    if (!saved || !Array.isArray(saved.versions)) return undefined;
+    return { ...current, versions: saved.versions, moreBy: saved.moreBy ?? null };
+  } catch {
+    return undefined;
   }
 }

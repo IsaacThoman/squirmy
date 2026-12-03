@@ -1,6 +1,6 @@
 import { QueryClient, type DehydratedState } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, serialiseQueries } from './cacheFormat';
+import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, serialiseQueries, withSavedParts } from './cacheFormat';
 
 const hour = 3600_000;
 const now = 100 * hour;
@@ -105,5 +105,22 @@ describe('hydrateSaved', () => {
     hydrateSaved(queryClient, '{"queryKey":');
     expect(queryClient.getQueryData(['album', 'a'])).toEqual({ title: 'fresh' });
     expect(queryClient.getQueryData(['home'])).toEqual({ sections: [] });
+  });
+});
+
+describe('withSavedParts', () => {
+  const stored = { id: 'a', title: 'Store title', discs: [{ disc: 1, tracks: ['store song'] }], versions: [], moreBy: null };
+  const saved = (data: unknown) => JSON.stringify(query(['album', 'a'], data, now - hour));
+
+  it('takes an album’s other versions and More by from the saved answer, and the rest from the store', () => {
+    const answer = { id: 'a', title: 'Old title', discs: [{ disc: 1, tracks: ['old song'] }], versions: [{ id: 'b' }], moreBy: { artist: { id: 'r' }, albums: [{ id: 'c' }] } };
+    expect(withSavedParts(['album', 'a'], stored, saved(answer))).toEqual({ ...stored, versions: [{ id: 'b' }], moreBy: { artist: { id: 'r' }, albums: [{ id: 'c' }] } });
+  });
+
+  it('adds nothing to another kind of page, from an answer without versions, or from a damaged line', () => {
+    expect(withSavedParts(['playlists', 'p'], stored, saved({ versions: [{ id: 'b' }] }))).toBeUndefined();
+    expect(withSavedParts(['album', 'a', 'extra'], stored, saved({ versions: [{ id: 'b' }] }))).toBeUndefined();
+    expect(withSavedParts(['album', 'a'], stored, saved({ title: 'no versions' }))).toBeUndefined();
+    expect(withSavedParts(['album', 'a'], stored, '{"queryKey":')).toBeUndefined();
   });
 });
