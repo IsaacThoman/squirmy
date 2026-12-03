@@ -50,6 +50,7 @@ import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
+import { useFloatingNav } from '../tabChrome';
 import { artistFacts } from './artistFacts';
 import { releasesId, songsId, splitId } from './pageIds';
 import { albumFooter, blockedArtistBody, blockedArtistTitle, discHeading } from './pageText';
@@ -149,6 +150,9 @@ function DetailPageContent({
   const colors = useColors();
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
+  const floatingNav = useFloatingNav(6);
+  // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
+  const navSpace = floatingNav.inTabBar ? 0 : albumNavSize;
   const { width, fontScale } = useWindowDimensions();
   // The push draws the cover, the titles and the buttons; what is under them follows on the frame
   // after the zoom has started, so it never holds the zoom back.
@@ -166,7 +170,7 @@ function DetailPageContent({
   // Leave the gradient uninterrupted until the artwork approaches the status bar. Only the
   // opacity changes as the page scrolls, on the UI thread; the edge itself is static.
   const edgeStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(scrollOffset.value, [albumNavSize, albumNavSize + 20], [0, 1], Extrapolation.CLAMP),
+    opacity: interpolate(scrollOffset.value, [navSpace, navSpace + 20], [0, 1], Extrapolation.CLAMP),
   }));
   // Fill whatever an overscroll shows above the header with its tint.
   const overscrollStyle = useAnimatedStyle(() => {
@@ -185,7 +189,7 @@ function DetailPageContent({
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
     details={details} />;
   const header = <>
-    <View style={[styles.header, { paddingTop: top + albumNavSize + (beside ? 18 : 12) }]}>
+    <View style={[styles.header, { paddingTop: top + navSpace + (beside ? 18 : 12) }]}>
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
       {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
         locations={[0, 1]} style={StyleSheet.absoluteFill} />}
@@ -211,7 +215,7 @@ function DetailPageContent({
     {songs ? (
       <SongListPage sections={started ? songs.sections : noSections} header={header} footer={started && songs.footer} onEndReached={onEndReached}
         scrollOffset={scrollOffset} bottomInset={bottomInset} inset={songListInset}
-        edge={{ element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [albumNavSize, albumNavSize + 20] }} />
+        edge={{ element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] }} />
     ) : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
@@ -222,7 +226,7 @@ function DetailPageContent({
     {!onArtwork && !nativeEdge && <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />}
     {!nativeEdge && <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>{edge}</Animated.View>}
     {/* No title here: the header's own, an accessibility header, names the page for VoiceOver. */}
-    <View pointerEvents="box-none" style={[styles.nav, { top: top + 6 }]}>
+    <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
       <View style={styles.navActions}>
         {nav.filter((button): button is AlbumNavProps => Boolean(button)).map(button => <AlbumNavButton key={button.label} {...button} />)}
@@ -257,8 +261,13 @@ function ExpandableText({ text, lines, flush, link }: { text: string; lines: num
 function PageFallback({ query, what, onBack }: { query: Parameters<typeof QueryState>[0]['query']; what: string; onBack: () => void }) {
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
+  const floatingNav = useFloatingNav(8);
+  const back = <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>;
+  // In the tab bar's row on iPad; above the message everywhere else.
   return <View style={[styles.page, { paddingTop: top + 8 }]}>
-    <View style={[styles.fallbackNav, styles.navStart]}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
+    {floatingNav.inTabBar
+      ? <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><View pointerEvents="box-none" style={styles.navStart}>{back}</View></View>
+      : <View style={[styles.fallbackNav, styles.navStart]}>{back}</View>}
     {query.isError || query.isPending
       ? <QueryState query={query} what={what} />
       : <EmptyState icon="music.note" title="Not available" description="Go back to browse your library." />}
@@ -1082,7 +1091,8 @@ function CollectionGridPage({ title, detail, sections, header, footer, onBack, o
 }) {
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
-  const contentGap = 8 + albumNavSize;
+  const floatingNav = useFloatingNav(8);
+  const contentGap = floatingNav.inTabBar ? 12 : 8 + albumNavSize;
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
   const { width, fontScale } = useWindowDimensions();
@@ -1113,7 +1123,7 @@ function CollectionGridPage({ title, detail, sections, header, footer, onBack, o
       </>}
       ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
-    <View pointerEvents="box-none" style={[styles.nav, { top: top + 8 }]}>
+    <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
     </View>
   </View>;

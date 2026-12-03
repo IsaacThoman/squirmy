@@ -31,3 +31,27 @@ export function useTabChrome(): { contentInset: number } {
   const bottom = initialWindowMetrics?.insets.bottom ?? insets.bottom;
   return { contentInset: bottom + nativeChromeHeight + clearance };
 }
+
+/** The pushed pages' floating buttons: the back button and the round buttons beside it. */
+const navButtonHeight = 44;
+
+/**
+ * Where a pushed page's floating buttons go: `top` is the top of their row.
+ *
+ * On iPad the glass tab bar floats at the top of the page, inside its safe area. The buttons then
+ * sit in the tab bar's row (`inTabBar`), at either side of it, as a system navigation bar's do
+ * there, and the page keeps no room for them over its content. Elsewhere they float `gap` under
+ * the safe area.
+ */
+export function useFloatingNav(gap: number): { top: number; inTabBar: boolean } {
+  const { top } = useSafeAreaInsets();
+  // The status bar's inset. Inside a native tab the safe area also takes in a tab bar at the top.
+  const statusBar = initialWindowMetrics?.insets.top ?? top;
+  // None in a narrow window, where an iPad puts the tab bar at the bottom.
+  const tabBar = top - statusBar;
+  if (Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() && tabBar >= navButtonHeight) {
+    // The tab bar's glass starts right under the status bar and is as tall as the buttons.
+    return { top: statusBar, inTabBar: true };
+  }
+  return { top: top + gap, inTabBar: false };
+}
