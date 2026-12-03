@@ -1,15 +1,16 @@
-import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions, type Viewer } from '@squirmy/client-core';
 import {
   queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
-import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholder, trackListWaitMs } from './albums';
 import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
 import { useFollowPending } from './followPending';
 import { handedOff } from './handoff';
+import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
 import type { LibraryStore } from '../library-store/store';
 import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
@@ -122,17 +123,12 @@ export function useMix(id: string, enabled = true) {
   return useApiQuery(queryKeys.mix(id), async api => prime(await api.radio.mix(id), mix => mix.tracks), { enabled });
 }
 
-/** Opens a song or album's mix and keeps it available by its playback context id too. */
-export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabled?: boolean } = {}) {
-  const api = useSignedInApi();
-  const queryClient = useQueryClient();
-  const prime = usePrime();
-  useScreenQueries(queryKeys.similarMix(type, id));
-  return useQuery({
+/** The request behind a song's or album's Similar songs mix, shared by its page and by `usePagePrefetch`. */
+function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
+  return {
     queryKey: queryKeys.similarMix(type, id),
-    enabled: enabled && Boolean(api),
-    queryFn: async ({ signal }) => {
-      const mix = await (type === 'track' ? api!.radio.trackMix(id) : api!.radio.albumMix(id));
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id));
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
@@ -140,6 +136,21 @@ export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabl
       }
       return mix;
     },
+  };
+}
+
+/**
+ * Opens a song or album's mix and keeps it available by its playback context id too. `quiet`:
+ * its answer does not render the caller, which reads it when it renders for its own reasons.
+ */
+export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: { enabled?: boolean; quiet?: boolean } = {}) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  useScreenQueries(queryKeys.similarMix(seed.type, seed.id));
+  return useQuery({
+    ...similarMixQuery(api!, queryClient, prime, seed), enabled: enabled && Boolean(api),
+    ...quiet ? { notifyOnChangeProps: [] } : {},
   });
 }
 
@@ -429,8 +440,12 @@ function runLater() {
  * (an artist's releases on screen), a few at a time behind whatever else is loading. A page
  * already loaded and fresh, or on its way, is not asked for again. What arrives is kept like
  * any page, whether or not it is opened.
+ *
+ * With `availability`, an album about to be opened has its Similar songs mix asked for too, as
+ * its page would: the server makes it on the day's first request, which can take a while, and
+ * the page shows it with its songs. Not for `later`: each would have the server make a mix.
  */
-export function usePagePrefetch() {
+export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewer | null }) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
@@ -450,6 +465,14 @@ export function usePagePrefetch() {
     const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery(options);
     if (!background) {
       void fetch();
+      if (kind === 'album' && availability && !availability.offline) {
+        // As the page decides (`albumMixAvailable`) when the album is known; else the server
+        // does, and a mix it refuses is only an error the page does not show.
+        const album = (stored as AlbumDetail | undefined) ?? queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
+        if (!album || albumMixAvailable(album, availability.viewer)) {
+          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, prime, { type: 'album', id }));
+        }
+      }
       return;
     }
     const key = `${kind}:${id}`;
@@ -457,7 +480,7 @@ export function usePagePrefetch() {
     later.push({ key, run: fetch });
     if (later.length > laterQueued) later.shift();
     runLater();
-  }, [api, prime, queryClient, store]);
+  }, [api, availability, prime, queryClient, store]);
 }
 
 type PagePrefetch = ReturnType<typeof usePagePrefetch>;
@@ -468,8 +491,8 @@ let shared: PagePrefetch | null = null;
  * lands rather than each using the hook, which would draw every tile again whenever the account
  * changes.
  */
-export function useSharedPagePrefetch(): void {
-  const prefetch = usePagePrefetch();
+export function useSharedPagePrefetch(availability: { offline: boolean; viewer: Viewer | null }): void {
+  const prefetch = usePagePrefetch(availability);
   useEffect(() => {
     shared = prefetch;
     return () => {
