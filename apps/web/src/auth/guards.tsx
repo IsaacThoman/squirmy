@@ -1,5 +1,5 @@
 import { ShieldOff } from 'lucide-react'
-import { Suspense } from 'react'
+import { Suspense, type ReactNode } from 'react'
 import { Link, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { SplashView, UnreachableView } from '@/components/auth/AuthViews'
@@ -31,20 +31,27 @@ export function RequireSetup() {
   return status?.needsSetup ? <Navigate to="/setup" replace /> : <Outlet />
 }
 
-/** Sign-in and registration: a signed-in user goes on to where they were heading. */
+/** Sign-in and sign-up: a signed-in user goes on to where they were heading. */
 export function SignedOutOnly() {
   const { data: user } = useMe()
   const [params] = useSearchParams()
   return user ? <Navigate to={safeNext(params.get('next'))} replace /> : <Outlet />
 }
 
-/** The app itself, with the user's socket, session and library. Signed-out visitors sign in first and then come back here. */
-export function SignedInOnly() {
+/**
+ * The app itself, with the user's socket, session and library. Signed-out visitors sign in first
+ * and then come back here. An account waiting for approval sees `pending` at every address, over
+ * a socket that hears its approval and nothing else.
+ */
+export function SignedInOnly({ pending }: { pending: ReactNode }) {
   const { data: user } = useMe()
   const location = useLocation()
   if (!user) {
     const next = location.pathname + location.search
     return <Navigate to={next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`} replace />
+  }
+  if (user.role === 'pending') {
+    return <CurrentUserContext value={user}><RealtimeProvider>{pending}</RealtimeProvider></CurrentUserContext>
   }
   return (
     <CurrentUserContext value={user}>

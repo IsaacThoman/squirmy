@@ -4,13 +4,27 @@ import type { Server } from './server';
 
 /**
  * Where the app is in getting to the library: checking what it stored, choosing a
- * server, signing in to it, or signed in. `notice` explains why sign-in is showing again.
+ * server, signing in to it, signed in but waiting for an admin to approve the account
+ * (`pending`), or signed in. `notice` explains why sign-in is showing again.
  */
 export type AuthState =
   | { status: 'restoring' }
   | { status: 'connect'; previous: Server | null }
   | { status: 'signIn'; server: Server; notice: string | null }
+  | { status: 'pending'; server: Server; token: string; user: User }
   | { status: 'signedIn'; server: Server; token: string; user: User };
+
+/** Signed in, waiting or not: the states with a session. */
+export type SessionState = Extract<AuthState, { token: string }>;
+
+export function hasSession(state: AuthState): state is SessionState {
+  return state.status === 'signedIn' || state.status === 'pending';
+}
+
+/** A session opens the app, or the waiting screen while an admin has not approved the account. */
+function session(server: Server, token: string, user: User): SessionState {
+  return { status: user.role === 'pending' ? 'pending' : 'signedIn', server, token, user };
+}
 
 export type AuthEvent =
   /** The stored session was checked. `expired` when the server no longer accepts its token. */
@@ -18,11 +32,13 @@ export type AuthEvent =
   | { type: 'connected'; server: Server }
   | { type: 'signedIn'; token: string; user: User }
   | { type: 'userLoaded'; user: User }
-  /** The server answered `GET /setup/status` again: its name, version, invite rule or wantlist switch may have changed. */
+  /** The server answered `GET /setup/status` again: its name, version, sign-up rule or wantlist switch may have changed. */
   | { type: 'serverLoaded'; server: Server }
   /** A request made with `token` came back 401. */
   | { type: 'unauthorized'; token: string }
   | { type: 'signedOut' }
+  /** The account in use was deleted, by its owner. */
+  | { type: 'deleted' }
   | { type: 'switchServer' }
   /**
    * Another saved account is being opened. Nothing is signed in until its saved library is
@@ -31,6 +47,7 @@ export type AuthEvent =
   | { type: 'switching' };
 
 export const expiredNotice = 'Your session ended. Sign in again to keep listening.';
+export const deletedNotice = 'Your account is deleted.';
 
 export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
   switch (event.type) {
@@ -40,31 +57,32 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
       if (!event.token || !event.user) {
         return { status: 'signIn', server: event.server, notice: event.expired ? expiredNotice : null };
       }
-      return { status: 'signedIn', server: event.server, token: event.token, user: event.user };
+      return session(event.server, event.token, event.user);
     case 'connected':
       return state.status === 'connect' || state.status === 'signIn'
         ? { status: 'signIn', server: event.server, notice: null }
         : state;
     case 'signedIn':
-      return state.status === 'signIn'
-        ? { status: 'signedIn', server: state.server, token: event.token, user: event.user }
-        : state;
+      return state.status === 'signIn' ? session(state.server, event.token, event.user) : state;
     case 'userLoaded':
-      return state.status === 'signedIn' ? { ...state, user: event.user } : state;
+      // An approval moves the waiting screen into the app.
+      return hasSession(state) ? session(state.server, state.token, event.user) : state;
     case 'serverLoaded':
-      return (state.status === 'signIn' || state.status === 'signedIn') && state.server.url === event.server.url
+      return (state.status === 'signIn' || hasSession(state)) && state.server.url === event.server.url
         && !sameServer(state.server, event.server)
         ? { ...state, server: event.server }
         : state;
     case 'unauthorized':
       // A late 401 for a token that was already replaced says nothing about this one.
-      return state.status === 'signedIn' && state.token === event.token
+      return hasSession(state) && state.token === event.token
         ? { status: 'signIn', server: state.server, notice: expiredNotice }
         : state;
     case 'signedOut':
-      return state.status === 'signedIn' ? { status: 'signIn', server: state.server, notice: null } : state;
+      return hasSession(state) ? { status: 'signIn', server: state.server, notice: null } : state;
+    case 'deleted':
+      return hasSession(state) ? { status: 'signIn', server: state.server, notice: deletedNotice } : state;
     case 'switchServer':
-      return state.status === 'signIn' || state.status === 'signedIn'
+      return state.status === 'signIn' || hasSession(state)
         ? { status: 'connect', previous: state.server }
         : state;
     case 'switching':
@@ -73,14 +91,14 @@ export function reduceAuth(state: AuthState, event: AuthEvent): AuthState {
 }
 
 function sameServer(a: Server, b: Server): boolean {
-  return a.name === b.name && a.version === b.version && a.registrationRequiresInvite === b.registrationRequiresInvite
+  return a.name === b.name && a.version === b.version && a.newAccounts === b.newAccounts && a.pendingMessage === b.pendingMessage
     && a.wantlistEnabled === b.wantlistEnabled
     && a.passkeysAvailable === b.passkeysAvailable
     && a.ssoName === b.ssoName && a.passwordLogin === b.passwordLogin
     && a.sharingEnabled === b.sharingEnabled;
 }
 
-/** What to tell the person when signing in or registering fails. */
+/** What to tell the person when signing in or signing up fails. */
 export function signInErrorMessage(error: unknown, serverName: string): string {
   if (!(error instanceof ApiError)) return 'Something went wrong. Try again.';
   switch (error.code) {
@@ -88,8 +106,7 @@ export function signInErrorMessage(error: unknown, serverName: string): string {
     case 'invalid_credentials': return 'That username and password don’t match.';
     case 'account_disabled': return 'This account is disabled. Ask the server’s admin to turn it back on.';
     case 'rate_limited': return error.message;
-    case 'invalid_invite': return 'That invite code isn’t valid. It may have expired or been used.';
-    case 'invite_required': return 'You need an invite code to create an account on this server.';
+    case 'signup_disabled': return `${serverName} isn’t taking new accounts. Ask its admin to add you.`;
     case 'username_taken': return 'That username is taken. Try another one.';
     case 'invalid_code': return 'That code isn’t right. Enter the newest code from your authenticator app, or a recovery code.';
     case 'invalid_challenge': return 'That sign-in took too long. Enter your password again.';
@@ -115,7 +132,7 @@ export function ssoErrorMessage(code: string, providerName: string): string {
     case 'sso_expired': return 'That sign-in took too long. Try again.';
     case 'sso_denied': return 'The sign-in was cancelled.';
     case 'sso_not_allowed': return `Your ${providerName} account isn’t in a group that may use this server.`;
-    case 'sso_no_account': return 'There’s no account here for you yet. Ask the server’s admin to add one with your email address.';
+    case 'sso_no_account': return 'There’s no account here for you, and this server isn’t taking new ones. Ask the server’s admin to add you.';
     case 'sso_username_taken': return 'An account here already has your username. Ask the server’s admin to add your email address to it.';
     case 'sso_username_invalid': return `${providerName} gave no username this server can use. Ask the server’s admin.`;
     case 'sso_linked_elsewhere': return `That ${providerName} account is connected to another account here.`;

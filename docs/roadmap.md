@@ -15,7 +15,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 2. Your files, playing
 
-- [x] Server core: auth, users, invites, settings, jobs, realtime transport
+- [x] Server core: auth, users, sign-up with approval, settings, jobs, realtime transport
 - [x] Library scan, tag reading, local-only catalog rows
 - [x] Recording credits, classical works and file advisories in the catalog and web app
 - [x] Artwork store and renditions
@@ -51,7 +51,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Album editions: each owned edition keeps its own release, a Versions control on web and iOS picks which edition and quality plays by default, and Track info switches one song's copy
 - [x] Enrichment: covers, artist images, bios, lyrics, external ids
 - [x] Managed roots: preview, apply, journal, undo (server and API)
-- [x] Admin screens (web): library folders, review queue, Fix match, Organize, users and invites, server settings, jobs
+- [x] Admin screens (web): library folders, review queue, Fix match, Organize, users and approvals, server settings, jobs
 - [x] Tag writing with verification
 - [x] Admin tag editor, duplicate and bitrate review, and scheduled file health checks
 
@@ -121,6 +121,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Listening now on web and iOS, with a per-account opt-in and explicit content filtering
 - [x] Optional Discord Rich Presence for the headless speaker over local Discord IPC
 - [x] OpenID Connect single sign-on (server, web, admin settings, iOS sign-in), linking accounts, and turning password sign-in off
+- [x] Sign-up with a username and password on web and iOS, with admin approval (or open, or off) in place of invites, and deleting your own account from Settings
 - [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, radio, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
 - [x] Artist blocking: per-user artist blocks that gray out and skip songs everywhere (including queues, mixes, stations, autoplay and downloads), exclude blocked artists from station and mix artwork, and show a blocked banner with Unblock on artist profiles (server, web, iOS and Apple TV)
 - [x] Song blocking: **Block song** in every song's menu grays out and skips that one song everywhere, as an artist block does (server, web, iOS and Apple TV)

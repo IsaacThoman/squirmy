@@ -5,7 +5,7 @@ import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
-import { LoginPage, RegisterPage, SetupPage } from '@/pages/account'
+import { LoginPage, PendingPage, SetupPage, SignupPage } from '@/pages/account'
 import {
   AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, GenrePage, HomePage, HomeSongsPage, LibraryPage, LibraryRedirect, LikedPage, MixPage, NotFoundPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
 } from '@/pages/music'
@@ -73,10 +73,10 @@ export function AppRoutes() {
         <Route element={<RequireSetup />}>
           <Route element={<SignedOutOnly />}>
             <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/signup" element={<SignupPage />} />
           </Route>
           <Route path="/pair" element={<PairPage />} />
-          <Route element={<SignedInOnly />}>
+          <Route element={<SignedInOnly pending={<PendingPage />} />}>
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
               <Route path="downloads" element={<DownloadsPage />} />

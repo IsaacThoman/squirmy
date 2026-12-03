@@ -3,7 +3,7 @@ import {
   AcquisitionJobStatus, MatchReviewStatus, queryKeys,
   type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ResolveReviewRequest,
   type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateServerSettings, type User,
-  type UpdateUserRequest,
+  type ApproveUserRequest, type UpdateUserRequest,
 } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -27,7 +27,6 @@ import { UsersAdmin } from '@/components/admin/UsersAdmin'
 import { loadFailure } from '@/components/ui/load-failure'
 import { useServerEvent } from '@/realtime/realtime-context'
 
-const invitesKey = [...queryKeys.admin(), 'invites'] as const
 const settingsKey = [...queryKeys.admin(), 'settings'] as const
 // Under `library` so ingest and matching, which invalidate it, refresh the numbers too.
 const statsKey = [...queryKeys.library(), 'stats'] as const
@@ -312,7 +311,6 @@ export function AdminUsersPage() {
   const queryClient = useQueryClient()
   const me = useCurrentUser()
   const users = useQuery({ queryKey: queryKeys.adminUsers(), queryFn: () => api.admin.users() })
-  const invites = useQuery({ queryKey: invitesKey, queryFn: () => api.admin.invites() })
   const refresh = (queryKey: readonly unknown[]) => () => queryClient.invalidateQueries({ queryKey })
   const createUser = useMutation({ mutationFn: api.admin.createUser, onSuccess: refresh(queryKeys.adminUsers()) })
   // Failures (the last-admin rule, say) are said where the change was asked for: its dialog, its
@@ -325,8 +323,10 @@ export function AdminUsersPage() {
     },
   })
   const deleteUser = useMutation({ mutationFn: api.admin.deleteUser, onSuccess: refresh(queryKeys.adminUsers()) })
-  const createInvite = useMutation({ mutationFn: api.admin.createInvite, onSuccess: refresh(invitesKey) })
-  const revokeInvite = useMutation({ mutationFn: api.admin.deleteInvite, onSuccess: refresh(invitesKey) })
+  const approveUser = useMutation({
+    mutationFn: ({ id, request }: { id: string; request: ApproveUserRequest }) => api.admin.approveUser(id, request),
+    onSuccess: refresh(queryKeys.adminUsers()),
+  })
   // One user's sign-ins at a time, read while their dialog is open.
   const [securityUserId, setSecurityUserId] = useState<string | null>(null)
   const securityKey = [...queryKeys.adminUsers(), securityUserId, 'security'] as const
@@ -335,15 +335,12 @@ export function AdminUsersPage() {
   return (
     <UsersAdmin
       users={users.data?.items}
-      invites={invites.data?.items}
       currentUserId={me.id}
-      inviteLink={invite => `${location.origin}/register?invite=${encodeURIComponent(invite.code)}`}
       onCreateUser={request => createUser.mutateAsync(request)}
       onUpdateUser={(id, patch) => updateUser.mutateAsync({ id, patch })}
       onDeleteUser={id => deleteUser.mutateAsync(id)}
-      onCreateInvite={request => createInvite.mutateAsync(request)}
-      onRevokeInvite={id => revokeInvite.mutateAsync(id)}
-      failures={{ users: loadFailure(users, 'The users did not load'), invites: loadFailure(invites, 'The invites did not load') }}
+      onApproveUser={(id, request) => approveUser.mutateAsync({ id, request })}
+      failures={{ users: loadFailure(users, 'The users did not load') }}
       security={securityUserId ? { userId: securityUserId, data: security.data, failure: loadFailure(security, 'Their sign-ins did not load') } : null}
       onShowSecurity={setSecurityUserId}
       onRevokeUserSession={(id, sessionId) => api.admin.revokeUserSession(id, sessionId).then(refreshSecurity)}

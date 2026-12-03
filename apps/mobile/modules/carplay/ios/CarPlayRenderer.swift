@@ -58,9 +58,11 @@ final class CarPlayRenderer {
   func make(_ model: CarPlayList) -> CPListTemplate {
     let template = CPListTemplate(title: model.title, sections: [])
     template.userInfo = ListState()
-    if model.id == "home" {
+    // Third-party audio apps get no search button; the assistant cell ("Play with Siri") is CarPlay's voice
+    // entry point. It sits at the top of the two tabs that browse the whole library and catalog.
+    if model.id == "home" || model.id == "library" {
       template.assistantCellConfiguration = CPAssistantCellConfiguration(
-        position: .bottom, visibility: .whileLimitedUIActive, assistantAction: .playMedia
+        position: .top, visibility: .always, assistantAction: .playMedia
       )
     }
     lists.add(template)

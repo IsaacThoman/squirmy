@@ -45,7 +45,9 @@ For working on the app itself, the [README](https://github.com/IsaacThoman/squir
 
 1. On first launch, **Connect to your server** asks for its address. Type it as you would in a browser: `music.example.com`, or `http://192.168.1.20:4747` on your home network. Without `http://` or `https://`, the app tries HTTPS first and then HTTP.
 2. Choose **Continue**. The first time it reaches a server on your local network, iOS asks to allow Local Network access; allow it.
-3. Sign in with your username and password, or create an account with an invite code from your admin. If your account has [two-factor authentication](../server/authentication.md#two-factor-authentication) on, the app then asks for the code from your authenticator app (or a recovery code). When the server has [single sign-on](../server/authentication.md#single-sign-on-openid-connect), **Sign In with …** opens its sign-in page in the system's sign-in sheet and returns to the app.
+3. Sign in with your username and password, or choose **Create an account** to sign up (when the server takes new accounts). If your account has [two-factor authentication](../server/authentication.md#two-factor-authentication) on, the app then asks for the code from your authenticator app (or a recovery code). When the server has [single sign-on](../server/authentication.md#single-sign-on-openid-connect), **Sign In with …** opens its sign-in page in the system's sign-in sheet and returns to the app.
+
+If the server's admin approves new accounts, a new account opens on **Waiting for approval**, with the admin's message, **Sign Out** and **Delete Account**. Leave it open, or come back to it: the app opens by itself once the admin approves you.
 
 On an [iOS build associated with your server’s domain](../server/authentication.md#ios-associated-domains), choose **Sign in with Passkey** to use a saved passkey. Open **Account → Settings → Passkeys** to add, rename, or remove one.
 
@@ -54,6 +56,10 @@ If the server has not been set up, the app says so, shows which version of Squir
 The sign-in screen and the account sheet show the server's address and its Squirmy version, as the server reports it now: a release number such as `1.4.0`, or `dev` (with the commit, for example `dev+1a2b3c4`) for a server run from a checkout or an image built without a version.
 
 The app keeps your sign-in in the iPhone's keychain. If the keychain refuses it (a build without the keychain entitlement, for instance), the app still works until you quit it, and says once that you will need to sign in again next time.
+
+## Deleting your account
+
+**Account → Settings → Account → Delete Account…** (or **Delete Account** on the waiting screen) deletes your account on the server: your likes, playlists, listening history and settings, and every sign-in. Confirm with your password, or by typing your username for an account made by single sign-on, plus a code from your authenticator app when two-factor authentication is on; the app then asks once more. The account's downloads and streaming cache are removed from the phone, and the app returns to sign-in. Music you uploaded stays on the server. If the admin has turned deleting accounts off, or you are the server's only admin, the screen says so. See [Deleting accounts](../server/users.md#deleting-accounts).
 
 ## Several accounts
 
@@ -115,7 +121,7 @@ In a session, the sheet lists who is listening, with the host marked; the host c
 
 Connect your iPhone to CarPlay, then open **Squirmy** on the car’s display. Connect to your server and sign in on the iPhone first. The car shows **Home** and **Library**, plus **Downloads** once you’ve downloaded music. Albums, artists, playlists, Liked Songs and individually downloaded songs are available there as you download them. Open an album, playlist or Liked Songs to play it in order, shuffle it, or start at a song. Artist pages show top songs, releases and a station when available. Choose a station on CarPlay’s Home to start it while online. Songs on the phone can play offline, and other songs show **Not downloaded**.
 
-Picking music in the car plays it through your iPhone, moving the shared session there if another device was playing. A car that sends Play on connection leaves music running on your other device. When you’re listening together as a guest, the host still chooses what plays. Open **Now Playing** for playback controls, shuffle, repeat, the heart, the current album and **Up Next**. The heart saves or removes the song from your library. You can also ask Siri to play a song, album, artist or playlist on Squirmy.
+Picking music in the car plays it through your iPhone, moving the shared session there if another device was playing. A car that sends Play on connection leaves music running on your other device. When you’re listening together as a guest, the host still chooses what plays. Open **Now Playing** for playback controls, shuffle, repeat, the heart, the current album and **Up Next**. The heart saves or removes the song from your library. You can also ask Siri to play a song, album, artist or playlist on Squirmy: tap **Play with Siri** at the top of **Home** or **Library**.
 
 CarPlay is available in builds signed with an Apple-approved CarPlay Audio capability. To build one yourself, request CarPlay Audio for your app ID and use a provisioning profile with CarPlay Audio and Siri. Then run these commands from `apps/mobile`:
 
