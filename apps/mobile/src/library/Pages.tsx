@@ -343,8 +343,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
   // What is under a long album's songs waits for the push to land. A short album's is on its first
-  // screen and shows with its songs, in their commit: its other versions, More by and Similar songs
-  // a commit later took a frame of the zoom of their own.
+  // screen, so it is drawn with the songs, in their commit: drawn a commit later, its rails took a
+  // long frame of the zoom of their own.
   const whole = settled || tracks.length <= firstScreen;
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
   // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows;
