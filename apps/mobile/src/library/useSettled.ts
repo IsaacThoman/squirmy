@@ -37,19 +37,16 @@ const startFallbackMs = 120;
  * true on the frame after the stack says its transition started. The push commits only what the
  * zoom needs (the cover, the titles, the buttons); the first screen of rows mounts once the zoom
  * is already moving, so a page with its data at hand never holds the zoom back. Once true it
- * stays true. `afterMs` later, for what should follow the rows rather than share their frame
- * (React Native's animation frame is a timer, so it cannot count frames).
+ * stays true.
  */
-export function useTransitionStarted(afterMs = 0): boolean {
+export function useTransitionStarted(): boolean {
   const navigation = useNavigation();
   const [started, setStarted] = useState(false);
   useEffect(() => {
     if (started) return;
     let frame = 0;
-    let later: ReturnType<typeof setTimeout> | undefined;
-    const done = () => setStarted(true);
     const start = () => {
-      if (!frame) frame = requestAnimationFrame(() => afterMs > 0 ? later = setTimeout(done, afterMs) : done());
+      if (!frame) frame = requestAnimationFrame(() => setStarted(true));
     };
     const unsubscribe = navigation.addListener('transitionStart' as never, ((event: { data?: { closing?: boolean } }) => {
       if (!event.data?.closing) start();
@@ -58,9 +55,8 @@ export function useTransitionStarted(afterMs = 0): boolean {
     return () => {
       unsubscribe();
       clearTimeout(timer);
-      clearTimeout(later);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [afterMs, navigation, started]);
+  }, [navigation, started]);
   return started;
 }
