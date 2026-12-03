@@ -1,4 +1,4 @@
-import { releaseSubtitle, type Viewer } from '@squirmy/client-core';
+import { homeSectionTitled, releaseSubtitle, type Viewer } from '@squirmy/client-core';
 import type {
   AlbumSummary, ArtistSummary, Artwork, HomeItem, HomeResponse, LibraryItem, PlaybackContext, PlaylistSummary, QueueEntry, RadioPresetRequest, StationSummary, TrackSummary,
 } from '@squirmy/contracts';
@@ -15,7 +15,8 @@ export type CarPlayLimits = {
   headerImagePixels?: number;
 };
 
-type CarPlayImage = { id: string; title: string; imageUrl?: string };
+/** A cover of an image row. A chip's has a symbol where it has no cover, and is round for an artist. */
+type CarPlayImage = { id: string; title: string; imageUrl?: string; icon?: string; round?: boolean; enabled?: boolean };
 export type CarPlayRow = {
   id: string;
   title: string;
@@ -26,6 +27,8 @@ export type CarPlayRow = {
   playing?: boolean;
   disclosure?: boolean;
   images?: CarPlayImage[];
+  /** The images as chips, two to a line, each its cover and title side by side, with no title above them (iOS 26). */
+  chips?: boolean;
 };
 
 export type CarPlayList = {
@@ -76,6 +79,8 @@ export type BrowsePresentation = {
 type Row = {
   item: CarPlayRow;
   artwork?: Artwork | null;
+  /** Its cover drawn round, as an artist's is, where it is a chip. */
+  round?: boolean;
   action?: BrowseAction;
   children?: Row[];
 };
@@ -119,9 +124,13 @@ function page(
     const items = rows.map(({ item, action, artwork, children }) => {
       if (action && item.enabled !== false) actions[item.id] = action;
       if (!children) return { ...item, imageUrl: presentation.artwork(artwork) };
-      const images = children.map(child => {
+      const images = children.map((child): CarPlayImage => {
         if (child.action && child.item.enabled !== false) actions[child.item.id] = child.action;
-        return { id: child.item.id, title: child.item.title, imageUrl: presentation.artwork(child.artwork, 'rail') };
+        const image = { id: child.item.id, title: child.item.title };
+        // A chip's cover is a list row's size, and each chip is enabled on its own.
+        return item.chips
+          ? { ...image, imageUrl: presentation.artwork(child.artwork), icon: child.item.icon, round: child.round, enabled: child.item.enabled }
+          : { ...image, imageUrl: presentation.artwork(child.artwork, 'rail') };
       });
       return { ...item, images };
     });
@@ -208,7 +217,7 @@ function albumRow(album: AlbumSummary, id: string, ui: BrowsePresentation, detai
 }
 
 function artistRow(artist: ArtistSummary, id: string, ui: BrowsePresentation): Row {
-  return routeRow({ type: 'artist', id: artist.id, title: artist.name }, id, 'Artist', 'person.crop.circle', artist.image, ui);
+  return { ...routeRow({ type: 'artist', id: artist.id, title: artist.name }, id, 'Artist', 'person.crop.circle', artist.image, ui), round: true };
 }
 
 function playlistRow(playlist: PlaylistSummary, id: string, ui: BrowsePresentation): Row {
@@ -264,6 +273,9 @@ function homeItemRow(item: HomeItem, idFor: (id: string) => string, ui: BrowsePr
   }
 }
 
+/** Chips in Jump back in, as many as the phone's pills. */
+const chipLimit = 8;
+
 export function homePage(home: HomeResponse, ui: BrowsePresentation): BrowsePage {
   const groups = home.sections.flatMap(section => {
     const idFor = (id: string) => `home:${section.id}:${id}`;
@@ -276,10 +288,17 @@ export function homePage(home: HomeResponse, ui: BrowsePresentation): BrowsePage
       case 'stations': rows = section.stations.map(station => stationRow(station, idFor(station.id), ui)); break;
       case 'tracks': rows = trackRows(idFor('song'), section.tracks, { type: 'other', id: section.id, title: section.title }, ui); break;
     }
-    return rows.length ? [{ id: section.id, title: section.title, rows }] : [];
+    return rows.length ? [{ id: section.id, title: section.title, titled: homeSectionTitled(section), rows }] : [];
   }).slice(0, Math.min(sectionLimit(ui.limits), itemLimit(ui.limits)));
   const rowsPerSection = Math.max(1, Math.min(4, Math.floor(itemLimit(ui.limits) / Math.max(1, groups.length))));
-  const sections = groups.map(({ id, title, rows }) => {
+  const sections = groups.map(({ id, title, titled, rows }) => {
+    if (!titled) {
+      // Jump back in, as the phone's pills: chips under no title, each enabled on its own.
+      const chips = rows.slice(0, Math.min(chipLimit, ui.limits.maximumImageRowItems));
+      return chips.length
+        ? { rows: [{ item: { id: `chips:${id}`, title: '', chips: true }, children: chips }] }
+        : { rows: rows.slice(0, rowsPerSection) };
+    }
     const children = rows.slice(0, ui.limits.maximumImageRowItems);
     // A native image row has one enabled state for the whole row, and no playing marker.
     const canUseRail = children.length > 1 && children.every(child => child.item.enabled !== false && !child.item.playing)
