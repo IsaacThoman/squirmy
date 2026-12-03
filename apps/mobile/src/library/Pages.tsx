@@ -68,6 +68,7 @@ import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled, useTransitionStarted } from './useSettled';
 
 const albumNavSize = 44;
+const navActionGap = 10;
 /** Space between Similar songs columns. */
 const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
@@ -151,9 +152,18 @@ function DetailPageContent({
   const styles = useStyles();
   const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(6);
-  // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
-  const navSpace = floatingNav.inTabBar ? 0 : albumNavSize;
   const { width, fontScale } = useWindowDimensions();
+  const navButtons = nav.filter((button): button is AlbumNavProps => Boolean(button));
+  const tablet = Platform.OS === 'ios' && Platform.isPad;
+  const [navHeight, setNavHeight] = useState(albumNavSize);
+  // The system tabs take the middle of the top row. Move a wide action group below
+  // them if its buttons cannot fit entirely on their side.
+  const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
+  const tabBarWidth = 280;
+  const inTabBar = floatingNav.inTabBar && actionsWidth <= (width - tabBarWidth) / 2 - gutter;
+  const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
+  // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
+  const navSpace = inTabBar ? 0 : tablet ? navHeight : albumNavSize;
   // The push draws the cover, the titles and the buttons; what is under them follows on the frame
   // after the zoom has started, so it never holds the zoom back.
   const started = useTransitionStarted();
@@ -226,11 +236,12 @@ function DetailPageContent({
     {!onArtwork && !nativeEdge && <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />}
     {!nativeEdge && <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>{edge}</Animated.View>}
     {/* No title here: the header's own, an accessibility header, names the page for VoiceOver. */}
-    <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
+    <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
+      onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
-      <View style={styles.navActions}>
-        {nav.filter((button): button is AlbumNavProps => Boolean(button)).map(button => <AlbumNavButton key={button.label} {...button} />)}
-      </View>
+      {navButtons.length > 0 && <View style={styles.navActions}>
+        {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
+      </View>}
     </View>
   </View>;
 }
@@ -1135,7 +1146,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
     position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     gap: 8, paddingHorizontal: gutter,
   },
-  navActions: { flexDirection: 'row', gap: 10 },
+  tabletNav: { flexWrap: 'wrap', alignItems: 'flex-start' },
+  navActions: { flexDirection: 'row', gap: navActionGap, marginLeft: 'auto' },
   // The back button, and beside it the Offline badge when the server cannot be reached, as on the tabs' pages.
   navStart: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fallbackNav: { paddingHorizontal: gutter, alignItems: 'flex-start' },
