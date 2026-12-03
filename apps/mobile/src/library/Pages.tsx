@@ -330,13 +330,21 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // A pick the server refused says so on the Versions button and under the buttons for a few
   // seconds, as a radio that didn't start does; the menu opens again to try again.
   const versionFailures = useBriefFailures<true>();
-  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
-  // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows.
-  const similar = useSimilarMix({ type: 'album', id }, {
-    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
-  });
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  // What is under a long album's songs waits for the push to land. A short album's is on its first
+  // screen and shows with its songs; its other versions, More by and Similar songs a few frames
+  // after them, so neither commit holds up a frame of the zoom on its own.
+  const sectionsStarted = useTransitionStarted(sectionsAfterMs);
+  const whole = settled || tracks.length <= firstScreen;
+  const sectionsShown = settled || (whole && sectionsStarted);
+  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
+  // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows;
+  // until then its answer does not draw the page again.
+  const similar = useSimilarMix({ type: 'album', id }, {
+    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+    quiet: !sectionsShown,
+  });
   const allVersions = data?.versions;
   const shownId = data?.id;
   const versionsShown = useMemo(() => allVersions?.filter(other => other.id !== shownId) ?? [], [allVersions, shownId]);
@@ -409,9 +417,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
 
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
-  // What is under a long album's songs waits for the push to land. A short album's shows with its
-  // songs: its other versions, More by and Similar songs are on its first screen.
-  const whole = settled || tracks.length <= firstScreen;
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
@@ -440,9 +445,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     songs={{ sections, gap: albumSongsGap, footer: <>
       {whole && <AlbumFooter album={data} />}
       {whole && data.description ? <ExpandableText text={data.description} lines={6} /> : null}
-      {whole && versionsShown.length > 0 && <OtherVersions versions={versionsShown} link={link} />}
-      {whole && data.moreBy && <MoreBy moreBy={data.moreBy} link={link} onOpen={onOpen} />}
-      {whole && similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
+      {sectionsShown && versionsShown.length > 0 && <OtherVersions versions={versionsShown} link={link} />}
+      {sectionsShown && data.moreBy && <MoreBy moreBy={data.moreBy} link={link} onOpen={onOpen} />}
+      {sectionsShown && similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
         onTrackMenu={onTrackMenu} />}
     </> }}>
     {!tracks.length && <View style={styles.albumTracks}>
@@ -480,6 +485,9 @@ function MoreBy({ moreBy, link, onOpen }: { moreBy: NonNullable<AlbumDetail['mor
     <CollectionRail items={items} />
   </View>;
 }
+
+/** How long after a short album's songs its sections are drawn: a few frames, still early in the zoom. */
+const sectionsAfterMs = 50;
 
 /** Rows of a Similar songs column, and columns shown before See all. */
 const similarRows = 4;

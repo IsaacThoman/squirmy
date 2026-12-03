@@ -139,13 +139,19 @@ function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<t
   };
 }
 
-/** Opens a song or album's mix and keeps it available by its playback context id too. */
-export function useSimilarMix(seed: MixSeed, { enabled = true }: { enabled?: boolean } = {}) {
+/**
+ * Opens a song or album's mix and keeps it available by its playback context id too. `quiet`:
+ * its answer does not render the caller, which reads it when it renders for its own reasons.
+ */
+export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: { enabled?: boolean; quiet?: boolean } = {}) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
   useScreenQueries(queryKeys.similarMix(seed.type, seed.id));
-  return useQuery({ ...similarMixQuery(api!, queryClient, prime, seed), enabled: enabled && Boolean(api) });
+  return useQuery({
+    ...similarMixQuery(api!, queryClient, prime, seed), enabled: enabled && Boolean(api),
+    ...quiet ? { notifyOnChangeProps: [] } : {},
+  });
 }
 
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
