@@ -3,7 +3,7 @@ import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
 import { libraryStoreOf } from '../library-store/registry';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
-import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, type SavedQueries } from './cacheFormat';
+import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, withSavedParts, type SavedQueries } from './cacheFormat';
 
 /** How long a saved library stays usable; list queries keep their data at least this long. */
 export const cacheMaxAgeMs = 7 * 24 * 3600_000;
@@ -106,8 +106,10 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
     const pages: SavedPages = { buster, index, written: new Map() };
     saved = pages;
     stopOnDemand = queryClient.getQueryCache().subscribe(event => {
-      if (event.type !== 'added' || event.query.state.data !== undefined || !pages.index.has(event.query.queryHash)) return;
-      readPage(queryClient, pages, event.query.queryHash);
+      if (event.type !== 'added' || !pages.index.has(event.query.queryHash)) return;
+      if (event.query.state.data === undefined) readPage(queryClient, pages, event.query.queryHash);
+      // Made with the library store's page, which has no time: the saved answer adds what the store does not keep.
+      else if (event.query.state.dataUpdatedAt === 0) addSavedParts(event.query, pages);
     });
   }).catch(() => undefined).finally(() => {
     if (removal === removals) pagesPending = false;
@@ -115,20 +117,36 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
   return restoringPages;
 }
 
-/** Puts the saved page `hash` into its query, which has just been made with no data. */
-function readPage(queryClient: QueryClient, pages: SavedPages, hash: string): void {
+/** The saved page `hash`, or null when it cannot be read (it is then dropped from the index). */
+function readLine(pages: SavedPages, hash: string): string | null {
   let line: string | null = null;
   try {
     line = Storage.getItemSync(pageKey(pages.buster, hash));
   } catch {
     // Unreadable: the page loads from the server.
   }
-  if (line === null) {
-    pages.index.delete(hash);
-    return;
-  }
+  if (line === null) pages.index.delete(hash);
+  return line;
+}
+
+/** Puts the saved page `hash` into its query, which has just been made with no data. */
+function readPage(queryClient: QueryClient, pages: SavedPages, hash: string): void {
+  const line = readLine(pages, hash);
+  if (line === null) return;
   pages.written.set(hash, pages.index.get(hash)!.updatedAt);
   hydrateSaved(queryClient, line);
+}
+
+/**
+ * A library album's page opens from the library store, which keeps its songs but not its other
+ * versions or More by: those come from the album's saved answer, so they are there on the
+ * page's first frame too rather than after the server answers. The query keeps the store's
+ * time (none), so the page still asks the server.
+ */
+function addSavedParts(query: Query, pages: SavedPages): void {
+  const line = readLine(pages, query.queryHash);
+  const data = line === null ? undefined : withSavedParts(query.queryKey, query.state.data, line);
+  if (data !== undefined) query.setState({ ...query.state, data });
 }
 
 /**
@@ -157,9 +175,12 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   /** `withPages` false leaves the saved pages: their index is not read yet. */
   const write = (withPages = true) => {
     const timestamp = Date.now();
-    // A page the library store keeps is saved there, and read from there first.
+    // A page the library store keeps is saved there, and read from there first. A library
+    // album's is saved here too, for its other versions and More by, which the store does not
+    // keep. A page holding only the store's copy (no time: the server has not answered) is not.
     const store = libraryStoreOf(queryClient);
-    const saving = (query: Query) => shouldDehydrateQuery(query) && !store?.covers(query.queryKey);
+    const saving = (query: Query) => shouldDehydrateQuery(query) && query.state.dataUpdatedAt > 0
+      && !(query.queryKey[0] !== 'album' && store?.covers(query.queryKey));
     const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
     const writes: Promise<unknown>[] = [Storage.setItemAsync(listsKey(buster), encodeSaved({ buster, timestamp }, lists))];
     const account = saved;
