@@ -6,7 +6,7 @@ import UIKit
  * Where everything in a song row goes, worked out from its content, its width and the text size.
  * The layout's height and the cell's frames both come from here, so they always agree. It is the
  * SwiftUI row the cell replaced laid out by hand:
- * the number or the cover, 12 pt, the title (and the explicit badge) over the second line, at least
+ * the number or the cover, 12 pt, the title (then the explicit badge and the download's mark) over the second line, at least
  * 5 pt, then "Continue from here", the heart and the ⋯, each 44 pt tall.
  */
 struct SongRowLayout {
@@ -29,11 +29,11 @@ struct SongRowLayout {
   static let numberLead: CGFloat = 10
   static let coverLead: CGFloat = 14
   static let badgeGap: CGFloat = 5
-  static let markGap: CGFloat = 3
   static let lineGap: CGFloat = 2
   static let badgeSymbol = "e.square.fill"
   static let badgePoints: CGFloat = 13
-  static let markPoints: CGFloat = 11
+  /** The download's mark, after the title and the badge, as big and as far on as the badge. */
+  static let markPoints: CGFloat = 13
 
   let height: CGFloat
   let lead: CGFloat
@@ -75,21 +75,18 @@ struct SongRowLayout {
     }
     let textX = lead + leadingSize.width + Self.gap
     let textWidth = max(0, trailing - Self.spacer - textX)
-    // The title, then the explicit badge 5 pt after it, on the title's first baseline.
+    // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, on the title's first baseline.
     let badgeSize = content?.explicit == true ? Self.symbolSize(Self.badgeSymbol, points: Self.badgePoints) : nil
-    let titleRoom = max(0, textWidth - (badgeSize.map { $0.width + Self.badgeGap } ?? 0))
+    let markSize = content?.mark.map { _ in (size: MarkBitmaps.size(points: Self.markPoints), baseline: MarkBitmaps.baseline(points: Self.markPoints)) }
+    let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
+    let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
     let titleHeight = large ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: 4, scale: scale) : Self.line(titleFont, scale)
-    // The title's own width places the badge after it; without one the label takes the room.
-    let titleWidth = badgeSize == nil ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
-    // The second line: the download's mark, 3 pt, then the text.
-    let markSize = content?.mark.map { Self.symbolSize($0, points: Self.markPoints) }
+    // The title's own width places what follows it; without either the label takes the room.
+    let titleWidth = after == 0 ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
     let detailText = content?.detail
-    let hasDetail = detailText != nil || markSize != nil
-    let detailRoom = max(0, textWidth - (markSize.map { $0.width + Self.markGap } ?? 0))
-    let detailHeight = detailText.map { large ? Self.wrappedHeight($0, font: detailFont, width: detailRoom, lines: 3, scale: scale) : Self.line(detailFont, scale) } ?? 0
-    let detailRow = max(detailHeight, markSize?.height ?? 0)
-    let block = titleHeight + (hasDetail ? Self.lineGap + detailRow : 0)
+    let detailHeight = detailText.map { large ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: 3, scale: scale) : Self.line(detailFont, scale) } ?? 0
+    let block = titleHeight + (detailText != nil ? Self.lineGap + detailHeight : 0)
     let contentHeight = max(leadingSize.height, block)
     let songHeight = max(Self.minHeight, contentHeight) + (large ? Self.largePadding * 2 : 0)
     height = max(Self.minHeight, songHeight)
@@ -99,29 +96,24 @@ struct SongRowLayout {
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
     let top = Self.pixel(mid - block / 2, scale)
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
+    // On the title's first baseline, as SwiftUI's `.firstTextBaseline` puts it.
+    let baseline = top + Self.firstBaseline(titleFont, scale)
+    var x = textX + titleWidth
     if let badgeSize {
-      // On the title's first baseline, as SwiftUI's `.firstTextBaseline` puts it.
-      let baseline = top + Self.firstBaseline(titleFont, scale)
-      badge = CGRect(x: textX + titleWidth + Self.badgeGap, y: Self.pixel(baseline - badgeSize.height + badgeSize.baseline, scale),
+      badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - badgeSize.height + badgeSize.baseline, scale),
                      width: badgeSize.width, height: badgeSize.height)
+      x += Self.badgeGap + badgeSize.width
     } else {
       badge = nil
     }
-    if hasDetail {
-      let rowTop = top + titleHeight + Self.lineGap
-      var x = textX
-      if let markSize {
-        mark = CGRect(x: x, y: Self.pixel(rowTop + (detailRow - markSize.height) / 2, scale), width: markSize.width, height: markSize.height)
-        x += markSize.width + Self.markGap
-      } else {
-        mark = nil
-      }
-      detail = detailText.map { _ in
-        CGRect(x: x, y: Self.pixel(rowTop + (detailRow - detailHeight) / 2, scale), width: max(0, textX + textWidth - x), height: detailHeight)
-      }
+    if let markSize {
+      mark = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - markSize.size.height + markSize.baseline, scale),
+                    width: markSize.size.width, height: markSize.size.height)
     } else {
       mark = nil
-      detail = nil
+    }
+    detail = detailText.map { _ in
+      CGRect(x: textX, y: Self.pixel(top + titleHeight + Self.lineGap, scale), width: textWidth, height: detailHeight)
     }
     song = CGRect(x: 0, y: 0, width: trailing, height: height)
     separatorX = textX
@@ -263,7 +255,7 @@ enum SymbolBitmaps {
    * A colour by its value, not its object: a theme's colours are made anew for each list, and a
    * new one can take the address of one freed, which would bring back that one's bitmaps.
    */
-  private static func colorKey(_ color: UIColor) -> String {
+  static func colorKey(_ color: UIColor) -> String {
     var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
     guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color.description }
     let byte = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
@@ -501,7 +493,7 @@ final class SongRowCell: UICollectionViewListCell {
     if let mark = song?.mark {
       let view = markView ?? makeSymbolView { markView = $0 }
       view.isHidden = false
-      view.image = SymbolBitmaps.image(mark, points: SongRowLayout.markPoints, color: colors.muted, scale: scale)
+      view.image = MarkBitmaps.image(mark, points: SongRowLayout.markPoints, colors: colors, faded: unavailable, scale: scale)
     } else {
       markView?.isHidden = true
     }

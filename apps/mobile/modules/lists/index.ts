@@ -72,8 +72,8 @@ export type ListSong = {
   explicit?: boolean;
   /** The second line: the credit, who added it, or that it is still loading. */
   detail?: string;
-  /** An SF Symbol before the second line: the download's state. */
-  mark?: string;
+  /** The download's state, after the title (and its explicit badge). */
+  mark?: ListMark;
   /** The track's number, in place of the cover. */
   number?: string;
   cover?: ListCover;
@@ -113,6 +113,12 @@ export type CoverArt = {
   mark?: string;
 };
 
+/**
+ * A download's state, after a title: `symbol` in `tone`, or with `progress` (0 to 1) a ring that
+ * fills in the accent colour.
+ */
+export type ListMark = { symbol: string; tone: 'accent' | 'quiet' | 'danger'; progress?: number };
+
 /** A collection as a tile or a row, named by its key. */
 export type TileSpec = {
   id: string;
@@ -121,6 +127,8 @@ export type TileSpec = {
   cover: CoverArt;
   dim?: boolean;
   pinned?: boolean;
+  /** The collection's download, after its title. */
+  mark?: ListMark;
   /** A long press (and a row's ⋯) opens a menu whose entries come from `onMenuRequest`. */
   menu?: boolean;
   /** It opens a page that zooms out of its cover. */

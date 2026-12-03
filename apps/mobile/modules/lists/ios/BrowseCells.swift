@@ -129,7 +129,10 @@ class BrowsePressControl: UIControl {
   }
 }
 
-/** The titles of a tile or row: the title, and the subtitle with a pin before it when pinned. */
+/**
+ * The titles of a tile or row: the title, with the collection's download after it, and the
+ * subtitle with a pin before it when pinned.
+ */
 final class CollectionTitles {
   let title = UILabel()
   let subtitle = UILabel()
@@ -151,9 +154,11 @@ final class CollectionTitles {
     let dim = tile.dim == true
     let titleFont = BrowseMetrics.titleFont(category)
     let subtitleFont = BrowseMetrics.subtitleFont(category)
+    let scale = title.traitCollection.displayScale > 0 ? title.traitCollection.displayScale : UIScreen.main.scale
     title.numberOfLines = titleLines
-    title.attributedText = BrowseMetrics.lines(tile.title, font: titleFont, spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont),
-                                               color: dim ? colors.fadedTitle : .label)
+    title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: titleFont,
+      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: dim ? colors.fadedTitle : .label),
+      font: titleFont, colors: colors, faded: dim, scale: scale)
     // Cut in the middle, on the last line: editions of a release differ at the end of the title.
     title.lineBreakMode = .byTruncatingMiddle
     subtitle.numberOfLines = subtitleLines
@@ -232,8 +237,11 @@ final class TileView: BrowsePressControl {
       cover.configure(tile.cover, size: pillCoverSide(tile), colors: colors, dim: tile.dim == true)
       let font = BrowseMetrics.pillTitleFont(category)
       titles.title.numberOfLines = 2
-      titles.title.attributedText = BrowseMetrics.lines(tile.title, font: font, spacing: 0, color: tile.dim == true ? colors.fadedTitle : .label)
-      titles.title.lineBreakMode = .byTruncatingTail
+      let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+      titles.title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: font, spacing: 0, color: tile.dim == true ? colors.fadedTitle : .label),
+                                                          font: font, colors: colors, faded: tile.dim == true, scale: scale)
+      // Cut at the end, unless that would cut off the download's mark.
+      titles.title.lineBreakMode = tile.mark == nil ? .byTruncatingTail : .byTruncatingMiddle
       backgroundColor = colors.chip
       layer.cornerRadius = BrowseMetrics.pillRadius
       layer.cornerCurve = .continuous
@@ -285,7 +293,7 @@ final class TileView: BrowsePressControl {
       return
     }
     cover.frame = CGRect(x: 0, y: 0, width: size, height: size)
-    let titleHeight = BrowseMetrics.titleHeight(tile.title, width: size, lines: BrowseMetrics.titleLines(category), category: category)
+    let titleHeight = BrowseMetrics.titleHeight(tile.title, mark: tile.mark != nil, width: size, lines: BrowseMetrics.titleLines(category), category: category)
     let subtitleHeight = BrowseMetrics.subtitleHeight(tile.subtitle, width: size - BrowseMetrics.pinWidth(tile.pinned),
                                                       lines: BrowseMetrics.subtitleLines(category), category: category)
     titles.layout(at: CGPoint(x: 0, y: size + BrowseMetrics.tileSpacing), width: size, titleHeight: titleHeight,
@@ -453,7 +461,7 @@ final class CollectionRowCell: UICollectionViewCell {
     menuButton.frame = CGRect(x: buttonWidth, y: (height - 44) / 2, width: BrowseMetrics.rowMenuWidth, height: 44)
     cover.frame = CGRect(x: 0, y: (height - size) / 2, width: size, height: size)
     let textWidth = BrowseMetrics.rowTextWidth(row, size: size, width: bounds.width)
-    let titleHeight = BrowseMetrics.titleHeight(row.title, width: textWidth, lines: 2, category: category)
+    let titleHeight = BrowseMetrics.titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: 2, category: category)
     let subtitleHeight = BrowseMetrics.subtitleHeight(row.subtitle, width: textWidth - BrowseMetrics.pinWidth(row.pinned), lines: 1, category: category)
     let textHeight = titleHeight + BrowseMetrics.rowTitleSpacing + subtitleHeight
     titles.layout(at: CGPoint(x: size + BrowseMetrics.rowSpacing, y: (height - textHeight) / 2), width: textWidth,
