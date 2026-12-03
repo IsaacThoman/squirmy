@@ -7,7 +7,6 @@ import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, Style
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
@@ -149,8 +148,8 @@ function DetailPageContent({
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
-  const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(6);
+  const { contentTop: top } = floatingNav;
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
   const navSpace = floatingNav.inTabBar ? 0 : albumNavSize;
   const { width, fontScale } = useWindowDimensions();
@@ -260,8 +259,8 @@ function ExpandableText({ text, lines, flush, link }: { text: string; lines: num
 /** A page whose data has not arrived: the back button, then loading or the failure. */
 function PageFallback({ query, what, onBack }: { query: Parameters<typeof QueryState>[0]['query']; what: string; onBack: () => void }) {
   const styles = useStyles();
-  const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(8);
+  const { contentTop: top } = floatingNav;
   const back = <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>;
   // In the tab bar's row on iPad; above the message everywhere else.
   return <View style={[styles.page, { paddingTop: top + 8 }]}>
@@ -1090,8 +1089,8 @@ function CollectionGridPage({ title, detail, sections, header, footer, onBack, o
   bottomInset: number;
 }) {
   const styles = useStyles();
-  const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(8);
+  const { contentTop: top } = floatingNav;
   const contentGap = floatingNav.inTabBar ? 12 : 8 + albumNavSize;
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
