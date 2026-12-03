@@ -36,12 +36,12 @@ describe('songListItem', () => {
   it('draws a playlist’s row with its cover, who added it, and Remove first among its trailing swipes', () => {
     const playlist = { id: 'p', itemIds: ['i1'], editing: false, onMove: () => undefined, onRemove: () => undefined };
     const [row] = songRows({ tracks: [track('a', { explicit: true })], playlist, addedByNames: ['Sam'] });
-    const { song } = songListItem(row!, { ...idle, cover, liked: true, mark: 'arrow.down.circle.fill' });
+    const { song } = songListItem(row!, { ...idle, cover, liked: true, mark: { symbol: 'arrow.down.circle.fill', tone: 'accent' } });
     expect(song.cover).toEqual(cover);
     expect(song.number).toBeUndefined();
     expect(song.detail).toBe('Artist · Added by Sam');
     expect(song.explicit).toBe(true);
-    expect(song.mark).toBe('arrow.down.circle.fill');
+    expect(song.mark).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
     expect(song.trailing).toEqual(['remove', 'next', 'last']);
     expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'accent' });
     expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');

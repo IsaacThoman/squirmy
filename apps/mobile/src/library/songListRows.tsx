@@ -7,7 +7,8 @@ import { useLiked, useLikeFailure } from '../data/library';
 import { heartButton, heartColor } from './heart';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
-import { downloadSymbol, unavailableReason } from '../downloads/model';
+import { DownloadMarkIcon } from '../downloads/DownloadMarkIcon';
+import { trackMark, unavailableReason } from '../downloads/model';
 import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type SongListItems, type SongRowHandlers, type SongRowItem } from './rows';
@@ -77,7 +78,7 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
   const canPlayTrack = useCanPlay(track);
   const playable = !item.forceUnavailable && canPlayTrack;
   const { offline } = useRealtime();
-  const mark = downloadSymbol(useTrackDownload(track.id));
+  const mark = trackMark(useTrackDownload(track.id));
   const loading = useTrackLoading(track.id);
   const viewer = useViewer();
   const reason = item.forceUnavailable ?? unavailableReason(track, offline, viewer);
@@ -121,11 +122,11 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
           <View style={styles.titleRow}>
             <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, !playable && styles.fadedTitle]}>{track.title}</Text>
             {track.explicit && <Icon name="e.square.fill" size={12} color={playable ? colors.muted : colors.fadedCredit} />}
+            {mark && <DownloadMarkIcon mark={mark} size={12} faded={!playable} />}
           </View>
           {/* On an album page a row by the album's artist has no second line, unless it has something else to say. */}
-          {(item.showArtist || mark || loading !== 'none') && <View style={styles.subtitle}>
-            {typeof number !== 'number' && loading !== 'none' ? <ActivityIndicator size="small" color={colors.accent} style={styles.rowSpinner} />
-              : mark && <Icon name={mark} size={11} color={colors.muted} />}
+          {(item.showArtist || loading !== 'none') && <View style={styles.subtitle}>
+            {typeof number !== 'number' && loading !== 'none' && <ActivityIndicator size="small" color={colors.accent} style={styles.rowSpinner} />}
             {(item.showArtist || loading === 'slow') && <Text numberOfLines={1} style={[styles.rowSub, styles.flex, !playable && styles.fadedCredit]}>
               {loading === 'slow' ? STILL_LOADING_LABEL : [item.kind, track.artistCredit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ')}
             </Text>}

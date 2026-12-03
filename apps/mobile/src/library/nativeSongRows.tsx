@@ -7,7 +7,7 @@ import { useLikeChanges, useLikeFailures, useLiked, useLikeFailure, useWanted, u
 import { useRatingsEnabled } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useAvailability, useCanPlay, useDownloadManager, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
-import { downloadSymbol, unavailableReason } from '../downloads/model';
+import { markKey, trackMark, unavailableReason } from '../downloads/model';
 import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackState, usePlaybackActions, useSessionSelection, useTrackLoading } from '../playback';
 import type { SongListProps } from './SongList';
@@ -86,7 +86,7 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
       likeFailure: likeFailures.get(`track:${track.id}`),
       playable,
       reason: playable ? undefined : unavailableReason(track, availability.offline, availability.viewer),
-      mark: downloadSymbol(manager?.track(track.id)),
+      mark: trackMark(manager?.track(track.id)),
       current,
       loading: current ? loading : 'none',
       elsewhere: current !== null && isOtherContext(row.context, session.context),
@@ -307,7 +307,7 @@ function rowInputs(songs: SongListProps): readonly unknown[] {
 }
 
 function stateKey(state: SongRowState, noSwipes: boolean): string {
-  return `${state.liked}|${state.likeFailure}|${state.playable}|${state.reason}|${state.mark}|${state.current}|${state.loading}|${state.elsewhere}|${
+  return `${state.liked}|${state.likeFailure}|${state.playable}|${state.reason}|${markKey(state.mark)}|${state.current}|${state.loading}|${state.elsewhere}|${
     state.cover?.uri}|${noSwipes}`;
 }
 
