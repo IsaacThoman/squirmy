@@ -1,5 +1,5 @@
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { Platform } from 'react-native';
+import { Dimensions, Platform, useWindowDimensions } from 'react-native';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 /** Whether the tabs are the system's floating glass bar, with the mini-player as its accessory. */
@@ -35,6 +35,20 @@ export function useTabChrome(): { contentInset: number } {
 /** The pushed pages' floating buttons: the back button and the round buttons beside it. */
 const navButtonHeight = 44;
 
+function useBrowseWindow() {
+  const { top } = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const screen = Dimensions.get('screen');
+  const windowed = Platform.OS === 'ios' && Platform.isPad && usesNativeTabs()
+    && (width < screen.width || height < screen.height);
+  // Window controls draw over the first row without contributing to the window's safe area.
+  return { top: windowed ? Math.max(top, navButtonHeight) : top, windowed };
+}
+
+export function useBrowseTopInset(): number {
+  return useBrowseWindow().top;
+}
+
 /**
  * Where a pushed page's floating buttons go: `top` is the top of their row.
  *
@@ -43,15 +57,15 @@ const navButtonHeight = 44;
  * there, and the page keeps no room for them over its content. Elsewhere they float `gap` under
  * the safe area.
  */
-export function useFloatingNav(gap: number): { top: number; inTabBar: boolean } {
-  const { top } = useSafeAreaInsets();
+export function useFloatingNav(gap: number): { top: number; contentTop: number; inTabBar: boolean } {
+  const { top, windowed } = useBrowseWindow();
   // The status bar's inset. Inside a native tab the safe area also takes in a tab bar at the top.
   const statusBar = initialWindowMetrics?.insets.top ?? top;
   // None in a narrow window, where an iPad puts the tab bar at the bottom.
   const tabBar = top - statusBar;
-  if (Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() && tabBar >= navButtonHeight) {
+  if (!windowed && Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() && tabBar >= navButtonHeight) {
     // The tab bar's glass starts right under the status bar and is as tall as the buttons.
-    return { top: statusBar, inTabBar: true };
+    return { top: statusBar, contentTop: top, inTabBar: true };
   }
-  return { top: top + gap, inTabBar: false };
+  return { top: top + gap, contentTop: top, inTabBar: false };
 }
