@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 're
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
 import { coverArt, collectionTile, gridSection, joinSections, rowsSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
@@ -34,6 +35,7 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
   const theme = useListTheme();
   const source = useArtworkSources();
   const actionsFor = useCollectionActions();
+  const markOf = useCollectionMarks();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
   const hasSongs = songs.tracks.length > 0;
   // Collections come first, so the songs' end loads the next page only where there are only songs (the Songs category).
@@ -41,9 +43,9 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
     { onEndReached: items.length ? undefined : onEndReached });
 
   const collections = useMemo(() => mode === 'grid'
-    ? gridSection(ids.grid, items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true })), { columns, size: tileSize, inset: gutter })
-    : rowsSection(ids.rows, items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true })), { size: rowCover, inset: gutter }),
-  [columns, items, mode, source, tileSize]);
+    ? gridSection(ids.grid, items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) })), { columns, size: tileSize, inset: gutter })
+    : rowsSection(ids.rows, items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter }),
+  [columns, items, markOf, mode, source, tileSize]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const built = joinSections([

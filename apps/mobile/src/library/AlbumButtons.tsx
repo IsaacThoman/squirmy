@@ -1,5 +1,6 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { RowAction } from './BrowseControls';
+import { NavProgress } from '../downloads/DownloadMarkIcon';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { createThemedStyles, useColors } from '../theme';
@@ -21,9 +22,11 @@ export type AlbumNavProps = {
   /** The button opens these as a menu of choices instead: groups, each under its heading when it has one. */
   choices?: readonly { heading?: string; options: readonly NavChoice[] }[];
   selected?: boolean;
-  /** Shows activity in place of the icon, such as a download running. */
+  /** Shows activity in place of the icon, such as an artist's songs being found to download. */
   busy?: boolean;
-  /** The server refused what the button did: its icon takes the error color for a few seconds. */
+  /** A download under way, 0 to 1: a ring around the button fills as it goes, its icon in the accent colour. */
+  progress?: number;
+  /** What the button did failed (the server refused it, or a download did): its icon takes the error color. */
   failed?: boolean;
 };
 
@@ -39,7 +42,7 @@ export type AlbumPlaybackProps = {
   actions: readonly { label: string; symbol: string; onPress: () => void; busy?: boolean; disabled?: boolean; failed?: boolean; spoken?: string }[];
 };
 
-export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, failed }: AlbumNavProps) {
+export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, progress, failed }: AlbumNavProps) {
   const colors = useColors();
   const styles = useStyles();
   const sheet = useMenuSheet();
@@ -51,7 +54,9 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
       : onPress;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={selected === undefined ? { busy } : { selected, busy }}
     style={({ pressed }) => [styles.nav, pressed && styles.pressed]} onPress={open}>
-    {busy ? <ActivityIndicator color={colors.text} /> : <Icon name={icon} size={20} color={failed ? colors.danger : selected ? colors.accent : colors.text} />}
+    {busy ? <ActivityIndicator color={colors.text} />
+      : <Icon name={icon} size={progress === undefined ? 20 : 17} color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} />}
+    {progress !== undefined && <NavProgress progress={progress} />}
     {sheet.sheet}
   </Pressable>;
 }

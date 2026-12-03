@@ -222,8 +222,8 @@ struct SongContent: Decodable, Equatable {
   let explicit: Bool?
   /** The second line: the credit, who added it, or that it is still loading. */
   let detail: String?
-  /** An SF Symbol before the second line: the download's state. */
-  let mark: String?
+  /** The download's state, after the title and its explicit badge. */
+  let mark: MarkSpec?
   /** The track's number, in place of a cover (an album's list). */
   let number: String?
   let cover: CoverSpec?
