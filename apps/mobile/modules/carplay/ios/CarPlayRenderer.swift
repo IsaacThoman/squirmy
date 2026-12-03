@@ -128,7 +128,9 @@ final class CarPlayRenderer {
   private func render(_ model: CarPlayRow, previous: RenderedRow?, templateId: String) -> RenderedRow {
     if let previous, previous.model == model { return previous }
     if let tiles = model.images?.prefix(maximumImageRowItems), !tiles.isEmpty {
-      let row = makeRail(model.title, tiles: Array(tiles), templateId: templateId)
+      let row = model.chips == true
+        ? makeChips(Array(tiles), templateId: templateId)
+        : makeRail(model.title, tiles: Array(tiles), templateId: templateId)
       row.isEnabled = model.enabled != false
       return RenderedRow(model: model, item: row)
     }
@@ -179,6 +181,41 @@ final class CarPlayRenderer {
       row = CPListImageRowItem(text: title, images: tiles.map { _ in missing })
     }
 
+    load(tiles, into: row, pixels: pixels)
+    row.listImageRowHandler = { [weak self] _, index, completion in
+      guard tiles.indices.contains(index), let select = self?.select else { completion(); return }
+      select(templateId, tiles[index].id, completion)
+    }
+    return row
+  }
+
+  /**
+   Home's Jump back in, as the phone's pills: two to a line, each its cover (round for an artist) and
+   title side by side, under no title. Before iOS 26 CarPlay has only the grid of covers, untitled too.
+   */
+  private func makeChips(_ tiles: [CarPlayTile], templateId: String) -> CPListImageRowItem {
+    guard #available(iOS 26.0, *) else { return makeRail("", tiles: tiles, templateId: templateId) }
+    let pixels = pixels(for: CPListImageRowItemCondensedElement.maximumImageSize)
+    let elements = tiles.map { tile in
+      let element = CPListImageRowItemCondensedElement(
+        image: placeholder(pixels: pixels, symbol: tile.imageUrl == nil ? tile.icon : nil),
+        imageShape: tile.round == true ? .circular : .roundedRectangle,
+        title: tile.title, subtitle: nil, accessorySymbolName: nil
+      )
+      element.isEnabled = tile.enabled != false
+      return element
+    }
+    let row = CPListImageRowItem(text: nil, condensedElements: elements, allowsMultipleLines: true)
+    load(tiles, into: row, pixels: pixels)
+    row.listImageRowHandler = { [weak self] _, index, completion in
+      guard tiles.indices.contains(index), tiles[index].enabled != false, let select = self?.select else { completion(); return }
+      select(templateId, tiles[index].id, completion)
+    }
+    return row
+  }
+
+  /** Each tile's cover into its place in the row as it arrives. */
+  private func load(_ tiles: [CarPlayTile], into row: CPListImageRowItem, pixels: Int) {
     for (index, tile) in tiles.enumerated() {
       guard let url = tile.imageUrl else { continue }
       artwork.load(url, pixels: pixels, scale: scale) { [weak row] image in
@@ -196,11 +233,6 @@ final class CarPlayRenderer {
         }
       }
     }
-    row.listImageRowHandler = { [weak self] _, index, completion in
-      guard tiles.indices.contains(index), let select = self?.select else { completion(); return }
-      select(templateId, tiles[index].id, completion)
-    }
-    return row
   }
 
   private func headerActions(for model: CarPlayList) -> [CarPlayRow] {
@@ -240,7 +272,8 @@ final class CarPlayRenderer {
     return Int(min(max(points * scale, 32), 800))
   }
 
-  private func placeholder(pixels: Int) -> UIImage {
-    CarPlayArtwork.placeholder(size: CGFloat(pixels) / scale, scale: scale, dark: traits.userInterfaceStyle == .dark)
+  private func placeholder(pixels: Int, symbol: String? = nil) -> UIImage {
+    CarPlayArtwork.placeholder(size: CGFloat(pixels) / scale, scale: scale, dark: traits.userInterfaceStyle == .dark,
+                               symbol: symbol ?? "music.note")
   }
 }
