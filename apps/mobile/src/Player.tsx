@@ -258,6 +258,8 @@ function NowPlaying() {
     },
   });
 
+  // Keep writing the width when the iPad window becomes too narrow for a pane. Removing
+  // the animated style would leave the last width on the native view.
   const deckWidthStyle = useAnimatedStyle(() => ({ width: contentWidth - paneWidth * paneProgress.value }));
   const paneStyle = useAnimatedStyle(() => ({ transform: [{ translateX: paneWidth * (1 - paneProgress.value) }] }));
   const artworkSlotStyle = useAnimatedStyle(() => ({ height: artSize + (artSizeBesidePane - artSize) * paneProgress.value }));
@@ -468,7 +470,7 @@ function NowPlaying() {
               </Animated.View>
             </GestureDetector>
             <View style={styles.playerStage}>
-              <Animated.View style={[styles.deckFrame, docked && deckWidthStyle]}>
+              <Animated.View style={[styles.deckFrame, tablet && deckWidthStyle]}>
                 <View style={styles.deckFrame} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
                   <GestureDetector gesture={artworkGesture} touchAction="none">
                     <View collapsable={false} style={[styles.nowPlaying, tablet && styles.tabletNowPlaying, { gap: rhythm.artworkGap }]}
