@@ -5,7 +5,8 @@ import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'r
 import { useRealtime } from '../data/realtime';
 import { isAccessibilitySize } from '../fontScale';
 import { useCollectionDownload, useDownloadActions, useViewer } from '../downloads/DownloadsProvider';
-import { downloadStatus, type CollectionDownload } from '../downloads/model';
+import { ProgressRing } from '../downloads/DownloadMarkIcon';
+import { downloadStatus, markProgress, type CollectionDownload } from '../downloads/model';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import type { AlbumNavProps } from './AlbumButtons';
@@ -15,7 +16,8 @@ import { tapFeedback } from './shared';
  * The download button of an album, playlist or Liked Songs, and its status line. It is
  * offered when something of `tracks` plays for this user (client-core's `isPlayable`): what
  * the server has, and for a user who may have music fetched, what it can get, which the
- * download asks it for. Offline, only a download already made shows.
+ * download asks it for. Offline, only a download already made shows. While it downloads, a ring
+ * around the button fills with it; once downloaded the button and the line take the accent colour.
  */
 export function useDownloadControl(collectionId: string, title: string, tracks: readonly TrackSummary[] | boolean | undefined,
   start: () => void, { removeOnFailure = false }: { removeOnFailure?: boolean } = {}): { nav: AlbumNavProps | false; status: ReactNode } {
@@ -45,10 +47,12 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
     };
   } else if (download.state === 'failed') {
     nav = removeOnFailure
-      ? { icon: 'exclamationmark.circle', label: `Remove ${title} from this device`, onPress: () => remove(false) }
-      : { icon: 'exclamationmark.circle', label: `Retry downloading ${title}`, onPress: () => { tapFeedback(); actions.retry(); } };
+      ? { icon: 'exclamationmark.circle', label: `Remove ${title} from this device`, failed: true, onPress: () => remove(false) }
+      : { icon: 'exclamationmark.circle', label: `Retry downloading ${title}`, failed: true, onPress: () => { tapFeedback(); actions.retry(); } };
+  } else if (download.state === 'downloading') {
+    nav = { icon: 'arrow.down', label: `Downloading ${title}. Stop download`, progress: markProgress(download.progress), onPress: () => remove(true) };
   } else {
-    nav = { icon: 'arrow.down.circle.dotted', label: `Downloading ${title}. Stop download`, busy: download.state === 'downloading', onPress: () => remove(true) };
+    nav = { icon: 'arrow.down.circle.dotted', label: `Waiting to download ${title}. Stop download`, onPress: () => remove(true) };
   }
   return { nav, status: download ? <DownloadStatus download={download} onRetry={actions.retry} /> : null };
 }
@@ -61,9 +65,14 @@ function DownloadStatus({ download, onRetry }: { download: CollectionDownload; o
     : downloadStatus(download);
   // At accessibility sizes the icon goes above the line, which then has the page's whole width.
   const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
+  const downloading = download.state === 'downloading' && download.total > 0;
+  const done = download.state === 'done' && download.total > 0;
+  const failed = download.state === 'failed';
   return <View style={[styles.status, stacked && styles.stacked]} accessibilityRole="text">
-    <Icon name={icon} size={13} color={download.state === 'failed' ? colors.danger : colors.muted} />
-    <Text style={styles.text}>{text}</Text>
+    {downloading
+      ? <ProgressRing progress={markProgress(download.progress)} size={12} thickness={1.5} color={colors.accent} track={colors.sliderTrack} />
+      : <Icon name={failed ? 'exclamationmark.circle.fill' : icon} size={13} color={failed ? colors.danger : done ? colors.accent : colors.muted} />}
+    <Text style={[styles.text, done && styles.done]}>{downloading ? `${text} · ${Math.round(markProgress(download.progress) * 100)}%` : text}</Text>
     {retry && <Pressable accessibilityRole="button" hitSlop={10} onPress={onRetry}>
       <Text style={styles.retry}>Retry</Text>
     </Pressable>}
@@ -76,5 +85,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   status: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginTop: 14, alignSelf: 'stretch' },
   stacked: { flexDirection: 'column', gap: 4 },
   text: { color: colors.muted, fontSize: 13, fontWeight: '600', flexShrink: 1, textAlign: 'center' },
+  done: { color: colors.accent },
   retry: { color: colors.accent, fontSize: 13, fontWeight: '700' },
 }));
