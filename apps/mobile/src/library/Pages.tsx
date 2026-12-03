@@ -1,4 +1,4 @@
-import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, AlbumSummary, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
@@ -330,9 +330,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // A pick the server refused says so on the Versions button and under the buttons for a few
   // seconds, as a radio that didn't start does; the menu opens again to try again.
   const versionFailures = useBriefFailures<true>();
-  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most once a day.
+  // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
+  // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows.
   const similar = useSimilarMix({ type: 'album', id }, {
-    enabled: settled && Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
+    enabled: Boolean(album.data && !album.isPlaceholderData && !offline && albumMixAvailable(album.data, viewer)),
   });
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
@@ -405,7 +406,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
 
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
-  // What is under a long album's songs waits for the push to land.
+  // What is under a long album's songs waits for the push to land. A short album's shows with its
+  // songs: its other versions, More by and Similar songs are on its first screen.
   const whole = settled || tracks.length <= firstScreen;
   const versionsShown = data.versions.filter(other => other.id !== data.id);
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
@@ -436,12 +438,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     songs={{ sections, gap: albumSongsGap, footer: <>
       {whole && <AlbumFooter album={data} />}
       {whole && data.description ? <ExpandableText text={data.description} lines={6} /> : null}
-      {settled && versionsShown.length > 0 && <View style={styles.section}>
-        <SectionTitle title="Other versions" />
-        <CollectionRail items={versionsShown.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
-      </View>}
-      {settled && data.moreBy && <MoreBy moreBy={data.moreBy} link={link} onOpen={onOpen} />}
-      {settled && similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
+      {whole && versionsShown.length > 0 && <OtherVersions versions={versionsShown} link={link} />}
+      {whole && data.moreBy && <MoreBy moreBy={data.moreBy} link={link} onOpen={onOpen} />}
+      {whole && similar.data && <SimilarSongs mix={similar.data} albumId={data.id} onOpen={() => onOpen(link('songs', similarSongsId('album', data.id)))}
         onTrackMenu={onTrackMenu} />}
     </> }}>
     {!tracks.length && <View style={styles.albumTracks}>
@@ -458,6 +457,15 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
               action={offline ? undefined : { title: 'Check again', onPress: () => void checkNow(), busy: checking }} />}
     </View>}
   </DetailPage>;
+}
+
+/** The album's other editions and versions, from its own answer (`AlbumDetail.versions`). */
+function OtherVersions({ versions, link }: { versions: readonly AlbumSummary[] } & Pick<PageProps, 'link'>) {
+  const styles = useStyles();
+  return <View style={styles.section}>
+    <SectionTitle title="Other versions" />
+    <CollectionRail items={versions.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
+  </View>;
 }
 
 /** More by the album's lead artist, from the album's own answer (`AlbumDetail.moreBy`). */
