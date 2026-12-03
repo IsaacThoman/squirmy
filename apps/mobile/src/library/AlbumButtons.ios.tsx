@@ -5,6 +5,8 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
+import { View } from 'react-native';
+import { NavProgress } from '../downloads/DownloadMarkIcon';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import { useColors } from '../theme';
 import { useBrowseBackLabel } from './links';
@@ -12,7 +14,7 @@ import { useBrowseBackLabel } from './links';
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
 
-export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, failed }: AlbumNavProps) {
+export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, progress, failed }: AlbumNavProps) {
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
   // The glass adds its own padding around the content: 30 inside makes the button 44 across,
@@ -27,12 +29,13 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
   const content = busy
     ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
     // The button carries the label; left alone, the image would announce its symbol's name.
-    : <Image systemName={icon as SymbolName} size={20} color={failed ? colors.danger : selected ? colors.accent : colors.text} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
+    : <Image systemName={icon as SymbolName} size={progress === undefined ? 20 : 17}
+      color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
   const items = menu
     ? menu.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as SymbolName}
       role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />)
     : choices && <NavChoices choices={choices} />;
-  return (
+  const button = (
     // Over the safe area on iPad, in the tab bar's row (`useFloatingNav`): the host must not move its button out of it.
     <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>
       {/* A menu, such as an album's ⋯, is the system's own, as on a song row. */}
@@ -41,6 +44,8 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
         : <Button onPress={onPress} modifiers={look}>{content}</Button>}
     </Host>
   );
+  // A download's ring goes over the button's edge, where it passes no touches on.
+  return progress === undefined ? button : <View style={{ width: 44, height: 44 }}>{button}<NavProgress progress={progress} /></View>;
 }
 
 /**
