@@ -1,6 +1,10 @@
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
+import { createContext, useContext } from 'react';
 import { Dimensions, Platform, useWindowDimensions } from 'react-native';
-import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { initialWindowMetrics, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
+
+/** The live window insets, before the native tabs add their own safe area. */
+export const TabWindowInsets = createContext<EdgeInsets | null>(null);
 
 /** Whether the tabs are the system's floating glass bar, with the mini-player as its accessory. */
 export function usesNativeTabs(): boolean {
@@ -10,10 +14,10 @@ export function usesNativeTabs(): boolean {
 /**
  * The glass tab bar and the mini-player above it, measured from the top of the home
  * indicator's inset to the top of the mini-player. Neither grows with Dynamic Type: the tab
- * bar shows large labels in a popover instead, and the accessory has a fixed height. On iPad
- * the tab bar is at the top of the screen and only the mini-player is down here.
+ * bar shows large labels in a popover instead, and the accessory has a fixed height.
  */
-const nativeChromeHeight = Platform.OS === 'ios' && Platform.isPad ? 64 : 105;
+const nativeBottomTabsHeight = 105;
+const nativeAccessoryHeight = 64;
 /** Room left between a page's last row and the top of the mini-player. */
 const clearance = 16;
 /** The floating mini-player and the opaque tab bar of older systems and Android. */
@@ -25,11 +29,13 @@ const fallbackInset = 155;
  */
 export function useTabChrome(): { contentInset: number } {
   const insets = useSafeAreaInsets();
+  const windowInsets = useContext(TabWindowInsets) ?? initialWindowMetrics?.insets ?? insets;
   if (!usesNativeTabs()) return { contentInset: fallbackInset };
-  // Inside a native tab the safe area already takes in the tab bar, so measure from the
-  // screen's own inset, the home indicator's. The app is portrait only, so it holds.
-  const bottom = initialWindowMetrics?.insets.bottom ?? insets.bottom;
-  return { contentInset: bottom + nativeChromeHeight + clearance };
+  // A wide iPad window has top tabs and only the mini-player at the bottom. When the
+  // window narrows, the top safe area drops and the tabs move below the mini-player.
+  const topTabs = Platform.OS === 'ios' && Platform.isPad && insets.top - windowInsets.top >= navButtonHeight;
+  const chromeHeight = topTabs ? nativeAccessoryHeight : nativeBottomTabsHeight;
+  return { contentInset: windowInsets.bottom + chromeHeight + clearance };
 }
 
 /** The pushed pages' floating buttons: the back button and the round buttons beside it. */
