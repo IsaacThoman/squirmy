@@ -45,6 +45,15 @@ describe('ingesting a group that lost a file', () => {
     await rm(library, { recursive: true, force: true })
   })
 
+  it('reads the channels of an E-AC-3 file from its stream, not its MP4 sample entry', async () => {
+    const folder = 'Mira Vale/Rooms'
+    await makeTone(library, { path: `${folder}/01 Room.m4a`, sampleRate: 48_000, eac3: true, layout: '5.1(side)', tags: { title: 'Room', artist: 'Mira Vale', album: 'Rooms' } })
+    await scanRoot({ rootId, paths: [folder] })
+    const [file] = await filesUnder(folder)
+    await probeFile({ fileId: file!.id })
+    expect(await fileById(file!.id)).toMatchObject({ codec: 'eac3', container: 'mp4', channels: 6, sampleRate: 48_000, lossless: false, probeError: null })
+  })
+
   it('reads tagged credits, movements and advisories, keeping the rating on the file', async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false })
     const user = await createUser()
