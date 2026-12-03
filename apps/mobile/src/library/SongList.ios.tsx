@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { View } from 'react-native';
 import { NativeList } from '../../modules/lists';
+import { useListId } from '../native/nativeList';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd } from './songListItems';
 import { useSongListView } from './useSongListView';
@@ -17,8 +18,9 @@ const rowHeight = 56;
  * nothing for React to draw per row. Rows sit at the list's edges, which the page insets.
  */
 export function SongList(props: SongListProps) {
+  const listId = useListId('song-list');
   const sections = useMemo(() => [{ id: 'songs', songs: props, separatorTrailing: shortListSeparatorEnd }], [props]);
-  const view = useSongListView(sections, { name: 'song-list', header: false, footer: false, inset: 0, bottomPadding: 0 });
+  const view = useSongListView(sections, { listId, header: false, footer: false, inset: 0, bottomPadding: 0 });
   if (!NativeList) return null;
   // At least as tall as its rows at the usual text size until the list says how tall they are.
   return <View>

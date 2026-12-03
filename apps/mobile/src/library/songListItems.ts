@@ -94,11 +94,14 @@ export type SongSectionShape = { id: string; rows: readonly string[]; heading?: 
 
 /**
  * A page of songs as a native list: its header, each section of songs (under its heading, when it
- * has one) and its footer. Rows are inset from the screen's edges (`inset`, `insetTrailing`); each
- * section's rows are its own, by id, and a heading or the header is a slot of the section's name.
+ * has one), its footer, any extra browse sections (such as an album's cover rails), and content
+ * after them. Rows are inset from the screen's edges (`inset`, `insetTrailing`); each section's
+ * rows are its own, by id, and a heading, header, footer or after slot is named on its section.
  */
-export function songListSnapshot({ sections, header, footer, inset, insetTrailing, bottomPadding }: {
-  sections: readonly SongSectionShape[]; header: boolean; footer: boolean; inset: number; insetTrailing?: number; bottomPadding: number;
+export function songListSnapshot({ sections, header, footer, extra, after, inset, insetTrailing, bottomPadding }: {
+  sections: readonly SongSectionShape[]; header: boolean; footer: boolean;
+  extra?: readonly ListSection[]; after?: boolean;
+  inset: number; insetTrailing?: number; bottomPadding: number;
 }): ListSnapshot {
   const list: ListSection[] = [];
   if (header) list.push({ id: 'header', kind: 'song', items: [], slot: 'header' });
@@ -112,6 +115,8 @@ export function songListSnapshot({ sections, header, footer, inset, insetTrailin
     });
   }
   if (footer) list.push({ id: 'footer', kind: 'song', items: [], slot: 'footer' });
+  if (extra?.length) list.push(...extra);
+  if (after) list.push({ id: 'after', kind: 'song', items: [], slot: 'after' });
   return { sections: list, bottomPadding, swipes: songSwipes, fullSwipe: ['leading'] };
 }
 
