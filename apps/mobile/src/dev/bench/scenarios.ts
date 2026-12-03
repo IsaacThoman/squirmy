@@ -89,14 +89,14 @@ async function closePlayer(ctx: Ctx, name = 'close') {
  * its page the summary it shows, and the page's request starts as the finger lands. `.warm`
  * opens it once first; otherwise its page is forgotten, in memory and saved.
  */
-async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', kind: 'album' | 'artist' | 'playlist', flings: number) {
+async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', kind: 'album' | 'artist' | 'playlist', flings: number, { reopen = false } = {}) {
   ctx.tab('library');
   await ctx.idle();
   await ctx.find.call('TitleMenu', 'onChange', category);
   await ctx.idle();
   const tile = await firstTile(ctx, kind);
   ctx.notes.tile = tile.id;
-  if (ctx.has('warm')) {
+  if (ctx.has('warm') || reopen) {
     await ctx.tap(tile.at);
     await ctx.idle();
     router.back();
@@ -104,10 +104,20 @@ async function tapTile(ctx: Ctx, category: 'Albums' | 'Artists' | 'Playlists', k
   } else {
     ctx.forget(tile.id);
   }
+  if (reopen) {
+    // The page's answers are saved a while after they arrive (`saveCache`); then forgotten in
+    // memory, so the page reads what is saved, as it does the first time it opens after a launch.
+    await wait(savedAfterMs);
+    ctx.forgetInMemory(tile.id);
+    await ctx.idle();
+  }
   await ctx.measure('open', () => ctx.tap(tile.at));
   if (flings) await ctx.fling('fling', { count: flings });
   await ctx.back();
 }
+
+/** Longer than `saveCache` waits after data changes before it saves. */
+const savedAfterMs = 12_000;
 
 /** The tiles on screen in the native list named `name` (iOS), top to bottom; null where there is none. */
 async function nativeTiles(ctx: Ctx, name: string) {
@@ -228,6 +238,7 @@ export const scenarios: Record<string, Scenario> = {
 
   'detail.album.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('album')), [ctx.fixture('album')], { flings: 2 }),
   'detail.album.tap': ctx => tapTile(ctx, 'Albums', 'album', 2),
+  'detail.album.reopen': ctx => tapTile(ctx, 'Albums', 'album', 2, { reopen: true }),
   'detail.artist.tap': ctx => tapTile(ctx, 'Artists', 'artist', 2),
   'detail.playlist.tap': ctx => tapTile(ctx, 'Playlists', 'playlist', 2),
   'detail.album-multidisc.open': ctx => detail(ctx, page('library', 'album', ctx.fixture('albumMultiDisc')), [ctx.fixture('albumMultiDisc')], { flings: 3 }),

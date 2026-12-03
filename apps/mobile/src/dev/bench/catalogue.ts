@@ -42,6 +42,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   // Detail pages
   { name: 'detail.album.open', driver: true, description: 'Album (13 songs): open, settle, fling, back.', conditions: open },
   { name: 'detail.album.tap', driver: true, description: 'The first album of the Library\'s Albums grid, opened with a real tap (the tile hands over its summary and starts the request as the finger lands): open, settle, fling, back.', conditions: open },
+  { name: 'detail.album.reopen', driver: true, description: 'The first album of the Library\'s Albums grid, opened with a real tap once, then forgotten in memory but not on the device, and tapped again: an album seen before, opened after a relaunch. Its songs and sections are marked (`react.marks`): open, settle, fling, back.', conditions: play },
   { name: 'detail.artist.tap', driver: true, description: 'The first artist of the Library\'s Artists, opened with a real tap: open, settle, fling, back.', conditions: open },
   { name: 'detail.playlist.tap', driver: true, description: 'The first playlist of the Library\'s Playlists, opened with a real tap: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-multidisc.open', driver: true, description: 'Album with 3 discs: open, settle, fling, back.', conditions: open },
