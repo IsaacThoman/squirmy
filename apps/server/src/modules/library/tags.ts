@@ -67,7 +67,7 @@ const losslessCodecs = new Set(['flac', 'alac', 'wav', 'aiff', 'wavpack', 'ape',
 
 /**
  * Codec names as clients list them (flac, mp3, aac, alac, opus, vorbis, wav, aiff) plus
- * wavpack, ape, wma and dsd. `name` is music-metadata's or ffprobe's codec name.
+ * wavpack, ape, wma, dsd, ac3 and eac3. `name` is music-metadata's or ffprobe's codec name.
  */
 export function normalizeCodec(name: string | undefined, extension: string): string {
   const value = (name ?? '').toLowerCase()
@@ -76,6 +76,9 @@ export function normalizeCodec(name: string | undefined, extension: string): str
   if (value.includes('layer 3') || value === 'mp3') return 'mp3'
   if (value.includes('alac')) return 'alac'
   if (value.includes('aac')) return 'aac'
+  // ffprobe says eac3 and ac3; music-metadata says E-AC-3 and AC-3, or nothing for ec-3.
+  if (['eac3', 'e-ac-3', 'ec-3', 'ec3'].includes(value)) return 'eac3'
+  if (['ac3', 'ac-3'].includes(value)) return 'ac3'
   if (value.includes('vorbis')) return 'vorbis'
   if (value.includes('opus')) return 'opus'
   if (value.includes('wavpack')) return 'wavpack'

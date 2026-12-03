@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { access, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -28,6 +28,13 @@ export type ToneSpec = {
   withoutXingHeader?: boolean
   /** M4A only: encode lossless ALAC here instead of AAC. */
   alac?: boolean
+  /**
+   * M4A only: encode E-AC-3 instead of AAC, with the MP4 sample entry saying two channels
+   * whatever the stream holds, as Dolby's own files do (ETSI TS 102 366, Annex F).
+   */
+  eac3?: boolean
+  /** The channel layout, the tone in every channel. Defaults to stereo. */
+  layout?: 'mono' | 'stereo' | '5.1(side)'
   /** Sample rate in Hz. Defaults to 44100. */
   sampleRate?: number
   /**
@@ -88,13 +95,31 @@ export async function makeTone(directory: string, spec: ToneSpec): Promise<strin
     const image = await coverImage(typeof spec.cover === 'string' ? spec.cover : 'purple')
     args.push('-i', image, '-map', '0:a', '-map', '1:v', '-c:v', 'copy', '-disposition:v', 'attached_pic')
   }
-  const encoder = format === 'm4a' && spec.alac ? ['-c:a', 'alac'] : codecs[format]
-  args.push('-af', `volume=${spec.volumeDb ?? -50}dB`, '-ac', '2', ...encoder, ...deeper(format, spec.bitDepth))
+  if (spec.eac3 && format !== 'm4a') throw new Error('Only an m4a fixture can be E-AC-3')
+  // The ipod muxer `.m4a` picks has no tag for E-AC-3; the mp4 one does.
+  const encoder = format === 'm4a' && spec.alac ? ['-c:a', 'alac'] : spec.eac3 ? ['-c:a', 'eac3', '-b:a', '192k', '-f', 'mp4'] : codecs[format]
+  const volume = `volume=${spec.volumeDb ?? -50}dB`
+  const layout = spec.layout === '5.1(side)'
+    ? ['-af', `${volume},pan=5.1(side)|FL=c0|FR=c0|FC=c0|LFE=c0|SL=c0|SR=c0`]
+    : ['-af', volume, '-ac', spec.layout === 'mono' ? '1' : '2']
+  args.push(...layout, ...encoder, ...deeper(format, spec.bitDepth))
   if (format === 'mp3' && spec.withoutXingHeader) args.push('-write_xing', '0')
   for (const [key, value] of Object.entries(spec.tags ?? {})) args.push('-metadata', `${key}=${value}`)
   args.push(output)
   await run(ffmpeg(), args)
+  if (spec.eac3) await stereoSampleEntry(output, 'ec-3')
   return output
+}
+
+/** Sets the channel count of the file's `fourcc` audio sample entry to two. */
+async function stereoSampleEntry(file: string, fourcc: string) {
+  const data = await readFile(file)
+  // Searched from the sample description, so bytes in the audio data cannot match.
+  const at = data.indexOf(fourcc, data.indexOf('stsd', 0, 'latin1'), 'latin1')
+  if (at < 0) throw new Error(`No ${fourcc} sample entry in ${file}`)
+  // After the type: 6 reserved bytes, data reference index, version, revision, vendor.
+  data.writeUInt16BE(2, at + 4 + 6 + 2 + 2 + 2 + 4)
+  await writeFile(file, data)
 }
 
 export type SplitToneSpec = {
