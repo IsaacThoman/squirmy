@@ -10,8 +10,9 @@ vi.mock('expo-sqlite/kv-store', () => ({
     getItemSync: (key: string) => kept.get(key) ?? null,
     setItemAsync: async (key: string, value: string) => { kept.set(key, value); },
     removeItemAsync: async (key: string) => { kept.delete(key); },
-    multiSet: async (pairs: [string, string][]) => { for (const [key, value] of pairs) kept.set(key, value); },
-    multiRemove: async (keys: string[]) => { for (const key of keys) kept.delete(key); },
+    // As on the phone, where their exclusive transaction finds the database locked by the lists' write.
+    multiSet: async () => { throw new Error('Error code 5: database is locked'); },
+    multiRemove: async () => { throw new Error('Error code 5: database is locked'); },
     getAllKeysAsync: async () => [...kept.keys()],
   },
 }));

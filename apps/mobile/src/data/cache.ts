@@ -251,9 +251,24 @@ function writePages(account: SavedPages, pages: SavedQueries['pages'], emptied: 
   if (!indexChanged) return Promise.resolve();
   const index = JSON.stringify({ buster: account.buster, pages: kept.map(page => [page.hash, page.updatedAt, page.length]) });
   return Promise.all([
-    changed.length ? Storage.multiSet(changed.map(page => [pageKey(account.buster, page.hash), page.json])) : undefined,
-    dropped.length ? Storage.multiRemove(dropped.map(hash => pageKey(account.buster, hash))) : undefined,
+    setAll(changed.map(page => [pageKey(account.buster, page.hash), page.json])),
+    removeAll(dropped.map(hash => pageKey(account.buster, hash))),
   ]).then(() => Storage.setItemAsync(indexKey(account.buster), index));
+}
+
+/**
+ * Writes the pairs, a statement each, on the store's own connection. The store's `multiSet` and
+ * `multiRemove` take an exclusive transaction on a second connection, which fails with "database
+ * is locked" whenever the first is writing too, as it is at every save (the lists): no page was
+ * ever saved through them.
+ */
+function setAll(pairs: readonly (readonly [string, string])[]): Promise<unknown> {
+  return Promise.all(pairs.map(([key, value]) => Storage.setItemAsync(key, value)));
+}
+
+/** Removes the keys a statement each, as `setAll` writes. */
+function removeAll(keys: readonly string[]): Promise<unknown> {
+  return Promise.all(keys.map(key => Storage.removeItemAsync(key)));
 }
 
 /**
@@ -276,7 +291,7 @@ export function forgetSavedPages(matches: (queryKey: readonly unknown[]) => bool
     account.written.delete(hash);
   }
   const index = JSON.stringify({ buster: account.buster, pages: [...account.index.values()].map(page => [page.hash, page.updatedAt, page.length]) });
-  void Storage.multiRemove(gone.map(hash => pageKey(account.buster, hash)))
+  void removeAll(gone.map(hash => pageKey(account.buster, hash)))
     .then(() => Storage.setItemAsync(indexKey(account.buster), index)).catch(() => undefined);
 }
 
@@ -293,6 +308,6 @@ export function stopRestoring(): void {
 export function removeCache(buster: string): void {
   for (const key of [listsKey(buster), oldPagesKey(buster), indexKey(buster)]) void Storage.removeItemAsync(key).catch(() => undefined);
   void Storage.getAllKeysAsync()
-    .then(keys => Storage.multiRemove(keys.filter(key => key.startsWith(pagePrefix(buster)))))
+    .then(keys => removeAll(keys.filter(key => key.startsWith(pagePrefix(buster)))))
     .catch(() => undefined);
 }
