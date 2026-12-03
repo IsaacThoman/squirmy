@@ -65,14 +65,20 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
       emptyTitle: NSLocalizedString("Opening Squirmy…", comment: "CarPlay startup"),
       loading: true
     ))
-    installRoot(first, on: controller) { _, error in
-      if let error { NSLog("[CarPlay] Initial root: %@", String(describing: error)) }
+    CarPlayLog.runtime.notice("Car connected; JavaScript \(self.emit == nil ? "not attached yet" : "attached", privacy: .public)")
+    installRoot(first, on: controller) { success, error in
+      if let error {
+        CarPlayLog.runtime.error("Placeholder root failed: \(String(describing: error), privacy: .public)")
+      } else if !success {
+        CarPlayLog.runtime.error("Placeholder root was not shown")
+      }
     }
     emitState()
   }
 
   public func disconnect(_ controller: CPInterfaceController) {
     guard self.controller === controller else { return }
+    CarPlayLog.runtime.notice("Car disconnected")
     CPNowPlayingTemplate.shared.remove(self)
     CPNowPlayingTemplate.shared.updateNowPlayingButtons([])
     CPNowPlayingTemplate.shared.isUpNextButtonEnabled = false
@@ -105,6 +111,7 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   func listen(_ listener: AnyObject, send: @escaping EventSink) {
     self.listener = listener
     emit = send
+    CarPlayLog.runtime.notice("JavaScript attached; car \(self.controller == nil ? "not connected" : "connected", privacy: .public)")
   }
 
   func stopListening(_ listener: AnyObject) {
@@ -129,9 +136,25 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   func setRoot(_ models: [CarPlayList], reset: Bool, completion: @escaping NavigationCompletion) {
+    let ids = models.map(\.id).joined(separator: ",")
+    // Updates to the same tabs follow every change to a list; log only a new root and failures.
+    if reset { CarPlayLog.runtime.notice("Root [\(ids, privacy: .public)] requested") }
+    applyRoot(models, reset: reset) { success, error in
+      if let error {
+        CarPlayLog.runtime.error("Root [\(ids, privacy: .public)] failed: \(String(describing: error), privacy: .public)")
+      } else if !success {
+        CarPlayLog.runtime.error("Root [\(ids, privacy: .public)] was not shown")
+      } else if reset {
+        CarPlayLog.runtime.notice("Root [\(ids, privacy: .public)] shown")
+      }
+      completion(success, error)
+    }
+  }
+
+  private func applyRoot(_ models: [CarPlayList], reset: Bool, completion: @escaping NavigationCompletion) {
     guard let controller, let renderer else { completion(false, nil); return }
     if installingRoot {
-      afterRootInstalled.append { [weak self] in self?.setRoot(models, reset: reset, completion: completion) }
+      afterRootInstalled.append { [weak self] in self?.applyRoot(models, reset: reset, completion: completion) }
       return
     }
     let models = Array(models.prefix(max(1, CPTabBarTemplate.maximumTabCount)))
