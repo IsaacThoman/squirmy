@@ -3,6 +3,7 @@ import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
 import { coverArt, collectionTile, gridSection, joinSections, railSection, stationKey, stationTile, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
@@ -45,6 +46,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const source = useArtworkSources();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
+  const markOf = useCollectionMarks();
   const actions = usePlaybackActions();
   const { width, fontScale } = useWindowDimensions();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
@@ -79,7 +81,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
           ? stationTile(item, {
             size: pillCover, radius: 0, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
           }, source)
-          : collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true }));
+          : collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true, mark: markOf(item) }));
         parts.push(gridSection(`pills:${section.id}`, pills, { columns, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
         continue;
       }
@@ -101,7 +103,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         ? stationTile(item, {
           size, radius: radii.tile, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
         }, source)
-        : collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true }));
+        : collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
     }
     const built = joinSections(parts);
@@ -109,7 +111,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, fontScale, link, onOpen, rails, rows.ids, rows.items, sections, source, stations, width]);
+  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, stations, width]);
   useListData(listId, snapshot, data);
 
   // What a key names: a collection on a rail, or a station, which plays rather than opens.

@@ -1,6 +1,6 @@
 import type { Artwork, StationSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
-import type { BrowseContent, CoverArt, ListCover, ListItem, ListSection, TileSpec } from '../../modules/lists';
+import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
 import { specialCovers, type Collection } from '../library/collections';
 import { collectionLabel } from '../library/collectionLabel';
 import { mosaicCovers } from '../library/mosaic';
@@ -50,8 +50,11 @@ export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'specia
   };
 }
 
-/** A collection as a tile or row: its titles, cover, whether it is gray or pinned, and what pressing it does. */
-export function collectionTile(item: Collection, cover: CoverArt, { menu }: { menu: boolean }): TileSpec {
+/**
+ * A collection as a tile or row: its titles, cover, whether it is gray or pinned, its download's
+ * mark (`useCollectionMarks`), and what pressing it does.
+ */
+export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }: { menu: boolean; mark?: ListMark }): TileSpec {
   return {
     id: item.key,
     title: item.title,
@@ -59,6 +62,7 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu }: { me
     cover,
     ...item.dim ? { dim: true } : {},
     ...item.pinned ? { pinned: true } : {},
+    ...mark ? { mark } : {},
     ...menu ? { menu: true, menuLabel: `More options for ${item.title}` } : {},
     zoom: true,
     label: collectionLabel(item),
