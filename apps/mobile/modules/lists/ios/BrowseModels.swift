@@ -44,6 +44,8 @@ struct TileSpec: Decodable, Equatable {
   let cover: CoverArt
   var dim: Bool?
   var pinned: Bool?
+  /** The collection's download, after its title. */
+  var mark: MarkSpec?
   /** A long press (and a row's ⋯) opens a menu whose entries JavaScript gives as it opens. */
   var menu: Bool?
   /** It opens a page that zooms out of its cover. */
