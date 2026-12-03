@@ -16,7 +16,7 @@ import { notFound } from '../../lib/errors.js'
 import { audioInput } from '../../lib/ffmpeg.js'
 import { libraryPath } from '../streaming/files.js'
 import { transcoderBusy, tryAcquireSlot } from '../streaming/transcode.js'
-import { codecFamily, outputSampleRate, profiles, type LegacyProfile, type MediaFile } from '../streaming/profiles.js'
+import { codecFamily, outputSampleRate, profiles, stereoDownmix, type LegacyProfile, type MediaFile } from '../streaming/profiles.js'
 
 export type Codec = 'mp3' | 'opus' | 'aac'
 
@@ -88,6 +88,7 @@ export async function liveEncode(file: MediaFile, plan: Extract<StreamPlan, { ki
       ...audioInput(input),
       '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
       ...(sampleRate ? ['-ar', String(sampleRate)] : []),
+      '-af', stereoDownmix,
       ...args,
       'pipe:1',
     ], { stdio: ['ignore', 'pipe', 'ignore'] })
