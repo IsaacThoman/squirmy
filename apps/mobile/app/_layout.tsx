@@ -8,6 +8,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
 import { CarPlayController } from '../src/carplay/CarPlayController';
 import { LibraryProvider } from '../src/data/library';
+import { KeptArtworkProvider } from '../src/data/artwork';
+import { LibraryStoreProvider } from '../src/library-store/LibraryStoreProvider';
 import { RealtimeProvider } from '../src/data/realtime';
 import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
@@ -47,19 +49,23 @@ export default function RootLayout() {
           <PlayerTransitionProvider>
             <AccountProvider>
               <RealtimeProvider>
-                <LibraryProvider>
-                  <DownloadsProvider>
-                    <StreamingCacheProvider>
-                      <PlaybackProvider>
-                        <CarPlayController />
-                        <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
-                        <SystemSurfaces />
-                        {BenchRunner && <BenchRunner />}
-                        <Routes />
-                      </PlaybackProvider>
-                    </StreamingCacheProvider>
-                  </DownloadsProvider>
-                </LibraryProvider>
+                <LibraryStoreProvider>
+                  <LibraryProvider>
+                    <DownloadsProvider>
+                      <StreamingCacheProvider>
+                        <KeptArtworkProvider>
+                          <PlaybackProvider>
+                            <CarPlayController />
+                            <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
+                            <SystemSurfaces />
+                            {BenchRunner && <BenchRunner />}
+                            <Routes />
+                          </PlaybackProvider>
+                        </KeptArtworkProvider>
+                      </StreamingCacheProvider>
+                    </DownloadsProvider>
+                  </LibraryProvider>
+                </LibraryStoreProvider>
               </RealtimeProvider>
             </AccountProvider>
           </PlayerTransitionProvider>
@@ -69,7 +75,10 @@ export default function RootLayout() {
   );
 }
 
-/** Connect, then sign in, then the app. Each step is the only one reachable until it is done. */
+/**
+ * Connect, then sign in, then the app. Each step is the only one reachable until it is done; an
+ * account an admin has not approved yet waits on its own screen.
+ */
 function Routes() {
   const colors = useColors();
   const { state } = useAccount();
@@ -91,6 +100,9 @@ function Routes() {
       <Stack.Protected guard={state.status === 'signIn'}>
         <Stack.Screen name="sign-in" options={authOptions} />
       </Stack.Protected>
+      <Stack.Protected guard={state.status === 'pending'}>
+        <Stack.Screen name="pending" options={authOptions} />
+      </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" options={authOptions} />
         <Stack.Screen name="devices" options={sheet} />
@@ -106,6 +118,7 @@ function Routes() {
         <Stack.Screen name="your-uploads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="name-playlist" options={sheet} />
         <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
+        <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
         </Stack.Protected>

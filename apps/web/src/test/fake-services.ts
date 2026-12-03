@@ -2,9 +2,9 @@ import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, 
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
-  type AcquisitionPolicy, type AlbumPage, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
+  type AcquisitionPolicy, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
-  type ScrobblingStatus, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
+  type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
@@ -12,7 +12,7 @@ import {
   albumDetail, allTracks, artistDetail, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
   searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
-import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, invites, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
+import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
 
 type Listener = (...args: never[]) => void
 
@@ -86,7 +86,7 @@ export class FakeSocket {
       this.undoable.delete(command.commandId)
       if (!before) return ack(null, { ok: false, error: 'nothing_to_undo' })
       ack(null, { ok: true, version: this.version + 1 })
-      return this.commit({ ...this.session, queue: before.queue, autoplayQueue: before.autoplayQueue, playOrder: before.playOrder })
+      return this.commit({ ...this.session, manual: before.manual, queue: before.queue, autoplayQueue: before.autoplayQueue, playOrder: before.playOrder })
     }
     const next = reduceSession(this.session, { command, now: Date.now(), commandId, deviceId: this.deviceId })
     if (next !== this.session && ['removeFromQueue', 'enqueue', 'moveInQueue', 'clearQueue'].includes(command.type)) this.undoable.set(commandId, this.session)
@@ -221,19 +221,27 @@ export type FakeOptions = { status?: Partial<SetupStatus>; user?: User | null }
 /** An API answering from the fixtures, signed in as the fixture admin unless told otherwise. Every method is a mock. */
 export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
   const socket = new FakeSocket()
+  const playlistMatches = (q: string) => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+    return playlistSummaries.filter(playlist => words.every(word => playlist.name.toLowerCase().includes(word)))
+      .map(playlist => ({ ...playlist, ownerId: currentUser.id }))
+  }
+
   const api = {
     sessions: {
       jam: vi.fn(async (jamId: string) => ({ id: jamId, hostName: 'Robin', members: [{ userId: users[0]!.id, name: 'Robin' }], trackId: null })),
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', registrationRequiresInvite: true, wantlistEnabled: true, sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
       }),
       login: vi.fn(async () => ({ user: currentUser, token: 'token' })),
-      register: vi.fn(async () => ({ user: currentUser, token: 'token' })),
+      signup: vi.fn(async () => ({ user: currentUser, token: 'token' })),
+      deletion: vi.fn(async () => ({ confirm: 'password' as 'password' | 'username', twoFactor: false, blocked: null as 'disabled' | 'last_admin' | null })),
+      deleteAccount: vi.fn(async () => ({ ok: true as const })),
       setup: vi.fn(async () => ({ user: currentUser, token: 'token' })),
       logout: vi.fn(async () => ({ ok: true as const })),
       changePassword: vi.fn(async () => ({ ok: true as const })),
@@ -279,8 +287,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       revokeUserSessions: vi.fn(async () => ({ ok: true as const })),
       resetTwoFactor: vi.fn(async () => ({ ok: true as const })),
       testSso: vi.fn(async () => ({ ok: true, issuer: 'https://sso.example.com', message: 'Found https://sso.example.com.' })),
-      invites: vi.fn(async () => list(invites)),
-      createInvite: vi.fn(async () => invites[0]),
+      approveUser: vi.fn(async (userId: string) => ({ ...users.find(user => user.id === userId)!, role: 'member' as const })),
       deleteInvite: vi.fn(async () => ({ ok: true as const })),
       settings: vi.fn(async () => serverSettings),
       updateSettings: vi.fn(async (patch: object) => ({ ...serverSettings, ...patch })),
@@ -325,6 +332,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       collectionArtists: vi.fn(async () => list(libraryArtists)),
       collectionTracks: vi.fn(async () => list(libraryTracks)),
       genres: vi.fn(async () => list(genres.map(genre => ({ name: genre.name, albumCount: 1 })))),
+      genreRecommendations: vi.fn(async (): Promise<{ albums: AlbumSummary[] }> => ({ albums: [] })),
       album: vi.fn(async (id: string) => found(albumDetail(id))),
       artist: vi.fn(async (id: string) => found(artistDetail(id))),
       artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections.find(item => item.key === section)?.items ?? [])),
@@ -365,18 +373,23 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       blockedArtists: vi.fn(async () => list([])),
       blockArtist: vi.fn(async () => ok),
       unblockArtist: vi.fn(async () => ok),
+      blockTrack: vi.fn(async () => ok),
+      unblockTrack: vi.fn(async () => ok),
       historyImports: vi.fn(async (): Promise<HistoryImports> => ({ items: [historyImport] })),
       importHistory: vi.fn(async (source: HistoryImportSource): Promise<HistoryImport> => ({ ...historyImport, id: '00000000-0000-4000-8900-000000000002', source, status: 'queued', processed: 0, matched: 0, unmatched: 0 })),
     },
     search: {
-      library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => {
-        const answer = searchPage(searchFixtures(params.q).library, params)
-        if (params.type !== 'playlist') return answer
-        // The server searches the playlists the user can see by name.
-        const words = params.q.toLowerCase().split(/\s+/).filter(Boolean)
-        return { ...answer, playlists: playlistSummaries.filter(playlist => words.every(word => playlist.name.toLowerCase().includes(word))).map(playlist => ({ ...playlist, ownerId: currentUser.id })) }
+      find: vi.fn(async (params: SearchParams): Promise<SearchResponse> => {
+        const { library, catalog } = searchFixtures(params.q)
+        return {
+          library: params.type === 'playlist'
+            ? { ...searchPage(library, params), playlists: playlistMatches(params.q) }
+            : searchPage(library, params),
+          catalog: searchPage(catalog, params),
+          catalogStatus: 'ready',
+        }
       }),
-      catalog: vi.fn(async (params: SearchParams) => searchPage(searchFixtures(params.q).catalog, params)),
+      library: vi.fn(async (params: SearchParams & { genre?: string }): Promise<SearchResults> => searchPage(searchFixtures(params.q).library, params)),
     },
     scrobble: {
       status: vi.fn(async () => scrobbling),

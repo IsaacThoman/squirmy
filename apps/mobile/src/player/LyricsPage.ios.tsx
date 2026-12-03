@@ -8,7 +8,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
-import { useActiveLyricLine, usePlaybackState } from '../playback';
+import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import { useColors } from '../theme';
@@ -25,6 +25,7 @@ import { usePlayerShown } from './visibility';
 const waveReach = 0.6;
 /** Opening the page, the lines rise this far into place. */
 const entrance = 90;
+
 
 type AccessibilitySetting = 'reduceMotionChanged' | 'reduceTransparencyChanged' | 'screenReaderChanged';
 const settingQuery = {
@@ -55,12 +56,13 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * or scrolling back up, brings it back. Scrolling by hand clears the blur, and a few seconds after the scroll rests
  * the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default function LyricsPage({ selected, ref, onControlsHidden, keepControls }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls }: LyricsProps) {
   const colors = useColors();
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
-  const { track, session, actions } = usePlaybackState();
+  const playing = useIsPlaying();
+  const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
@@ -76,7 +78,7 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
 
   // Plain lyrics have no sung line to keep up with, so the transport stays for them, and while
   // paused, and while VoiceOver runs: its users find the controls where they left them.
-  const rules: ChromeRules = { canHide: visible && timed && session.playing && !screenReader && !keepControls, synced: timed };
+  const rules: ChromeRules = { canHide: visible && timed && playing && !screenReader && !keepControls, synced: timed };
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
   const [chrome, setChrome] = useState(initialChrome);
@@ -122,7 +124,9 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
   useEffect(() => {
     const top = lineTops.current[Math.max(0, sung)];
     if (!visible || !following || !viewport || top === undefined) return;
-    const target = Math.max(0, top - anchor);
+    // Tops are measured inside the lines' block, which starts `anchor` down the page: the sung
+    // line's top is where the page scrolls to put it `anchor` from the top.
+    const target = Math.max(0, top);
     const enter = entering.current;
     const rise = enter && !reduceMotion ? entrance : 0;
     entering.current = false;
@@ -191,7 +195,7 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
     if (index === watchedRef.current) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} /></View>;
+  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
 
   return (
     <View style={styles.page}
@@ -238,21 +242,22 @@ export default function LyricsPage({ selected, ref, onControlsHidden, keepContro
           rest();
         }}
       >
-        {lines.map((line, index) => {
-          // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
-          const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
-          return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-            startMs={line.startMs} active={timed && index === sung}
-            opacity={look.opacity} blur={look.blur}
-            wave={wave} onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
-        })}
-        {credits && <Riding wave={wave}>
-          <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />
-        </Riding>}
+        {/* The lines and the credits all ride the wave together, so one transform carries them. */}
+        <Riding wave={wave}>
+          {lines.map((line, index) => {
+            // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
+            const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
+            return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
+              startMs={line.startMs} active={timed && index === sung}
+              opacity={look.opacity} blur={look.blur}
+              onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
+          })}
+          {credits && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
+        </Riding>
       </Animated.ScrollView>
     </View>
   );
-}
+});
 
 type LyricRowProps = {
   index: number;
@@ -263,29 +268,26 @@ type LyricRowProps = {
   active: boolean;
   opacity: number;
   blur: number;
-  wave: Wave;
   onSeek: (startMs: number) => void;
   onLayout: (index: number, top: number) => void;
   /** The sung line reports where it is laid out, so the page can keep it at the top. */
   watched: boolean;
 };
 
-/** A line's place in the wave: held where it was, then sprung home with the rest. */
-function useWaveStyle(wave: Wave) {
-  return useAnimatedStyle(() => {
+/**
+ * The lines and what follows them (the credits), riding the wave: held where they were, then
+ * sprung home together. Every line moves alike, so one style on their block moves them all.
+ */
+function Riding({ wave, children }: PropsWithChildren<{ wave: Wave }>) {
+  const style = useAnimatedStyle(() => {
     const shift = wave.shift.value;
     if (!shift) return { transform: [{ translateY: 0 }] };
     return { transform: [{ translateY: shift * springRemaining(wave.clock.value) }] };
   });
+  return <Animated.View style={style}>{children}</Animated.View>;
 }
 
-/** What follows the lines (the credits) rides the wave with them. */
-function Riding({ wave, children }: PropsWithChildren<{ wave: Wave }>) {
-  return <Animated.View style={useWaveStyle(wave)}>{children}</Animated.View>;
-}
-
-const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, active, opacity, blur, wave, onSeek, onLayout, watched }: LyricRowProps) {
-  const style = useWaveStyle(wave);
+const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, active, opacity, blur, onSeek, onLayout, watched }: LyricRowProps) {
   const top = useRef<number | null>(null);
   const laidOut = (event: LayoutChangeEvent) => {
     top.current = event.nativeEvent.layout.y;
@@ -296,13 +298,13 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     if (watched && top.current !== null) onLayout(index, top.current);
   }, [watched, index, onLayout]);
   return (
-    <Animated.View style={style} onLayout={laidOut}>
+    <View onLayout={laidOut}>
       {active && words?.length
         ? <SungLyricButton line={text} words={words} translation={translation} active opacity={opacity} blur={blur}
           onPress={startMs === null ? undefined : () => onSeek(startMs)} />
         : <LyricButton line={text} translation={translation} active={active} opacity={opacity} blur={blur}
           onPress={startMs === null ? undefined : () => onSeek(startMs)} />}
-    </Animated.View>
+    </View>
   );
 }, (before, after) => before.text === after.text && before.words === after.words && before.translation === after.translation && before.startMs === after.startMs && before.active === after.active &&
   before.opacity === after.opacity && before.blur === after.blur && before.watched === after.watched &&

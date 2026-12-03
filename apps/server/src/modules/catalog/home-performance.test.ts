@@ -5,9 +5,9 @@
  *
  *   SQUIRMY_PERF=1 npx vitest run src/modules/catalog/home-performance.test.ts --reporter=verbose
  *
- * It prints EXPLAIN ANALYZE execution times of Home's queries over plays, the wall time of
- * a day's picks run and of `GET /home`, and fails if a query Home runs on every read takes
- * over 50 ms.
+ * It prints EXPLAIN ANALYZE execution times of Home's queries over plays and the places played
+ * from, the wall time of a day's picks run and of `GET /home`, and fails if a query Home runs
+ * on every read takes over 50 ms.
  */
 import { sql, type SQL } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -51,7 +51,17 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('home performance', () => {
         context_id = case when id::text < '8' then album_id::text when id::text < '9' then 'artist:' || gen_random_uuid() else null end,
         skipped = id::text > 'fa', completed = completed and id::text <= 'fa'
       where user_id = ${user.id}`)
+    // Every album, artist and radio started from once, as Jump back in reads them.
+    await db.execute(sql`
+      insert into collection_plays (user_id, entity_type, entity_id, played_at)
+      select ${user.id}::uuid, kind, id, now() - random() * interval '3 years' from (
+        select 'album' as kind, a.id from albums a
+        union all select 'artist', ar.id from artists ar
+        union all select 'artist-radio', ar.id from artists ar
+      ) places
+      on conflict do nothing`)
     await db.execute(sql`vacuum (analyze) plays`)
+    await db.execute(sql`vacuum (analyze) collection_plays`)
     report.push(`seeded ${PLAYS.toLocaleString('en')} plays in ${Math.round(performance.now() - started)} ms`)
   }, 600_000)
   afterAll(async () => {
@@ -59,7 +69,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('home performance', () => {
     await app.close()
   })
 
-  it('keeps Home’s queries over plays fast', async () => {
+  it('keeps Home’s queries over plays and places fast', async () => {
     const cases: [string, SQL, number][] = [
       ['jump back in', jumpBackInQuery(user.id), 50],
       ['most played', mostPlayedQuery(user.id), 50],

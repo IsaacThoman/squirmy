@@ -579,10 +579,10 @@ await step('transfer to a browser that holds audio back', async () => {
 })
 
 await step('another user', async () => {
-  const invite = await api(a.context, 'POST', '/admin/invites', {})
   const c = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   await c.addInitScript(instrumentAudio)
-  await c.request.post(`${base}/api/v1/auth/register`, { headers, data: { ...member, inviteCode: invite.code } })
+  const joined = await c.request.post(`${base}/api/v1/auth/signup`, { headers, data: member })
+  await api(a.context, 'POST', `/admin/users/${(await joined.json()).user.id}/approve`, {})
   const page = await c.newPage()
   await page.goto(`${base}/`)
   await page.getByRole('heading', { name: 'Listen now' }).waitFor()

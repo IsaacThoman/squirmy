@@ -37,6 +37,8 @@ export class OfflinePlayback {
     if (item && artistBlocked(item.track, { role: 'member', canAcquire: false, blockedArtistIds: this.blockedArtistIds })) {
       throw new ApiError(403, 'artist_blocked', 'You blocked this artist.')
     }
+    // As blocked when it was downloaded; the session's own `blocked` mark keeps a song blocked since from reaching here.
+    if (item?.track.blocked) throw new ApiError(403, 'track_blocked', 'You blocked this song.')
     if (item && (!item.track.explicit || this.allowsExplicit)) {
       const blob = await this.store?.audio(item).catch(() => undefined)
       if (epoch !== this.epoch) throw new Error('Playback was stopped')

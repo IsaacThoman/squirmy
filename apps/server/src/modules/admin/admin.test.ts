@@ -101,22 +101,35 @@ describe('admin', () => {
     expect((await call({ url: '/api/v1/auth/me', headers: deputy })).statusCode).toBe(401)
   })
 
-  it('creates and revokes invites', async () => {
-    const created = await call({ method: 'POST', url: '/api/v1/admin/invites', headers: admin, payload: { canUpload: true } })
-    expect(created.statusCode).toBe(201)
-    const invite = created.json()
-    expect(invite).toMatchObject({ role: 'member', canUpload: true, usedBy: null })
-    expect(new Date(invite.expiresAt).getTime()).toBeGreaterThan(Date.now() + 13 * 24 * 60 * 60 * 1000)
+  it('lists accounts waiting for approval first, and approves or denies them', async () => {
+    const signup = async (username: string) => (await call({ method: 'POST', url: '/api/v1/auth/signup', payload: { username, password: `${username} password` } })).json()
+    const zed = await signup('zed')
+    const amy = await signup('amy')
+    expect([zed.user.role, amy.user.role]).toEqual(['pending', 'pending'])
+    const waiting = { authorization: `Bearer ${zed.token}` }
 
-    await call({ method: 'POST', url: '/api/v1/auth/register', payload: { inviteCode: invite.code, username: 'newcomer', password: 'newcomer password' } })
-    const listed = (await call({ url: '/api/v1/admin/invites', headers: admin })).json().items
-    expect(listed).toEqual([expect.objectContaining({ id: invite.id, usedBy: 'newcomer' })])
+    // Oldest first, before everyone else; then by name.
+    const names = (await call({ url: '/api/v1/admin/users', headers: admin })).json().items.map((user: { username: string }) => user.username)
+    expect(names.slice(0, 2)).toEqual(['zed', 'amy'])
 
-    const spare = (await call({ method: 'POST', url: '/api/v1/admin/invites', headers: admin, payload: { expiresInDays: null } })).json()
-    expect(spare.expiresAt).toBeNull()
-    expect((await call({ method: 'DELETE', url: `/api/v1/admin/invites/${spare.id}`, headers: admin })).statusCode).toBe(200)
-    const register = await call({ method: 'POST', url: '/api/v1/auth/register', payload: { inviteCode: spare.code, username: 'late', password: 'late password' } })
-    expect(register.json().error.code).toBe('invalid_invite')
+    // The role comes with approval, not an edit.
+    const edit = await call({ method: 'PATCH', url: `/api/v1/admin/users/${zed.user.id}`, headers: admin, payload: { role: 'member' } })
+    expect(edit.json().error.code).toBe('pending_approval')
+    expect((await call({ method: 'POST', url: `/api/v1/admin/users/${zed.user.id}/approve`, headers: member, payload: {} })).statusCode).toBe(403)
+
+    invalidated.mockClear()
+    const approved = await call({ method: 'POST', url: `/api/v1/admin/users/${zed.user.id}/approve`, headers: admin, payload: { role: 'member', canUpload: true } })
+    expect(approved.statusCode).toBe(200)
+    expect(approved.json()).toMatchObject({ role: 'member', canUpload: true, canAcquire: false })
+    // The waiting screen hears it and opens the app.
+    expect(invalidated).toHaveBeenCalledWith({ user: zed.user.id }, [queryKeys.me()])
+    expect((await call({ url: '/api/v1/me/settings', headers: waiting })).statusCode).toBe(200)
+    expect((await call({ method: 'POST', url: `/api/v1/admin/users/${zed.user.id}/approve`, headers: admin, payload: {} })).json().error.code).toBe('not_pending')
+
+    // Denying deletes the account.
+    expect((await call({ method: 'DELETE', url: `/api/v1/admin/users/${amy.user.id}`, headers: admin })).statusCode).toBe(200)
+    expect((await call({ url: '/api/v1/auth/me', headers: { authorization: `Bearer ${amy.token}` } })).statusCode).toBe(401)
+    expect((await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'amy', password: 'amy password' } })).statusCode).toBe(401)
   })
 
   it('reads and writes server settings without returning secrets', async () => {
@@ -131,6 +144,17 @@ describe('admin', () => {
     expect((await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { musicBrainzBaseUrl: 'musicbrainz-mirror:5000' } })).statusCode).toBe(400)
     expect((await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: member, payload: { serverName: 'Mine' } })).statusCode).toBe(403)
     expect((await call({ url: '/api/v1/setup/status' })).json().serverName).toBe('Home')
+  })
+
+  it('tells sign-in and waiting screens who may join, and what waiting accounts are told', async () => {
+    const status = async () => SetupStatus.parse((await call({ url: '/api/v1/setup/status' })).json())
+    expect(await status()).toMatchObject({ newAccounts: 'approval' })
+    invalidated.mockClear()
+    const patched = await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { newAccounts: 'open', pendingMessage: '  Text Sam to get in.  ' } })
+    expect(patched.json()).toMatchObject({ newAccounts: 'open', pendingMessage: 'Text Sam to get in.' })
+    expect(await status()).toMatchObject({ newAccounts: 'open', pendingMessage: 'Text Sam to get in.' })
+    expect(invalidated).toHaveBeenCalledWith('all', [queryKeys.setupStatus()])
+    await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { newAccounts: 'approval' } })
   })
 
   it('keeps the wantlist off until an admin turns it on, and tells open clients', async () => {

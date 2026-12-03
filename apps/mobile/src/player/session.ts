@@ -1,4 +1,4 @@
-import { ARTIST_BLOCKED_LABEL, artistBlocked, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -11,6 +11,7 @@ export function deviceIcon(kind: DeviceInfo['kind']): string {
   switch (kind) {
     case 'ios':
     case 'android': return 'iphone';
+    case 'ipad': return 'ipad';
     case 'tv': return 'appletv.fill';
     case 'web':
     case 'desktop': return 'laptopcomputer';
@@ -56,10 +57,10 @@ export function deviceRows(
   const known = activeDeviceId === null || activeDeviceId === thisDevice.id || others.some(device => device.id === activeDeviceId);
   const waiting = !known && away?.id === activeDeviceId ? away : null;
   // The session can also name a player before the device list has caught up with it (it just
-  // connected). Without a row of its own the output would fall back to this phone, and the
+  // connected). Without a row of its own the output would fall back to this device, and the
   // sheet would say "Playing on This iPhone" while the phone is silent.
   if (!known) others.push({ ...(waiting?.device ?? { name: 'Another device', kind: 'other' as const, isCurrent: false, lastSeenAt: now }), id: activeDeviceId, canPlay: !waiting, isActive: true });
-  const thisName = `This ${onTv ? 'Apple TV' : thisDevice.kind === 'ios' ? 'iPhone' : 'phone'}`;
+  const thisName = `This ${onTv ? 'Apple TV' : thisDevice.kind === 'ios' ? 'iPhone' : thisDevice.kind === 'ipad' ? 'iPad' : 'phone'}`;
   return [thisDevice, ...others].map(device => {
     const active = device.id === activeDeviceId;
     const isThisDevice = device.id === thisDevice.id;
@@ -90,6 +91,7 @@ export function whereItPlays(output: Pick<DeviceRow, 'name' | 'reconnecting'>, v
 function kindName(kind: DeviceInfo['kind']): string {
   switch (kind) {
     case 'ios': return 'iPhone';
+    case 'ipad': return 'iPad';
     case 'android': return 'Android';
     case 'tv': return 'Apple TV';
     case 'web': return 'Web browser';
@@ -156,7 +158,7 @@ export function seedOf(track: TrackSummary, blocked = false): QueueSeed {
  * The playable tracks of a list as seeds, and where `start` (an index into `tracks`)
  * lands among them. A gray start falls through to the next playable track. `playable`
  * decides what counts, e.g. only downloads while offline. When `keepBlocked` is given,
- * tracks by a blocked artist that are otherwise playable stay in the list marked
+ * blocked tracks (or ones by a blocked artist) that are otherwise playable stay in the list marked
  * `blocked: true` so they appear grayed out in the queue and are skipped, while `startIndex`
  * still lands on an unblocked track (or returns empty if none are unblocked).
  */
@@ -190,10 +192,10 @@ export function nextRepeat(mode: RepeatMode): RepeatMode {
   return repeatCycle[mode];
 }
 
-type Entries = Pick<SessionState, 'current'> & Pick<SessionQueue, 'queue' | 'history' | 'autoplayQueue'>;
+type Entries = Pick<SessionState, 'current'> & Pick<SessionQueue, 'manual' | 'queue' | 'history' | 'autoplayQueue'>;
 
 function allEntries(session: Entries): QueueEntry[] {
-  return [...(session.current ? [session.current] : []), ...session.queue, ...session.autoplayQueue, ...session.history];
+  return [...(session.current ? [session.current] : []), ...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history];
 }
 
 /**
@@ -202,10 +204,11 @@ function allEntries(session: Entries): QueueEntry[] {
  * one that is not on the phone says "Not downloaded". An entry whose summary has not loaded
  * yet is not grayed, so rows do not flash.
  */
-export function queueRow(entry: Pick<QueueEntry, 'state' | 'blocked'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }) | undefined, {
+export function queueRow(entry: Pick<QueueEntry, 'state' | 'blocked'>, track: (Pick<TrackSummary, 'availability' | 'artistCredit'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }) | undefined, {
   playable, offline, viewer,
 }: { playable: boolean; offline: boolean; viewer: Viewer | null | undefined }): { detail: string; unavailable: boolean } {
-  if (entry.blocked || (track && artistBlocked(track, viewer))) return { detail: ARTIST_BLOCKED_LABEL, unavailable: true };
+  // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
+  if (entry.blocked || isTrackBlocked(track, viewer)) return { detail: blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL, unavailable: true };
   if (entry.state === 'failed') return { detail: UNAVAILABLE_LABEL, unavailable: true };
   if (track && !playable) return { detail: unavailableReason(track, offline, viewer), unavailable: true };
   return { detail: track?.artistCredit ?? '', unavailable: false };
@@ -226,30 +229,38 @@ export function findEntry(session: Entries, entryId: string): QueueEntry | undef
 
 /**
  * Where playback goes offline when the current entry can't be streamed: the first
- * downloaded, ready entry that `next` would reach (Up Next, then autoplay suggestions
- * when autoplay is on). Null when there is none.
+ * downloaded, ready entry that `next` would reach (Next in queue, the rest of the context,
+ * then autoplay suggestions when autoplay is on). Null when there is none.
  */
 export function nextDownloaded(
-  session: Pick<SessionState, 'autoplay'> & Pick<SessionQueue, 'queue' | 'autoplayQueue'>,
+  session: Pick<SessionState, 'autoplay'> & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue'>,
   isDownloaded: (trackId: string) => boolean,
 ): QueueEntry | null {
-  const candidates = session.autoplay ? [...session.queue, ...session.autoplayQueue] : session.queue;
+  const upcoming = [...session.manual, ...session.queue];
+  const candidates = session.autoplay ? [...upcoming, ...session.autoplayQueue] : upcoming;
   return candidates.find(entry => entry.state === 'ready' && !entry.blocked && isDownloaded(entry.trackId)) ?? null;
 }
 
-export { upNextDetail, upNextTitle } from '@squirmy/client-core';
+export { MANUAL_QUEUE_TITLE, nextFromTitle } from '@squirmy/client-core';
 
-/** Where a row of Up next (or of the autoplay suggestions) sits, for what its menu offers. */
-export type QueuePosition = { index: number; total: number; autoplay: boolean };
+/**
+ * Where a row of the queue sits, for what its menu offers: its list (Next in queue, the rest of
+ * the context, the autoplay suggestions), and its place and that list's length.
+ */
+export type QueuePosition = { index: number; total: number; list: QueueList };
+export type QueueList = 'manual' | 'context' | 'autoplay';
+
+/** A row not of Next in queue joins it with Play next and Add to queue, leaving its own list. */
+export const joinsQueue = (list: QueueList) => list !== 'manual';
 
 /** What a queued row's menu action does to the entry itself; null for an action that is not about its place. */
 export type QueuedEntryCommand = 'playEntry' | 'promote' | 'moveToEnd' | null;
 
 /**
  * A queued row's menu moves the entry, as its swipe does, instead of queueing the song a second
- * time: Play now plays the entry where it is, Play next moves it to the front of Up next, and
- * Add to queue (Move to end) to its end. An autoplay suggestion is copied into the queue and
- * leaves the suggestions, as its swipe does.
+ * time: Play now plays the entry where it is, Play next moves it to the front of Next in queue,
+ * and Add to queue (Move to end) to its end. A song of the context or an autoplay suggestion
+ * moves into Next in queue and leaves its own list.
  */
 export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
   switch (actionId) {
@@ -261,17 +272,37 @@ export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
 }
 
 /**
- * A queued row's menu: an Up next entry, already in the queue, offers Move to end in place of
- * Add to queue, and leaves out a move that would keep it where it is (Play next on the first
- * row, Move to end on the last). Autoplay suggestions keep the usual titles: they join the queue.
+ * A queued row's menu: an entry of Next in queue offers Move to end in place of Add to queue,
+ * and leaves out a move that would keep it where it is (Play next on the first row, Move to end
+ * on the last). The other lists' rows keep the usual titles: they join Next in queue.
  */
 export function queuedEntryActions<T extends { id: string; title: string }>(
-  actions: readonly T[], { index, total, autoplay }: QueuePosition,
+  actions: readonly T[], { index, total, list }: QueuePosition,
 ): T[] {
-  if (autoplay) return [...actions];
+  if (joinsQueue(list)) return [...actions];
   return actions.flatMap(action => {
     if (action.id === 'next') return index > 0 ? [action] : [];
     if (action.id === 'last') return index + 1 < total ? [{ ...action, title: 'Move to end' }] : [];
     return [action];
   });
+}
+
+/** What a queued row's own menu entries do: move it a place, or take it out of the queue. */
+export type QueuePlacement = 'up' | 'down' | 'remove';
+
+/**
+ * A queued row's own menu entries, after its song's: Move up and Move down while there is a
+ * place to move to, and Remove from queue. Ids start `queue:`, which no song action's does.
+ */
+export function queuePlacementEntries({ index, total }: Pick<QueuePosition, 'index' | 'total'>): { id: `queue:${QueuePlacement}`; title: string; icon: string; destructive?: boolean }[] {
+  return [
+    ...index > 0 ? [{ id: 'queue:up' as const, title: 'Move up', icon: 'chevron.up' }] : [],
+    ...index + 1 < total ? [{ id: 'queue:down' as const, title: 'Move down', icon: 'chevron.down' }] : [],
+    { id: 'queue:remove', title: 'Remove from queue', icon: 'trash', destructive: true },
+  ];
+}
+
+/** The placement a `queuePlacementEntries` id names, or null for any other id. */
+export function queuePlacement(id: string): QueuePlacement | null {
+  return id === 'queue:up' || id === 'queue:down' || id === 'queue:remove' ? id.slice(6) as QueuePlacement : null;
 }

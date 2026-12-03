@@ -3,6 +3,7 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState } from 'react';
 import { AccountProvider, createQueryClient, useAccount } from '../account/AccountProvider';
+import { KeptArtworkProvider } from '../data/artwork';
 import { LibraryProvider } from '../data/library';
 import { RealtimeProvider } from '../data/realtime';
 import { DownloadsProvider } from '../downloads/DownloadsProvider';
@@ -32,11 +33,13 @@ export function TvRootLayout() {
             <LibraryProvider>
               <DownloadsProvider>
                 <StreamingCacheProvider>
-                  <PlaybackProvider>
-                    <OwnPlaylistsProvider>
-                      <Routes />
-                    </OwnPlaylistsProvider>
-                  </PlaybackProvider>
+                  <KeptArtworkProvider>
+                    <PlaybackProvider>
+                      <OwnPlaylistsProvider>
+                        <Routes />
+                      </OwnPlaylistsProvider>
+                    </PlaybackProvider>
+                  </KeptArtworkProvider>
                 </StreamingCacheProvider>
               </DownloadsProvider>
             </LibraryProvider>
@@ -64,6 +67,9 @@ function Routes() {
       </Stack.Protected>
       <Stack.Protected guard={state.status === 'signIn'}>
         <Stack.Screen name="sign-in" />
+      </Stack.Protected>
+      <Stack.Protected guard={state.status === 'pending'}>
+        <Stack.Screen name="pending" />
       </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" />

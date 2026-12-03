@@ -10,15 +10,17 @@ import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { codecsFor } from '../player/session';
-import { useCached, useCachedArtwork, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
+import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { artistDownload } from './artist';
-import { downloadIndex, downloadUsage } from './database';
+import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
-  albumCollectionId, artistCollectionId, canPlay, likedId, playlistCollectionId, savedLimit, type CollectionDownload, type CollectionKind, type TrackDownload,
+  albumCollectionId, artistCollectionId, canPlay, collectionMark, likedId, markKey, playlistCollectionId, savedLimit, tileDownloadId,
+  type CollectionDownload, type CollectionKind, type DownloadMark, type TrackDownload,
 } from './model';
+import { useShownSubscription } from '../screenVisibility';
 
 /** Covers are kept at the size the lock screen uses. */
 const keptArtSize = 600;
@@ -132,14 +134,19 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       }, serverUrl),
       options: {
         quality: settings?.downloadQuality ?? 'original', wifiOnly: settings?.downloadOnWifiOnly ?? true, capBytes: savedLimit(capItem.read()), canFetch: fetches, viewer,
-        // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
-        otherBytes: otherAccountsBytes(downloadUsage(), account),
       },
     });
-    next.start();
-    tracks.prime(next.tracks());
+    // Read off the JavaScript thread; until the index is read there are no downloads, and
+    // playback waits for it (`ready`).
+    let current = true;
+    // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
+    void downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
+      .then(() => current ? next.start() : undefined)
+      .then(() => { if (current) tracks.prime(next.tracks()); })
+      .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
     setManager(next);
     return () => {
+      current = false;
       next.dispose();
       network.dispose();
       setManager(null);
@@ -219,22 +226,46 @@ export function useDownloadManager(): DownloadManager | null {
 
 /** Re-renders on every change to the downloads, progress included. */
 function useVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, manager?.getVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getVersion ?? noVersion);
 }
 
 /** Re-renders when a download arrives or is removed. */
 function useFilesVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, manager?.getFilesVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getFilesVersion ?? noVersion);
 }
 
 export function useTrackDownload(trackId: string | undefined): TrackDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, () => trackId ? manager?.track(trackId) : undefined);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => trackId ? manager?.track(trackId) : undefined);
 }
 
 export function useCollectionDownload(id: string): CollectionDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription, () => manager?.collection(id));
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collection(id));
+}
+
+/**
+ * The download mark of a tile (`collectionMark`) by its kind and key. It changes only when a
+ * mark does: a ring moves in steps (`markProgress`), not with every byte, so the grids that
+ * show it are not built again four times a second while something downloads.
+ */
+export function useCollectionMarks(): (item: { kind: string; key: string }) => DownloadMark | undefined {
+  const manager = useDownloadManager();
+  const signature = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager
+    ? manager.summary().collections.map(row => `${row.id}=${markKey(collectionMark(manager.collection(row.id)))}`).join('|')
+    : '');
+  return useMemo(() => {
+    const marks = new Map<string, DownloadMark>();
+    // Read again whenever `signature` changes, which is when a mark does.
+    for (const row of signature && manager ? manager.summary().collections : []) {
+      const mark = collectionMark(manager?.collection(row.id));
+      if (mark) marks.set(row.id, mark);
+    }
+    return (item: { kind: string; key: string }) => {
+      const id = tileDownloadId(item.kind, item.key);
+      return id === null ? undefined : marks.get(id);
+    };
+  }, [manager, signature]);
 }
 
 export function useDownloadsSummary() {
@@ -243,24 +274,59 @@ export function useDownloadsSummary() {
   return manager?.summary() ?? null;
 }
 
+type PlayableTrack = Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null };
+
 /**
- * Whether the server can be reached, and what can be played: with no connection only what
- * is on the device, as a download or in the streaming cache; otherwise what the server
- * has as well. Re-renders when that changes, not on download progress.
+ * What `useAvailability` answers, read when it is called: its functions look at the downloads
+ * and the streaming cache as they are then. It changes only with the connection and the
+ * viewer, so holding it re-renders nothing when a file arrives: for commands, which decide
+ * what plays when they run.
  */
-export function useAvailability() {
+export function useAvailabilityNow() {
   const { manager, offline, viewer } = useContext(DownloadsContext);
-  const version = useFilesVersion(manager);
   const cache = useStreamingCache();
-  const cacheVersion = useCacheFilesVersion();
   return useMemo(() => {
     const downloaded = (trackId: string) => manager?.isDownloaded(trackId) ?? false;
     const onDevice = (trackId: string) => downloaded(trackId) || (cache?.has(trackId) ?? false);
     return {
       offline, viewer, downloaded,
-      canPlay: (track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null }) => canPlay(track, { offline, onDevice, viewer }),
+      canPlay: (track: PlayableTrack) => canPlay(track, { offline, onDevice, viewer }),
     };
-  }, [cache, cacheVersion, manager, offline, version, viewer]);
+  }, [cache, manager, offline, viewer]);
+}
+
+/**
+ * Whether the server can be reached, and what can be played: with no connection only what
+ * is on the device, as a download or in the streaming cache; otherwise what the server
+ * has as well. Re-renders when that changes, not on download progress, but on every file
+ * either keeps: a page asks `useAnyPlayable`, a row `useCanPlay`.
+ */
+export function useAvailability() {
+  const now = useAvailabilityNow();
+  const version = useFilesVersion(useContext(DownloadsContext).manager);
+  const cacheVersion = useCacheFilesVersion();
+  return useMemo(() => ({ ...now }), [cacheVersion, now, version]);
+}
+
+/** Whether the server can be reached and who is asking, without following which files are on the device. */
+export function useAvailabilityFlags(): { offline: boolean; viewer: Viewer | null } {
+  const { offline, viewer } = useContext(DownloadsContext);
+  return useMemo(() => ({ offline, viewer }), [offline, viewer]);
+}
+
+/**
+ * Whether any of `tracks` can be played now: a page's Play and Shuffle. Re-renders only when
+ * that answer changes, not each time the streaming cache keeps a song or a download moves.
+ */
+export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
+  const { manager, offline, viewer } = useContext(DownloadsContext);
+  const cache = useStreamingCache();
+  const subscribe = useCallback((listener: () => void) => {
+    const stops = [manager?.subscribe(listener), cache?.subscribe(listener)];
+    return () => stops.forEach(stop => stop?.());
+  }, [cache, manager]);
+  const onDevice = (trackId: string) => (manager?.isDownloaded(trackId) ?? false) || (cache?.has(trackId) ?? false);
+  return useSyncExternalStore(useShownSubscription(subscribe), () => tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
 }
 
 /** Whether one track can be played now; re-renders only when the answer changes. */
@@ -268,16 +334,8 @@ export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & {
   const { manager, offline, viewer } = useContext(DownloadsContext);
   const subject = track ?? noTrack;
   const cached = useCached(track?.id);
-  return useSyncExternalStore(manager?.subscribe ?? noSubscription,
+  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription),
     () => canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
-}
-
-/** The local copy of a cover, when one was kept with a download or a cached track. */
-export function useKeptArtwork(artworkId: string | undefined): string | null {
-  const manager = useDownloadManager();
-  const cached = useCachedArtwork(artworkId);
-  const downloaded = useSyncExternalStore(manager?.subscribe ?? noSubscription, () => artworkId ? manager?.artworkUri(artworkId) ?? null : null);
-  return downloaded ?? cached;
 }
 
 /** An album's page as last downloaded, for opening it with no connection. */
@@ -294,7 +352,7 @@ export function useDownloadedAlbum(id: string): AlbumDetail | null {
 /** The artist's saved header and tracks, available even if its page has left the browse cache. */
 export function useDownloadedArtist(id: string) {
   const manager = useDownloadManager();
-  const row = useSyncExternalStore(manager?.subscribe ?? noSubscription, () => manager?.collectionRow(artistCollectionId(id)));
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(artistCollectionId(id)));
   const version = useFilesVersion(manager);
   return useMemo(() => row?.artist && manager ? { artist: row.artist, tracks: manager.collectionTracks(row.id).filter(track => manager.isDownloaded(track.id)) } : null,
     [manager, row, version]);

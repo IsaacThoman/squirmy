@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-blur/ios/BlurEffectView.swift b/node_modules/expo-blur/ios/BlurEffectView.swift
-index 185f69a..367fab0 100644
+index 185f69a..4c7e27a 100644
 --- a/node_modules/expo-blur/ios/BlurEffectView.swift
 +++ b/node_modules/expo-blur/ios/BlurEffectView.swift
 @@ -10,7 +10,7 @@ final class BlurEffectView: UIVisualEffectView {
@@ -11,7 +11,7 @@ index 185f69a..367fab0 100644
      }
    }
  
-@@ -22,13 +22,14 @@ final class BlurEffectView: UIVisualEffectView {
+@@ -22,27 +22,51 @@ final class BlurEffectView: UIVisualEffectView {
  
    private var visualEffect: UIVisualEffect = UIBlurEffect(style: TintStyle.default.toBlurEffect()) {
      didSet {
@@ -20,29 +20,44 @@ index 185f69a..367fab0 100644
      }
    }
    private var animator: UIViewPropertyAnimator?
++  /// Rebuilds made because UIKit finished the animator, since the view last joined a window or the app came back.
++  private var healed = 0
  
    init() {
      super.init(effect: nil)
 +    setUpEffect()
++    // In the background iOS drops the paused animation that holds the partial blur, and the view
++    // is left at the full effect, which a new intensity no longer moves. Build it again on return.
++    NotificationCenter.default.addObserver(
++      self, selector: #selector(enterForeground), name: UIApplication.willEnterForegroundNotification, object: nil
++    )
    }
  
    required init?(coder aDecoder: NSCoder) { nil }
-@@ -37,12 +38,21 @@ final class BlurEffectView: UIVisualEffectView {
+ 
+   deinit {
++    NotificationCenter.default.removeObserver(self)
      animator?.stopAnimation(true)
    }
  
 -  override func draw(_ rect: CGRect) {
 -    super.draw(rect)
-+  override func didMoveToWindow() {
-+    super.didMoveToWindow()
-+    if window != nil {
-+      setUpEffect()
-+    }
++  @objc private func enterForeground() {
++    healed = 0
++    setUpEffect()
 +  }
  
 -    // BlurView intensity relies on running an animation and making it partially complete. This means that there
 -    // is a continually running animation, which makes detox hang (it waits for the animation to finish indefinitely).
 -    // We can detect if detoxServer is running and in that case replace smooth intensity value with an on/off behaviour.
++  override func didMoveToWindow() {
++    super.didMoveToWindow()
++    if window != nil {
++      healed = 0
++      setUpEffect()
++    }
++  }
++
 +  // BlurView intensity relies on running an animation and making it partially complete. This means that there
 +  // is a continually running animation, which makes detox hang (it waits for the animation to finish indefinitely).
 +  // We can detect if detoxServer is running and in that case replace smooth intensity value with an on/off behaviour.
@@ -54,10 +69,32 @@ index 185f69a..367fab0 100644
      if isDetoxPresent() {
        effect = intensity > 0 ? visualEffect : nil
        return
-@@ -55,6 +65,14 @@ final class BlurEffectView: UIVisualEffectView {
+@@ -50,10 +74,33 @@ final class BlurEffectView: UIVisualEffectView {
+ 
+     effect = nil
+     animator?.stopAnimation(true)
+-    animator = UIViewPropertyAnimator(duration: 1, curve: .linear) { [unowned self] in
++    let next = UIViewPropertyAnimator(duration: 1, curve: .linear) { [unowned self] in
+       self.effect = visualEffect
      }
-     animator?.fractionComplete = CGFloat(intensity)
-   }
+-    animator?.fractionComplete = CGFloat(intensity)
++    // UIKit finishes the paused animator, leaving the full effect, when the view leaves its window,
++    // and again just after it rejoins one during a navigation transition (the page under a pushed
++    // one, shown again by going back), after `didMoveToWindow` has rebuilt it. Stopping it here
++    // never calls this. Build it again once the transition's turn is over.
++    next.addCompletion { [weak self, weak next] _ in
++      guard let self, let next, next === self.animator else { return }
++      self.animator = nil
++      DispatchQueue.main.async { [weak self] in
++        // A few times only, so a view UIKit keeps finishing it for can't rebuild it on every turn.
++        guard let self, self.animator == nil, self.window != nil, self.healed < 3 else { return }
++        self.healed += 1
++        self.setUpEffect()
++      }
++    }
++    animator = next
++    next.fractionComplete = CGFloat(intensity)
++  }
 +
 +  private func applyIntensity() {
 +    guard let animator, !isDetoxPresent() else {
@@ -65,10 +102,9 @@ index 185f69a..367fab0 100644
 +      return
 +    }
 +    animator.fractionComplete = CGFloat(intensity)
-+  }
+   }
  }
  
- private func isDetoxPresent() -> Bool {
 diff --git a/node_modules/expo-blur/ios/BlurViewModule.swift b/node_modules/expo-blur/ios/BlurViewModule.swift
 index de5924d..35e8b70 100644
 --- a/node_modules/expo-blur/ios/BlurViewModule.swift
@@ -89,11 +125,11 @@ index e0dd06b..b33dc7e 100644
 --- a/node_modules/expo-blur/ios/ExpoBlurView.swift
 +++ b/node_modules/expo-blur/ios/ExpoBlurView.swift
 @@ -4,6 +4,7 @@ import ExpoModulesCore
-
+ 
  public final class ExpoBlurView: ExpoView {
    private let blurEffectView = BlurEffectView()
 +  private var gradientMask: BlurGradientMaskView?
-
+ 
    public required init(appContext: AppContext? = nil) {
      super.init(appContext: appContext)
 @@ -21,4 +22,29 @@ public final class ExpoBlurView: ExpoView {

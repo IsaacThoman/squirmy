@@ -4,12 +4,12 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, likes, mediaFiles, plays, recordings, sonicAnalyses, sonicHints } from '../../database/schema.js'
-import { newId } from '../../lib/ids.js'
+import { albums, likes, mediaFiles, recordings, sonicAnalyses, sonicHints } from '../../database/schema.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import { recordCollectionPlay } from '../sessions/collection-plays.js'
 import { presetRadio } from './presets.js'
 import { WINDOW } from './ranking.js'
 
@@ -146,12 +146,12 @@ describe('radio presets', () => {
       payload: { type: 'mood', mood: 'chill', startTrackId: explicit },
     }), RadioResponse)
     expect(changed.tracks[0]?.trackId).not.toBe(explicit)
-    await db.insert(plays).values({
-      id: newId(), userId, recordingId: forgotten, albumId: albumIds.get(forgotten), startedAt: new Date(), msPlayed: 120_000,
-      completed: true, contextType: 'radio', contextId: 'preset:deep-cuts',
-    })
+    // Starting playback from a station puts it in Jump back in, while Home lists it.
+    const deepCuts = body(await app.inject({ method: 'POST', url: '/api/v1/radio/preset', headers, payload: { type: 'deep-cuts' } }), RadioResponse)
+    await recordCollectionPlay(userId, deepCuts.context, Date.now() - 1000)
+    await recordCollectionPlay(userId, { type: 'radio', id: 'preset:decade:1970', title: '1970s' }, Date.now())
     const jump = (await readHome()).sections.find(section => section.id === 'jump-back-in')
-    expect(jump?.kind === 'items' && jump.items[0]).toMatchObject({ kind: 'station', station: { id: 'preset:deep-cuts' } })
+    expect(jump?.kind === 'items' && jump.items).toEqual([expect.objectContaining({ kind: 'station', station: expect.objectContaining({ id: 'preset:deep-cuts' }) })])
   })
 
   it('rejects unknown presets and reports an empty decade', async () => {

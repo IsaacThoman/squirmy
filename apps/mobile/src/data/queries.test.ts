@@ -1,23 +1,25 @@
-import { queryKeys, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts';
+import { ApiError } from '@squirmy/client-core';
+import { queryKeys, type AlbumDetail, type Lyrics, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
-import { useSimilarMix } from './queries';
+import { usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
   radio: { trackMix: vi.fn(), albumMix: vi.fn() },
+  catalog: { lyrics: vi.fn(), album: vi.fn() },
   prime: vi.fn(),
 }));
-vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio }) }));
+vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog }) }));
 vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
 
 const track: TrackSummary = {
   id: 't1', mbid: null, title: 'Slow Tide', artistCredit: 'Low Hum', artists: [],
   durationMs: 180_000, album: null, disc: null, position: null, availability: 'server',
-  liked: false, explicit: false, hasLyrics: false, inLibrary: false, rating: null,
+  liked: false, explicit: false, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 };
 const detail: MixDetail = {
   id: 'm1', name: 'Similar to Slow Tide', description: 'Low Hum',
@@ -69,5 +71,90 @@ describe('useSimilarMix', () => {
 
     expect(client.getQueryCache().getAll()).toEqual([]);
     expect(fake.prime).not.toHaveBeenCalled();
+  });
+});
+
+describe('usePagePrefetch', () => {
+  beforeEach(() => vi.resetAllMocks());
+  const albumOf = (availability: TrackSummary['availability']) => ({
+    id: 'a1', title: 'Amber Fires', discs: [{ disc: 1, title: null, tracks: [{ ...track, availability }] }], versions: [], moreBy: null,
+  }) as unknown as AlbumDetail;
+
+  function renderPrefetch(client: QueryClient, availability?: Parameters<typeof usePagePrefetch>[0]) {
+    let prefetch!: ReturnType<typeof usePagePrefetch>;
+    function Probe() {
+      prefetch = usePagePrefetch(availability);
+      return null;
+    }
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    return prefetch;
+  }
+
+  it('asks for an album’s Similar songs mix with its page as a finger lands', async () => {
+    const client = new QueryClient();
+    fake.catalog.album.mockResolvedValue(albumOf('server'));
+    fake.radio.albumMix.mockResolvedValue(detail);
+    renderPrefetch(client, { offline: false, viewer: null })('album', 'a1');
+    await vi.waitFor(() => expect(client.getQueryData(queryKeys.similarMix('album', 'a1'))).toEqual(detail));
+    expect(fake.catalog.album).toHaveBeenCalledExactlyOnceWith('a1');
+    expect(fake.radio.albumMix).toHaveBeenCalledExactlyOnceWith('a1');
+  });
+
+  it('does not ask for the mix of a page fetched ahead, offline, or of an album with nothing to play', async () => {
+    fake.catalog.album.mockReturnValue(new Promise(() => undefined));
+    renderPrefetch(new QueryClient(), { offline: false, viewer: null })('album', 'a1', { later: true });
+    renderPrefetch(new QueryClient(), { offline: true, viewer: null })('album', 'a1');
+    renderPrefetch(new QueryClient())('album', 'a1');
+    const known = new QueryClient();
+    known.setQueryData(queryKeys.album('a1'), albumOf('none'));
+    renderPrefetch(known, { offline: false, viewer: null })('album', 'a1');
+    await Promise.resolve();
+    expect(fake.radio.albumMix).not.toHaveBeenCalled();
+  });
+
+  it('leaves a mix the server refuses as an error, with the page’s request unharmed', async () => {
+    const client = new QueryClient();
+    fake.catalog.album.mockResolvedValue(albumOf('server'));
+    fake.radio.albumMix.mockRejectedValue(new ApiError(409, 'not_playable', 'Nothing to play'));
+    renderPrefetch(client, { offline: false, viewer: null })('album', 'a1');
+    await vi.waitFor(() => expect(client.getQueryState(queryKeys.similarMix('album', 'a1'))?.status).toBe('error'));
+    await vi.waitFor(() => expect(client.getQueryData(queryKeys.album('a1'))).toEqual(albumOf('server')));
+  });
+});
+
+describe('useLyrics', () => {
+  beforeEach(() => vi.resetAllMocks());
+  const answer = (parts: Partial<Lyrics> = {}): Lyrics => ({ trackId: track.id, synced: null, plain: 'Slow tide rolling', instrumental: false, source: 'lrclib', lines: [], ...parts });
+
+  function renderLyrics(client: QueryClient, shown: TrackSummary, kept?: KeptLyrics) {
+    let result!: ReturnType<typeof useLyrics>;
+    function Probe() {
+      result = useLyrics(shown, kept);
+      return null;
+    }
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    return result;
+  }
+
+  it('asks about a song whose lyrics were never looked up, and not about one the server has none for', async () => {
+    fake.catalog.lyrics.mockResolvedValue(answer());
+    expect(renderLyrics(new QueryClient(), { ...track, hasLyrics: false }).isEnabled).toBe(false);
+    const lyrics = renderLyrics(new QueryClient(), { ...track, hasLyrics: null });
+    expect(lyrics.isEnabled).toBe(true);
+    expect((await lyrics.refetch()).data).toEqual(answer());
+  });
+
+  it('keeps no answer while the server is still looking, and keeps its later word that there are none', async () => {
+    const client = new QueryClient();
+    const keep = vi.fn();
+    const pending = answer({ plain: null, pending: true });
+    fake.catalog.lyrics.mockResolvedValue(pending);
+    const lyrics = renderLyrics(client, { ...track, hasLyrics: null }, { lyrics: undefined, keep, offline: false });
+    expect((await lyrics.refetch()).data).toEqual(pending);
+    expect(keep).not.toHaveBeenCalled();
+
+    fake.catalog.lyrics.mockRejectedValue(new ApiError(404, 'lyrics_not_found', 'No lyrics for this track'));
+    expect((await lyrics.refetch()).data).toBeNull();
+    expect(keep).toHaveBeenCalledExactlyOnceWith(null);
   });
 });

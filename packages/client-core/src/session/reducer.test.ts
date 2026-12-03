@@ -453,12 +453,15 @@ describe('reduceSession', () => {
       expect(new Set(ids).size).toBe(ids.length)
     })
 
-    it('shuffle keeps Play next entries where they are', () => {
-      let session = run(playing(8), { type: 'enqueue', tracks: seeds(20), placement: 'next' })
+    it('shuffle leaves the songs queued by hand as they are', () => {
+      let session = run(playing(8), { type: 'enqueue', tracks: seeds(20, 21), placement: 'last' })
+      const manual = session.manual
       session = run(session, { type: 'setShuffle', value: true, seed: 8 })
-      expect(currentTrack({ ...session, current: session.queue[0]! })).toBe(20)
+      expect(session.manual).toBe(manual)
+      expect(session.playOrder).not.toContain(manual[0]!.id)
       session = run(session, { type: 'setShuffle', value: false, seed: 0 })
-      expect(trackNumbers(session.queue)).toEqual([20, ...range(2, 8)])
+      expect(session.manual).toBe(manual)
+      expect(trackNumbers(session.queue)).toEqual(range(2, 8))
     })
   })
 
@@ -468,7 +471,7 @@ describe('reduceSession', () => {
       const before = session
       session = run(session, { type: 'updateTracks', tracks: [{ trackId: track(1), id: track(40), durationMs: 209_226 }], albums: [{ albumId: album, id: track(41) }] })
       expect(session.current).toEqual({ ...before.current!, trackId: track(40), durationMs: 209_226, albumId: track(41) })
-      expect(session.queue.at(-1)).toMatchObject({ id: before.queue.at(-1)!.id, trackId: track(40), queued: true })
+      expect(session.manual[0]).toMatchObject({ id: before.manual[0]!.id, trackId: track(40) })
       expect(session.queue[0]).toMatchObject({ trackId: track(2), albumId: track(41) })
     })
 
@@ -483,9 +486,8 @@ describe('reduceSession', () => {
 
   describe('older sessions', () => {
     it('reads a session stored before the tracks before the start were kept behind it', () => {
-      // An older server dropped them, and entries had no `queued`.
+      // An older server dropped them.
       const legacy: Session = { ...playing(4, { startIndex: 1 }), playedInCycle: [] }
-      expect(legacy.queue.some(entry => 'queued' in entry)).toBe(false)
       expect(run(legacy, { type: 'previous' }, 1000)).toMatchObject({ positionMs: 0, anchorAt: 1000 })
       const jumped = run(legacy, { type: 'playQueueEntry', entryId: legacy.queue[1]!.id })
       expect(currentTrack(jumped)).toBe(4)
@@ -523,7 +525,9 @@ describe('reduceSession', () => {
       let session = run(playing(5), { type: 'setShuffle', value: true, seed: 3 })
       session = run(session, { type: 'enqueue', tracks: seeds(9), placement: 'next' })
       session = run(session, { type: 'setShuffle', value: false, seed: 0 })
-      expect(trackNumbers(session.queue)).toEqual([9, 2, 3, 4, 5])
+      expect(trackNumbers(session.manual)).toEqual([9])
+      expect(trackNumbers(session.queue)).toEqual([2, 3, 4, 5])
+      expect(currentTrack(run(session, { type: 'next' }))).toBe(9)
     })
 
     it('is deterministic for a seed and never returns the input order', () => {
@@ -540,18 +544,22 @@ describe('reduceSession', () => {
   })
 
   describe('queue editing', () => {
-    it('enqueue next and last', () => {
+    it('enqueue adds to the songs queued by hand: Play next at their front, Add to queue at their end', () => {
       let session = playing(3)
-      session = run(session, { type: 'enqueue', tracks: seeds(8, 9), placement: 'next' })
+      const context = session.queue
       session = run(session, { type: 'enqueue', tracks: seeds(7), placement: 'last' })
-      expect(trackNumbers(session.queue)).toEqual([8, 9, 2, 3, 7])
+      session = run(session, { type: 'enqueue', tracks: seeds(8, 9), placement: 'next' })
+      session = run(session, { type: 'enqueue', tracks: seeds(6), placement: 'last' })
+      expect(trackNumbers(session.manual)).toEqual([8, 9, 7, 6])
+      expect(session.queue).toBe(context)
       expect(session.playOrder).toEqual([])
     })
 
-    it('enqueue keeps playOrder in step while shuffled', () => {
+    it('enqueue leaves playOrder alone while shuffled', () => {
       let session = run(playing(3), { type: 'setShuffle', value: true, seed: 1 })
+      const order = session.playOrder
       session = run(session, { type: 'enqueue', tracks: seeds(7), placement: 'last' })
-      expect(session.playOrder.at(-1)).toBe(session.queue.at(-1)!.id)
+      expect(session.playOrder).toBe(order)
     })
 
     it('playQueueEntry jumps to the entry, putting the ones before it behind, unplayed', () => {
@@ -564,17 +572,20 @@ describe('reduceSession', () => {
       expect(currentTrack(run(session, { type: 'previous' }, 1000))).toBe(2)
     })
 
-    it('playQueueEntry keeps Play next entries it jumps past queued', () => {
+    it('playQueueEntry keeps the songs queued by hand that it jumps past', () => {
       let session = run(playing(5), { type: 'enqueue', tracks: seeds(8, 9), placement: 'next' })
-      expect(session.queue.slice(0, 2).every(entry => entry.queued)).toBe(true)
-      session = run(session, { type: 'playQueueEntry', entryId: session.queue[4]!.id })
+      session = run(session, { type: 'playQueueEntry', entryId: session.queue[2]!.id })
       expect(currentTrack(session)).toBe(4)
-      expect(trackNumbers(session.queue)).toEqual([8, 9, 5])
+      expect(trackNumbers(session.manual)).toEqual([8, 9])
+      expect(trackNumbers(session.queue)).toEqual([5])
       expect(trackNumbers(session.playedInCycle)).toEqual([1, 2, 3])
-      // A Play next entry itself is played without skipping anything.
-      session = run(session, { type: 'playQueueEntry', entryId: session.queue[1]!.id })
+      // One queued by hand is played without skipping anything.
+      session = run(session, { type: 'playQueueEntry', entryId: session.manual[1]!.id })
       expect(currentTrack(session)).toBe(9)
-      expect(trackNumbers(session.queue)).toEqual([8, 5])
+      expect(session.fromManual).toBe(true)
+      expect(trackNumbers(session.manual)).toEqual([8])
+      expect(trackNumbers(session.queue)).toEqual([5])
+      expect(trackNumbers(session.playedInCycle)).toEqual([1, 2, 3, 4])
     })
 
     it('playQueueEntry plays from the autoplay queue, skipping the queue and the suggestions before it', () => {
@@ -583,7 +594,8 @@ describe('reduceSession', () => {
       session = run(session, { type: 'playQueueEntry', entryId: session.autoplayQueue[1]!.id })
       expect(currentTrack(session)).toBe(51)
       expect(trackNumbers(session.autoplayQueue)).toEqual([52])
-      expect(trackNumbers(session.queue)).toEqual([9])
+      expect(trackNumbers(session.manual)).toEqual([9])
+      expect(session.queue).toEqual([])
       expect(trackNumbers(session.playedInCycle)).toEqual([1, 2, 3])
       expect(run(session, { type: 'playQueueEntry', entryId: 'missing' })).toBe(session)
     })
@@ -620,13 +632,13 @@ describe('reduceSession', () => {
       expect(trackNumbers(session.autoplayQueue)).toEqual([52, 50, 51])
     })
 
-    it('enqueue changes nothing once the queue would grow past QUEUE_LIMIT', () => {
+    it('enqueue changes nothing once the queue would grow past QUEUE_LIMIT, counting both lists', () => {
       const many = (count: number) => Array.from({ length: count }, (_, index) => seed(index + 1))
-      let session = run(playing(1), { type: 'enqueue', tracks: many(COMMAND_TRACK_LIMIT), placement: 'last' })
-      session = run(session, { type: 'enqueue', tracks: many(QUEUE_LIMIT - COMMAND_TRACK_LIMIT - 1), placement: 'next' })
-      expect(session.queue).toHaveLength(QUEUE_LIMIT - 1)
+      let session = run(playing(1), { type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })
+      session = run(session, { type: 'enqueue', tracks: many(QUEUE_LIMIT - COMMAND_TRACK_LIMIT), placement: 'next' })
+      expect(session.manual.length + session.queue.length).toBe(QUEUE_LIMIT - 1)
       const full = run(session, { type: 'enqueue', tracks: seeds(7), placement: 'last' })
-      expect(full.queue).toHaveLength(QUEUE_LIMIT)
+      expect(full.manual.length + full.queue.length).toBe(QUEUE_LIMIT)
       expect(run(full, { type: 'enqueue', tracks: seeds(8), placement: 'last' })).toBe(full)
       expect(run(full, { type: 'enqueue', tracks: seeds(8), placement: 'next' })).toBe(full)
       // Refused as a whole, never cut short.
@@ -646,14 +658,138 @@ describe('reduceSession', () => {
       expect(currentTrack(suggested)).toBe(1)
     })
 
-    it('clearQueue and clearHistory', () => {
-      let session = run(playing(3), { type: 'next' })
+    it('clearQueue empties the songs queued by hand only; clearHistory the history', () => {
+      let session = run(run(playing(3), { type: 'next' }), { type: 'enqueue', tracks: seeds(8), placement: 'last' })
+      expect(run(playing(3), { type: 'clearQueue' }).queue).toHaveLength(2)
       session = run(session, { type: 'clearQueue' })
-      expect(session.queue).toEqual([])
+      expect(session.manual).toEqual([])
+      expect(trackNumbers(session.queue)).toEqual([3])
       expect(run(session, { type: 'clearQueue' })).toBe(session)
       session = run(session, { type: 'clearHistory' })
       expect(session.history).toEqual([])
       expect(run(session, { type: 'clearHistory' })).toBe(session)
+    })
+  })
+
+  describe('songs queued by hand', () => {
+    it('play before the rest of the context, and playTracks keeps them after the song it starts', () => {
+      let session = run(playing(3), { type: 'enqueue', tracks: seeds(8, 9), placement: 'last' })
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(8)
+      expect(session.fromManual).toBe(true)
+      session = run(session, { type: 'playTracks', tracks: seeds(20, 21, 22), startIndex: 1, seed: 1, context: { type: 'album', id: 'b', title: 'B' } })
+      expect(currentTrack(session)).toBe(21)
+      expect(session.fromManual).toBe(false)
+      expect(trackNumbers(session.manual)).toEqual([9])
+      expect(trackNumbers(session.queue)).toEqual([22])
+      // The song queued by hand that played was heard, not part of the new context.
+      expect(trackNumbers(session.playedInCycle)).toEqual([20])
+      const order: number[] = []
+      for (let i = 0; i < 2; i += 1) {
+        session = run(session, { type: 'next' })
+        order.push(currentTrack(session)!)
+      }
+      expect(order).toEqual([9, 22])
+    })
+
+    it('never go behind the current entry, so repeat all and previous leave them out', () => {
+      let session = run(playing(2), { type: 'enqueue', tracks: seeds(8), placement: 'last' })
+      session = run(session, { type: 'setRepeat', value: 'all' })
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(8)
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(2)
+      expect(trackNumbers(session.playedInCycle)).toEqual([1])
+      expect(trackNumbers(session.history)).toEqual([1, 8])
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(1)
+      expect(trackNumbers(session.queue)).toEqual([2])
+    })
+
+    it('previous puts one queued by hand back at the front of them', () => {
+      let session = run(playing(3), { type: 'enqueue', tracks: seeds(8, 9), placement: 'last' })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'previous' }, 1000)
+      expect(currentTrack(session)).toBe(1)
+      expect(session.fromManual).toBe(false)
+      expect(trackNumbers(session.manual)).toEqual([8, 9])
+      expect(trackNumbers(session.queue)).toEqual([2, 3])
+    })
+
+    it('are taken out and moved within their own list', () => {
+      let session = run(playing(3), { type: 'enqueue', tracks: seeds(7, 8, 9), placement: 'last' })
+      const context = session.queue
+      session = run(session, { type: 'moveInQueue', entryId: session.manual[2]!.id, toIndex: 0 })
+      expect(trackNumbers(session.manual)).toEqual([9, 7, 8])
+      expect(session.queue).toBe(context)
+      session = run(session, { type: 'removeFromQueue', entryId: session.manual[1]!.id })
+      expect(trackNumbers(session.manual)).toEqual([9, 8])
+      expect(session.queue).toBe(context)
+    })
+
+    it('count toward the end-of-queue sleep timer', () => {
+      let session = run(playing(1), { type: 'enqueue', tracks: seeds(8), placement: 'last' })
+      session = run(session, { type: 'setSleepTimer', timer: { kind: 'queue' } })
+      const ended = run(session, { type: 'trackEnded', entryId: session.current!.id })
+      expect(currentTrack(ended)).toBe(8)
+      expect(ended.playing).toBe(true)
+      expect(sleepRemainingMs(session, 0)).toBe(400_000)
+    })
+  })
+
+  describe('continueFrom', () => {
+    const albumContext = { type: 'album' as const, id: 'album-b', title: 'B' }
+
+    it('makes the list the context around the song playing, without touching playback', () => {
+      let session = run(playing(3, { context: { type: 'liked', id: null, title: null } }), { type: 'enqueue', tracks: seeds(9), placement: 'last' })
+      session = run(session, { type: 'setAutoplayQueue', tracks: seeds(50) })
+      session = run(session, { type: 'seek', positionMs: 30_000 }, 2000)
+      const current = session.current!
+      const next = run(session, { type: 'continueFrom', tracks: seeds(20, 1, 21, 22), index: 1, seed: 1, context: albumContext }, 3000)
+      expect(next).toMatchObject({ current, playing: true, positionMs: 30_000, anchorAt: 2000, context: albumContext, fromManual: false })
+      expect(trackNumbers(next.queue)).toEqual([21, 22])
+      expect(trackNumbers(next.playedInCycle)).toEqual([20])
+      expect(trackNumbers(next.manual)).toEqual([9])
+      expect(next.autoplayQueue).toEqual([])
+      expect(next.history).toBe(session.history)
+      const ids = [next.current, ...next.manual, ...next.queue, ...next.playedInCycle].map(entry => entry!.id)
+      expect(new Set(ids).size).toBe(ids.length)
+      // What was queued by hand still plays first, then the new context.
+      expect(currentTrack(run(next, { type: 'next' }))).toBe(9)
+      expect(currentTrack(run(run(next, { type: 'next' }), { type: 'next' }))).toBe(21)
+    })
+
+    it('while shuffled, queues the rest of the list in a new order', () => {
+      const session = playing(3, { shuffle: true, seed: 4 })
+      const at = currentTrack(session)!
+      const tracks = seeds(20, at, 21, 22, 23)
+      const next = run(session, { type: 'continueFrom', tracks, index: 1, seed: 7, context: albumContext })
+      expect(next.current).toBe(session.current)
+      expect(trackNumbers(next.queue).sort((a, b) => a - b)).toEqual([20, 21, 22, 23])
+      expect(next.playedInCycle).toEqual([])
+      expect(next.playOrder).toHaveLength(5)
+      expect(next.playOrder[1]).toBe(session.current!.id)
+      const unshuffled = run(next, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(unshuffled.queue)).toEqual([21, 22, 23])
+      expect(trackNumbers(unshuffled.playedInCycle)).toEqual([20])
+    })
+
+    it('takes over from a song queued by hand, which then belongs to the list', () => {
+      let session = run(playing(2), { type: 'enqueue', tracks: seeds(9), placement: 'last' })
+      session = run(session, { type: 'next' })
+      expect(session.fromManual).toBe(true)
+      session = run(session, { type: 'continueFrom', tracks: seeds(8, 9, 10), index: 1, seed: 1, context: albumContext })
+      expect(session.fromManual).toBe(false)
+      expect(trackNumbers(session.queue)).toEqual([10])
+      expect(currentTrack(run(session, { type: 'previous' }, 1000))).toBe(8)
+    })
+
+    it('changes nothing unless the row is the song playing', () => {
+      const session = playing(3)
+      expect(run(session, { type: 'continueFrom', tracks: seeds(20, 21), index: 1, seed: 1, context: albumContext })).toBe(session)
+      expect(run(session, { type: 'continueFrom', tracks: seeds(1), index: 3, seed: 1, context: albumContext })).toBe(session)
+      const empty = createInitialSession()
+      expect(run(empty, { type: 'continueFrom', tracks: seeds(1), index: 0, seed: 1, context: albumContext })).toBe(empty)
     })
   })
 

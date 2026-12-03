@@ -1,0 +1,83 @@
+import { requireNativeView } from 'expo';
+import type { ComponentType } from 'react';
+import type { ColorValue } from 'react-native';
+import { Lists } from './index';
+
+/*
+ * The browse pages' controls as SwiftUI views of this module (`ios/BrowseControls.swift`), each
+ * placed in an Expo UI `Host` as one view where Expo UI built a tree of them. iOS only: null
+ * elsewhere.
+ */
+
+type NativeEvent<T> = { nativeEvent: T };
+
+export type BrowseMenuOption = { value: string; label: string };
+export type BrowseMenuSection = { title?: string; options: readonly BrowseMenuOption[] };
+
+export type TitleMenuViewProps = {
+  title: string;
+  hint: string;
+  size: number;
+  sections: readonly BrowseMenuSection[];
+  value: string;
+  textColor: ColorValue;
+  accentColor: ColorValue;
+  onSelect: (event: NativeEvent<{ value: string }>) => void;
+};
+
+export type BrowseButtonViewProps = {
+  label: string;
+  icon?: string;
+  title?: string;
+  glass?: boolean;
+  textColor: ColorValue;
+  accentColor: ColorValue;
+  onPress: () => void;
+};
+
+export type SortMenuViewProps = {
+  options: readonly BrowseMenuOption[];
+  value: string;
+  mutedColor: ColorValue;
+  onSelect: (event: NativeEvent<{ value: string }>) => void;
+};
+
+export type SearchFieldViewProps = {
+  placeholder: string;
+  initialText: string;
+  autoFocus?: boolean;
+  /** Text JavaScript puts in the field, told apart from the last by `request`. */
+  textRequest?: { request: number; text: string };
+  focusRequest: number;
+  blurRequest: number;
+  surfaceColor: ColorValue;
+  mutedColor: ColorValue;
+  radius: number;
+  onChangeText: (event: NativeEvent<{ text: string }>) => void;
+};
+
+export type GenreCardItem = {
+  id: string;
+  title: string;
+  width: number;
+  color: ColorValue;
+  cover?: { uri: string; key?: string; thumbhash?: string };
+};
+
+export type GenreGridViewProps = {
+  items: readonly GenreCardItem[];
+  columns: number;
+  surfaceColor: ColorValue;
+  quietColor: ColorValue;
+  radius: number;
+  coverRadius: number;
+  onPress: (event: NativeEvent<{ id: string }>) => void;
+};
+
+const view = <P>(name: string): ComponentType<P> | null => Lists?.setSnapshot ? requireNativeView<P>('SquirmyLists', name) : null;
+
+export const TitleMenuView = view<TitleMenuViewProps>('TitleMenuView');
+export const BrowseButtonView = view<BrowseButtonViewProps>('BrowseButtonView');
+export const SortMenuView = view<SortMenuViewProps>('SortMenuView');
+export const SearchFieldView = view<SearchFieldViewProps>('SearchFieldView');
+export const GenreGridView = view<GenreGridViewProps>('GenreGridView');

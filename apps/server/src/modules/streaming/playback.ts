@@ -1,5 +1,5 @@
 import { API_PREFIX, type PlaybackDescriptor, type PlaybackQuery, type PlaybackTiming, type StreamIntent, type StreamProfile } from '@squirmy/contracts'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, ne } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { sign, verify } from '../../lib/crypto.js'
@@ -38,13 +38,13 @@ export function signStreamUrl(fileId: string, profile: StreamProfile, userId: st
 
 /**
  * The user a stream signature was issued to, when it is intact, unexpired, for this file
- * and profile, and the user is still enabled. Null otherwise.
+ * and profile, and the user is still enabled and approved. Null otherwise.
  */
 export async function verifyStreamSignature(fileId: string, profile: StreamProfile, { exp, uid, sig }: StreamSignature): Promise<string | null> {
   const expiry = Number(exp)
   if (!uid || !sig || !Number.isInteger(expiry) || expiry * 1000 <= Date.now()) return null
   if (!verify('stream', signedMessage(fileId, profile, uid, expiry), sig)) return null
-  const [user] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, uid), isNull(users.disabledAt)))
+  const [user] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, uid), isNull(users.disabledAt), ne(users.role, 'pending')))
   return user?.id ?? null
 }
 

@@ -1,4 +1,4 @@
-import { Username, type SsoIdentity } from '@squirmy/contracts'
+import { Username, type NewAccounts, type SsoIdentity } from '@squirmy/contracts'
 import { and, count, eq } from 'drizzle-orm'
 import * as oidc from 'openid-client'
 import { getConfig } from '../../config.js'
@@ -19,7 +19,8 @@ export type SsoProvider = {
   usernameClaim: string
   groupsClaim: string
   allowedGroups: string[]
-  autoCreateUsers: boolean
+  /** Whether, and as what, someone with no account here gets one: the server's `newAccounts`. */
+  newAccounts: NewAccounts
   callbackUrl: string
 }
 
@@ -48,7 +49,7 @@ export async function ssoProvider(options: { evenIfOff?: boolean } = {}): Promis
     usernameClaim: settings.ssoUsernameClaim,
     groupsClaim: settings.ssoGroupsClaim,
     allowedGroups: parseGroups(settings.ssoAllowedGroups),
-    autoCreateUsers: settings.ssoAutoCreateUsers,
+    newAccounts: settings.newAccounts,
     callbackUrl,
   }
 }

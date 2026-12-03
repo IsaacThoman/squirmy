@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { APP_PASSWORD_LIMIT, type AppPassword, type AuthSession, type ClientDevice, type SignInMethod, type User } from '@squirmy/contracts'
 import argon2 from 'argon2'
 import { and, count, desc, eq, getTableColumns, gt, isNull, lt, ne, or, sql } from 'drizzle-orm'
-import { db, type Executor } from '../../database/client.js'
+import { db, type Executor, type Transaction } from '../../database/client.js'
 import { appPasswords, authSessions, blockedArtists, devices, ssoIdentities, users } from '../../database/schema.js'
 import type { AuthUser } from '../../lib/auth.js'
 import { AppError, conflict } from '../../lib/errors.js'
@@ -383,13 +383,15 @@ export async function insertUser(
 }
 
 /**
- * Creates a member for someone single sign-on let in, with no password, linked to their
+ * Creates an account for someone single sign-on let in, with no password, linked to their
  * provider account. The email is kept only when the provider verified it and no one has it.
  */
 export async function insertSsoUser(input: {
   username: string
   displayName: string | null
   email: string | null
+  /** `pending` while the server's new accounts wait for an admin. */
+  role: 'member' | 'pending'
   identity: { issuer: string; subject: string; claims: Record<string, unknown> }
 }): Promise<typeof users.$inferSelect> {
   return db.transaction(async (tx) => {
@@ -405,7 +407,7 @@ export async function insertSsoUser(input: {
         email: owner ? null : input.email,
         emailKey: owner ? null : key,
         passwordHash: null,
-        role: 'member',
+        role: input.role,
       }).returning()
     } catch (error) {
       return uniqueUserConflict(error)
@@ -425,4 +427,40 @@ export async function hasPassword(userId: string): Promise<boolean> {
 export async function countUsers(executor: Executor = db): Promise<number> {
   const [row] = await executor.select({ count: sql<number>`count(*)::int` }).from(users)
   return row?.count ?? 0
+}
+
+/**
+ * Fails unless another enabled admin would remain once `userId` stops being one. Holds a
+ * transaction lock so two requests cannot each remove a different last-but-one admin.
+ */
+export async function keepAnAdmin(tx: Transaction, userId: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('squirmy:admins'))`)
+  if (!await hasOtherAdmin(tx, userId)) throw conflict('The server needs at least one active admin', 'last_admin')
+}
+
+/** Whether an enabled admin other than `userId` exists. */
+export async function hasOtherAdmin(executor: Executor, userId: string): Promise<boolean> {
+  const [other] = await executor.select({ id: users.id }).from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt), ne(users.id, userId)))
+    .limit(1)
+  return !!other
+}
+
+/**
+ * Deletes an account, for an admin (`DELETE /admin/users/:id`, denying a waiting account) and
+ * for its owner (`DELETE /me`). Deleting the row takes everything that is only theirs with it:
+ * sessions, app passwords and API tokens, passkeys, two-factor, single sign-on links, share
+ * links, likes, ratings, playlists, history, settings and devices. What they gave the shared
+ * library stays: their uploads lose their uploader, as acquisition requests and webhooks
+ * their creator. The last active admin cannot be deleted. Resolves to false for no such user;
+ * the caller closes the account's sockets.
+ */
+export async function deleteAccount(userId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select().from(users).where(eq(users.id, userId)).for('update')
+    if (!current) return false
+    if (current.role === 'admin' && !current.disabledAt) await keepAnAdmin(tx, userId)
+    await tx.delete(users).where(eq(users.id, userId))
+    return true
+  })
 }

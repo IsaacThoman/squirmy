@@ -1,31 +1,41 @@
-import { isCatalogSearchKind } from '@squirmy/contracts';
-import { searchPageItems } from '@squirmy/client-core';
-import { ApiError } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions, type Viewer } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResults, type TrackSummary, type UpdateUserSettings,
+  queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
 } from '@squirmy/contracts';
-import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
-import { albumPlaceholder, awaitsTrackList, findAlbumSummary, trackListPoll } from './albums';
-import { artistPending, artistPlaceholder, findArtistSummary, pendingArtistPollMs } from './artists';
+import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholder, trackListWaitMs } from './albums';
+import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
+import { useFollowPending } from './followPending';
+import { handedOff } from './handoff';
+import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
+import type { LibraryStore } from '../library-store/store';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
 import { useTrackStore } from './library';
+import { useScreenQueries } from '../screenVisibility';
 
 const pageSize = 60;
 const searchDelayMs = 250;
-const emptyResults: SearchResults = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] };
 
-/** A query against the signed-in server. Disabled while signed out. */
+/** A query against the signed-in server, refreshed by realtime changes while its screen is in front. Disabled while signed out. */
 function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean } = {}) {
   const api = useSignedInApi();
+  useScreenQueries(queryKey);
   return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: Boolean(api) && options.enabled !== false });
 }
 
-/** A cursor-paginated list. `items` flattens the pages loaded so far. */
+const noItems: never[] = [];
+
+/**
+ * A cursor-paginated list. `items` flattens the pages loaded so far. While its screen is
+ * mounted, behind another or not, a reconnect keeps the pages the list shows.
+ */
 function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor: string | undefined) => Promise<Page<T>>, enabled = true) {
   const api = useSignedInApi();
+  useScreenQueries(queryKey);
   const query = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam }) => fetch(api!, pageParam),
@@ -33,17 +43,63 @@ function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor
     getNextPageParam: last => last.nextCursor ?? undefined,
     enabled: Boolean(api) && enabled,
   });
-  const items = query.data?.pages.flatMap(page => page.items) ?? [];
+  // Flattened once per answer, so a list built from `items` is not built again on every render.
+  const pages = query.data?.pages;
+  const items = useMemo(() => pages?.flatMap(page => page.items) ?? (noItems as T[]), [pages]);
   return { ...query, items, loadMore: () => { if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage(); } };
 }
+
+type PagedQuery<T> = ReturnType<typeof usePagedQuery<T>>;
+
+/**
+ * Songs a page shows from the library store, kept for queue rows and the lock screen as a
+ * server answer's are (`usePrime`), once the page has drawn.
+ */
+function usePrimeStored(tracks: readonly TrackSummary[] | undefined) {
+  const store = useTrackStore();
+  useEffect(() => {
+    if (tracks?.length) store.prime(tracks);
+  }, [store, tracks]);
+}
+
+/**
+ * A list the library store holds whole, in the shape of `usePagedQuery`'s answer: one page,
+ * nothing more to load. Its query stays disabled meanwhile, so the server's invalidations
+ * reach the list through the store's changes rather than a refetch of every page.
+ */
+function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefined, step?: number): StoredPages<T> {
+  // A long list is drawn a part at a time, as the server's pages were: a list of thousands of
+  // rows built at once holds the frame that opens it. Playing it takes it whole (`all`).
+  const [shown, setShown] = useState(step ?? Infinity);
+  // The page shows the rest once it has opened: a native list laid out whole once never grows
+  // again, where a step added as it scrolls laid out every row again (UIKit's list layout).
+  const showAll = useCallback(() => setShown(Infinity), []);
+  const items = useMemo(() => (stored && stored.length > shown ? stored.slice(0, shown) : stored), [shown, stored]);
+  const data = useMemo(() => items && { pages: [{ items: items as T[], nextCursor: null }], pageParams: [undefined] }, [items]);
+  if (!stored || !items || !data) return query;
+  const more = items.length < stored.length;
+  return {
+    ...query, data, items: items as T[], all: stored, status: 'success', isPending: false, isSuccess: true, isError: false, error: null,
+    isLoading: false, isFetching: false, isRefetching: false, isPlaceholderData: false,
+    hasNextPage: more, isFetchingNextPage: false, isFetchNextPageError: false,
+    // Each step at least doubles what is shown: a native list lays all of a section's rows out
+    // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
+    // square of their length; doubling makes that a handful of steps.
+    loadMore: () => { if (more && step) setShown(items.length + Math.max(step, items.length)); },
+    showAll,
+  } as StoredPages<T>;
+}
+
+/** `usePagedQuery`'s answer for a list the library store may hold whole: `all` of it, and `showAll` to show it so. */
+type StoredPages<T> = PagedQuery<T> & { all?: readonly T[]; showAll?: () => void };
 
 /** Tracks a response carries are kept for queue rows and the lock screen, so they need no second request. */
 function usePrime() {
   const tracks = useTrackStore();
-  return <T>(value: T, list: (value: T) => readonly TrackSummary[]) => {
+  return useCallback(<T>(value: T, list: (value: T) => readonly TrackSummary[]) => {
     tracks.prime(list(value));
     return value;
-  };
+  }, [tracks]);
 }
 
 /** The device's time zone, by which the server orders Home for the time of day. */
@@ -67,16 +123,12 @@ export function useMix(id: string, enabled = true) {
   return useApiQuery(queryKeys.mix(id), async api => prime(await api.radio.mix(id), mix => mix.tracks), { enabled });
 }
 
-/** Opens a song or album's mix and keeps it available by its playback context id too. */
-export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabled?: boolean } = {}) {
-  const api = useSignedInApi();
-  const queryClient = useQueryClient();
-  const prime = usePrime();
-  return useQuery({
+/** The request behind a song's or album's Similar songs mix, shared by its page and by `usePagePrefetch`. */
+function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
+  return {
     queryKey: queryKeys.similarMix(type, id),
-    enabled: enabled && Boolean(api),
-    queryFn: async ({ signal }) => {
-      const mix = await (type === 'track' ? api!.radio.trackMix(id) : api!.radio.albumMix(id));
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id));
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
@@ -84,12 +136,30 @@ export function useSimilarMix({ type, id }: MixSeed, { enabled = true }: { enabl
       }
       return mix;
     },
+  };
+}
+
+/**
+ * Opens a song or album's mix and keeps it available by its playback context id too. `quiet`:
+ * its answer does not render the caller, which reads it when it renders for its own reasons.
+ */
+export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: { enabled?: boolean; quiet?: boolean } = {}) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  useScreenQueries(queryKeys.similarMix(seed.type, seed.id));
+  return useQuery({
+    ...similarMixQuery(api!, queryClient, prime, seed), enabled: enabled && Boolean(api),
+    ...quiet ? { notifyOnChangeProps: [] } : {},
   });
 }
 
-/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order. */
+/** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
 export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
-  return usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }), enabled);
+  const stored = useStoredLibraryItems(sort);
+  const query = usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }),
+    enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /**
@@ -142,10 +212,17 @@ export function useLibraryAlbumIds(enabled: boolean) {
   }, { enabled });
 }
 
+/** Rows of Liked Songs drawn at once from the library store, and added each time the list nears its end. */
+const likedStep = 300;
+
+/** Liked Songs, newest first: from the library store once it has synced (`all` holds every song), else a page at a time. */
 export function useLikedTracks(enabled = true) {
   const prime = usePrime();
-  return usePagedQuery([...queryKeys.likes(), 'track'],
-    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled);
+  const stored = useStoredLiked();
+  usePrimeStored(enabled ? stored : undefined);
+  const query = usePagedQuery([...queryKeys.likes(), 'track'],
+    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
 export function useHistory() {
@@ -172,36 +249,93 @@ export function useAllPlaylists(enabled = true) {
   return { ...list, complete: Boolean(list.data) && !hasNextPage };
 }
 
+/**
+ * `value`, unless its request was dropped (`signal`) while it was being read: a search typed
+ * past is not kept (`prime`) for a query no one shows. TanStack Query drops a search's request
+ * when nothing shows it any more, as typing moves to the next query.
+ */
+function unlessDropped<T>(value: T, signal: AbortSignal): T {
+  if (signal.aborted) throw new ApiError(0, 'aborted', 'The search was dropped');
+  return value;
+}
+
+/** The request behind each kind of page a tile opens, shared by the page and by `usePagePrefetch`. */
+function pageQueries(api: Api, prime: ReturnType<typeof usePrime>, store: LibraryStore | null = null) {
+  // A library album's or playlist's answer is kept in the library store too, which holds what
+  // the page shows the next time it opens.
+  return {
+    album: (id: string) => ({
+      queryKey: queryKeys.album(id),
+      queryFn: async () => {
+        const album = await api.catalog.album(id);
+        store?.absorbAlbum(album);
+        return prime(album, value => value.discs.flatMap(disc => disc.tracks));
+      },
+    }),
+    artist: (id: string) => ({
+      queryKey: queryKeys.artist(id),
+      queryFn: async () => prime(await api.catalog.artist(id), artist => artist.topTracks),
+    }),
+    playlist: (id: string) => ({
+      queryKey: queryKeys.playlist(id),
+      queryFn: async () => {
+        const playlist = await api.userdata.playlist(id);
+        store?.absorbPlaylist(playlist);
+        return prime(playlist, value => value.items.map(item => item.track));
+      },
+    }),
+  };
+}
+
+/**
+ * The summary a page draws its header from until it loads: the one the tile that opened it
+ * handed over (`handOff`), found at once. Without one (a link from a song, a deep link), and
+ * with nothing of the page cached, the lists already on the phone are looked through.
+ */
+function usePagePlaceholder<T>(queryKey: readonly unknown[], id: string, handed: () => T | undefined, find: (data: unknown[]) => T | undefined): { id: string; summary: T | undefined } {
+  const queryClient = useQueryClient();
+  const [initial] = useState(() => ({
+    id,
+    summary: !id || queryClient.getQueryData(queryKey) !== undefined ? undefined
+      : handed() ?? find(queryClient.getQueryCache().getAll().map(query => query.state.data)),
+  }));
+  return initial;
+}
+
 /** `enabled: false` for a screen that may not need the album, such as a song's add-to-playlist sheet. */
 export function useAlbum(id: string, { enabled = true, background = false }: { enabled?: boolean; background?: boolean } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
-  const queryClient = useQueryClient();
-  // Looked up once per page: the header can draw from the tile that opened it.
-  const [initial] = useState(() => {
-    const summary = id && findAlbumSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
-    return { id, placeholder: summary ? albumPlaceholder(summary) : undefined };
-  });
-  // When this page began waiting for the album's songs; `checkAgain` starts a new wait.
-  const waiting = useRef<{ id: string; since: number | null }>({ id, since: null });
-  if (waiting.current.id !== id) waiting.current = { id, since: null };
+  const store = useLibraryStore();
+  // A library album opens from the device, whole: the server's answer then adds only its
+  // other versions and More by, which the store does not keep (so it is asked for at once).
+  const stored = useStoredAlbum(id);
+  // Looked up once per page: the header draws from the tile that opened it.
+  const initial = usePagePlaceholder(queryKeys.album(id), id, () => (stored ? undefined : handedOff('album', id)),
+    data => (stored ? undefined : findAlbumSummary(data, id)));
+  const [placeholder] = useState(() => initial.summary && albumPlaceholder(initial.summary));
+  useScreenQueries(queryKeys.album(id));
+  const songs = (album: AlbumDetail) => album.discs.flatMap(disc => disc.tracks);
   const query = useQuery({
-    queryKey: queryKeys.album(id),
-    queryFn: async () => prime(await api!.catalog.album(id), album => album.discs.flatMap(disc => disc.tracks)),
+    ...pageQueries(api!, prime, store).album(id),
     enabled: Boolean(api) && enabled,
-    placeholderData: initial.id === id ? initial.placeholder : undefined,
-    refetchIntervalInBackground: background,
-    // An album the server has only heard of (from search or an artist's discography) comes
-    // back without tracks while the server looks them up; a later answer has them.
-    refetchInterval: ({ state }) => {
-      const awaiting = awaitsTrackList(state.data);
-      if (awaiting) waiting.current.since ??= Date.now();
-      return trackListPoll(Date.now() - (waiting.current.since ?? Date.now()), awaiting);
-    },
+    initialData: stored,
+    initialDataUpdatedAt: 0,
+    placeholderData: initial.id === id ? placeholder : undefined,
+  });
+  // An album the server has only heard of (from search or an artist's discography) comes
+  // back without songs while the server looks them up: the page asks again with `wait`, and
+  // the server answers when they are in, for `trackListWaitMs`; Check again starts over.
+  const [round, setRound] = useState(0);
+  useFollowPending({
+    queryKey: queryKeys.album(id), pending: !query.isPlaceholderData && awaitsTrackList(query.data),
+    enabled: Boolean(api) && enabled, background, forMs: trackListWaitMs, round,
+    ask: async (wait, signal) => prime(await api!.catalog.album(id, { wait }, { signal }), songs),
+    isPending: awaitsTrackList,
   });
   const { refetch } = query;
   const checkAgain = useCallback(() => {
-    waiting.current.since = Date.now();
+    setRound(value => value + 1);
     return refetch();
   }, [refetch]);
   return { query, checkAgain };
@@ -225,31 +359,151 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
 } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
-  const queryClient = useQueryClient();
+  // A library artist's header is on the device; the rest of its page is the server's.
+  const stored = useStoredArtist(id);
   // As for albums: the header draws at once from the tile or row that opened the page.
-  const [initial] = useState(() => {
-    const summary = id && findArtistSummary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
-    return { id, placeholder: summary ? artistPlaceholder(summary) : undefined };
-  });
-  return useQuery({
-    queryKey: queryKeys.artist(id),
-    queryFn: async () => prime(await api!.catalog.artist(id), artist => artist.topTracks),
+  const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id) ?? stored);
+  const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
+  useScreenQueries(queryKeys.artist(id));
+  const query = useQuery({
+    ...pageQueries(api!, prime).artist(id),
     enabled: Boolean(api) && enabled,
-    placeholderData: initial.id === id ? initial.placeholder : undefined,
-    refetchIntervalInBackground: background,
-    // A page answered while the server still fetches the profile and discography is not
-    // final; the realtime invalidation that follows can be missed, so it is asked for again.
-    refetchInterval: query => poll && artistPending(query.state.data, query.state.dataUpdateCount) ? pendingArtistPollMs : false,
+    placeholderData: initial.id === id ? placeholder : undefined,
   });
+  // A page answered while the server still fetches the profile and discography is not
+  // final: it asks again with `wait`, answered as each part lands, should an invalidation be missed.
+  useFollowPending({
+    queryKey: queryKeys.artist(id), pending: !query.isPlaceholderData && Boolean(query.data?.detailPending),
+    enabled: Boolean(api) && enabled && poll, background, forMs: pendingArtistFollowMs,
+    ask: async (wait, signal) => prime(await api!.catalog.artist(id, { wait }, { signal }), artist => artist.topTracks),
+    isPending: artist => Boolean(artist.detailPending),
+  });
+  return query;
 }
 
 export function usePlaylistFolders(enabled: boolean) {
   return useApiQuery(queryKeys.playlistFolders(), api => api.userdata.playlistFolders(), { enabled });
 }
 
+/**
+ * A playlist's page. One the user can see opens from the library store, which the sync keeps
+ * current: the server is asked again only when the store has not heard from it lately.
+ * Another, opened from a tile, draws its header at once from the tile's summary, as an album's does.
+ */
 export function usePlaylist(id: string, enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.playlist(id), async api => prime(await api.userdata.playlist(id), playlist => playlist.items.map(item => item.track)), { enabled });
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const store = useLibraryStore();
+  const stored = useStoredPlaylist(id);
+  const [placeholder] = useState(() => {
+    if (stored || queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
+    const summary = handedOff('playlist', id);
+    return summary && playlistPlaceholder(summary);
+  });
+  useScreenQueries(queryKeys.playlist(id));
+  const query = useQuery({
+    ...pageQueries(api!, prime, store).playlist(id), enabled: Boolean(api) && enabled, placeholderData: placeholder,
+    initialData: stored,
+    initialDataUpdatedAt: store?.freshAt(),
+  });
+  const items = query.data?.items;
+  usePrimeStored(useMemo(() => (items && items === stored?.items ? items.map(item => item.track) : undefined), [items, stored]));
+  return query;
+}
+
+export type PageKind = 'album' | 'artist' | 'playlist';
+
+/**
+ * Pages fetched ahead in the background (`usePagePrefetch`'s `later`): at most `laterAtOnce` on
+ * their way, and the `laterQueued` most lately asked for waiting; older ones are dropped.
+ */
+const laterAtOnce = 2;
+const laterQueued = 8;
+const later: { run: () => Promise<unknown>; key: string }[] = [];
+let laterRunning = 0;
+
+function runLater() {
+  while (laterRunning < laterAtOnce && later.length) {
+    const next = later.shift()!;
+    laterRunning += 1;
+    void next.run().finally(() => {
+      laterRunning -= 1;
+      runLater();
+    });
+  }
+}
+
+/**
+ * Starts loading a page before it is opened, so it is there when it draws: the page a tile is
+ * about to open, as a finger lands on it, at once; with `later`, one likely to be opened next
+ * (an artist's releases on screen), a few at a time behind whatever else is loading. A page
+ * already loaded and fresh, or on its way, is not asked for again. What arrives is kept like
+ * any page, whether or not it is opened.
+ *
+ * With `availability`, an album about to be opened has its Similar songs mix asked for too, as
+ * its page would: the server makes it on the day's first request, which can take a while, and
+ * the page shows it with its songs. Not for `later`: each would have the server make a mix.
+ */
+export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewer | null }) {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const prime = usePrime();
+  const store = useLibraryStore();
+  return useCallback((kind: PageKind, id: string, { later: background = false }: { later?: boolean } = {}) => {
+    if (!api || !id) return;
+    // A playlist the library store keeps opens from it with nothing to ask. A library album
+    // is asked for its other versions and More by, with the stored page in the query meanwhile,
+    // so the page never waits on the request for what the store already has.
+    const stored = kind === 'album' ? store?.index.album(id) : kind === 'playlist' ? store?.index.playlist(id) : undefined;
+    if (kind === 'playlist' && stored) return;
+    const queries = pageQueries(api, prime, store);
+    const options = {
+      ...(kind === 'album' ? queries.album(id) : kind === 'artist' ? queries.artist(id) : queries.playlist(id)),
+      ...stored ? { initialData: stored, initialDataUpdatedAt: 0 } : {},
+    } as Parameters<typeof queryClient.prefetchQuery>[0];
+    const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery(options);
+    if (!background) {
+      void fetch();
+      if (kind === 'album' && availability && !availability.offline) {
+        // As the page decides (`albumMixAvailable`) when the album is known; else the server
+        // does, and a mix it refuses is only an error the page does not show.
+        const album = (stored as AlbumDetail | undefined) ?? queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
+        if (!album || albumMixAvailable(album, availability.viewer)) {
+          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, prime, { type: 'album', id }));
+        }
+      }
+      return;
+    }
+    const key = `${kind}:${id}`;
+    if (later.some(item => item.key === key)) return;
+    later.push({ key, run: fetch });
+    if (later.length > laterQueued) later.shift();
+    runLater();
+  }, [api, availability, prime, queryClient, store]);
+}
+
+type PagePrefetch = ReturnType<typeof usePagePrefetch>;
+let shared: PagePrefetch | null = null;
+
+/**
+ * Makes this account's `usePagePrefetch` the one `prefetchPage` calls. Tiles call that as a finger
+ * lands rather than each using the hook, which would draw every tile again whenever the account
+ * changes.
+ */
+export function useSharedPagePrefetch(availability: { offline: boolean; viewer: Viewer | null }): void {
+  const prefetch = usePagePrefetch(availability);
+  useEffect(() => {
+    shared = prefetch;
+    return () => {
+      if (shared === prefetch) shared = null;
+    };
+  }, [prefetch]);
+}
+
+/** Starts loading the page of `kind` and `id` now, as `usePagePrefetch` does (nothing while signed out). */
+export function prefetchPage(kind: PageKind, id: string): void {
+  shared?.(kind, id);
 }
 
 /** Genres with the most albums first. */
@@ -263,6 +517,7 @@ export function useGenres() {
 /** One album of each genre, for its tile's cover and color. */
 export function useGenreCovers(genres: readonly string[]) {
   const api = useSignedInApi();
+  useScreenQueries(...genres.map(genre => [...queryKeys.libraryAlbums(), 'genre', genre, 'cover']));
   return useQueries({
     queries: genres.map(genre => ({
       queryKey: [...queryKeys.libraryAlbums(), 'genre', genre, 'cover'],
@@ -275,6 +530,11 @@ export function useGenreCovers(genres: readonly string[]) {
 export function useGenreAlbums(genre: string) {
   return usePagedQuery([...queryKeys.libraryAlbums(), 'genre', genre],
     (api, cursor) => api.catalog.albums({ genre, cursor, limit: pageSize, sort: 'artist' }));
+}
+
+/** Albums of the genre picked for the user, none of them in their library: the genre page's Recommended. */
+export function useGenreRecommendations(genre: string) {
+  return useApiQuery([...queryKeys.library(), 'genres', genre, 'recommended'], async api => (await api.catalog.genreRecommendations({ genre })).albums);
 }
 
 /**
@@ -295,31 +555,48 @@ export type KeptLyrics = { lyrics: Lyrics | null | undefined; keep: (lyrics: Lyr
 /**
  * Synced or plain lyrics, or null when the server has none for the track. Kept lyrics show
  * at once and answer offline, or when the server can't be reached; online the server is
- * asked too, and its answer is kept for next time.
+ * asked too, and its answer is kept for next time. Asked unless the track's summary says there
+ * are none: one whose lyrics were never looked up (`hasLyrics: null`) has the server look, and
+ * while it still is (`pending`) the answer is not kept and the lookup is followed with `wait`.
  */
 export function useLyrics(track: TrackSummary | undefined, kept?: KeptLyrics) {
   const api = useSignedInApi();
   const stored = kept?.lyrics;
-  return useQuery({
+  const ask = async (query?: DetailQuery, options?: CallOptions): Promise<Lyrics | null> => {
+    try {
+      const lyrics = await api!.catalog.lyrics(track!.id, query, options);
+      if (!lyrics.pending) kept?.keep(lyrics);
+      return lyrics;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        kept?.keep(null);
+        return null;
+      }
+      throw error;
+    }
+  };
+  const enabled = Boolean(api) && Boolean(track) && track?.hasLyrics !== false;
+  const query = useQuery({
     queryKey: queryKeys.lyrics(track?.id ?? ''),
     queryFn: async (): Promise<Lyrics | null> => {
       if (kept?.offline && stored !== undefined) return stored;
       try {
-        const lyrics = await api!.catalog.lyrics(track!.id);
-        kept?.keep(lyrics);
-        return lyrics;
+        const lyrics = await ask();
+        return lyrics?.pending ? stored ?? lyrics : lyrics;
       } catch (error) {
-        if (error instanceof ApiError && error.status === 404) {
-          kept?.keep(null);
-          return null;
-        }
         if (stored !== undefined) return stored;
         throw error;
       }
     },
-    enabled: Boolean(api) && Boolean(track?.hasLyrics),
+    enabled,
     initialData: stored,
   });
+  useFollowPending({
+    queryKey: queryKeys.lyrics(track?.id ?? ''), pending: Boolean(query.data?.pending), enabled, forMs: LYRICS_FOLLOW_MS,
+    ask: (wait, signal) => ask({ wait }, { signal }),
+    isPending: answer => Boolean(answer?.pending),
+  });
+  return query;
 }
 
 /** The value of `value` once it has stopped changing for `delayMs`. */
@@ -332,36 +609,30 @@ function useDebounced<T>(value: T, delayMs: number): T {
   return settled;
 }
 
-/**
- * The library and catalog searches for `text`, run in parallel once typing pauses. Each
- * keeps the previous answer on screen until the new one arrives. A server without the
- * search routes yet answers 404, which counts as no results.
- */
+/** Tracks from every search kind can be used to prime playback. */
 const foundTracks = ({ tracks, lyrics, credits }: SearchResults) => [
   ...tracks, ...[...(lyrics ?? []), ...(credits ?? [])].map(({ track }) => track),
+];
+
+const searchTracks = ({ library, catalog }: SearchResponse) => [
+  ...foundTracks(library), ...(catalog ? foundTracks(catalog) : []),
 ];
 
 export function useSearch(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const search = (scope: 'library' | 'catalog') => ({
-    queryKey: [...queryKeys.search(), scope, q],
-    queryFn: async () => {
-      try {
-        return prime(await api!.search[scope]({ q, limit: 20, scope: 'server' }), foundTracks);
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return emptyResults;
-        throw error;
-      }
-    },
-    enabled: Boolean(api && q),
+  const queryKey = [...queryKeys.search(), 'combined', q];
+  useScreenQueries(queryKey);
+  const query = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.find({ q, limit: 20, scope: 'server' }, { signal }), signal), searchTracks),
+    enabled: Boolean(api && text.trim() && q),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
+    refetchInterval: ({ state }) => q === text.trim() && state.data?.catalogStatus === 'pending' && !state.error && searchPollMs,
   });
-  const library = useQuery(search('library'));
-  const catalog = useQuery(search('catalog'));
-  return { query: q, library, catalog, pending: text.trim() !== q || library.isFetching || catalog.isFetching };
+  return { term: q, query };
 }
 
 /** Rows per page of one kind of search result; the server answers at most 50. */
@@ -369,39 +640,33 @@ export const searchPageSize = 30;
 /** The contract's largest offset. */
 const lastSearchOffset = 450;
 
-type SearchPage = { offset: number; library: SearchResults | null; catalog: SearchResults | null; catalogFailed: boolean };
-/**
- * One kind of search result for a filter, page by page: each page is the library's and the
- * catalog's next `searchPageSize` of that kind, asked together once typing pauses.
- */
+type SearchPage = SearchResponse & { offset: number };
+
 export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const withCatalog = kind !== null && isCatalogSearchKind(kind);
-  return useInfiniteQuery({
-    queryKey: [...queryKeys.search(), 'pages', kind, q],
+  const queryKey = [...queryKeys.search(), 'combined-pages', kind, q];
+  useScreenQueries(queryKey);
+  const query = useInfiniteQuery({
+    queryKey,
     enabled: Boolean(api && q && kind),
     initialPageParam: 0,
-    queryFn: async ({ pageParam: offset }): Promise<SearchPage> => {
+    queryFn: async ({ pageParam: offset, signal }): Promise<SearchPage> => {
       const params = { q, limit: searchPageSize, type: kind!, offset, scope: 'server' as const };
-      const [library, catalog] = await Promise.allSettled([api!.search.library(params), withCatalog ? api!.search.catalog(params) : null]);
-      if (library.status === 'rejected' && (catalog.status === 'rejected' || !withCatalog)) throw library.reason;
-      const value = (result: PromiseSettledResult<SearchResults | null>) => (result.status === 'fulfilled' && result.value ? prime(result.value, foundTracks) : null);
-      const missing = catalog.status === 'rejected' && catalog.reason instanceof ApiError && catalog.reason.status === 404;
-      return { offset, library: value(library), catalog: value(catalog), catalogFailed: catalog.status === 'rejected' && !missing };
+      const response = prime(unlessDropped(await api!.search.find(params, { signal }), signal), searchTracks);
+      return { ...response, offset };
     },
-    getNextPageParam: (last, pages) => {
+    getNextPageParam: (last) => {
       const full = [last.library, last.catalog].some(answer => searchPageItems(answer, kind!).length >= searchPageSize);
-      // An older server ignores `offset` and answers the first page again: nothing new, so the end.
-      const earlier = new Set(pages.slice(0, -1).flatMap(page => [page.library, page.catalog].flatMap(answer => searchPageItems(answer, kind!).map(item => item.id))));
-      const fresh = [last.library, last.catalog].some(answer => searchPageItems(answer, kind!).some(item => !earlier.has(item.id)));
       const next = last.offset + searchPageSize;
-      return full && fresh && next <= lastSearchOffset ? next : undefined;
+      return last.catalogStatus !== 'pending' && full && next <= lastSearchOffset ? next : undefined;
     },
     placeholderData: keepPreviousData,
     staleTime: 60_000,
+    refetchInterval: ({ state }) => q === text.trim() && state.data?.pages.some(page => page.catalogStatus === 'pending') && !state.error && searchPollMs,
   });
+  return { term: q, query };
 }
 
 /** The most matches the library filter shows of each kind; the server answers up to this many. */
@@ -418,9 +683,10 @@ export function useLibraryMatches(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
+  useScreenQueries([...queryKeys.search(), 'library', q, libraryMatchLimit]);
   const query = useQuery({
     queryKey: [...queryKeys.search(), 'library', q, libraryMatchLimit],
-    queryFn: async () => prime(await api!.search.library({ q, limit: libraryMatchLimit }), results => results.tracks),
+    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
     enabled: Boolean(api) && [...q].length >= libraryMatchMinLength,
     placeholderData: keepPreviousData,
     staleTime: 60_000,

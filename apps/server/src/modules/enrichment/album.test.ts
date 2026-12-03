@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, externalIds, httpCache, recordings, releases, releaseTracks } from '../../database/schema.js'
+import { albums, externalIds, httpCache, mediaFiles, recordings, releases, releaseTracks } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
@@ -13,7 +13,7 @@ import { useHttpFixtures } from '../../test/http.js'
 import { albumDetail } from '../catalog/pages.js'
 import { hydrateAlbum } from './album.js'
 import { albumDetailRun, ensureAlbumDetail } from './detail.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 import { albumRow, albumStub, artistStub } from '../../test/enrichment-stubs.js'
 
 const radiohead = 'a74b1b7f-71a5-4011-9441-d0b5e4122711'
@@ -49,7 +49,7 @@ function useAlbumTests() {
   afterAll(stopJobs)
   // Recording waits out MusicBrainz's rate limit; only the budget test wants a short one.
   beforeEach(() => setDetailBudget(60_000))
-  afterAll(() => setDetailBudget(4000))
+  afterAll(() => resetDetailBudget())
   return context
 }
 
@@ -176,6 +176,24 @@ describe('album detail with owned music and merges', () => {
     await hydrateAlbum(old)
     expect(await albumRow(old)).toMatchObject({ mbid: okComputer, mergedIntoId: null, detailLevel: 2 })
     expect((await canonical(old)).tracks).toHaveLength(12)
+  })
+})
+
+describe('album detail for an album only fetched music is on', () => {
+  useAlbumTests()
+
+  it('lets an album whose only files were fetched take the group’s canonical edition', async () => {
+    // The page showed another edition when its songs were fetched; cache does not hold it there.
+    const fetched = await createAlbum({ title: 'OK Computer', mbid: okComputer, owned: true, source: 'provider:test', tracks: [{ title: 'Airbag', durationMs: 284_400 }] })
+    await db.update(releases).set({ mbid: '0a1b2c3d-0000-4000-8000-000000000002' }).where(eq(releases.id, fetched.releaseId))
+    const result = await hydrateAlbum(fetched.albumId, { force: true })
+    const { release } = await canonical(result!)
+    expect(release.mbid).toBe(okComputerCanonical)
+    // The fetched file moves with the page, so the old edition is no version the server holds.
+    const [file] = await db.select({ releaseId: mediaFiles.releaseId, releaseTrackId: mediaFiles.releaseTrackId }).from(mediaFiles).where(eq(mediaFiles.id, fetched.tracks[0]!.fileId!))
+    expect(file!.releaseId).toBe(release.id)
+    const [track] = await db.select({ title: releaseTracks.title }).from(releaseTracks).where(eq(releaseTracks.id, file!.releaseTrackId!))
+    expect(track!.title).toBe('Airbag')
   })
 })
 
@@ -367,5 +385,71 @@ describe('album detail for an owned album without a MusicBrainz edition', () => 
     const page = await albumDetail(context.userId, owned.albumId)
     expect(page).toMatchObject({ trackCount: 12, ownedTrackCount: 1, availability: 'partial' })
     expect(page.discs[0]!.tracks[0]).toMatchObject({ title: 'Airbag', availability: 'server', position: 1 })
+  })
+})
+
+describe('album detail for a page, stale-while-revalidate', () => {
+  const context = useAlbumTests()
+
+  it('answers a stale album that has a track list at once, and refreshes it behind the page', async () => {
+    const { albumId } = await albumStub({ title: 'OK Computer', artist: 'Radiohead', mbid: okComputer })
+    await updateServerSettings({ deezerEnabled: false })
+    try {
+      await albumDetailRun(albumId)
+      await db.update(albums).set({ fetchedAt: new Date(Date.now() - 31 * 86_400_000) }).where(eq(albums.id, albumId))
+      // MusicBrainz is slow to answer the refresh.
+      await db.delete(httpCache)
+      const fixtures = globalThis.fetch
+      let open: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+        await gate
+        return fixtures(...args)
+      })
+      const started = Date.now()
+      const page = await albumDetail(context.userId, albumId)
+      expect(Date.now() - started).toBeLessThan(1000)
+      expect(page.discs[0]!.tracks).toHaveLength(12)
+      expect(page.detailPending).toBeUndefined()
+
+      open()
+      // The page's visit started the refresh; it joins it.
+      await albumDetailRun(albumId)
+      expect((await albumRow(albumId)).fetchedAt!.getTime()).toBeGreaterThan(started)
+    } finally {
+      await updateServerSettings({ deezerEnabled: true })
+    }
+  })
+
+  it('holds a page that waits on a stub until its track list lands', async () => {
+    const { albumId } = await albumStub({ title: 'Miraculé', artist: 'Niro', mbid: 'a6ccb4c7-5d38-4140-8482-14fc4db43480' })
+    const fixtures = globalThis.fetch
+    let open: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      await gate
+      return fixtures(...args)
+    })
+    setDetailBudget(100)
+    const first = await albumDetail(context.userId, albumId)
+    expect(first.detailPending).toBe(true)
+    expect(first.discs).toEqual([])
+
+    const started = Date.now()
+    const waiting = albumDetail(context.userId, albumId, { waitMs: 15_000 })
+    setTimeout(open, 300)
+    const page = await waiting
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(page.discs[0]!.tracks.length).toBeGreaterThan(5)
+    await albumDetailRun(albumId)
+    // Nothing left to wait on: a wait answers at once, final.
+    const again = Date.now()
+    expect((await albumDetail(context.userId, albumId, { waitMs: 15_000 })).detailPending).toBeUndefined()
+    expect(Date.now() - again).toBeLessThan(1000)
   })
 })

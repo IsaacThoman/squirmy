@@ -51,7 +51,7 @@ export const Lyrics = memo(function Lyrics({ track, live, height }: Props) {
   return <View style={[styles.page, { height }]}>
     {lines.length
       ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} /> : <PlainLyrics key={track?.id} lines={lines} credit={credit} />
-      : <NoLyrics lyrics={lyrics} />}
+      : <NoLyrics lyrics={lyrics} hasLyrics={track?.hasLyrics} />}
   </View>;
 });
 
@@ -257,8 +257,8 @@ function PlainLyrics({ lines, credit }: { lines: readonly LyricLine[]; credit: s
  * No lines to show. Loading, none and failed look different: a failed request is not a song
  * without lyrics, and a request waiting for the connection has failed for now, too.
  */
-function NoLyrics({ lyrics }: { lyrics: ReturnType<typeof useLyrics> }) {
-  const empty = lyricsEmptyState(lyrics);
+function NoLyrics({ lyrics, hasLyrics }: { lyrics: ReturnType<typeof useLyrics>; hasLyrics: boolean | null | undefined }) {
+  const empty = lyricsEmptyState(lyrics, hasLyrics);
   if (!empty) {
     return <View style={styles.empty} accessible accessibilityLabel="Loading lyrics">
       <ActivityIndicator size="large" color={ink.muted} />

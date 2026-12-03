@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import Bench, { type CpuTimes, type FrameStats } from '../../../modules/bench';
 import { gapStats, round, topCounts, type GapStats } from './stats';
 
@@ -14,6 +15,12 @@ type ReactStats = {
   mounts: Record<string, number>;
   trackComponents: boolean;
   roots: unknown[];
+  /** The window's commits: when each happened (`performance.now()`), what it mounted and rendered. */
+  commitLog: { at: number; mounts: number; renders: number }[];
+  /** The window's commits that rendered and mounted nothing. */
+  emptyCommits: number;
+  /** When (`performance.now()`) each watched component first rendered in the window (`reactHook.js`). */
+  marks: Record<string, number>;
   reset(): void;
 };
 
@@ -36,18 +43,41 @@ export function bundleStart(): number {
 /**
  * The JavaScript thread's animation frames. A gap between two of them is the time the thread
  * was busy: a long one is a stall the user feels as a late tap or a stuck list.
+ *
+ * Paused while the app is not active: there React Native serves animation frames from a timer
+ * that fires at once, so the loop would spin (100,000 frames a second were seen) and its own
+ * work would be what the JS thread's CPU measures. Time in the background is no stall either.
  */
 class JsFrames {
   private gaps: number[] = [];
   private last = 0;
   private running = false;
+  private active = true;
+  /** Each loop's number: a frame of a loop from before the app left ends that loop. */
+  private generation = 0;
   /** The display's frame interval; the native monitor knows it, 60 Hz until then. */
   frameMs = 1000 / 60;
 
   start() {
     if (this.running) return;
     this.running = true;
+    // `unknown` until iOS says, at launch: counted as active, as the app is launched in front.
+    this.active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
+    AppState.addEventListener('change', state => {
+      const active = state === 'active';
+      if (active === this.active) return;
+      this.active = active;
+      if (active) this.loop();
+    });
+    if (this.active) this.loop();
+  }
+
+  /** A loop of frames from the next one on; a frame after the app came back starts a new run. */
+  private loop() {
+    this.last = 0;
+    const generation = ++this.generation;
     const tick = (now: number) => {
+      if (!this.active || generation !== this.generation) return;
       if (this.last) this.gaps.push(now - this.last);
       this.last = now;
       requestAnimationFrame(tick);
@@ -70,14 +100,14 @@ type Request = { url: string; bytes: number; ms: number; status: number };
 class Network {
   private requests: Request[] = [];
   private installed = false;
-  /** The bench host's own calls are not the app's. */
-  ignored: string | null = null;
+  /** The bench host's and the driver's own calls are not the app's. */
+  ignored: string[] = [];
 
   install() {
     if (this.installed) return;
     this.installed = true;
     const record = (request: Request) => {
-      if (!this.ignored || !request.url.startsWith(this.ignored)) this.requests.push(request);
+      if (!this.ignored.some(prefix => request.url.startsWith(prefix))) this.requests.push(request);
     };
     const original = globalThis.fetch;
     const counted: typeof fetch = async (input, init) => {
@@ -150,7 +180,15 @@ export type Metrics = {
   frames: FrameStats;
   js: GapStats;
   cpu: { mainMs: number; jsMs: number; processMs: number };
-  react: { commits: number; renderMs?: number; worstRenderMs?: number; renders: Record<string, number>; mounts: Record<string, number>; totalRenders: number; totalMounts: number };
+  react: {
+    commits: number; renderMs?: number; worstRenderMs?: number; renders: Record<string, number>; mounts: Record<string, number>; totalRenders: number; totalMounts: number;
+    /** Commits that rendered and mounted nothing (a frozen screen's Suspense retries, updates that came to nothing). */
+    emptyCommits: number;
+    /** The window's commits: when each happened from the window's start, what it mounted and rendered. */
+    commitLog?: { atMs: number; mounts: number; renders: number }[];
+    /** When each watched component first rendered, from the window's start: an album page's songs (`SongListPage`) and sections. */
+    marks?: Record<string, number>;
+  };
   network: ReturnType<Network['read']>;
   images: { started: number; finished: number };
   memoryMB: number;
@@ -190,9 +228,13 @@ export class Window {
       },
       react: {
         commits: react?.commits ?? 0,
+        emptyCommits: react?.emptyCommits ?? 0,
         ...(react && react.renderMs > 0 ? { renderMs: round(react.renderMs), worstRenderMs: round(react.worstRenderMs) } : {}),
         totalRenders: sum(renders),
         totalMounts: sum(mounts),
+        ...(react?.commitLog ? { commitLog: react.commitLog.map(commit => ({ atMs: round(commit.at - this.started), mounts: commit.mounts, renders: commit.renders })) } : {}),
+        ...(react?.marks && Object.keys(react.marks).length
+          ? { marks: Object.fromEntries(Object.entries(react.marks).map(([name, at]) => [name, round(at - this.started)])) } : {}),
         renders: topCounts(renders, 25),
         mounts: topCounts(mounts, 15),
       },

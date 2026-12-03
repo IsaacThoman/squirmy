@@ -100,6 +100,8 @@ describe('artwork', () => {
     // Cloudflare passes the ETag on weakened, so browsers revalidate with W/.
     expect((await app.inject({ url: `/api/v1/art/${asset.id}/300`, headers: { 'if-none-match': `W/${etag}` } })).statusCode).toBe(304)
     expect((await app.inject({ url: `/api/v1/art/${asset.id}/600`, headers: { 'if-none-match': etag } })).statusCode).toBe(200)
+    const row = await app.inject({ url: `/api/v1/art/${asset.id}/160` })
+    expect(await sharp(row.rawPayload).metadata()).toMatchObject({ width: 160, height: 160 })
     expect((await app.inject({ url: `/api/v1/art/${asset.id}/123` })).statusCode).toBe(404)
     expect((await app.inject({ url: '/api/v1/art/00000000-0000-4000-8000-000000000000/300' })).statusCode).toBe(404)
     expect((await app.inject({ url: '/api/v1/art/not-an-id/300' })).statusCode).toBe(404)

@@ -1369,11 +1369,11 @@ export class SessionClient {
 
   /**
    * `next` follows `current` on their album, in the album's order: both are played as part of
-   * it (`inAlbumContext`) and `next` was not slotted in with Play next. Such a pair is never
+   * it (`inAlbumContext`) and neither was queued by hand (`fromManual`). Such a pair is never
    * crossfaded, so an album meant to play gapless does.
    */
   private followsInAlbum(current: QueueEntry, next: QueueEntry, session: Session, predicted: Session): boolean {
-    return !next.queued && current.albumId !== null && current.albumId === next.albumId && this.inAlbumContext(current, session) && this.inAlbumContext(next, predicted)
+    return !session.fromManual && !predicted.fromManual && current.albumId !== null && current.albumId === next.albumId && this.inAlbumContext(current, session) && this.inAlbumContext(next, predicted)
   }
 
   /**

@@ -49,6 +49,11 @@ export type LibraryActions = {
   setRating: (track: TrackSummary, rating: number) => Promise<void>
   /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
   setArtistBlocked: (artist: { id: string; name: string }, blocked: boolean) => Promise<void>
+  /**
+   * Blocks or unblocks a song for this user: it stays listed, grayed out and skipped. Shows at
+   * once on every cached copy of the song, and goes back if the server refuses.
+   */
+  setTrackBlocked: (track: { id: string; title: string }, blocked: boolean) => Promise<void>
 }
 
 export const LibraryContext = createContext<LibraryActions | null>(null)

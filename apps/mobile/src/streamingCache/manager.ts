@@ -7,20 +7,23 @@ import {
   type Near, type Outlook, type Plan, type Target,
 } from './model';
 
-/** The index of the cache, for one account. Writes are synchronous so a row and its file change together. */
+/**
+ * The index of the cache, for one account. What is read at launch is read asynchronously, off
+ * the JavaScript thread; writes are synchronous so a row and its file change together.
+ */
 export type CacheIndex = {
-  load(): CacheRow[];
+  load(): Promise<CacheRow[]>;
   put(rows: readonly CacheRow[]): void;
   remove(rows: readonly Pick<CacheRow, 'trackId' | 'quality'>[]): void;
   /**
    * Every other account's rows. They stay for when that account is opened again, and count
    * toward the device's limit.
    */
-  others(): ForeignRow[];
+  others(): Promise<ForeignRow[]>;
   /** Forgets rows of other accounts. */
   removeOthers(rows: readonly ForeignRow[]): void;
   /** Every file any account's rows use; the rest of the folder can go. */
-  referencedFiles(): Set<string>;
+  referencedFiles(): Promise<Set<string>>;
 };
 
 /** The cache folder. */
@@ -34,8 +37,8 @@ export type CacheFiles = {
   fetchSmall(url: string, name: string): Promise<void>;
   remove(name: string): void;
   exists(name: string): boolean;
-  /** Every file in the folder, with its size. */
-  list(): Map<string, number>;
+  /** Every file in the folder, with its size, read off the JavaScript thread. */
+  list(): Promise<Map<string, number>>;
   uri(name: string): string;
   /** A name no other file has or will have. */
   newName(extension: string): string;
@@ -125,6 +128,8 @@ export class StreamingCache {
   /** Files whose rows are gone but which the player may still hold, by the track that holds them. */
   private readonly retired = new Map<string, string>();
   private readonly art = new Set<string>();
+  /** Bumped when a cover is kept or dropped, so readers of `artworkUri` can skip the other changes. */
+  private artVersion = 0;
   private readonly artFetches = new Map<string, Promise<string | null>>();
   /** Streams the engine fills that the cache will keep, by stream key. */
   private readonly streams = new Map<string, Stream>();
@@ -135,6 +140,15 @@ export class StreamingCache {
   private readonly listeners = new Set<() => void>();
   private readonly fileListeners = new Set<(trackId: string) => void>();
   private outlook: Outlook = nothingNear;
+  /** The index has been read; until then the cache holds nothing and fetches nothing. */
+  private loaded = false;
+  private markReady: () => void = () => undefined;
+  /**
+   * Settles once `start` has read the index (or the cache was disposed first). Until then
+   * nothing plays from the cache, so playback waits for it before choosing where a song
+   * plays from.
+   */
+  readonly ready = new Promise<void>(resolve => { this.markReady = resolve; });
   private summaryCache: { version: number; value: CacheSummary } | null = null;
   private version = 0;
   private filesVersion = 0;
@@ -165,33 +179,55 @@ export class StreamingCache {
     return this.ports.now?.() ?? Date.now();
   }
 
-  /** Loads the index and reconciles it with the folder, which the system may have emptied. */
-  start(): void {
+  /**
+   * Loads the index and reconciles it with the folder, which the system may have emptied.
+   * Both are read off the JavaScript thread, so launch does not wait for them.
+   */
+  async start(): Promise<void> {
     const { index, files, network } = this.ports;
-    const rows = index.load();
-    const onDisk = files.list();
-    const { orphans, lost, updates } = reconcile(rows, onDisk, index.referencedFiles());
-    // Another account's file the system purged is forgotten too, so it no longer counts toward the limit.
-    const others = index.others();
-    const othersLost = others.filter(row => onDisk.get(row.file) !== row.bytes);
-    if (othersLost.length) index.removeOthers(othersLost);
-    this.foreign = others.filter(row => !othersLost.includes(row));
-    if (lost.length) index.remove(lost);
-    if (updates.length) index.put(updates);
-    for (const name of [...orphans, ...lost.map(row => row.file)]) files.remove(name);
-    const kept = rows.filter(row => !lost.includes(row)).map(row => updates.find(update => keyOf(update) === keyOf(row)) ?? row);
-    this.rows = new Map(kept.map(row => [keyOf(row), row]));
-    for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphans.includes(name)) this.art.add(name);
-    this.pruneArt();
-    this.stopNetwork = network.subscribe(() => this.pump());
-    this.stopStreams = this.ports.streams?.subscribe(report => this.streamEnded(report));
-    this.changed();
-    this.pump();
+    try {
+      const [rows, onDisk, referenced, others] = await Promise.all([index.load(), files.list(), index.referencedFiles(), index.others()]);
+      if (this.disposed) return;
+      const { orphans, lost, updates } = reconcile(rows, onDisk, referenced);
+      // Another account's file the system purged is forgotten too, so it no longer counts toward the limit.
+      const othersLost = others.filter(row => onDisk.get(row.file) !== row.bytes);
+      if (othersLost.length) index.removeOthers(othersLost);
+      // Sets and maps: a purged cache can lose thousands of rows at once.
+      const othersGone = new Set(othersLost);
+      this.foreign = others.filter(row => !othersGone.has(row));
+      if (lost.length) index.remove(lost);
+      if (updates.length) index.put(updates);
+      for (const name of [...orphans, ...lost.map(row => row.file)]) files.remove(name);
+      const lostRows = new Set(lost);
+      const updated = new Map(updates.map(update => [keyOf(update), update]));
+      const kept = rows.filter(row => !lostRows.has(row)).map(row => updated.get(keyOf(row)) ?? row);
+      this.rows = new Map(kept.map(row => [keyOf(row), row]));
+      const orphaned = new Set(orphans);
+      for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphaned.has(name)) this.addArt(name);
+      this.loaded = true;
+      this.pruneArt();
+      this.stopNetwork = network.subscribe(() => this.pump());
+      this.stopStreams = this.ports.streams?.subscribe(report => this.streamEnded(report));
+      // The song playing when the outlook first arrived was played before the rows were there to mark.
+      const playing = this.outlook.role === 'active' ? this.outlook.current?.trackId : undefined;
+      if (playing) this.markPlayed(playing);
+      // What can play with no connection changed, from nothing to what the index holds. Readers
+      // see the cache from the start, empty until now, so only an index with something in it is
+      // news: an empty one re-renders nothing.
+      if (this.rows.size || this.art.size) {
+        this.filesVersion += 1;
+        this.changed();
+      }
+      this.pump();
+    } finally {
+      this.markReady();
+    }
   }
 
   /** Stops the fetches. Nothing half fetched is kept. */
   dispose(): void {
     this.disposed = true;
+    this.markReady();
     this.stopNetwork?.();
     this.stopStreams?.();
     clearTimeout(this.settleTimer);
@@ -202,6 +238,7 @@ export class StreamingCache {
 
   /** Removes what another account keeps here, when it is removed from the device. */
   forgetAccount(account: string): void {
+    if (this.afterLoad(() => this.forgetAccount(account))) return;
     const gone = this.foreign.filter(row => row.account === account);
     if (!gone.length) return;
     this.dropForeign(gone);
@@ -283,6 +320,19 @@ export class StreamingCache {
     return { ...row.descriptor, url: this.ports.files.uri(row.file), expiresAt: farFuture };
   }
 
+  /** Changes when `artworkUri` may answer differently for some cover. */
+  getArtVersion = (): number => this.artVersion;
+
+  private addArt(name: string): void {
+    if (this.art.has(name)) return;
+    this.art.add(name);
+    this.artVersion += 1;
+  }
+
+  private dropArt(name: string): void {
+    if (this.art.delete(name)) this.artVersion += 1;
+  }
+
   /** The kept cover, when one is on the device. */
   artworkUri(artworkId: string): string | null {
     const name = artName(artworkId);
@@ -296,7 +346,8 @@ export class StreamingCache {
    */
   streamKey(entry: Pick<Near, 'trackId' | 'albumId'>, quality: StreamQuality, descriptor: PlaybackDescriptor): string | null {
     const { streams, settings, downloaded } = this.ports;
-    if (!streams || this.disposed || this.held || settings.limitBytes <= 0 || downloaded(entry.trackId)) return null;
+    // Before the index is read, a file kept now would be lost when the rows arrive.
+    if (!streams || !this.loaded || this.disposed || this.held || settings.limitBytes <= 0 || downloaded(entry.trackId)) return null;
     return this.expect({ trackId: entry.trackId, albumId: entry.albumId, quality, descriptor });
   }
 
@@ -325,6 +376,7 @@ export class StreamingCache {
    * The cache fills again once the queue moves on, not straight away with what was just cleared.
    */
   clear(): void {
+    if (this.afterLoad(() => this.clear())) return;
     for (const trackId of [...this.jobs.keys()]) this.cancel(trackId);
     for (const job of this.keeping) job.cancelled = true;
     this.held = true;
@@ -339,12 +391,25 @@ export class StreamingCache {
    * once it lets go.
    */
   forget(trackIds: readonly string[]): void {
+    if (this.afterLoad(() => this.forget(trackIds))) return;
     for (const trackId of trackIds) this.cancel(trackId);
     this.drop(trackIds.flatMap(trackId => this.copies(trackId)));
     this.pump();
   }
 
   // Internals
+
+  /**
+   * Puts off a change asked for before the index was read, when the rows it changes are not
+   * there yet. True when it was put off.
+   */
+  private afterLoad(change: () => void): boolean {
+    if (this.loaded) return false;
+    void this.ready.then(() => {
+      if (this.loaded && !this.disposed) change();
+    });
+    return true;
+  }
 
   /**
    * The track's copies this player can play; with `all`, every one. The classic player passes
@@ -378,7 +443,7 @@ export class StreamingCache {
 
   /** Brings fetches and files in line with the plan. */
   private pump(): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.loaded) return;
     clearTimeout(this.settleTimer);
     clearTimeout(this.retryTimer);
     // What was learned about a track is kept only while it is near, so it is tried afresh when it comes round again.
@@ -625,7 +690,7 @@ export class StreamingCache {
     let fetch = this.artFetches.get(name);
     if (!fetch) {
       fetch = this.ports.files.fetchSmall(url, name).then(() => {
-        this.art.add(name);
+        this.addArt(name);
         return name;
       }, () => null).finally(() => this.artFetches.delete(name));
       this.artFetches.set(name, fetch);
@@ -638,7 +703,7 @@ export class StreamingCache {
     const used = new Set([...this.rows.values(), ...this.jobs.values(), ...this.keeping, ...this.foreign].map(item => item.art));
     for (const name of [...this.art]) {
       if (used.has(name)) continue;
-      this.art.delete(name);
+      this.dropArt(name);
       this.ports.files.remove(name);
     }
   }

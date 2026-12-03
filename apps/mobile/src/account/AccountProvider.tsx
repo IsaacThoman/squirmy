@@ -1,28 +1,31 @@
 import { getPasskey } from '../../modules/passkeys';
 import { ApiError, createApiClient } from '@squirmy/client-core';
-import { queryKeys, TwoFactorChallenge } from '@squirmy/contracts';
+import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import Constants from 'expo-constants';
-import { AppState, Platform } from 'react-native';
+import { AppState } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
+import { clearHandoffs } from '../data/handoff';
 import {
-  cacheMaxAgeMs, detailMaxAgeMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
+  cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
 import { HttpReach } from '../data/reachability';
+import { removeLibrary } from '../library-store/database';
 import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
-import { reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
+import { hasSession, reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
 import { clientName, fetchWithTimeout, serverFrom, type Server } from './server';
 import { clientDevice, createAccountStore, keychain, rememberUsername } from './storage';
+import { deviceNoun } from '../thisDevice';
 
 export type Api = ReturnType<typeof createApiClient>;
 
 const requestTimeoutMs = 15_000;
 /** Said on the account sheet (and sign-in) while the keychain refuses to keep the session. */
-export const unsavedSignIn = `This ${Platform.isTV ? 'Apple TV' : Platform.OS === 'ios' ? 'iPhone' : 'phone'} couldn’t save your sign-in. You’ll need to sign in again next time.`;
+export const unsavedSignIn = `This ${deviceNoun()} couldn’t save your sign-in. You’ll need to sign in again next time.`;
 
 // The app in the background counts as unfocused, so interval refetches pause there.
 focusManager.setEventListener(setFocused => {
@@ -37,10 +40,10 @@ export function createQueryClient() {
     defaultOptions: { queries: { retry: 1, staleTime: 30_000, gcTime: cacheMaxAgeMs, refetchOnWindowFocus: false } },
   });
   // Pages of one item pile up as the user browses; they are kept for a shorter time than the lists.
-  for (const root of ['album', 'artist', 'track', 'playlists']) queryClient.setQueryDefaults([root], { gcTime: detailMaxAgeMs });
+  for (const root of ['album', 'artist', 'track', 'playlists']) queryClient.setQueryDefaults([root], { gcTime: detailMemoryMs });
   queryClient.setQueryDefaults(['playlists', 'list'], { gcTime: cacheMaxAgeMs });
-  queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMaxAgeMs });
-  queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMaxAgeMs });
+  queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMemoryMs });
+  queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMemoryMs });
   return queryClient;
 }
 
@@ -50,6 +53,7 @@ function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUn
     baseUrl: serverUrl,
     getToken: () => token,
     client: clientName,
+    validate: __DEV__,
     fetch: reach ? reach.watch(fetch) : fetch,
     onUnauthorized,
   });
@@ -91,12 +95,19 @@ type AccountContextValue = {
    */
   signInWithSso: () => Promise<void>;
   signInWithPasskey: () => Promise<boolean>;
-  register: (inviteCode: string, username: string, password: string) => Promise<void>;
+  /** A new account: signed in at once, waiting for an admin first when the server says so. */
+  signUp: (username: string, password: string) => Promise<void>;
   /**
    * Signs out of the account in use: its token goes and the server is told. What it keeps on
    * the device (downloads, the streaming cache, the saved library) stays for its next sign-in.
    */
   signOut: () => void;
+  /**
+   * Deletes the account in use on the server, then forgets it here: its token, its saved
+   * library and queued hearts. `removeFiles` runs once the server has deleted it, while the
+   * account is still open, to remove its downloads and streaming cache.
+   */
+  deleteAccount: (request: DeleteAccountRequest, removeFiles?: () => void) => Promise<void>;
   /** Goes to Connect, to sign in to another server or as someone else. The account in use stays signed in. */
   addAccount: () => void;
   /** Opens a saved account: at once while it is signed in, otherwise at its sign-in. */
@@ -116,8 +127,8 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [state, dispatch] = useReducer(reduceAuth, { status: 'restoring' });
   const [reach] = useState(() => new HttpReach());
-  const server = state.status === 'signIn' || state.status === 'signedIn' ? state.server : null;
-  const token = state.status === 'signedIn' ? state.token : null;
+  const server = state.status === 'signIn' || hasSession(state) ? state.server : null;
+  const token = hasSession(state) ? state.token : null;
 
   useEffect(() => {
     void restore(queryClient, store).then(dispatch);
@@ -129,14 +140,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const told = useRef(false);
   useEffect(() => keychain.onRefused(() => setUnsaved(true)), []);
   useEffect(() => {
-    if (!unsaved || (state.status !== 'signedIn' && state.status !== 'signIn') || told.current) return;
+    if (!unsaved || (!hasSession(state) && state.status !== 'signIn') || told.current) return;
     told.current = true;
     announce(unsavedSignIn);
   }, [state.status, unsaved]);
 
-  const buster = state.status === 'signedIn' ? accountKey(state.server.url, state.user.id) : null;
-  const busterRef = useRef(buster);
-  busterRef.current = buster;
+  // The account in use, waiting for approval or not; only an approved one keeps a library.
+  const current = hasSession(state) ? accountKey(state.server.url, state.user.id) : null;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const buster = state.status === 'signedIn' ? current : null;
   const saver = useRef<CacheSaver | null>(null);
   /** A switch under way: a second tap meanwhile would read two accounts' libraries into one cache. */
   const switching = useRef(false);
@@ -165,7 +178,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const serverUrl = server?.url ?? null;
   const api = useMemo(() => serverUrl === null ? null : apiFor(serverUrl, token, requestTimeoutMs, token ? () => {
     // The server no longer takes this token: it is dropped, and the account waits for its sign-in.
-    const key = busterRef.current;
+    const key = currentRef.current;
     if (key && store.token(key) === token) store.signOut(key);
     dispatch({ type: 'unauthorized', token });
   } : undefined, reach), [reach, serverUrl, store, token]);
@@ -198,12 +211,14 @@ export function AccountProvider({ children }: PropsWithChildren) {
     const release = () => {
       saver.current?.flush();
       stopRestoring();
+      clearHandoffs();
       queryClient.clear();
       pagesRead.current = null;
     };
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
     const open = async (user: { id: string }) => {
       stopRestoring();
+      clearHandoffs();
       queryClient.clear();
       pagesRead.current = null;
       if (server) await restoreCache(queryClient, accountKey(server.url, user.id));
@@ -264,30 +279,39 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
-      register: async (inviteCode, username, password) => {
-        const response = await api!.auth.register({
-          inviteCode: inviteCode.trim() || undefined, username: username.trim(), password, device: await clientDevice(),
-        });
+      signUp: async (username, password) => {
+        const response = await api!.auth.signup({ username: username.trim(), password, device: await clientDevice() });
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       signOut: () => {
         // Best effort: the server may be unreachable, and the token is dropped here either way.
         if (token) void api?.auth.logout().catch(() => undefined);
-        if (buster) store.signOut(buster);
+        if (current) store.signOut(current);
         release();
         dispatch({ type: 'signedOut' });
       },
+      deleteAccount: async (request, removeFiles) => {
+        if (!api || !current) return;
+        await api.auth.deleteAccount(request);
+        removeFiles?.();
+        release();
+        store.remove(current);
+        removeCache(current);
+        removeLibrary(current);
+        removeAccountItems(current);
+        dispatch({ type: 'deleted' });
+      },
       addAccount: () => {
-        if (buster) release();
+        if (current) release();
         dispatch({ type: 'switchServer' });
       },
       switchTo: async key => {
         const account = store.account(key);
-        if (!account || key === buster || switching.current) return;
+        if (!account || key === current || switching.current) return;
         switching.current = true;
         const next = store.token(key);
-        if (buster) release();
+        if (current) release();
         // Every screen and the player close first, so nothing asks either server meanwhile.
         dispatch({ type: 'switching' });
         if (next) await restoreCache(queryClient, key);
@@ -297,15 +321,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
       },
       forget: key => {
         const account = store.account(key);
-        if (!account || key === buster) return;
+        if (!account || key === current) return;
         const saved = store.token(key);
         if (saved) void apiFor(account.server.url, saved, requestTimeoutMs).auth.logout().catch(() => undefined);
         store.remove(key);
         removeCache(key);
+        removeLibrary(key);
         removeAccountItems(key);
       },
     };
-  }, [accounts, api, buster, queryClient, reach, server, state, store, token, unsaved]);
+  }, [accounts, api, current, queryClient, reach, server, state, store, token, unsaved]);
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
@@ -351,7 +376,7 @@ export function useSharingEnabled(): boolean {
 /** The server's root URL, or an empty string before one is chosen. */
 export function useServerUrl(): string {
   const { state } = useAccount();
-  return state.status === 'signIn' || state.status === 'signedIn' ? state.server.url : '';
+  return state.status === 'signIn' || hasSession(state) ? state.server.url : '';
 }
 
 /** The signed-in server and user as one key, for what the app keeps per account; null while signed out. */

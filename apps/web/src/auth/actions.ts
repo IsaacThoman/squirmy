@@ -1,8 +1,10 @@
 import { ApiError } from '@squirmy/client-core'
-import { queryKeys, type User } from '@squirmy/contracts'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { queryKeys, type DeleteAccountRequest, type User } from '@squirmy/contracts'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { forgetPersistedCache } from '@/api/persist'
 import { useApi } from '@/api/services'
+import { loadFailure } from '@/components/ui/load-failure'
+import type { DeleteAccountProps } from '@/components/settings/DeleteAccountDialog'
 import { setSignedInUser, setSigningOut, setSignOutPending } from './session'
 
 /**
@@ -33,4 +35,33 @@ export function useLogout(): () => void {
     onError: () => setSigningOut(false),
   })
   return () => mutate()
+}
+
+/**
+ * Deleting the signed-in account: what it asks for, read while the dialog is open, and the
+ * deletion. Once the account is gone this browser forgets what it kept of it and sign-in
+ * says why it is showing.
+ */
+export function useAccountDeletion(open: boolean): Pick<DeleteAccountProps, 'deletion' | 'failure' | 'onDelete'> {
+  const api = useApi()
+  const queryClient = useQueryClient()
+  const deletion = useQuery({ queryKey: [...queryKeys.me(), 'deletion'], queryFn: () => api.auth.deletion(), enabled: open, gcTime: 0 })
+  return {
+    deletion: deletion.data,
+    failure: loadFailure(deletion, 'Couldn’t check what deleting your account needs'),
+    onDelete: async (request: DeleteAccountRequest) => {
+      const userId = queryClient.getQueryData<User | null>(queryKeys.me())?.id
+      // The server closes this browser's socket as it deletes the account: no "session ended" for that.
+      setSigningOut(true)
+      try {
+        await api.auth.deleteAccount(request)
+      } catch (error) {
+        setSigningOut(false)
+        throw error
+      }
+      await forgetPersistedCache(userId)
+      setSignedInUser(queryClient, null, 'deleted')
+      setSigningOut(false)
+    },
+  }
 }

@@ -23,7 +23,7 @@ function player(state: Partial<PlayerState>, moves: { detach?: SessionMoveResult
   const value: PlayerState = {
     current: { track: song, entry: { id: 'e1', trackId: song.id, albumId: null, durationMs: song.durationMs, state: 'ready' } },
     playing: true, waiting: false, blocked: false, volume: 1, volumes: {}, shuffle: false, repeat: 'off', autoplay: false, context: null,
-    queue: [], history: [], autoplayQueue: [], devices, thisDeviceId, activeDeviceId: thisDeviceId, away: null, lyrics: null,
+    manual: [], queue: [], history: [], autoplayQueue: [], devices, thisDeviceId, activeDeviceId: thisDeviceId, away: null, lyrics: null,
     detached: false, canDetach: true,
     ...state,
   }
@@ -94,6 +94,12 @@ describe('devices picker', () => {
     renderWithApp(<DeviceList player={player({ devices: [...devices, { ...desk, lastSeenAt: Date.now() }, old] }).player} />)
     const rows = screen.getAllByRole('button', { name: /Chrome on macOS/ }).map(row => row.textContent)
     expect(rows).toEqual(['Chrome on macOSWeb browser', 'Chrome on macOSWeb browser · Active 2 days ago'])
+  })
+
+  it('lists an iPad as one, not as an iPhone', () => {
+    const tablet = { id: 'tablet', name: 'Studio iPad', kind: 'ipad' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() }
+    renderWithApp(<DeviceList player={player({ devices: [...devices, tablet] }).player} />)
+    expect(screen.getByRole('button', { name: /Studio iPad/ })).toHaveTextContent('Studio iPadiPad app')
   })
 
   it('lists the other tabs of this browser once, as "Another tab", and never shows a tab number', () => {

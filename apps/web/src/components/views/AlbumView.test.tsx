@@ -220,12 +220,12 @@ describe('album page', () => {
       const { queryClient } = renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('list', { name: 'Low Tide tracks' })
       const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-      const searches = api.search.catalog.mock.calls.length + api.search.library.mock.calls.length
+      const searches = api.search.find.mock.calls.length + api.search.library.mock.calls.length
       await userEvent.click(await screen.findByRole('button', { name: 'Save to library' }))
       await waitFor(() => expect(api.userdata.like).toHaveBeenCalledWith('album', lowTide.id))
       expect(screen.getByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
       expect(invalidate).not.toHaveBeenCalled()
-      expect(api.search.catalog.mock.calls.length + api.search.library.mock.calls.length).toBe(searches)
+      expect(api.search.find.mock.calls.length + api.search.library.mock.calls.length).toBe(searches)
     })
 
     it('saves without a word: the filled heart says it', async () => {
@@ -433,6 +433,64 @@ describe('album page', () => {
     await waitFor(() => expect(startedFrom()).toEqual(['song', 'collection', 'collection']))
   })
 
+  describe('blocking a song', () => {
+    const [first, second] = blueHour.discs[0].tracks
+    /** Why the song's row is gray (its title), or null while it plays. */
+    const grayed = (title: string) => {
+      // Found by its label: an open menu hides the page from the accessibility tree.
+      const rows = document.querySelectorAll('ol[aria-label="Blue Hour tracks"] [data-slot="track-row"]')
+      const row = [...rows].find(item => within(item as HTMLElement).queryByText(title))!
+      return row.getAttribute('title')
+    }
+
+    it('blocks a song from its menu, worded like the artist’s entry: it grays at once and stays listed', async () => {
+      const { services, api } = fakeServices()
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: `More options for ${second!.title}` }))
+      expect(screen.getByRole('menuitem', { name: 'Block artist' })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Block song' }))
+      expect(api.userdata.blockTrack).toHaveBeenCalledWith(second!.id)
+      await waitFor(() => expect(grayed(second!.title)).toBe('Song blocked'))
+      expect(grayed(first!.title)).toBeNull()
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      await userEvent.click(screen.getByRole('button', { name: `More options for ${second!.title}` }))
+      // Blocked by choice, not for want of a file: nothing offers to fetch it.
+      expect(screen.queryByRole('menuitem', { name: /Wantlist/ })).toBeNull()
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Unblock song' }))
+      expect(api.userdata.unblockTrack).toHaveBeenCalledWith(second!.id)
+      await waitFor(() => expect(grayed(second!.title)).toBeNull())
+    })
+
+    it('lights the song up again when the server refuses the block', async () => {
+      const { services, api } = fakeServices()
+      api.userdata.blockTrack.mockRejectedValueOnce(new Error('No'))
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: `More options for ${second!.title}` }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Block song' }))
+      await waitFor(() => expect(api.userdata.blockTrack).toHaveBeenCalled())
+      await waitFor(() => expect(grayed(second!.title)).toBeNull())
+      expect(grayed(first!.title)).toBeNull()
+    })
+
+    it('keeps a blocked song in the album’s queue, marked blocked, plays past it, and offers no Play for it', async () => {
+      const { services, api, socket } = fakeServices()
+      api.catalog.album.mockResolvedValue({
+        ...blueHour,
+        discs: blueHour.discs.map(disc => ({ ...disc, tracks: disc.tracks.map(track => (track.id === first!.id ? { ...track, blocked: true } : track)) })),
+      })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      expect(grayed(first!.title)).toBe('Song blocked')
+      // Its row offers no Play, and a double-click does nothing, as a blocked artist's song.
+      expect(screen.queryByRole('button', { name: `Play ${first!.title}` })).toBeNull()
+      expect(screen.getByRole('button', { name: `Play ${second!.title}` })).toBeInTheDocument()
+      await userEvent.click(await albumMenuItem('Play'))
+      await waitFor(() => expect(socket.session.current?.trackId).toBe(second!.id))
+      const sent = socket.commands.findLast(command => command.type === 'playTracks')
+      expect(sent?.type === 'playTracks' && sent.tracks[0]).toMatchObject({ trackId: first!.id, blocked: true })
+    })
+  })
+
   it('credits several artists as the credit reads, each a link', async () => {
     const { services, api } = fakeServices()
     const [mira, lune] = [blueHour.artists[0]!, slowMotion.artists[0]!]
@@ -518,8 +576,15 @@ describe('album page', () => {
     expect(within(header).queryByText('Album')).toBeNull()
     expect(within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))).toBeInTheDocument()
     const tracks = blueHour.discs.flatMap(disc => disc.tracks)
-    expect(within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))).toHaveClass('uppercase')
-    expect(within(header).getByRole('img', { name: 'FLAC, lossless' })).toHaveTextContent(/^FLAC$/)
+    const facts = within(header).getByText([blueHour.genres[0], blueHour.year].filter(Boolean).join(' · '))
+    const count = within(header).getByText(songCountLabel(tracks.length, { durationMs: blueHour.durationMs }))
+    expect(count).toHaveClass('uppercase')
+    // The format is a plain line between the facts and the count, styled like the facts: the pill is Now Playing's.
+    const format = within(header).getByRole('img', { name: 'FLAC, lossless' })
+    expect(format).toHaveTextContent(/^FLAC$/)
+    expect(format.className).toBe(facts.className)
+    expect(facts.compareDocumentPosition(format) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(format.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('ends with its Similar songs, which play the mix from a song and open it in full', async () => {

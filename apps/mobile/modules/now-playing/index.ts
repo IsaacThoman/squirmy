@@ -55,7 +55,9 @@ type ExpoGlobal = { expo?: { getViewConfig?: (moduleName: string, viewName?: str
 
 export type SliderBarProps = ViewProps & {
   /** From 0 to 1. */
-  value: number;
+  value?: number;
+  /** From 0 to 1, shown in place of `value` while set; below 0 for none. `TransportSlider` gives it from the UI thread while a finger holds the bar. */
+  held?: number;
   /** While a finger drags: the track thickens. */
   active?: boolean;
   /** How far the track is pulled past an end, in points on screen, negative to the left. Back to 0, it springs back. */
@@ -64,7 +66,17 @@ export type SliderBarProps = ViewProps & {
   tint?: string;
   /** The rest of the track. */
   trackTint?: string;
+  /**
+   * The playback clock, for the scrubber: the bar shows it in place of `value` and moves with
+   * it by itself, and says the time played as its accessibility value.
+   */
+  clock?: PlaybackClock;
+  /** False while nothing can see the bar (Now Playing closed): its clock waits. Defaults to true. */
+  running?: boolean;
 };
+
+/** As `Clock` in src/player/clock.ts: `positionMs` at `at` (`Date.now()`), moving `rate` per millisecond, capped at `durationMs` when above 0. */
+export type PlaybackClock = { positionMs: number; at: number; rate: number; durationMs: number };
 
 /**
  * A thumbless `UISlider`, as Apple Music's scrubber, that only draws: it takes no touches and
@@ -105,4 +117,25 @@ export type SystemVolumeSliderProps = ViewProps & {
 export const SystemVolumeSlider: ComponentType<SystemVolumeSliderProps> | null = SystemVolume
   && (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmySystemVolume')
   ? requireNativeView<SystemVolumeSliderProps>('SquirmySystemVolume')
+  : null;
+
+export type ScrubberTimesProps = ViewProps & {
+  clock: PlaybackClock;
+  /** False while nothing can see the times (Now Playing closed): their clock waits. Defaults to true. */
+  running?: boolean;
+  /** The times' size in points, with the system text size already applied. */
+  fontSize: number;
+  color: string;
+  /** The colour while a finger scrubs (`active`), when the times also grow a little. */
+  activeColor: string;
+  active?: boolean;
+};
+
+/**
+ * The time played and the time left beside the scrubber, as text in Now Playing's style, kept
+ * by `clock` natively so nothing re-renders as the song plays. iOS only; `null` elsewhere,
+ * the TV included.
+ */
+export const ScrubberTimes: ComponentType<ScrubberTimesProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyScrubberTimes')
+  ? requireNativeView<ScrubberTimesProps>('SquirmyScrubberTimes')
   : null;

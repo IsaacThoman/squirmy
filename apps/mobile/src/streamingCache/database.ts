@@ -1,9 +1,28 @@
-import { openDatabaseSync, type SQLiteDatabase } from 'expo-sqlite';
+import { openDatabaseAsync, openDatabaseSync, type SQLiteDatabase } from 'expo-sqlite';
 import { cacheFiles } from './files';
 import type { CacheIndex } from './manager';
 import type { CacheRow } from './model';
 
+const name = 'streaming-cache.db';
+const schema = `
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS cached_tracks (
+    account TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    quality TEXT NOT NULL,
+    file TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    art TEXT,
+    bytes INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    played_at INTEGER,
+    data TEXT NOT NULL,
+    PRIMARY KEY (account, track_id, quality)
+  );
+`;
+
 let database: SQLiteDatabase | undefined;
+let opening: Promise<SQLiteDatabase> | undefined;
 
 /**
  * The streaming cache's index, in a database of its own so it never mixes with downloads.
@@ -14,34 +33,40 @@ let database: SQLiteDatabase | undefined;
  */
 function open(): SQLiteDatabase {
   if (database) return database;
-  database = openDatabaseSync('streaming-cache.db');
-  database.execSync(`
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS cached_tracks (
-      account TEXT NOT NULL,
-      track_id TEXT NOT NULL,
-      quality TEXT NOT NULL,
-      file TEXT NOT NULL,
-      file_id TEXT NOT NULL,
-      art TEXT,
-      bytes INTEGER NOT NULL,
-      added_at INTEGER NOT NULL,
-      played_at INTEGER,
-      data TEXT NOT NULL,
-      PRIMARY KEY (account, track_id, quality)
-    );
-  `);
+  database = openDatabaseSync(name);
+  database.execSync(schema);
   return database;
 }
 
-/** Every file any account's rows use. */
-export function referencedCacheFiles(): Set<string> {
+/**
+ * The same database, opened off the JavaScript thread for the reads at launch. expo-sqlite
+ * shares one connection between the two ways of opening it.
+ */
+function openAsync(): Promise<SQLiteDatabase> {
+  if (database) return Promise.resolve(database);
+  opening ??= openDatabaseAsync(name).then(async db => {
+    await db.execAsync(schema);
+    database ??= db;
+    return database;
+  }, error => {
+    opening = undefined;
+    throw error;
+  });
+  return opening;
+}
+
+function namesOf(rows: readonly { file: string; art: string | null }[]): Set<string> {
   const names = new Set<string>();
-  for (const row of open().getAllSync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks')) {
+  for (const row of rows) {
     names.add(row.file);
     if (row.art) names.add(row.art);
   }
   return names;
+}
+
+/** Every file any account's rows use. */
+export function referencedCacheFiles(): Set<string> {
+  return namesOf(open().getAllSync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks'));
 }
 
 /** Bytes and songs each account keeps in the cache, by account. */
@@ -65,32 +90,48 @@ export function removeStreamingCache(account: string): void {
   for (const row of rows) for (const name of [row.file, row.art]) if (name && !referenced.has(name)) files.remove(name);
 }
 
-/** The index of `account` (a server and user). */
+type ForeignColumns = {
+  account: string; track_id: string; quality: CacheRow['quality']; file: string; art: string | null; bytes: number; added_at: number; played_at: number | null;
+};
+
+/**
+ * The index of `account` (a server and user). What the cache reads at launch is read off the
+ * JavaScript thread; writes stay synchronous, so a row and its file change together.
+ */
 export function cacheIndex(account: string): CacheIndex {
-  const db = open();
   return {
-    load: () => db.getAllSync<{ data: string }>('SELECT data FROM cached_tracks WHERE account = ?', account).map(row => JSON.parse(row.data) as CacheRow),
-    put: rows => db.withTransactionSync(() => {
-      for (const row of rows) {
-        db.runSync(`INSERT OR REPLACE INTO cached_tracks (account, track_id, quality, file, file_id, art, bytes, added_at, played_at, data)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        account, row.trackId, row.quality, row.file, row.fileId, row.art, row.bytes, row.addedAt, row.playedAt, JSON.stringify(row));
-      }
-    }),
-    remove: rows => db.withTransactionSync(() => {
-      for (const row of rows) db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', account, row.trackId, row.quality);
-    }),
-    others: () => db.getAllSync<{ account: string; track_id: string; quality: CacheRow['quality']; file: string; art: string | null; bytes: number; added_at: number; played_at: number | null }>(
+    load: async () => (await (await openAsync()).getAllAsync<{ data: string }>('SELECT data FROM cached_tracks WHERE account = ?', account))
+      .map(row => JSON.parse(row.data) as CacheRow),
+    put: rows => {
+      const db = open();
+      db.withTransactionSync(() => {
+        for (const row of rows) {
+          db.runSync(`INSERT OR REPLACE INTO cached_tracks (account, track_id, quality, file, file_id, art, bytes, added_at, played_at, data)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          account, row.trackId, row.quality, row.file, row.fileId, row.art, row.bytes, row.addedAt, row.playedAt, JSON.stringify(row));
+        }
+      });
+    },
+    remove: rows => {
+      const db = open();
+      db.withTransactionSync(() => {
+        for (const row of rows) db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', account, row.trackId, row.quality);
+      });
+    },
+    others: async () => (await (await openAsync()).getAllAsync<ForeignColumns>(
       'SELECT account, track_id, quality, file, art, bytes, added_at, played_at FROM cached_tracks WHERE account != ?', account,
-    ).map(row => ({
+    )).map(row => ({
       account: row.account, trackId: row.track_id, quality: row.quality, file: row.file, art: row.art, bytes: row.bytes,
       addedAt: row.added_at, playedAt: row.played_at,
     })),
-    removeOthers: rows => db.withTransactionSync(() => {
-      for (const row of rows) {
-        db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', row.account, row.trackId, row.quality);
-      }
-    }),
-    referencedFiles: referencedCacheFiles,
+    removeOthers: rows => {
+      const db = open();
+      db.withTransactionSync(() => {
+        for (const row of rows) {
+          db.runSync('DELETE FROM cached_tracks WHERE account = ? AND track_id = ? AND quality = ?', row.account, row.trackId, row.quality);
+        }
+      });
+    },
+    referencedFiles: async () => namesOf(await (await openAsync()).getAllAsync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks')),
   };
 }

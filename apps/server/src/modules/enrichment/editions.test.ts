@@ -11,7 +11,7 @@ import { albumDetail } from '../catalog/pages.js'
 import { mergeAlbum } from '../matching/merge.js'
 import { hydrateAlbum } from './album.js'
 import { mergeDuplicateEditions, splitMergedEditions } from './editions.js'
-import { setDetailBudget } from './runner.js'
+import { resetDetailBudget, setDetailBudget } from './runner.js'
 
 /** Deezer's albums of SZA's SOS, as the test instance had them on 2026-11-22. */
 const sos = { standard: 383703577, deluxe: 686640951 }
@@ -38,7 +38,7 @@ describe('store editions of one release group', () => {
   })
   afterAll(stopJobs)
   beforeEach(() => setDetailBudget(60_000))
-  afterAll(() => setDetailBudget(4000))
+  afterAll(() => resetDetailBudget())
 
   it('keeps the deluxe edition a page was opened for, and folds the standard one into the group', async () => {
     const sza = await artistStub({ name: 'SZA', deezerId: 4380 })

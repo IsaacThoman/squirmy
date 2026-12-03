@@ -30,8 +30,21 @@
     mounts: {},
     trackComponents: true,
     roots: [],
+    // The window's commits, in order: when each happened and what it mounted and rendered, so
+    // a push's step can count what was drawn before its transition started.
+    commitLog: [],
+    // Commits that rendered and mounted nothing: React retrying a frozen screen's Suspense
+    // boundary, or updates that came to nothing. Thousands of them are a loop.
+    emptyCommits: 0,
+    // When in the window a watched component first rendered (`watched`): when what a page shows
+    // was drawn, such as an album page's songs and the sections under them.
+    marks: {},
+    commitAt: 0,
     reset: function () {
+      stats.marks = {};
       stats.commits = 0;
+      stats.emptyCommits = 0;
+      stats.commitLog = [];
       stats.renderMs = 0;
       stats.worstRenderMs = 0;
       stats.renders = {};
@@ -55,6 +68,22 @@
     return null;
   }
 
+  // Components whose first render in a window is marked; a test, when there is one, must also pass on its props.
+  var watched = {
+    // An album or playlist page's list, once it has songs.
+    SongListPage: function (props) {
+      return Boolean(props && props.sections && props.sections.some(function (section) { return section.songs && section.songs.tracks && section.songs.tracks.length; }));
+    },
+    AlbumFooter: null, OtherVersions: null, MoreBy: null, SimilarSongs: null, SkeletonRows: null,
+  };
+
+  function mark(name, fiber) {
+    if (!Object.prototype.hasOwnProperty.call(watched, name) || stats.marks[name] !== undefined) return;
+    var test = watched[name];
+    if (test && !test(fiber.memoizedProps)) return;
+    stats.marks[name] = stats.commitAt;
+  }
+
   function count(map, name) {
     map[name] = (map[name] || 0) + 1;
     if (stats.names) stats.names.push(name);
@@ -68,7 +97,7 @@
     while (stack.length) {
       var node = stack.pop();
       var name = nameOf(node);
-      if (name) { count(stats.mounts, name); count(stats.renders, name); }
+      if (name) { count(stats.mounts, name); count(stats.renders, name); mark(name, node); }
       var child = node.child;
       while (child) { stack.push(child); child = child.sibling; }
     }
@@ -76,7 +105,7 @@
 
   function updateTree(next, prev) {
     var name = nameOf(next);
-    if (name && (next.flags & PerformedWork) === PerformedWork) count(stats.renders, name);
+    if (name && (next.flags & PerformedWork) === PerformedWork) { count(stats.renders, name); mark(name, next); }
     // Same children as last commit: the subtree bailed out and nothing in it rendered.
     if (next.child === prev.child) return;
     var child = next.child;
@@ -116,6 +145,7 @@
         return;
       }
       var rendered = stats.rendered, mounted = stats.mounted;
+      stats.commitAt = now;
       stats.names = [];
       var prev = current.alternate;
       if (prev && prev.memoizedState && prev.memoizedState.element != null) updateTree(current, prev);
@@ -126,6 +156,8 @@
       stats.recent.push(signature);
       if (stats.recent.length > 8) stats.recent.shift();
       if (!repeat && (stats.mounted > mounted || stats.rendered - rendered > stats.smallCommit)) stats.lastContentCommitAt = now;
+      if (stats.mounted === mounted && stats.rendered === rendered) stats.emptyCommits++;
+      if (stats.commitLog.length < 500) stats.commitLog.push({ at: now, mounts: stats.mounted - mounted, renders: stats.rendered - rendered });
     },
   };
   global.__squirmyBenchReact = stats;

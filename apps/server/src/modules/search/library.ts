@@ -19,7 +19,7 @@ import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { recordingOwned } from '../catalog/availability.js'
-import { albumIsMember, recordingIsMember } from '../catalog/library.js'
+import { albumIsMember, artistIsMember, recordingIsMember } from '../catalog/library.js'
 import { searchFacetConditions } from './facets.js'
 import { searchIndexValidity } from './indexes.js'
 import { hasUnicode, prefixEnd, readings, textArray } from './keys.js'
@@ -123,9 +123,10 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
   // Also walk saves directly so numerous similar catalog rows cannot crowd them out.
   const similar = (column: string) => hasUnicode(key) ? fuzzyName(key, sql.raw(column)) : key.length >= 3 ? sql`${key} <% ${sql.raw(column)}` : sql`false`
   if (kind === 'artist') {
-    const credited = scope === 'server' ? artistOwned('a') : sql`exists (
-      select 1 from album_artists aa where aa.artist_id = a.id and ${albumIsMember('aa.album_id', userId)})`
-    const eligible = sql`a.merged_into_id is null and ${credited} ${facet}`
+    // A library artist is a hearted one, or one of the collection when it counts: a saved
+    // album or liked song does not make its artists library artists.
+    const member = scope === 'server' ? artistOwned('a') : artistIsMember('a.id', userId)
+    const eligible = sql`a.merged_into_id is null and ${member} ${facet}`
     return sql`
       with candidates as (
         (select a.id from artists a where a.name_key collate "C" >= ${key} and a.name_key collate "C" < ${end} and ${eligible} limit ${prefixCandidates})

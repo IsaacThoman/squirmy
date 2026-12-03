@@ -21,6 +21,7 @@ import { requestRecording } from '../acquisition/coverage.js'
 import { createSession } from '../auth/service.js'
 import { mergeRecording } from '../matching/merge.js'
 import { suggestAutoplay } from '../radio/suggest.js'
+import { stationPlayId } from './collection-plays.js'
 import { onPlayStart, sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, recordExternalPlay, replaceQueue } from './service.js'
 
@@ -264,7 +265,7 @@ describe('sessions', () => {
     const state = await a.state(1)
     // The four arrive in order on one socket, but not necessarily in one read: wait for the
     // last of them before checking the order.
-    // Starting an album is also a play of it, so the Library's All is invalidated: on the
+    // Starting an album is also a play of it, so the Library's All and Home are invalidated: on the
     // user's own channel, and only after the session's broadcast, never between its events.
     const all = () => a.log.slice(a.log.findIndex(([event]) => event === 'ack')).map(([event, payload]) => ({ event, payload }))
     const fromAck = () => all().filter(({ event }) => event !== 'invalidate')
@@ -273,7 +274,7 @@ describe('sessions', () => {
     expect(fromAck()[1]!.payload).toMatchObject({ version: 1, queueVersion: 1 })
     const events = all().map(({ event }) => event)
     expect(events.indexOf('invalidate')).toBeGreaterThan(events.indexOf('session:state'))
-    expect(all().find(({ event }) => event === 'invalidate')!.payload).toEqual({ keys: [['library', 'items']] })
+    expect(all().find(({ event }) => event === 'invalidate')!.payload).toEqual({ keys: [['library', 'items'], ['home']], seq: expect.stringMatching(/^\d+$/) })
     expect(state).toMatchObject({ playing: true, activeDeviceId: 'device-a-0002', current: { id: 'play-1.0', trackId: album.tracks[0]!.recordingId } })
     expect(a.lastDevices()?.find((item) => item.isActive)?.id).toBe('device-a-0002')
 
@@ -310,7 +311,33 @@ describe('sessions', () => {
     await sessionsModule.stop!()
     // A client re-sends what it has no confirmed state for after reconnecting.
     expect(await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'added')).toEqual({ ok: true, version: 2 })
-    expect((await getSnapshot(user.id)).queue.queue.map((entry) => entry.id)).toEqual(['first.1', 'first.2', 'added.0'])
+    expect((await getSnapshot(user.id)).queue.manual.map((entry) => entry.id)).toEqual(['added.0'])
+  })
+
+  it('continues from another list around the song playing, trusting its tracks like playTracks', async () => {
+    const clock = stoppedClock()
+    const a = await device('device-a-0040')
+    const liked: PlaybackContext = { type: 'liked', id: null, title: 'Liked Songs' }
+    await a.send({ type: 'playTracks', tracks: seeds().slice(1, 2), seed: 1, context: liked })
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'queued-40')
+    await a.send({ type: 'removeFromQueue', entryId: 'queued-40.0' }, 'removed-40')
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' })
+    clock.advance(5000)
+    const before = await getSnapshot(user.id)
+    const albumContext: PlaybackContext = { type: 'album', id: album.albumId, title: album.title }
+    // A track the server cannot play is dropped, and the index follows the row's track.
+    const tracks: QueueSeed[] = [{ trackId: newId(), durationMs: 1 }, ...seeds()]
+    expect(await a.send({ type: 'continueFrom', tracks, index: 2, seed: 1, context: albumContext })).toMatchObject({ ok: true })
+    const after = await getSnapshot(user.id)
+    expect(after.state).toMatchObject({ current: before.state.current, playing: true, positionMs: before.state.positionMs, anchorAt: before.state.anchorAt, context: albumContext })
+    expect(after.queue.manual).toEqual(before.queue.manual)
+    expect(after.queue.queue.map((entry) => entry.trackId)).toEqual(album.tracks.slice(2).map((track) => track.recordingId))
+    expect(after.queue.playedInCycle.map((entry) => entry.trackId)).toEqual([album.tracks[0]!.recordingId])
+    // It is a play of the album, and the edits before it are no longer undone.
+    await eventually(() => db.select({ id: collectionPlays.entityId }).from(collectionPlays).where(eq(collectionPlays.userId, user.id)), (rows) => expect(rows).toContainEqual({ id: album.albumId }))
+    expect(await a.send({ type: 'undo', commandId: 'removed-40' })).toEqual({ ok: false, error: 'nothing_to_undo' })
+    // The row's own track dropped: nothing to go on from.
+    expect(await a.send({ type: 'continueFrom', tracks, index: 0, seed: 1, context: albumContext })).toEqual({ ok: false, error: 'nothing_playable' })
   })
 
   it('enforces who may send which command', async () => {
@@ -590,13 +617,20 @@ describe('sessions', () => {
     const room = QUEUE_LIMIT - (album.tracks.length - 1) - COMMAND_TRACK_LIMIT
     const fits = [...many(room), { trackId: newId(), durationMs: 1 }]
     expect(await a.send({ type: 'enqueue', tracks: fits, placement: 'next' })).toMatchObject({ ok: true })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(QUEUE_LIMIT)
+    const queued = async () => {
+      const { queue } = await getSnapshot(user.id)
+      return queue.manual.length + queue.queue.length
+    }
+    expect(await queued()).toBe(QUEUE_LIMIT)
 
     expect(await a.send({ type: 'enqueue', tracks: many(1), placement: 'last' })).toEqual({ ok: false, error: 'queue_full' })
     expect(await a.send({ type: 'enqueue', tracks: many(2), placement: 'next' })).toEqual({ ok: false, error: 'queue_full' })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(QUEUE_LIMIT)
-    expect(await a.send({ type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })).toMatchObject({ ok: true })
-    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(COMMAND_TRACK_LIMIT - 1)
+    expect(await queued()).toBe(QUEUE_LIMIT)
+    // A new context keeps what was queued by hand, so the queue is still full.
+    expect(await a.send({ type: 'playTracks', tracks: many(2), seed: 1 })).toMatchObject({ ok: true })
+    expect((await getSnapshot(user.id)).queue.queue).toHaveLength(1)
+    expect(await a.send({ type: 'clearQueue' })).toMatchObject({ ok: true })
+    expect(await queued()).toBe(1)
   })
 
   it('acks commands past the rate limit rate_limited without applying them', async () => {
@@ -1187,7 +1221,8 @@ describe('sessions', () => {
     const b = await device('device-b-0020', { canPlay: false })
     const playedRows = () => db.select({ type: collectionPlays.entityType, id: collectionPlays.entityId, at: collectionPlays.playedAt })
       .from(collectionPlays).where(eq(collectionPlays.userId, user.id)).orderBy(collectionPlays.playedAt)
-    const itemsInvalidations = () => b.events('invalidate').filter((event) => JSON.stringify(event).includes('"items"')).length
+    // The Library and Home, each new place played moves both.
+    const itemsInvalidations = () => b.events('invalidate').filter((event) => JSON.stringify(event).includes('[["library","items"],["home"]]')).length
     const playFrom = (context: PlaybackContext, startIndex?: number): Extract<SessionCommand, { type: 'playTracks' }> =>
       ({ type: 'playTracks', tracks: seeds(), startIndex, startedFrom: startIndex === undefined ? 'collection' : 'song', seed: 1, context })
 
@@ -1199,39 +1234,54 @@ describe('sessions', () => {
     // Carrying on, pausing, resuming and skipping are not new plays.
     clock.advance(60_000)
     for (const command of [{ type: 'pause' }, { type: 'play' }, { type: 'next' }, { type: 'previous' }] as const) await a.send(command)
-    // Nor are songs started from Search, Home, a radio or the history, whatever album they are on.
-    for (const type of ['search', 'other', 'radio', 'history'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
-    await a.send(playFrom({ type: 'radio', id: `artist:${album.artist.id}`, title: 'Radio' }))
-    // A context naming no collection, or one that does not exist, records nothing either.
+    // Nor are songs started from Search, a song row on Home or the history, whatever album they are on.
+    for (const type of ['search', 'other', 'radio', 'history', 'mix'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
+    await a.send(playFrom({ type: 'other', id: 'most-played', title: 'Most played' }, 0))
+    // A context naming no place, or one that does not exist, records nothing either.
     await a.send(playFrom({ type: 'album', id: null, title: 'Album' }))
     await a.send(playFrom({ type: 'album', id: newId(), title: 'Gone' }))
+    await a.send(playFrom({ type: 'radio', id: `artist:${newId()}`, title: 'Gone' }))
+    await a.send(playFrom({ type: 'radio', id: 'preset:unknown', title: 'Unknown' }))
 
-    // Play and Shuffle on an artist, a playlist and Liked Songs each count.
+    // Play and Shuffle on an artist, a playlist, Liked Songs and a mix each count, and so do
+    // radios of an artist and a song, and a station.
     const playlistId = newId()
-    clock.advance(1000)
-    await a.send(playFrom({ type: 'artist', id: album.artist.id, title: album.artist.name }))
-    clock.advance(1000)
-    await a.send({ ...playFrom({ type: 'playlist', id: playlistId, title: 'Mix' }), shuffle: true })
-    clock.advance(1000)
-    await a.send(playFrom({ type: 'liked', id: null, title: 'Liked Songs' }))
-    const start = clock.now() - 3000
+    const mixId = newId()
+    const played: PlaybackContext[] = [
+      { type: 'artist', id: album.artist.id, title: album.artist.name },
+      { type: 'playlist', id: playlistId, title: 'Mix' },
+      { type: 'liked', id: null, title: 'Liked Songs' },
+      { type: 'mix', id: mixId, title: 'Mix 1' },
+      { type: 'radio', id: `artist:${album.artist.id}`, title: 'Radio' },
+      { type: 'radio', id: `track:${album.tracks[0]!.recordingId}`, title: null },
+      { type: 'radio', id: 'preset:mood:focus', title: 'Focus' },
+    ]
+    for (const context of played) {
+      clock.advance(1000)
+      await a.send({ ...playFrom(context), shuffle: context.type === 'playlist' })
+    }
+    const start = clock.now() - played.length * 1000
     await eventually(playedRows, (rows) => expect(rows).toEqual([
       { type: 'album', id: album.albumId, at: new Date(start - 60_000) },
       { type: 'artist', id: album.artist.id, at: new Date(start + 1000) },
       { type: 'playlist', id: playlistId, at: new Date(start + 2000) },
       { type: 'liked', id: '00000000-0000-0000-0000-000000000000', at: new Date(start + 3000) },
+      { type: 'mix', id: mixId, at: new Date(start + 4000) },
+      { type: 'artist-radio', id: album.artist.id, at: new Date(start + 5000) },
+      { type: 'track-radio', id: album.tracks[0]!.recordingId, at: new Date(start + 6000) },
+      { type: 'station', id: stationPlayId('preset:mood:focus'), at: new Date(start + 7000) },
     ]))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(4))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(8))
 
     // Starting the latest played again moves nothing, so no list is fetched again.
     clock.advance(1000)
-    await a.send(playFrom({ type: 'liked', id: null, title: 'Liked Songs' }, 0))
+    await a.send(playFrom({ type: 'radio', id: 'preset:mood:focus', title: 'Focus' }, 0))
     await eventually(playedRows, (rows) => expect(rows.at(-1)?.at).toEqual(new Date(clock.now())))
     // The album played again comes to the front.
     clock.advance(1000)
     await a.send(playFrom({ type: 'album', id: album.albumId, title: album.title }))
     await eventually(playedRows, (rows) => expect(rows.at(-1)).toEqual({ type: 'album', id: album.albumId, at: new Date(clock.now()) }))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(5))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(9))
   })
 
   it('re-anchors on engine reports that drift or stall, and ignores the rest', async () => {

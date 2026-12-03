@@ -16,9 +16,9 @@ This page explains how to connect one, the coverage modes, the policy settings, 
 
 In **Admin → Providers**:
 
-1. **Add provider**, with a name, its base URL and the shared secret you configured on the provider (at least 8 characters). The server asks it for its capabilities right away; the card shows what it reports (its name, single songs or whole albums, formats, how many requests at once) and when it last answered, or its last error. The server asks every enabled provider again every five minutes, so these stay current; a provider that stops answering then shows its error, but is not marked **Failing** for that alone. When fetches of three different tracks fail in a row with nothing delivered in between (its sign-in to its source ran out, say), the card is marked **Failing** and says since when, with the last error; the first track it delivers clears it. **Test connection** asks again. When some tracks are unavailable because it could not supply them, the card says how many, with **Retry unavailable tracks (N)** (see [Tracks a provider could not supply](#tracks-a-provider-could-not-supply)). The secret is never shown again; editing leaves it alone unless you type a new one.
+1. **Add provider**, with a name, its base URL and the shared secret you configured on the provider (at least 8 characters). The server asks it for its capabilities right away; the card shows what it reports (its name, single songs or whole albums, formats, how many requests at once) and when it last answered, or its last error. The server asks every enabled provider again every five minutes, so these stay current; a provider that stops answering then shows its error, but is not marked **Failing** for that alone. When fetches of three different tracks fail in a row with nothing delivered in between (its sign-in to its source ran out, say), the card is marked **Failing** and says since when, with the last error; the first track it delivers after that clears it. **Test connection** asks again. When some tracks are unavailable because it could not supply them, the card says how many, with **Retry unavailable tracks (N)** (see [Tracks a provider could not supply](#tracks-a-provider-could-not-supply)). The secret is never shown again; editing leaves it alone unless you type a new one.
 2. **Tell the provider where to deliver**, under **Policy → Delivery address**, when it reaches the server at another address than `PUBLIC_URL` or `http://localhost:4747` (see below).
-3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users & invites**.
+3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users**.
 
 The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files), **Kept** (files that are never deleted because someone saved, liked, queued or put them in a playlist, or played them in the last day), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
 
@@ -50,7 +50,7 @@ TOKEN=$(curl -s -X POST $SERVER/api/v1/auth/login -H 'Content-Type: application/
      -d '{"deliveryBaseUrl":"http://app:4747"}'
    ```
 
-3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users & invites**.
+3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users**.
 
 Other calls:
 
@@ -79,7 +79,9 @@ A track a provider could not supply (it found nothing, refused, or delivered the
 - you turn it off and on again, or give it a new address or secret;
 - you press **Retry unavailable tracks (N)** on its card. Use this when you fixed something the provider cannot report, such as its source's settings.
 
-Then its tracks can be checked again when someone opens an album or prepares them for playback. The old records stay, for the history, until they expire. A provider that is only busy or rate limited never makes a track unavailable: the server asks again after a few seconds, longer each time, and the request waits.
+Then its tracks can be checked again when someone opens an album or prepares them for playback. The old records stay, for the history, until they expire.
+
+An album page lists the songs of one edition, and a provider can only supply versions it carries. When MusicBrainz lists a digital release out the same day as the CD, the page shows the digital one, the edition stores sell: a CD can hold versions only it has (a solo take, a demo), which stay gray. Music fetched for an album does not tie its page to the edition it showed then; it chooses again the next time its details are refreshed. A provider that is only busy or rate limited never makes a track unavailable: the server asks again after a few seconds, longer each time, and the request waits.
 
 ### Setting the mode
 

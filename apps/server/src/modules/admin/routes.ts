@@ -2,25 +2,24 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
-  CreateInviteRequest, CreateUserRequest, DirectoryQuery, Id, queryKeys, UpdateServerSettings, UpdateUserRequest,
-  type DirectoryListing, type Invite, type InviteList, type JobQueueStats, type Ok, type ServerSettings, type SsoTestResult, type User, type UserList, type UserSecurity,
+  ApproveUserRequest, CreateUserRequest, DirectoryQuery, Id, queryKeys, UpdateServerSettings, UpdateUserRequest,
+  type DirectoryListing, type JobQueueStats, type Ok, type ServerSettings, type SsoTestResult, type User, type UserList, type UserSecurity,
 } from '@squirmy/contracts'
-import { and, asc, desc, eq, isNull, ne, sql } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { db, type Transaction } from '../../database/client.js'
-import { invites, users } from '../../database/schema.js'
+import { db } from '../../database/client.js'
+import { users } from '../../database/schema.js'
 import { requireAdmin } from '../../lib/auth.js'
-import { randomToken } from '../../lib/crypto.js'
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js'
-import { newId } from '../../lib/ids.js'
 import { getServerSettings, invalidateServerSettings, updateServerSettings } from '../../lib/settings.js'
 import { getQueueStats } from '../../jobs/index.js'
 import { disconnectSockets, invalidate } from '../../realtime/index.js'
 import { dropUserChallenges } from '../auth/challenges.js'
 import { forgetSsoDiscovery, hasSsoIdentity, ssoProvider, testSsoProvider } from '../auth/sso.js'
-import { emailKey, hashPassword, insertUser, listSessions, uniqueUserConflict, revokeAppPasswords, revokeUserSession, revokeUserSessions, toUser } from '../auth/service.js'
+import {
+  deleteAccount, emailKey, hashPassword, insertUser, keepAnAdmin, listSessions, uniqueUserConflict, revokeAppPasswords, revokeUserSession, revokeUserSessions, toUser,
+} from '../auth/service.js'
 import { listPasskeys, revokePasskeys } from '../auth/passkeys.js'
 import { disableTwoFactor, twoFactorEnabled } from '../auth/two-factor.js'
 import { markEnrichmentStale } from '../enrichment/stale.js'
@@ -35,31 +34,6 @@ const SessionParams = z.object({ id: Id, sessionId: Id })
 async function requireUserRow(id: string) {
   const [row] = await db.select({ id: users.id }).from(users).where(eq(users.id, id))
   if (!row) throw notFound('No such user')
-}
-
-/**
- * Fails unless another enabled admin would remain once `userId` stops being one. Holds a
- * transaction lock so two requests cannot each remove a different last-but-one admin.
- */
-async function keepAnAdmin(tx: Transaction, userId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('squirmy:admins'))`)
-  const [other] = await tx.select({ id: users.id }).from(users)
-    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt), ne(users.id, userId)))
-    .limit(1)
-  if (!other) throw conflict('The server needs at least one active admin', 'last_admin')
-}
-
-function toInvite(row: typeof invites.$inferSelect, usedBy: string | null): Invite {
-  return {
-    id: row.id,
-    code: row.code,
-    role: row.role,
-    canUpload: row.canUpload,
-    canAcquire: row.canAcquire,
-    expiresAt: row.expiresAt?.toISOString() ?? null,
-    usedBy,
-    createdAt: row.createdAt.toISOString(),
-  }
 }
 
 async function listDirectories(requested: string): Promise<DirectoryListing> {
@@ -100,8 +74,10 @@ export async function adminRoutes(app: FastifyInstance) {
     requireAdmin(request)
   })
 
+  // Accounts waiting for approval first, oldest first, as they joined; then everyone by name.
   app.get('/admin/users', async (): Promise<UserList> => {
-    const rows = await db.select().from(users).orderBy(asc(users.usernameKey))
+    const rows = await db.select().from(users)
+      .orderBy(sql`${users.role} = 'pending' desc`, sql`case when ${users.role} = 'pending' then ${users.createdAt} end`, asc(users.usernameKey))
     return { items: rows.map(toUser), nextCursor: null }
   })
 
@@ -122,6 +98,8 @@ export async function adminRoutes(app: FastifyInstance) {
       }
       const [current] = await tx.select().from(users).where(eq(users.id, id)).for('update')
       if (!current) throw notFound('No such user')
+      // A waiting account gets its role by approval, which says what it was approved as.
+      if (current.role === 'pending' && body.role !== undefined) throw conflict('Approve this account first', 'pending_approval')
       const losesAdmin = current.role === 'admin' && !current.disabledAt && (body.role === 'member' || body.disabled === true)
       if (losesAdmin) await keepAnAdmin(tx, id)
       const [row] = await tx.update(users).set({
@@ -150,14 +128,29 @@ export async function adminRoutes(app: FastifyInstance) {
     return toUser(updated)
   })
 
+  /** Lets a waiting account in, as what the admin picks. Denying one is deleting it. */
+  app.post('/admin/users/:id/approve', async (request): Promise<User> => {
+    const { id } = IdParams.parse(request.params)
+    const body = ApproveUserRequest.parse(request.body ?? {})
+    const [row] = await db.update(users)
+      .set({ role: body.role, canUpload: body.canUpload, canAcquire: body.canAcquire, updatedAt: new Date() })
+      .where(and(eq(users.id, id), eq(users.role, 'pending')))
+      .returning()
+    if (!row) {
+      await requireUserRow(id)
+      throw conflict('This account isn’t waiting for approval', 'not_pending')
+    }
+    // Its sockets connected while it waited, without the session; on reconnecting they get it,
+    // and the waiting screen, asking who it is, finds the account approved and opens the app.
+    await invalidate({ user: id }, [queryKeys.me()])
+    await disconnectSockets(id)
+    await invalidate('admins', [queryKeys.adminUsers()])
+    return toUser(row)
+  })
+
   app.delete('/admin/users/:id', async (request): Promise<Ok> => {
     const { id } = IdParams.parse(request.params)
-    await db.transaction(async (tx) => {
-      const [current] = await tx.select().from(users).where(eq(users.id, id)).for('update')
-      if (!current) throw notFound('No such user')
-      if (current.role === 'admin' && !current.disabledAt) await keepAnAdmin(tx, id)
-      await tx.delete(users).where(eq(users.id, id))
-    })
+    if (!await deleteAccount(id)) throw notFound('No such user')
     await disconnectSockets(id)
     await invalidate('admins', [queryKeys.adminUsers()])
     return { ok: true }
@@ -197,37 +190,6 @@ export async function adminRoutes(app: FastifyInstance) {
     return { ok: true }
   })
 
-  app.get('/admin/invites', async (): Promise<InviteList> => {
-    const redeemer = alias(users, 'redeemer')
-    const rows = await db.select({ invite: invites, usedBy: redeemer.username }).from(invites)
-      .leftJoin(redeemer, eq(redeemer.id, invites.usedBy))
-      .orderBy(desc(invites.createdAt))
-    return { items: rows.map((row) => toInvite(row.invite, row.usedBy)), nextCursor: null }
-  })
-
-  app.post('/admin/invites', async (request, reply): Promise<Invite> => {
-    const admin = requireAdmin(request)
-    const body = CreateInviteRequest.parse(request.body)
-    const [row] = await db.insert(invites).values({
-      id: newId(),
-      code: randomToken(9),
-      role: body.role,
-      canUpload: body.canUpload,
-      canAcquire: body.canAcquire,
-      createdBy: admin.id,
-      expiresAt: body.expiresInDays === null ? null : new Date(Date.now() + body.expiresInDays * 24 * 60 * 60 * 1000),
-    }).returning()
-    reply.code(201)
-    return toInvite(row!, null)
-  })
-
-  app.delete('/admin/invites/:id', async (request): Promise<Ok> => {
-    const { id } = IdParams.parse(request.params)
-    const deleted = await db.delete(invites).where(eq(invites.id, id)).returning({ id: invites.id })
-    if (deleted.length === 0) throw notFound('No such invite')
-    return { ok: true }
-  })
-
   app.get('/admin/settings', async (): Promise<ServerSettings> => getServerSettings())
 
   app.patch('/admin/settings', async (request): Promise<ServerSettings> => {
@@ -253,7 +215,9 @@ export async function adminRoutes(app: FastifyInstance) {
     // Owned by the sonic module: analysis switched on starts now.
     await queueSonicSweep(before, settings)
     await invalidate('admins', [queryKeys.admin()])
-    if (before.ssoEnabled !== settings.ssoEnabled || before.ssoName !== settings.ssoName || before.passwordLoginDisabled !== settings.passwordLoginDisabled) {
+    // Sign-in screens, and the waiting screens of accounts still to be approved, read these from the setup status.
+    const signIn = ['ssoEnabled', 'ssoName', 'passwordLoginDisabled', 'newAccounts', 'pendingMessage'] as const
+    if (signIn.some((key) => before[key] !== settings[key])) {
       await invalidate('all', [queryKeys.setupStatus()])
     }
     // Clients read the switch from the setup status, and Home and the wantlist answer

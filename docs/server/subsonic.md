@@ -8,7 +8,7 @@ By default, Subsonic apps sync **your library**, and only the parts of it with a
 
 - **Albums**: the albums you added to your library in Squirmy (your uploads included), once at least one of their songs has a file, and with the setting on the server's collection (music scanned from your folders, uploaded or imported). An album you added shows only the songs that have arrived so far.
 - **Songs**: the songs you added and the songs of albums you added, when they have a file, and with the setting on the collection's.
-- **Artists**: those credited on the albums or songs above.
+- **Artists**: those credited on the albums or songs above, since Subsonic apps reach albums through their artists. (In Squirmy's own apps an artist is in your library only when you heart it.)
 
 Music the server fetched only because someone played it is not in anyone's library, so it stays out of albums, artists, search, random songs and genres. Once your server streams through a provider, Subsonic apps therefore show fewer albums than they used to: your library, not everything that was ever played. Add an album to your library in Squirmy's web or phone app to see it in Subsonic apps too. Each person sees their own additions; the collection is shared, and searching with a query finds all of it.
 
@@ -80,7 +80,7 @@ Requests can be GET or form POST, with or without `.view`, and answers come as X
 - **Similar songs and artists** use Squirmy's sonic analysis and radio, limited to your library. `getSonicSimilarTracks` ranks by audio similarity. `findSonicPath` orders intermediate songs between the requested endpoints. When a seed has no analysis, radio can suggest related songs with a similarity score of `-1` to indicate that no audio score is available.
 - **Lyrics** are line-synced by default. Send `enhanced=true` to `getLyricsBySongId` for word cues and translations when the source provided them.
 - **ReplayGain** values on songs are Squirmy's loudness measurements (or the file's own tags until a file is measured), relative to -18 LUFS.
-- **Song metadata** includes integer BPM and tagged moods, MusicBrainz IDs, role-based `contributors` and `displayComposer`, plus `works` and `movements` when available. `explicitStatus` is `explicit`, `clean` or an empty string when unknown. For a user with [explicit content](./users.md#explicit-content) off, explicit songs are left out of every answer, and `stream` and `download` refuse them with error 50; songs by artists the user has blocked are omitted and refused the same way. File comments are available as `comment`.
+- **Song metadata** includes integer BPM and tagged moods, MusicBrainz IDs, role-based `contributors` and `displayComposer`, plus `works` and `movements` when available. `explicitStatus` is `explicit`, `clean` or an empty string when unknown. For a user with [explicit content](./users.md#explicit-content) off, explicit songs are left out of every answer, and `stream` and `download` refuse them with error 50; songs the user has blocked, and songs by artists they have blocked, are omitted and refused the same way. File comments are available as `comment`.
 
 ### Streaming and transcoding
 
@@ -96,7 +96,7 @@ By default an app gets the original file, with byte ranges, so seeking works.
 
 Apps that negotiate streaming send their client profiles to `getTranscodeDecision`. Squirmy checks the advertised containers, codecs, limits and the account’s Wi-Fi streaming quality, since the request carries no network type. It can select HTTP streaming profiles including AAC, Opus and FLAC in fragmented MP4. If the decision requires a transcode, pass its `transcodeParams` to `getTranscodeStream` with the same media ID. The `offset` is in seconds. Negotiated streams use the shared encoder queue at playback priority by default.
 
-Cover art is served as the original when `size` is omitted or zero. A sized request gets a square rendition at the nearest of 96, 300, 600 and 1200 pixels at or above the request, capped at 1200. It gets JPEG by default and WebP when its `Accept` header explicitly allows `image/webp`. JPEG renditions are generated on first request and cached.
+Cover art is served as the original when `size` is omitted or zero. A sized request gets a square rendition at the nearest of 96, 160, 300, 600 and 1200 pixels at or above the request, capped at 1200. It gets JPEG by default and WebP when its `Accept` header explicitly allows `image/webp`. JPEG renditions are generated on first request and cached.
 
 A cover that cannot be served right now (its download failed within the last hour, or its file is gone and cannot be rebuilt) is left out of `coverArt` and the image URLs rather than handed out to fail. A song then shows its file's embedded picture if it has one.
 

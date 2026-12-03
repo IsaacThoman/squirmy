@@ -71,7 +71,7 @@ curl http://localhost:4747/ready
    - choose **Add another** to add a second folder. A folder that is already listed is marked **Already added** instead of being added twice.
 4. **You're all set**: choose **Start listening**.
 
-Everyone else joins by invite. See [Users and access](./users.md).
+Everyone else signs up from the sign-in page and waits for you to approve them, or you add them yourself. See [Users and access](./users.md).
 
 ## What happens during the first scan
 

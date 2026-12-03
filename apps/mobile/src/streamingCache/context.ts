@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { StreamingCache } from './manager';
 import { defaultLimitBytes } from './model';
+import { useShownSubscription } from '../screenVisibility';
 
 type Value = {
   /** Null while signed out. */
@@ -21,17 +22,11 @@ export function useStreamingCache(): StreamingCache | null {
 /** Re-renders when a cached file arrives or goes. */
 export function useCacheFilesVersion(): number {
   const cache = useStreamingCache();
-  return useSyncExternalStore(cache?.subscribe ?? noSubscription, cache?.getFilesVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(cache?.subscribe ?? noSubscription), cache?.getFilesVersion ?? noVersion);
 }
 
 /** Whether the track has a cached file; re-renders only when that changes. */
 export function useCached(trackId: string | undefined): boolean {
   const cache = useStreamingCache();
-  return useSyncExternalStore(cache?.subscribe ?? noSubscription, () => Boolean(trackId && cache?.has(trackId)));
-}
-
-/** The local copy of a cover, when one was kept with a cached track. */
-export function useCachedArtwork(artworkId: string | undefined): string | null {
-  const cache = useStreamingCache();
-  return useSyncExternalStore(cache?.subscribe ?? noSubscription, () => artworkId ? cache?.artworkUri(artworkId) ?? null : null);
+  return useSyncExternalStore(useShownSubscription(cache?.subscribe ?? noSubscription), () => Boolean(trackId && cache?.has(trackId)));
 }
