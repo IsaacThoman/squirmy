@@ -78,6 +78,13 @@
   };
 
   function mark(name, fiber) {
+    if (name === 'SongListPage' && fiber.memoizedProps && Array.isArray(fiber.memoizedProps.rails)) {
+      var rails = fiber.memoizedProps.rails;
+      for (var i = 0; i < rails.length; i++) {
+        if (rails[i] && rails[i].id === 'versions' && stats.marks.OtherVersions === undefined) stats.marks.OtherVersions = stats.commitAt;
+        if (rails[i] && rails[i].id === 'more-by' && stats.marks.MoreBy === undefined) stats.marks.MoreBy = stats.commitAt;
+      }
+    }
     if (!Object.prototype.hasOwnProperty.call(watched, name) || stats.marks[name] !== undefined) return;
     var test = watched[name];
     if (test && !test(fiber.memoizedProps)) return;
