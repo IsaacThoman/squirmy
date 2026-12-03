@@ -1,4 +1,4 @@
-import { canFetch } from '@squirmy/client-core';
+import { canFetch, homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo } from 'react';
@@ -92,7 +92,7 @@ export function HomeScreen() {
       const seeAll = target && target !== 'server' ? () => open(target.page, target.id) : undefined;
       if (collections) {
         const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
-        return <Shelf<Collection | StationSummary | null> key={section.id} title={section.title} items={seeAll ? [...collections, null] : collections}
+        return <Shelf<Collection | StationSummary | null> key={section.id} title={homeSectionTitled(section) ? section.title : undefined} items={seeAll ? [...collections, null] : collections}
           keyOf={item => item === null ? 'see-all' : 'preset' in item ? item.id : item.key} lift={hero ? 60 : 40}
           render={(item, at) => {
             const preferred = first.preferred && hero && at === 0;
