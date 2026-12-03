@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListItem, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { coverArt, collectionTile, noteSection, rowsSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
@@ -28,6 +29,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const listId = useListId('search');
   const theme = useListTheme();
   const source = useArtworkSources();
+  const markOf = useCollectionMarks();
   const runs = useMemo(() => resultRuns(shown), [shown]);
   const songSections = useMemo(() => runs.flatMap(run => run.kind !== 'songs' ? [] : [{
     id: run.id,
@@ -59,7 +61,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
       const tiles = run.items.map(item => {
         const collection = collectionDim(resultCollection(item, link));
         const failed = item.type === 'artist' && radioFailed(item.artist.id);
-        const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item, failed).length > 0 });
+        const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item, failed).length > 0, mark: markOf(collection) });
         return stale ? { ...tile, disabled: true } : tile;
       });
       const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter });
@@ -68,7 +70,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     }
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
     return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, menuFor, radioFailed, rows.ids, rows.items, runs, source, stale]);
+  }, [bottomInset, collectionDim, link, markOf, menuFor, radioFailed, rows.ids, rows.items, runs, source, stale]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {
