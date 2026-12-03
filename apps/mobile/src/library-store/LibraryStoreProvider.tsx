@@ -77,8 +77,10 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   // Open pages follow what a pull brought, so they need not ask the server themselves. Only
   // pulls: this device's own patches already reached the cached pages through `applyChanges`.
   // A page changed here since the pull asked the server (an edit shown before the server has
-  // it) keeps what it shows: the store's copy may predate the edit. Pages the store keeps are
-  // not saved apart in the persisted cache, where an older copy would be read before them.
+  // it) keeps what it shows: the store's copy may predate the edit. Playlists the store keeps
+  // are not saved apart in the persisted cache, where an older copy would be read before them;
+  // a library album's saved page stays for its other versions and More by, the only parts of
+  // it read back once the store has the album (`restorePages`).
   useEffect(() => store?.onPulled(({ albums, playlists, askedAt }) => {
     const index = store.index;
     const untouched = (key: readonly unknown[]) => (queryClient.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt;
@@ -92,7 +94,7 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
       const playlist = index.playlist(id);
       if (playlist && untouched(queryKeys.playlist(id))) queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(id), current => current && playlist);
     }
-    forgetSavedPages(key => store.covers(key));
+    forgetSavedPages(key => key[0] !== 'album' && store.covers(key));
   }), [queryClient, store]);
 
   useEffect(() => {
