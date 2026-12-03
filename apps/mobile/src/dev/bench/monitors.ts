@@ -19,6 +19,8 @@ type ReactStats = {
   commitLog: { at: number; mounts: number; renders: number }[];
   /** The window's commits that rendered and mounted nothing. */
   emptyCommits: number;
+  /** When (`performance.now()`) each watched component first rendered in the window (`reactHook.js`). */
+  marks: Record<string, number>;
   reset(): void;
 };
 
@@ -184,6 +186,8 @@ export type Metrics = {
     emptyCommits: number;
     /** The window's commits: when each happened from the window's start, what it mounted and rendered. */
     commitLog?: { atMs: number; mounts: number; renders: number }[];
+    /** When each watched component first rendered, from the window's start: an album page's songs (`SongListPage`) and sections. */
+    marks?: Record<string, number>;
   };
   network: ReturnType<Network['read']>;
   images: { started: number; finished: number };
@@ -229,6 +233,8 @@ export class Window {
         totalRenders: sum(renders),
         totalMounts: sum(mounts),
         ...(react?.commitLog ? { commitLog: react.commitLog.map(commit => ({ atMs: round(commit.at - this.started), mounts: commit.mounts, renders: commit.renders })) } : {}),
+        ...(react?.marks && Object.keys(react.marks).length
+          ? { marks: Object.fromEntries(Object.entries(react.marks).map(([name, at]) => [name, round(at - this.started)])) } : {}),
         renders: topCounts(renders, 25),
         mounts: topCounts(mounts, 15),
       },

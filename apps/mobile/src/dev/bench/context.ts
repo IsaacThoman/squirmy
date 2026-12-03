@@ -170,13 +170,21 @@ export class Ctx {
    * as `library`), so the next screen that reads them asks the server: the "cold" condition.
    */
   forget(...parts: string[]) {
+    // And the pages saved on the device, which an opened page reads back.
+    forgetSavedPages(this.forgetInMemory(...parts));
+  }
+
+  /**
+   * Forgets the queries whose key mentions any of `parts` in memory only: the next screen that
+   * reads them finds what is saved on the device, as after a relaunch. Returns the key test.
+   */
+  forgetInMemory(...parts: string[]) {
     const matches = (queryKey: readonly unknown[]) => {
       const key = JSON.stringify(queryKey);
       return parts.some(part => key.includes(part));
     };
     this.deps.queryClient.removeQueries({ predicate: query => matches(query.queryKey) });
-    // And the pages saved on the device, which an opened page reads back.
-    forgetSavedPages(matches);
+    return matches;
   }
 
   /** Pushes `href` measured as `name`; with `.warm` it is opened and closed once first, with `.cold` its data is forgotten first. */
