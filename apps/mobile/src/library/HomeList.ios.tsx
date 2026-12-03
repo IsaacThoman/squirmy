@@ -1,3 +1,4 @@
+import { homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection, StationSummary } from '@squirmy/contracts';
 import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -25,7 +26,6 @@ export type { HomeListProps } from './homeRails';
 const sectionTop = 26;
 
 /** Jump back in is a grid of pills, two to a row (one at accessibility sizes), at most this many: what to pick up again, at a glance. */
-const pillSection = 'jump-back-in';
 const pillLimit = 8;
 /** A pill's cover, as `BrowseMetrics.pillHeight` draws it; between pills (`pillGap`). */
 const pillCover = 56;
@@ -69,7 +69,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
     for (const section of sections) {
-      if (section.id === pillSection) {
+      if (!homeSectionTitled(section)) {
         // Square covers fill the pill's start, its corners clipping them; round ones stay round.
         // It has no title: the pills say what they are, and it leads the page. At accessibility
         // text sizes one to a row, as the grids drop a column, so a title wraps into words.
