@@ -3,7 +3,6 @@ import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackCon
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
@@ -49,7 +48,7 @@ import { usePlaybackActions } from './playback';
 import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
-import { useFloatingNav } from './tabChrome';
+import { useBrowseTopInset, useFloatingNav } from './tabChrome';
 
 
 export type BrowseProps = {
@@ -130,7 +129,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   latest.current = { onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu };
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
-  const { top } = useSafeAreaInsets();
+  const top = useBrowseTopInset();
   const contentGap = 12;
   const { state } = useAccount();
   const home = useHome();
@@ -187,8 +186,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // whose items did not change is the same row and the list skips redrawing it.
   const collectionDim = useMadeOnce(useCollectionDim());
   const { offline } = useRealtime();
-  const { top } = useSafeAreaInsets();
   const floatingNav = useFloatingNav(8);
+  const { contentTop: top } = floatingNav;
   const contentGap = 12;
   const { width, fontScale } = useWindowDimensions();
   const actions = usePlaybackActions();
@@ -411,7 +410,7 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
 export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
   const colors = useColors();
   const styles = useStyles();
-  const { top } = useSafeAreaInsets();
+  const top = useBrowseTopInset();
   const { width, fontScale } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
