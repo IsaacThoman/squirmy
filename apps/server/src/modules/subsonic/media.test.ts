@@ -29,7 +29,7 @@ import { jsonShape, subsonicClient, type SubsonicClient, xmlShape } from '../../
 import { setTranscodeSlotLimit } from '../streaming/transcode.js'
 import { LIVE_ENCODES_PER_USER, liveEncode, planStream } from './transcode.js'
 
-type Probe = { streams: { codec_name: string; sample_rate?: string }[]; format: { duration: string; bit_rate?: string } }
+type Probe = { streams: { codec_name: string; sample_rate?: string; channels?: number }[]; format: { duration: string; bit_rate?: string } }
 
 describe('subsonic media', () => {
   useTestDatabase()
@@ -441,6 +441,33 @@ describe('subsonic media', () => {
     } finally {
       await updateUserSettings(userId, { qualityWifi: 'original' })
     }
+  })
+
+  it('downmixes a 5.1 E-AC-3 song to stereo, live and negotiated', async () => {
+    const relPath = 'Mira Vale/Rooms/01 Room.m4a'
+    await makeTone(root, { path: relPath, durationSec: 2, sampleRate: 48_000, eac3: true, layout: '5.1(side)' })
+    const { tracks: [track] } = await createAlbum({ title: 'Rooms', owned: true, rootId: (await db.select().from(mediaFiles).limit(1))[0]!.rootId, tracks: [{ title: 'Room' }] })
+    await db.update(mediaFiles).set({
+      relPath, size: (await stat(path.join(root, relPath))).size, durationMs: 2000, codec: 'eac3', container: 'mp4',
+      lossless: false, bitrate: 192_000, sampleRate: 48_000, bitDepth: null, channels: 6,
+    }).where(eq(mediaFiles.id, track!.fileId!))
+    const id = `tr-${track!.recordingId}`
+    for (const params of [{ format: 'opus' }, { format: 'opus', maxBitRate: 48 }, { format: 'aac', timeOffset: 1 }]) {
+      const response = await get('stream', { id, ...params })
+      expect(response.statusCode).toBe(200)
+      expect((await probe(response)).streams[0]).toMatchObject({ codec_name: params.format, channels: 2 })
+    }
+
+    const { transcodeDecision } = await client.json('getTranscodeDecision', { mediaId: id, mediaType: 'song' }, { jsonBody: {
+      name: 'Test', platform: 'Test', directPlayProfiles: [{ containers: ['mp4'], audioCodecs: ['aac'], protocols: ['http'] }],
+      transcodingProfiles: [{ container: 'mp4', audioCodec: 'opus', protocol: 'http', maxAudioChannels: 2 }],
+    } })
+    expect(transcodeDecision).toMatchObject({
+      canTranscode: true, sourceStream: { codec: 'eac3', audioChannels: 6 }, transcodeStream: { codec: 'opus', audioChannels: 2 },
+    })
+    const response = await get('getTranscodeStream', { mediaId: id, mediaType: 'song', transcodeParams: transcodeDecision.transcodeParams })
+    expect(response.statusCode, response.body.slice(0, 100)).toBe(200)
+    expect((await probe(response)).streams[0]).toMatchObject({ codec_name: 'opus', channels: 2 })
   })
 
   it('keeps lyrics for catalog-only songs out of the Subsonic API', async () => {
