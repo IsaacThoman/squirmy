@@ -17,6 +17,8 @@ export type ProbeJob = { fileId: string }
 export const TAG_VERSION = 1
 export const ANALYZE_PRIORITY = -10
 
+const dolbyCodecs: ReadonlySet<string> = new Set(['ac3', 'eac3'])
+
 type Probed = { technical: Technical; tags: FileTags; gains: Gains; picture?: EmbeddedPicture }
 
 async function ffprobe(file: string, extension: string, size: number) {
@@ -34,13 +36,17 @@ async function read(file: string, size: number): Promise<Probed | string> {
     const metadata = await parseFile(file)
     const raw = rawTags(Object.values(metadata.native))
     const technical = technicalFromFormat(metadata.format, extension, size)
-    if (technical.durationMs === 0 || technical.codec === 'unknown') {
+    if (technical.durationMs === 0 || technical.codec === 'unknown' || dolbyCodecs.has(technical.codec)) {
       const fallback = await ffprobe(file, extension, size)
       // Headers without a readable stream (a truncated or mislabeled file) cannot play.
       if (!fallback && technical.durationMs === 0) return 'Unreadable audio file: no audio stream'
       if (fallback) {
         technical.durationMs ||= fallback.technical.durationMs
         if (technical.codec === 'unknown') technical.codec = fallback.technical.codec
+        // An MP4 sample entry for AC-3 or E-AC-3 says two channels whatever the stream holds
+        // (ETSI TS 102 366, Annex F); the real layout is in its dac3 or dec3 box, which
+        // ffprobe reads and music-metadata does not. Provider "Dolby Atmos" files are 5.1.
+        if (dolbyCodecs.has(technical.codec) && fallback.technical.channels) technical.channels = fallback.technical.channels
       }
     }
     return { technical, tags: normalizeTags(metadata.common, raw), gains: readGains(metadata.common, raw), picture: pickEmbeddedPicture(metadata.common.picture) }

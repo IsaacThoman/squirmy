@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, transcodes } from '../../database/schema.js'
-import { makeSplitTone } from '../../test/audio.js'
+import { makeSplitTone, makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
 import { measureLoudness } from '../loudness/measure.js'
@@ -206,6 +206,35 @@ describe('fragmented MP4 delivery', () => {
     const uncutFrames = reference.length / 2
     expect(Math.abs(joinedFrames.live - uncutFrames)).toBeLessThanOrEqual(tolerance)
     expect(Math.abs(joinedFrames.cached - uncutFrames)).toBeLessThanOrEqual(tolerance)
+  })
+
+  it('keeps the gapless numbers of a 5.1 E-AC-3 source it downmixes', async () => {
+    const file = await makeTone(root, { path: 'atmos/atmos.m4a', durationSec: 2, sampleRate: 48_000, eac3: true, layout: '5.1(side)' })
+    const measured = await measureLoudness(file)
+    const { tracks: [track] } = await createAlbum({ owned: true, rootId, tracks: [{ title: 'Atmos' }] })
+    await db.update(mediaFiles).set({
+      relPath: path.relative(root, file), size: (await stat(file)).size, container: 'mp4', codec: 'eac3', lossless: false,
+      sampleRate: 48_000, channels: 6, bitrate: 192_000, durationMs: Math.round(measured.decodedFrames / 48),
+      decodedFrames: measured.decodedFrames, decodedRate: measured.decodedRate,
+      primingFrames: measured.primingFrames, paddingFrames: measured.paddingFrames,
+    }).where(eq(mediaFiles.id, track!.fileId!))
+    for (const [query, profile, delay, packet] of [
+      ['quality=high&codecs=opus&engine=native', 'opus_mp4_192', 312, 960],
+      ['quality=high&codecs=aac,flac&engine=native', 'aac_mp4_256', 1024, 1024],
+      ['quality=original&codecs=flac', 'flac_mp4', 0, 0],
+    ] as const) {
+      const playback = await descriptor(track!.recordingId, query)
+      expect(playback).toMatchObject({ profile, gapless: { sampleRate: 48_000, primingFrames: delay, frames: measured.decodedFrames } })
+      const response = await app.inject({ url: playback.url })
+      expect(response.statusCode).toBe(200)
+      const output = path.join(root, `atmos-${profile}.mp4`)
+      await writeFile(output, response.rawPayload)
+      const { stdout } = await exec(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-of', 'csv=p=0', '-show_entries', 'stream=channels', output], { encoding: 'utf8' })
+      expect(stdout.trim()).toBe('2')
+      const decoded = await decode(output, 48_000)
+      const rawFrames = decoded.length / 2 + (delay === 312 ? delay : 0)
+      expect(rawFrames).toBe(packet ? Math.ceil((measured.decodedFrames + delay) / packet) * packet : measured.decodedFrames)
+    }
   })
 
   it.each([

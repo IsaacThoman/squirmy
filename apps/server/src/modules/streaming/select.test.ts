@@ -55,6 +55,24 @@ describe('profile decisions', () => {
     expect(chooseProfile({ ...vorbis(96), codec: 'Opus' }, 'original', parseCodecs('aac,opus'), { containers, engine: 'mse' })).toBe('aac_mp4_256')
   })
 
+  it('always encodes E-AC-3, which no client lists, rather than serving or remuxing it', () => {
+    const native = parseCodecs('aac,alac,flac,mp3,opus,wav,aiff')
+    for (const codec of ['eac3', 'E-AC-3', 'ac3', 'AC-3']) {
+      for (const kbps of [192, 768]) {
+        const atmos = { codec, container: 'mp4', relPath: 'a/01.m4a', lossless: false, bitrate: kbps * 1000 }
+        expect(codecFamily(atmos)).not.toBe('aac')
+        for (const quality of ['original', 'high', 'data_saver'] as const) {
+          for (const codecs of [browser, avPlayer, legacy]) expect(chooseProfile(atmos, quality, codecs)).not.toBe('original')
+          for (const delivery of [{ engine: 'native' as const }, { engine: 'mse' as const }, {}]) {
+            for (const codecs of [native, avPlayer, parseCodecs('aac,flac,mp3_mp4')]) {
+              expect(chooseProfile(atmos, quality, codecs, { containers: 'fmp4', ...delivery })).not.toMatch(/^(original|copy_mp4)$/)
+            }
+          }
+        }
+      }
+    }
+  })
+
   it('names codecs and content types', () => {
     expect(codecFamily(mp3(320))).toBe('mp3')
     expect(codecFamily({ codec: 'MPEG-4/AAC', container: 'M4A', relPath: 'x.m4a' })).toBe('aac')

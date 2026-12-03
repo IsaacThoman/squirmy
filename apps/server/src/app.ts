@@ -45,6 +45,9 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
+      // A 500 is a fault (a failed transcode carries ffmpeg's stderr as its cause); 503 and
+      // 507 are a busy or full server and would only be noise.
+      if (error.status === 500) request.log.error({ err: error }, 'Request failed')
       return reply.code(error.status).send({ error: { code: error.code, message: error.message, details: error.details } })
     }
     if (error instanceof ZodError) {
