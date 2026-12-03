@@ -70,18 +70,22 @@ enum BrowseMetrics {
 
   /** The height of up to `lines` lines of `text` in `width`, as SwiftUI's `Text` with `lineLimit(lines)`. */
   static func textHeight(_ text: String, font: UIFont, width: CGFloat, lines: Int, spacing: CGFloat = 0) -> CGFloat {
+    textHeight(NSAttributedString(string: text, attributes: [.font: font]), font: font, width: width, lines: lines, spacing: spacing)
+  }
+
+  static func textHeight(_ text: NSAttributedString, font: UIFont, width: CGFloat, lines: Int, spacing: CGFloat = 0) -> CGFloat {
     let line = font.lineHeight
-    guard !text.isEmpty, width > 0 else { return pixels(line) }
-    let bounds = (text as NSString).boundingRect(
-      with: CGSize(width: width, height: .greatestFiniteMagnitude),
-      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil)
+    guard text.length > 0, width > 0 else { return pixels(line) }
+    let bounds = text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     let count = max(1, min(lines, Int((bounds.height / line).rounded())))
     return pixels(line * CGFloat(count) + spacing * CGFloat(count - 1))
   }
 
-  static func titleHeight(_ text: String, width: CGFloat, lines: Int, category: UIContentSizeCategory) -> CGFloat {
+  /** `mark`: the title ends in a download's mark (`MarkBitmaps.appending`), which it wraps with. */
+  static func titleHeight(_ text: String, mark: Bool = false, width: CGFloat, lines: Int, category: UIContentSizeCategory) -> CGFloat {
     let font = titleFont(category)
-    return textHeight(text, font: font, width: width, lines: lines, spacing: lineSpacing(.subheadline, category, font: font))
+    return textHeight(MarkBitmaps.measuring(text, mark: mark, font: font), font: font, width: width, lines: lines,
+                      spacing: lineSpacing(.subheadline, category, font: font))
   }
 
   static func subtitleHeight(_ text: String, width: CGFloat, lines: Int, category: UIContentSizeCategory) -> CGFloat {
@@ -109,7 +113,7 @@ enum BrowseMetrics {
 
   /** A tile's titles under its cover. */
   static func tileTextHeight(_ tile: TileSpec, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
-    let title = titleHeight(tile.title, width: width, lines: titleLines(category), category: category)
+    let title = titleHeight(tile.title, mark: tile.mark != nil, width: width, lines: titleLines(category), category: category)
     let subtitle = subtitleHeight(tile.subtitle, width: width - pinWidth(tile.pinned), lines: subtitleLines(category), category: category)
     return title + titleSpacing + subtitle
   }
@@ -180,7 +184,7 @@ enum BrowseMetrics {
 
   static func rowHeight(_ row: TileSpec, size: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
     let textWidth = rowTextWidth(row, size: size, width: width)
-    let title = titleHeight(row.title, width: textWidth, lines: 2, category: category)
+    let title = titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: 2, category: category)
     let subtitle = subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: 1, category: category)
     // The ⋯ beside the button is 44 tall; the button is its content padded 7 above and below.
     return pixels(max(max(size, title + rowTitleSpacing + subtitle) + rowPadding * 2, row.menu == true ? 44 : 0)) + hairline
