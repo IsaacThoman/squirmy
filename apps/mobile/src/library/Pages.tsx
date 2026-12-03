@@ -337,6 +337,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   });
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  const allVersions = data?.versions;
+  const shownId = data?.id;
+  const versionsShown = useMemo(() => allVersions?.filter(other => other.id !== shownId) ?? [], [allVersions, shownId]);
   const playable = useAnyPlayable(tracks);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
@@ -409,7 +412,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // What is under a long album's songs waits for the push to land. A short album's shows with its
   // songs: its other versions, More by and Similar songs are on its first screen.
   const whole = settled || tracks.length <= firstScreen;
-  const versionsShown = data.versions.filter(other => other.id !== data.id);
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
@@ -462,9 +464,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
 /** The album's other editions and versions, from its own answer (`AlbumDetail.versions`). */
 function OtherVersions({ versions, link }: { versions: readonly AlbumSummary[] } & Pick<PageProps, 'link'>) {
   const styles = useStyles();
+  const items = useMemo(() => versions.map(other => albumCollection(other, link, releaseSubtitle(other))), [versions, link]);
   return <View style={styles.section}>
     <SectionTitle title="Other versions" />
-    <CollectionRail items={versions.map(other => albumCollection(other, link, releaseSubtitle(other)))} />
+    <CollectionRail items={items} />
   </View>;
 }
 
