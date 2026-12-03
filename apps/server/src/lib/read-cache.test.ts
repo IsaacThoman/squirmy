@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, PlaylistDetail, PlaylistPage, queryKeys } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ArtistDetail, PlaylistDetail, PlaylistPage, queryKeys } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -9,7 +9,7 @@ import { albums } from '../database/schema.js'
 import { announce } from '../modules/matching/match.js'
 import { mergeAlbum } from '../modules/matching/merge.js'
 import { flushInvalidations, invalidateSoon } from '../modules/library/progress.js'
-import { startRealtime } from '../realtime/index.js'
+import { invalidate, startRealtime } from '../realtime/index.js'
 import { body, signIn } from '../test/api.js'
 import { createFile } from '../test/catalog.js'
 import { useTestDatabase } from '../test/database.js'
@@ -118,6 +118,72 @@ describe('read cache', () => {
     await getSql()`select pg_notify('squirmy_events', ${JSON.stringify({ kind: 'invalidate', target: 'all', keys: [queryKeys.album(album.albumId)] })})`
     await settled()
     expect(body(await get(`/albums/${album.albumId}`), AlbumDetail).title).toBe('Enriched')
+  })
+
+  describe('an entity that changed', () => {
+    const artistPage = async (artistId: string) => body(await get(`/artists/${artistId}`), ArtistDetail)
+    const titles = (page: ArtistDetail) => page.sections.flatMap((section) => section.items.map((item) => item.title))
+
+    it('drops the reads that show it and keeps the others', async () => {
+      const shown = await createAlbum({ title: 'Enriched' })
+      const other = await createAlbum({ title: 'Untouched' })
+      await get(`/albums/${shown.albumId}`)
+      await get(`/albums/${other.albumId}`)
+      await artistPage(other.artist.id)
+      await artistPage(shown.artist.id)
+      await rename(shown.albumId, 'Enriched, renamed')
+      await rename(other.albumId, 'Untouched, renamed quietly')
+      await invalidate('all', [queryKeys.album(shown.albumId)])
+      expect(body(await get(`/albums/${shown.albumId}`), AlbumDetail).title).toBe('Enriched, renamed')
+      expect(titles(await artistPage(shown.artist.id))).toEqual(['Enriched, renamed'])
+      // Reads that do not show it stay: nothing they show changed.
+      expect(body(await get(`/albums/${other.albumId}`), AlbumDetail).title).toBe('Untouched')
+      expect(titles(await artistPage(other.artist.id))).toEqual(['Untouched'])
+    })
+
+    it('drops the pages that list it for the first time: its artists’ and its editions’', async () => {
+      const first = await createAlbum({ title: 'First' })
+      const artist = { id: first.artist.id, name: first.artist.name }
+      expect(titles(await artistPage(artist.id))).toEqual(['First'])
+      const group = await createAlbum({ title: 'Group', artist })
+      expect(body(await get(`/albums/${group.albumId}`), AlbumDetail).versions).toEqual([])
+      // Enrichment writes a new release of the artist, an edition of the group, then says so.
+      const edition = await createAlbum({ title: 'Group (Deluxe)', artist, year: 2025 })
+      await db.update(albums).set({ editionOfId: group.albumId }).where(eq(albums.id, edition.albumId))
+      await invalidate('all', [queryKeys.album(edition.albumId)])
+      // The artist page lists the release once, by the group, which it did not list before.
+      expect(titles(await artistPage(artist.id))).toEqual(['First', 'Group'])
+      expect(body(await get(`/albums/${group.albumId}`), AlbumDetail).versions.map((one) => one.id)).toContain(edition.albumId)
+    })
+
+    it('drops the lists of an album in a library by root, since what enrichment writes can move it', async () => {
+      const owned = await createAlbum({ title: 'Owned', owned: true })
+      const ids = async () => body(await get('/library/albums?sort=title'), AlbumPage).items.map((item) => item.title)
+      expect(await ids()).toContain('Owned')
+      const other = await createAlbum({ title: 'Also owned', owned: true })
+      await invalidate('all', [queryKeys.album(owned.albumId)])
+      expect(await ids()).toContain(other.title)
+    })
+
+    it('drops related pages another process names over NOTIFY', async () => {
+      const album = await createAlbum({ title: 'Seen' })
+      expect(titles(await artistPage(album.artist.id))).toEqual(['Seen'])
+      await createAlbum({ title: 'New to the page', artist: { id: album.artist.id, name: album.artist.name } })
+      const related = { ids: [album.artist.id], roots: [] }
+      await getSql()`select pg_notify('squirmy_events', ${JSON.stringify({ kind: 'invalidate', target: 'all', keys: [], related })})`
+      await settled()
+      expect(titles(await artistPage(album.artist.id))).toContain('New to the page')
+    })
+
+    it('shares one entry between a read with wait and one without', async () => {
+      const album = await createAlbum({ title: 'Waited for' })
+      await get(`/albums/${album.albumId}`)
+      await rename(album.albumId, 'Changed quietly')
+      const started = Date.now()
+      expect(body(await get(`/albums/${album.albumId}?wait=5000`), AlbumDetail).title).toBe('Waited for')
+      // A finished page has nothing to wait for.
+      expect(Date.now() - started).toBeLessThan(1000)
+    })
   })
 
   it('ignores invalidations that change nothing it holds', async () => {

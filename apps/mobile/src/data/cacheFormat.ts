@@ -1,4 +1,5 @@
 import { hydrate, type DehydratedState, type QueryClient } from '@tanstack/react-query';
+import type { AlbumDetail } from '@squirmy/contracts';
 import { isDetailKey } from './cacheBudget';
 
 type DehydratedQuery = DehydratedState['queries'][number];
@@ -6,43 +7,74 @@ type DehydratedQuery = DehydratedState['queries'][number];
 export type SaveLimits = {
   /** A query whose JSON is longer than this is not saved. */
   maxQueryLength: number;
-  /** The detail pages saved together stay within this, the most recently loaded first. */
-  maxPagesLength: number;
 };
 
 /**
  * One artist with thousands of releases can be megabytes, and reading it back would hold the
- * launch for one page, so a query over 512 KB (characters of JSON, about bytes) is not saved
- * and is fetched again when opened. The detail pages together stay within 4 MB, so reading
- * them after launch stays short too.
+ * page that opens it, so a query over 512 KB (characters of JSON, about bytes) is not saved
+ * and is fetched again when opened.
  */
-export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024, maxPagesLength: 4 * 1024 * 1024 };
+export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024 };
 
-/** The two halves of the saved cache, each one line of JSON per query. */
-export type SavedQueries = { lists: string[]; pages: string[] };
+/** The lists to save, one line of JSON per query, and each detail page's JSON by its query hash. */
+export type SavedQueries = { lists: string[]; pages: { hash: string; json: string; updatedAt: number }[] };
+
+/** Turns a query's data into JSON. `dataSerialiser` makes one that remembers what it did. */
+export type DataSerialiser = (data: unknown) => string | undefined;
+
+const plainJson: DataSerialiser = data => JSON.stringify(data);
+
+/**
+ * A serialiser that remembers the JSON of each data object (and of each page of a paged
+ * list), so a save after one query changed stringifies that query's data alone. Query data
+ * is never changed in place: new data is a new object, which is serialised afresh. A query
+ * too large to save is measured once, not again at every save.
+ */
+export function dataSerialiser(): DataSerialiser {
+  const known = new WeakMap<object, string | undefined>();
+  const json = (value: unknown): string | undefined => {
+    if (typeof value !== 'object' || value === null) return JSON.stringify(value);
+    if (known.has(value)) return known.get(value);
+    const { pages, pageParams } = value as { pages?: unknown; pageParams?: unknown };
+    // A paged list: its pages stay the same objects while more are loaded, so each is remembered.
+    const result = Array.isArray(pages) && Array.isArray(pageParams) && Object.keys(value).length === 2
+      ? `{"pages":[${pages.map(page => json(page) ?? 'null').join(',')}],"pageParams":${JSON.stringify(pageParams)}}`
+      : JSON.stringify(value);
+    known.set(value, result);
+    return result;
+  };
+  return json;
+}
+
+/** Stands for the data in the query's own JSON, until the data's JSON takes its place. */
+const dataMark = '\u0000squirmy-data\u0000';
+const dataMarkJson = JSON.stringify(dataMark);
+
+/** One saved query: its key and state as JSON, with its data from `serialise`. */
+function queryJson(query: DehydratedQuery, serialise: DataSerialiser): string | undefined {
+  const { data, ...state } = query.state;
+  if (data === undefined) return JSON.stringify(query);
+  const dataJson = serialise(data);
+  if (dataJson === undefined) return JSON.stringify(query);
+  const json = JSON.stringify({ ...query, state: { data: dataMark, ...state } });
+  // A function, so `$` in the data is not read as a replacement pattern.
+  return json.replace(dataMarkJson, () => dataJson);
+}
 
 /**
  * Splits the queries to save into lists, which the first screen needs and are read before
- * it shows, and detail pages (album, artist, playlist, track), which are read after it. Each
- * query is serialised on its own, so it can be measured, and read back without one large
- * `JSON.parse` holding the JS thread.
+ * it shows, and detail pages (album, artist, playlist, track), each saved under its own key and
+ * read when its page opens. Each query is serialised on its own, so it can be measured, and read
+ * back without one large `JSON.parse` holding the JS thread.
  */
-export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits): SavedQueries {
+export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits, serialise: DataSerialiser = plainJson): SavedQueries {
   const lists: string[] = [];
-  const details: { json: string; updatedAt: number }[] = [];
+  const pages: SavedQueries['pages'] = [];
   for (const query of state.queries) {
-    const json = JSON.stringify(query);
-    if (json.length > limits.maxQueryLength) continue;
-    if (isDetailKey(query.queryKey)) details.push({ json, updatedAt: query.state.dataUpdatedAt });
+    const json = queryJson(query, serialise);
+    if (json === undefined || json.length > limits.maxQueryLength) continue;
+    if (isDetailKey(query.queryKey)) pages.push({ hash: query.queryHash, json, updatedAt: query.state.dataUpdatedAt });
     else lists.push(json);
-  }
-  details.sort((a, b) => b.updatedAt - a.updatedAt);
-  const pages: string[] = [];
-  let length = 0;
-  for (const { json } of details) {
-    if (length + json.length > limits.maxPagesLength) break;
-    length += json.length;
-    pages.push(json);
   }
   return { lists, pages };
 }
@@ -82,5 +114,22 @@ export function hydrateSaved(queryClient: QueryClient, line: string): void {
     hydrate(queryClient, { queries: [JSON.parse(line) as DehydratedQuery], mutations: [] });
   } catch {
     // A damaged line: that page loads as if it was never saved.
+  }
+}
+
+/**
+ * A library album's page as the library store made it (`current`), with what only the saved
+ * answer (`line`) has: the album's other versions and More by, which the store does not keep.
+ * The songs and the rest stay the store's, which the sync keeps current, as a saved copy may
+ * be older. Undefined when the saved line adds nothing: not an album page, or unreadable.
+ */
+export function withSavedParts(queryKey: readonly unknown[], current: unknown, line: string): unknown {
+  if (queryKey[0] !== 'album' || queryKey.length !== 2 || typeof current !== 'object' || current === null) return undefined;
+  try {
+    const saved = (JSON.parse(line) as DehydratedQuery).state.data as Partial<Pick<AlbumDetail, 'versions' | 'moreBy'>> | undefined;
+    if (!saved || !Array.isArray(saved.versions)) return undefined;
+    return { ...current, versions: saved.versions, moreBy: saved.moreBy ?? null };
+  } catch {
+    return undefined;
   }
 }

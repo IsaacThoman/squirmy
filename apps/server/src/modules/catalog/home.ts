@@ -1,22 +1,22 @@
-import type { HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, PlaylistSummary, RadioSummary, StationSummary, TrackSummary } from '@squirmy/contracts'
-import { sql } from 'drizzle-orm'
+import type { AlbumSummary, HomeItem, HomeQuery, HomeResponse, HomeSection, MixSummary, RadioSummary, StationSummary, TrackSummary } from '@squirmy/contracts'
+import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
 import { isRequester, listMixes, listStations, mixSummaries } from '../radio/index.js'
+import { stationPlayId } from '../sessions/collection-plays.js'
+import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
+import { albumByBlockedArtist, recordingBlocked } from './blocked.js'
 import { explicitAllowed, withoutExplicit } from './explicit.js'
 import { homePicksOf, queueHomePicksWhenDue } from './home-picks.js'
-import { resolveMerged } from './redirects.js'
 import { listLibraryAlbums } from './library.js'
-import { completedPlay, listened } from './sql.js'
+import { completedPlay } from './sql.js'
 import { albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const RAIL = 20
-// Jump back in looks at this many latest plays, which bounds the work for heavy listeners.
-const RECENT_PLAYS = 500
-/** Cards in Jump back in, and how many places are read to fill them past ones that are gone. */
+/** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
 const JUMP_BACK_IN = 12
 const JUMP_BACK_IN_READ = 30
 /** Days of listening behind Most played. */
@@ -33,8 +33,9 @@ const MIN_ARTIST_PLAYS = 3
  * nothing on it is chosen by anyone else. Section ids are stable; a section without content
  * is left out.
  *
- * - `jump-back-in` (items): the albums, playlists, artists, Liked Songs, mixes and radios the
- *   user last played from, newest first, each once (`jumpBackIn`).
+ * - `jump-back-in` (items): the albums, playlists, artists, Liked Songs, mixes, radios and
+ *   stations the user last started playback from, in the Library's Recently played order,
+ *   saved or not (`jumpBackIn`).
  * - `made-for-you` (items): the user's mixes (radio/mixes.ts), made each morning.
  * - `because-you-listened` (artists): "Because you listened to <artist>", artists like one the
  *   user played most this month, with music on the server (radio/because.ts).
@@ -68,7 +69,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const hour = tz ? localHour(tz, new Date()) : null
   const stationsReady = listStations(userId, allowsExplicit, requester, hour !== null && (hour >= 17 || hour < 5))
   const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart, stations] = await Promise.all([
-    jumpBackIn(userId, stationsReady),
+    jumpBackIn(userId, stationsReady, playable, requester),
     picks ? artistSummaries(picks.becauseArtistIds, userId) : [],
     picks?.becauseArtistId ? artistSummaries([picks.becauseArtistId], userId).then((found) => found[0]) : undefined,
     picks ? artistSummaries(picks.topArtistIds, userId) : [],
@@ -126,119 +127,108 @@ async function mostPlayedTracks(userId: string): Promise<TrackSummary[]> {
   return withoutExplicit(await trackSummaries(userId, rows), allowed)
 }
 
-type Place = { kind: 'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'radio'; id: string }
-
-export const jumpBackInQuery = (userId: string) => sql`
-  with recent as (
-    select p.context_type, p.context_id, p.album_id, p.started_at from plays p
-    where p.user_id = ${userId} and ${listened('p')} order by p.started_at desc limit ${RECENT_PLAYS}
-  ), placed as (
-    select case when context_type in ('playlist', 'artist', 'liked', 'mix', 'radio') then context_type else 'album' end as kind,
-      case when context_type in ('playlist', 'artist', 'mix', 'radio') then context_id
-        when context_type = 'liked' then 'liked'
-        else album_id::text end as id,
-      started_at as at
-    from recent
-    union all
-    select cp.entity_type, case when cp.entity_type = 'liked' then 'liked' else cp.entity_id::text end, cp.played_at
-    from (select * from collection_plays where user_id = ${userId} order by played_at desc limit ${JUMP_BACK_IN_READ}) cp
-  )
-  select kind, id from placed where id is not null
-  group by kind, id order by max(at) desc, kind, id limit ${JUMP_BACK_IN_READ}`
-
-const radioId = /^(track|artist):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+type Place = { kind: 'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'track-radio' | 'artist-radio' | 'station'; id: string }
 
 /**
- * Where the user last played from, newest first, each place once: the context of each of
- * their latest plays (a playlist, an artist, Liked Songs, a mix or a radio), else the album
- * the song was played from (a song from an album page, Search, Home or the history), and the
- * collections they started or added to the library (`collection_plays`), whose plays may be
- * older than the latest 500. Places that are gone, or a playlist they may no longer see,
- * are left out.
+ * Condition: the user can still open the place `p` (a `collection_plays` row) names: an album
+ * or artist that is not merged away or blocked, a playlist they may see, Liked Songs, a mix of
+ * theirs, a radio of a song or artist that is not blocked, or a station (`jumpBackIn` keeps those
+ * Home lists).
  */
-async function jumpBackIn(userId: string, stations: Promise<StationSummary[]>): Promise<HomeItem[]> {
+function opens(userId: string): SQL {
+  const artistOpens = sql`exists (select 1 from artists ar where ar.id = p.entity_id and ar.merged_into_id is null)
+    and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = p.entity_id)`
+  return sql`case p.entity_type
+    when 'album' then exists (
+      select 1 from albums a where a.id = p.entity_id and a.merged_into_id is null
+        and not ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, userId)})
+    when 'artist' then ${artistOpens}
+    when 'artist-radio' then ${artistOpens}
+    when 'playlist' then exists (select 1 from playlists pl where pl.id = p.entity_id and ${playlistVisibleTo(userId, 'pl')})
+    when 'liked' then true
+    when 'mix' then exists (select 1 from mixes m where m.id = p.entity_id and m.user_id = ${userId})
+      or exists (select 1 from similar_mixes sm where sm.id = p.entity_id and sm.user_id = ${userId})
+    when 'track-radio' then exists (
+      select 1 from recordings r where r.id = p.entity_id and r.merged_into_id is null
+        and not ${recordingBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)})
+    when 'station' then true
+    else false
+  end`
+}
+
+/** The places of Jump back in, newest first: the Library's Recently played order, over everything played from. */
+export const jumpBackInQuery = (userId: string) => sql`
+  select p.entity_type as kind, p.entity_id as id from collection_plays p
+  where p.user_id = ${userId} and ${opens(userId)}
+  order by p.played_at desc, p.entity_id desc limit ${JUMP_BACK_IN_READ}`
+
+/**
+ * Where the user last started playback from, newest first, each once: the albums, artists,
+ * playlists, Liked Songs, mixes, radios and stations of `collection_plays`, in the order of the
+ * Library's Recently played, whether or not they are in the library. A song started from
+ * Search, a song row on Home or the history names no place. What the user can no longer open
+ * is left out (`opens`), and so is what they cannot play now: an album with nothing they can
+ * play, a radio whose song they cannot play, a station Home does not list.
+ */
+async function jumpBackIn(userId: string, stations: Promise<StationSummary[]>, playable: (track: TrackSummary) => boolean, requester: boolean): Promise<HomeItem[]> {
   const places = await db.execute<Place>(jumpBackInQuery(userId))
   const idsOf = (kind: Place['kind']) => places.flatMap((place) => (place.kind === kind ? [place.id] : []))
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-  const valid = (ids: string[]) => ids.filter((id) => uuid.test(id))
-  const radios = places.flatMap((place) => {
-    const match = place.kind === 'radio' ? radioId.exec(place.id) : null
-    return match ? [{ seed: match[1]!.toLowerCase() as 'track' | 'artist', id: match[2]!.toLowerCase() }] : []
-  })
-  const [albumIds, artistIds] = await Promise.all([resolveMerged('albums', valid(idsOf('album'))), resolveMerged('artists', valid(idsOf('artist')))])
-  const [albums, artists, playlists, mixes, radioTracks, radioArtists, availableStations] = await Promise.all([
-    albumSummaries([...new Set(albumIds.values())]),
-    artistSummaries([...new Set(artistIds.values())], userId),
-    playlistSummaries(valid(idsOf('playlist')), userId),
-    mixSummaries(userId, valid(idsOf('mix'))),
-    trackSummaries(userId, radios.filter((radio) => radio.seed === 'track').map((radio) => ({ id: radio.id }))),
-    artistSummaries(radios.filter((radio) => radio.seed === 'artist').map((radio) => radio.id), userId),
-    places.some(place => place.kind === 'radio' && place.id.startsWith('preset:')) ? stations : [],
+  const [albums, artists, playlists, mixes, radioTracks, radioArtists, listedStations] = await Promise.all([
+    albumSummaries(idsOf('album')),
+    artistSummaries(idsOf('artist'), userId),
+    playlistSummaries(idsOf('playlist'), userId),
+    mixSummaries(userId, idsOf('mix')),
+    trackSummaries(userId, idsOf('track-radio').map((id) => ({ id }))),
+    artistSummaries(idsOf('artist-radio'), userId),
+    idsOf('station').length ? stations : [],
   ])
-  // A place played before a merge is listed as the row it became.
-  const albumById = new Map(albums.map((album) => [album.id, album]))
-  const artistById = new Map(artists.map((artist) => [artist.id, artist]))
-  const albumOf = (id: string) => albumById.get(albumIds.get(id) ?? '')
-  const artistOf = (id: string) => artistById.get(artistIds.get(id) ?? '')
-  const playlistOf = new Map(playlists.filter((playlist) => visible(playlist, userId)).map((playlist) => [playlist.id, playlist]))
+  const opensAlbum = (album: AlbumSummary) => album.availability !== 'none' && (album.availability !== 'on_demand' || requester)
+  const albumOf = new Map(albums.filter(opensAlbum).map((album) => [album.id, album]))
+  const artistOf = new Map(artists.map((artist) => [artist.id, artist]))
+  const playlistOf = new Map(playlists.map((playlist) => [playlist.id, playlist]))
   const mixOf = new Map(mixes.map((mix) => [mix.id, mix]))
-  const radioOf = new Map<string, RadioSummary>()
-  for (const track of radioTracks) {
-    radioOf.set(`track:${track.id}`, { seed: 'track', id: track.id, title: track.title, subtitle: track.artistCredit, albumId: track.album?.id ?? null, artwork: track.album?.artwork ?? null })
-  }
-  for (const artist of radioArtists) radioOf.set(`artist:${artist.id}`, { seed: 'artist', id: artist.id, title: artist.name, subtitle: null, albumId: null, artwork: artist.image })
+  const trackRadioOf = new Map(radioTracks.filter(playable).map((track): [string, RadioSummary] => [track.id,
+    { seed: 'track', id: track.id, title: track.title, subtitle: track.artistCredit, albumId: track.album?.id ?? null, artwork: track.album?.artwork ?? null }]))
+  const artistRadioOf = new Map(radioArtists.map((artist): [string, RadioSummary] => [artist.id,
+    { seed: 'artist', id: artist.id, title: artist.name, subtitle: null, albumId: null, artwork: artist.image }]))
+  const stationOf = new Map(listedStations.map((station) => [stationPlayId(station.id), station]))
 
-  const stationOf = new Map(availableStations.map(station => [station.id, station]))
-  const items: HomeItem[] = []
-  const seen = new Set<string>()
-  const add = (key: string, item: HomeItem | undefined) => {
-    if (!item || seen.has(key)) return
-    seen.add(key)
-    items.push(item)
-  }
-  for (const place of places) {
-    if (items.length >= JUMP_BACK_IN) break
+  const itemOf = (place: Place): HomeItem | undefined => {
     switch (place.kind) {
       case 'album': {
-        const album = albumOf(place.id)
-        add(`album:${album?.id}`, album && { kind: 'album', album })
-        break
+        const album = albumOf.get(place.id)
+        return album && { kind: 'album', album }
       }
       case 'artist': {
-        const artist = artistOf(place.id)
-        add(`artist:${artist?.id}`, artist && { kind: 'artist', artist })
-        break
+        const artist = artistOf.get(place.id)
+        return artist && { kind: 'artist', artist }
       }
       case 'playlist': {
         const playlist = playlistOf.get(place.id)
-        add(`playlist:${place.id}`, playlist && { kind: 'playlist', playlist })
-        break
+        return playlist && { kind: 'playlist', playlist }
       }
-      case 'liked':
-        add('liked', { kind: 'liked' })
-        break
+      case 'liked': return { kind: 'liked' }
       case 'mix': {
         const mix = mixOf.get(place.id)
-        add(`mix:${place.id}`, mix && { kind: 'mix', mix })
-        break
+        return mix && { kind: 'mix', mix }
       }
-      case 'radio': {
+      case 'track-radio': {
+        const radio = trackRadioOf.get(place.id)
+        return radio && { kind: 'radio', radio }
+      }
+      case 'artist-radio': {
+        const radio = artistRadioOf.get(place.id)
+        return radio && { kind: 'radio', radio }
+      }
+      case 'station': {
         const station = stationOf.get(place.id)
-        if (station) {
-          add(station.id, { kind: 'station', station })
-          break
-        }
-        const match = radioId.exec(place.id)
-        const radio = match ? radioOf.get(`${match[1]!.toLowerCase()}:${match[2]!.toLowerCase()}`) : undefined
-        add(`radio:${radio?.seed}:${radio?.id}`, radio && { kind: 'radio', radio })
-        break
+        return station && { kind: 'station', station }
       }
     }
   }
-  return items
+  return places.flatMap((place) => itemOf(place) ?? []).slice(0, JUMP_BACK_IN)
 }
 
-const visible = (playlist: PlaylistSummary, userId: string) => playlist.ownerId === userId || playlist.isPublic
 
 /** The hour (0..23) it is now in the time zone; null for a zone the runtime does not know. */
 function localHour(tz: string, now: Date): number | null {

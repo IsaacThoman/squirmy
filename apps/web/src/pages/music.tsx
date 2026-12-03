@@ -13,7 +13,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
-  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenres, useHome, useLibraryList, useLibraryMatches,
+  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
   useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -33,6 +33,7 @@ import { EmptyState } from '@/components/ui/feedback'
 import { LoadError, QueryState } from '@/components/ui/query-state'
 import { AlbumView } from '@/components/views/AlbumView'
 import { ArtistReleasesView, ArtistView } from '@/components/views/ArtistView'
+import { GenreView } from '@/components/views/GenreView'
 import { HomeView, type ScanProgress } from '@/components/views/HomeView'
 import { LibraryView, type LibraryItem } from '@/components/views/LibraryView'
 import {
@@ -40,7 +41,7 @@ import {
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { mixMenuEntries } from '@/components/music/mix-menu'
-import { LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
+import { HomeSongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
@@ -167,6 +168,36 @@ function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
               onEnqueue: placement => controls.enqueue(playable, placement),
               playlists: library.playlists,
               onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+            })}
+          />
+        )
+      }}
+    </Loaded>
+  )
+}
+
+/** `/home/:section`: all the songs of a Home song row (Most played, Rediscover), from its See all. */
+export function HomeSongsPage() {
+  const sectionId = useParams().section ?? ''
+  const home = useHome()
+  const controls = usePlayerControls()
+  const library = useLibrary()
+  const viewer = useViewer()
+  return (
+    <Loaded query={home} skeleton={<CollectionSkeleton />}>
+      {data => {
+        const section = data.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId)
+        // Home leaves out a row with nothing in it, so a row that emptied has no page.
+        if (!section) return <NotFoundPage />
+        const playable = section.tracks.filter(track => isPlayable(track, viewer))
+        return (
+          <HomeSongsView
+            key={section.id}
+            section={section}
+            menu={mixMenuEntries({
+              onEnqueue: placement => controls.enqueue(playable, placement),
+              playlists: library.playlists,
+              onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, section.tracks) : library.newPlaylist(section.tracks)),
             })}
           />
         )
@@ -441,7 +472,7 @@ export function SearchPage() {
   const term = typed.trim()
   const parsed = SearchFacets.safeParse(Object.fromEntries(params))
   const facets = parsed.success ? parsed.data : {}
-  const all = useMergedSearch(typed, { playlists: library.ownPlaylists, facets })
+  const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
   const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' ? {} : facets)
   const recents = useRecentSearches(user.id)
   const show = (q: string, next: SearchFilter, selected = facets) => {
@@ -458,15 +489,16 @@ export function SearchPage() {
     const allItems = all.results?.items ?? null
     if (filter === 'all') {
       return {
-        items: allItems, lyricItems: all.results?.lyricItems, creditItems: all.results?.creditItems, stale: all.stale, pending: Boolean(allItems) && !all.stale && all.catalogPending,
-        failed: all.failed, catalogFailed: all.catalogFailed, unavailable: all.unavailable, retry: all.retry, retrying: all.retrying,
+        items: allItems, creditItems: all.results?.creditItems, stale: all.stale, pending: Boolean(allItems) && !all.stale && all.catalogPending,
+        failed: all.failed, catalogFailed: all.catalogFailed, retry: all.retry, retrying: all.retrying,
       }
     }
-    // Until the filter's own first page arrives, the mixed list's rows of that kind stand in.
+    // Until the filter's own first page arrives, the mixed list's rows of that kind stand in. The
+    // mixed list has no lyric snippets (its lyric matches are songs), so Lyrics waits for its page.
     const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
     return {
-      items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || (standIn !== null && pages.loading),
-      failed: pages.failed, catalogFailed: pages.catalogFailed, unavailable: false, retry: pages.retry, retrying: pages.loading,
+      items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || pages.catalogPending || (standIn !== null && pages.loading),
+      failed: pages.failed, catalogFailed: pages.catalogFailed, retry: pages.retry, retrying: pages.loading,
       hasMore: pages.hasMore, loadMore: pages.loadMore, moreFailed: pages.moreFailed, moreError: pages.error,
     }
   }, [all, pages, filter])
@@ -501,7 +533,7 @@ export function SearchPage() {
       onRemoveRecent={recents.remove}
       onClearRecents={recents.clear}
       genres={genres}
-      onBrowseGenre={genre => void navigate(`/library?${new URLSearchParams({ filter: 'albums', genre })}`)}
+      onBrowseGenre={genre => void navigate(`/search/genre/${encodeURIComponent(genre)}`)}
       onChoose={choose}
     />
   )
@@ -516,6 +548,26 @@ const GENRE_FILTERS: readonly LibraryFilterName[] = ['all', 'albums', 'songs']
  * no genre, so they leave it behind rather than show a chip that changes nothing. The page's
  * own filter (All in the Library, Albums on the server's) is the bare address.
  */
+/** A genre from Search's tiles: albums of it recommended for the user, then their own. */
+export function GenrePage() {
+  const { playAlbum } = usePlayCollections()
+  const { genre = '' } = useParams()
+  const recommended = useGenreRecommendations(genre)
+  const albums = useLibraryList('albums', { sort: 'artist', genre })
+  return (
+    <GenreView
+      key={genre}
+      genre={genre}
+      // A failure leaves the row out rather than holding up the user's own albums.
+      recommended={recommended.isError ? [] : recommended.data}
+      albums={albums.data && itemsOf(albums.data)}
+      more={Boolean(albums.hasNextPage)}
+      albumsFailure={albums.error && !albums.data ? { error: albums.error, retrying: albums.isFetching, onRetry: () => void albums.refetch() } : undefined}
+      onPlayAlbum={album => void playAlbum(album)}
+    />
+  )
+}
+
 function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = '/library') {
   const next = new URLSearchParams()
   if (filter !== (base === '/collection' ? 'albums' : 'all')) next.set('filter', filter)

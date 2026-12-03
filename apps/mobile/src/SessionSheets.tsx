@@ -31,6 +31,7 @@ import { playlistAddFailure } from './library/failures';
 import { repeatedAddPrompt } from './library/albumActions';
 import { useVersionPick } from './library/useVersionPick';
 import { useColors } from './theme';
+import { deviceNoun } from './thisDevice';
 
 /** Up to this many playlists the sheet fits them all; beyond, they scroll under a search field. */
 const fittingPlaylists = 8;
@@ -80,7 +81,7 @@ export function DeviceSheet() {
             onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
         </SheetRows>
         {failure && <SheetNote error>{failure}</SheetNote>}
-        {output.isThisDevice && SystemVolumeSlider && <SheetSystemVolume label="Volume on this iPhone" />}
+        {output.isThisDevice && SystemVolumeSlider && <SheetSystemVolume label={`Volume on this ${deviceNoun()}`} />}
         {output.isThisDevice && <RouteRow />}
         <SeparateDevices devices={separate} />
       </Sheet>
@@ -114,7 +115,7 @@ export function DeviceSheet() {
           onPress={() => router.push('/listen-together')} />
       </SheetRows>}
       {canDetach && <SheetRows>
-        <SheetRow title="Play separately on this iPhone" icon={DETACHED_SYMBOL} subtitle="Your other devices keep their own queue."
+        <SheetRow title={`Play separately on this ${deviceNoun()}`} icon={DETACHED_SYMBOL} subtitle="Your other devices keep their own queue."
           busy={moving === 'detach'} onPress={() => move(() => actions.detach(), 'detach')} />
       </SheetRows>}
       {failure && <SheetNote error>{failure}</SheetNote>}
@@ -131,7 +132,7 @@ function RouteRow() {
   const route = useAudioRoute();
   if (!NowPlaying) return null;
   return <SheetRows>
-    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : 'Choose where this iPhone’s sound plays'}
+    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : `Choose where this ${deviceNoun()}’s sound plays`}
       onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />
   </SheetRows>;
 }

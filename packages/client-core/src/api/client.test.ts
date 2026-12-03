@@ -20,6 +20,7 @@ const track: TrackSummary = {
   hasLyrics: false,
   inLibrary: false,
   rating: null,
+  blocked: false,
 }
 
 function respond(status: number, body: unknown, statusText = '') {
@@ -66,6 +67,14 @@ describe('createApiClient', () => {
     await expect(api.catalog.trackSummaries({ tracks: [] })).rejects.toThrow()
     const loose = createApiClient({ baseUrl: '', fetch: respond(200, { tracks: [{ id: 'nope' }] }), validate: false })
     await expect(loose.catalog.trackSummaries({ tracks: [] })).resolves.toEqual({ tracks: [{ id: 'nope' }] })
+  })
+
+  it('checks a snapshot page’s frame but takes its rows as they are', async () => {
+    const page = { seq: '4', library: null, albums: [{ id: 'kept as sent' }], artists: [], playlists: [], likes: [], tracks: [{ id: 'nope' }], nextCursor: null }
+    const api = createApiClient({ baseUrl: '', fetch: respond(200, page) })
+    await expect(api.sync.snapshot()).resolves.toEqual(page)
+    const broken = createApiClient({ baseUrl: '', fetch: respond(200, { ...page, seq: 4 }) })
+    await expect(broken.sync.snapshot()).rejects.toThrow()
   })
 
   it('throws ApiError with the server code and calls onUnauthorized on 401', async () => {
@@ -115,12 +124,31 @@ describe('createApiClient', () => {
     ])
   })
 
+  it('pages library sync, reads changes and hydrates track keys', async () => {
+    const rows = { seq: '123', albums: [], artists: [], playlists: [], likes: [], library: null, tracks: [] }
+    const fetch = respond(200, { tracks: [track] })
+    fetch.mockImplementationOnce(respond(200, { ...rows, nextCursor: 'page-2' }))
+    fetch.mockImplementationOnce(respond(200, { ...rows, resync: false, removedAlbums: [], removedArtists: [], removedPlaylists: [], liked: null }))
+    const api = createApiClient({ baseUrl: '', fetch })
+    expect((await api.sync.snapshot({ cursor: 'page-1' })).nextCursor).toBe('page-2')
+    expect((await api.sync.changes({ since: '123', library: 'library-hash' })).seq).toBe('123')
+    const keys = [`${id}|`]
+    expect((await api.sync.tracks({ keys })).tracks).toEqual([track])
+    expect(fetch.mock.calls.map(([url, init]) => [init.method, url, init.body])).toEqual([
+      ['GET', '/api/v1/sync/snapshot?cursor=page-1', undefined],
+      ['GET', '/api/v1/sync/changes?since=123&library=library-hash', undefined],
+      ['POST', '/api/v1/sync/tracks', JSON.stringify({ keys })],
+    ])
+  })
+
   it('passes an abort signal through to fetch', async () => {
-    const fetch = respond(200, { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] })
+    const library = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] }
+    const fetch = respond(200, { library, catalog: null, catalogStatus: 'ready' })
     const api = createApiClient({ baseUrl: '', fetch })
     const signal = { aborted: false }
-    await api.search.library({ q: 'blue' }, { signal })
-    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search/library?q=blue')
+    await expect(api.search.find({ q: 'blue' }, { signal })).resolves.toMatchObject({ library, catalogStatus: 'ready' })
+    expect(fetch.mock.calls[0]![0]).toBe('/api/v1/search?q=blue')
+    expect(fetch).toHaveBeenCalledOnce()
     expect(fetch.mock.calls[0]![1].signal).toBe(signal)
   })
 })
@@ -173,7 +201,10 @@ describe('artworkUrl', () => {
 
   it('picks the smallest served size that is large enough', () => {
     const artwork = { id, color: null, thumbhash: null }
-    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/300.webp`)
+    expect(artworkUrl('https://music.test', artwork, 120)).toBe(`https://music.test/api/v1/art/${id}/160.webp`)
+    // A 53 point row cover at 3x still gets the row size; anything larger the next one up.
+    expect(artworkUrl('', artwork, 159)).toBe(`/api/v1/art/${id}/160.webp`)
+    expect(artworkUrl('', artwork, 161)).toBe(`/api/v1/art/${id}/300.webp`)
     expect(artworkUrl('', artwork, 96)).toBe(`/api/v1/art/${id}/96.webp`)
     expect(artworkUrl('', artwork, 5000)).toBe(`/api/v1/art/${id}/1200.webp`)
     expect(artworkUrl('', null, 96)).toBeNull()
@@ -206,8 +237,12 @@ describe('the route manifest', () => {
     const api = createApiClient({ baseUrl: '', fetch, validate: false, xhr, formData: () => ({ append: () => {} }) })
     for (const [name, method] of methodsOf(api)) {
       calls.length = 0
-      // Every path parameter becomes "p", and bodies and queries are left out.
+      // Every path parameter becomes "p"; methods that validate input need valid bodies or queries.
       if (name === 'userdata.importHistory') await method('lastfm', { name: 'history.csv', data: 'scrobbles' })
+      else if (name === 'sync.snapshot') await method()
+      else if (name === 'sync.changes') await method({ since: '0' })
+      else if (name === 'sync.tracks') await method({ keys: [] })
+      else if (name === 'sync.rows') await method({})
       else await method('p', 'p')
       const [verb, pattern] = apiRoutes[name as keyof typeof apiRoutes].split(' ') as [string, string]
       expect(calls, name).toEqual([`${verb} /api/v1${pattern.replace(/:\w+/g, 'p')}`])

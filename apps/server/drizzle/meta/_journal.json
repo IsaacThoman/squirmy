@@ -351,6 +351,48 @@
       "when": 1795983447107,
       "tag": "0049_similar_mixes",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796082169730,
+      "tag": "0050_lyrics_search_vector",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796088550740,
+      "tag": "0051_acquisition_job_delivered_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796093076303,
+      "tag": "0052_blocked_tracks",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796161506302,
+      "tag": "0053_library_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796234355584,
+      "tag": "0054_digital_editions",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796248657981,
+      "tag": "0055_drop_invites",
+      "breakpoints": true
     }
   ]
 }

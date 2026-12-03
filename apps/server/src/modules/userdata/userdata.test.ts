@@ -93,11 +93,15 @@ describe('userdata', () => {
       expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'track', id: track, fields: { liked: false, inLibrary: false } }])
       changed.mockClear()
       await call(mira, { method: 'PUT', url: `/me/likes/album/${album.albumId}` })
-      // A saved album puts its artists in the library; its songs join as their files arrive.
+      // A saved album's songs join as their files arrive. Its artists stay out of the library
+      // (only their own heart brings them in), so nothing is said about them.
       const albumChanges = changed.mock.calls[0]![1]
       expect(albumChanges[0]).toEqual({ kind: 'patch', entity: 'album', id: album.albumId, fields: { liked: true, library: 'saved' } })
-      expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { inLibrary: true } })
+      expect(albumChanges.filter((change) => change.kind === 'patch' && change.entity === 'artist')).toEqual([])
       expect(albumChanges).toContainEqual({ kind: 'patch', entity: 'track', id: track, fields: { inLibrary: false } })
+      changed.mockClear()
+      await call(mira, { method: 'PUT', url: `/me/likes/artist/${album.artist.id}` })
+      expect(changed.mock.calls[0]![1]).toEqual([{ kind: 'patch', entity: 'artist', id: album.artist.id, fields: { liked: true, inLibrary: true } }])
     })
 
     it('patches the album page a hearted bonus track is filed under', async () => {
@@ -175,11 +179,11 @@ describe('userdata', () => {
     it('creates, lists, reads and updates playlists with owner-only changes', async () => {
       const mine = await create(mira, { name: 'Morning', description: 'Slow start' })
       expect(mine).toMatchObject({ name: 'Morning', description: 'Slow start', ownerId: mira.id, ownerName: 'mira', isPublic: false, trackCount: 0, durationMs: 0, artworks: [] })
-      expect(invalidated).toHaveBeenCalledWith({ user: mira.id }, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search()])
+      expect(invalidated).toHaveBeenCalledWith({ user: mira.id }, [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search(), queryKeys.playlist(mine.id)])
       invalidated.mockClear()
       const shared = await create(lune, { name: 'Shared', isPublic: true })
       // Everyone refreshes the list once, the owner included (they are in 'all' too).
-      expect(invalidated.mock.calls).toEqual([[[{ user: lune.id }, 'all'], [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.search()]], [{ user: lune.id }, [queryKeys.home()]]])
+      expect(invalidated.mock.calls).toEqual([[[{ user: lune.id }, 'all'], [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.search(), queryKeys.playlist(shared.id)]], [{ user: lune.id }, [queryKeys.home()]]])
       const secret = await create(lune, { name: 'Secret' })
 
       const visible = body(await call(mira, { url: '/playlists' }), PlaylistPage).items.map((playlist) => playlist.name)

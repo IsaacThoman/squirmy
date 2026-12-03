@@ -1,12 +1,13 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { MemberAvatar } from '@/components/player/ListenTogether'
-import type { AlbumDisc, TrackSummary } from '@squirmy/contracts'
-import { Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
+import type { AlbumDisc, PlaybackContext, TrackSummary } from '@squirmy/contracts'
+import { ArrowDownFromLine, Clock3, Disc3, Music2, Pause, Play } from 'lucide-react'
 import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { useScrollContainer } from '@/components/layout/scroll-context'
 import { ExplicitBadge, Spinner } from '@/components/ui/feedback'
+import { IconButton } from '@/components/ui/icon-button'
 import { type MenuEntry } from '@/components/ui/menu'
 import { isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { dragBadge, draggedTracks, endTrackDrag, startTrackDrag } from '@/lib/drag'
@@ -14,7 +15,7 @@ import { TRACK_ROW_HEIGHT, useDensity } from '@/lib/density'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
-import { PlayerControlsContext, useJamRights, useTrackPlayback } from '@/player/player-context'
+import { PlayerControlsContext, useCurrentElsewhere, useJamRights, useTrackPlayback } from '@/player/player-context'
 import { ArtistLinks } from './ArtistLinks'
 import { Cover } from './Cover'
 import { Equalizer } from './Equalizer'
@@ -31,7 +32,7 @@ import { useEndReached } from './use-end-reached'
  * `like` is the heart, which saves the track to the library or takes it out. `add-to:<playlist id>`
  * adds the track to a playlist; `add-to:new` starts one with it.
  */
-export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}`
+export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
 
 export type PlaylistChoice = { id: string; name: string }
 
@@ -63,6 +64,13 @@ type SharedProps = {
   batch?: TrackBatch
   /** Forces every row to appear grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceUnavailable?: string
+  /**
+   * Where the list plays from. The row of the song playing from another list starts this one
+   * when clicked, rather than pausing, and offers to continue from it (`onContinue`).
+   */
+  context?: PlaybackContext
+  /** Makes this list what plays after the song playing, which is the row at `index`, without stopping it. */
+  onContinue?: (index: number) => void
 }
 
 /**
@@ -93,6 +101,18 @@ const albumColumnOf = (variant: TrackListVariant, dated: boolean) => (variant ==
  * line up with the rows'.
  */
 const actionsColumn = 'flex shrink-0 items-center justify-end gap-1 @xs:min-w-28 pointer-coarse:gap-0 pointer-coarse:@xs:min-w-32'
+
+/**
+ * Room in the last column for "Continue from here", kept on every row and on the header of a list
+ * that can show it, from the width at which a column follows the title. The button shows on one
+ * row only, and a wider last column on that row alone would move its album and date off the
+ * others'. Narrower rows have nothing after the title to line up, so the title keeps that room.
+ */
+const continueRoom = {
+  album: undefined,
+  playlist: '@2xl:min-w-37 pointer-coarse:@2xl:min-w-43',
+  compact: '@xl:min-w-37 pointer-coarse:@xl:min-w-43',
+} satisfies Record<TrackListVariant, string | undefined>
 
 /**
  * Controls that appear when their row is hovered, has the keyboard's focus anywhere in it or has
@@ -182,7 +202,7 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'onMove' | 'batch
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
-export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, forceUnavailable, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
+export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
   const navigate = useNavigate()
   const { rowProps, trigger, renderMenu, present } = useTrackRowMenu()
   useLayoutEffect(() => {
@@ -206,7 +226,10 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   const current = playback !== null && playback !== 'failed'
   const playing = playback === 'playing' || playback === 'loading'
   const loading = playback === 'loading'
-  const play = current ? controls?.togglePlay ?? onPlay : onPlay
+  // The song playing, from another list: this list starts from it, rather than the row pausing it.
+  const elsewhere = useCurrentElsewhere(track.id, context)
+  const play = current && !elsewhere ? controls?.togglePlay ?? onPlay : onPlay
+  const continueHere = elsewhere && onContinue && !unavailable ? () => onContinue(index) : undefined
   const act = (action: TrackAction) => onAction?.(action, track, index)
   /**
    * A finger cannot hover to find the play button over the number or the artwork, so on a touch
@@ -224,7 +247,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Album rows are on that album's page already. One of several picked rows opens their menu.
   const menu = () => (selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds }))
+    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
 
   const onDragOver = (event: DragEvent) => {
     const drag = draggedTracks(event)
@@ -250,14 +273,14 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     <button
       type="button"
       data-slot="row-play"
-      aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
+      aria-label={playing && !elsewhere ? `Pause ${track.title}` : `Play ${track.title}`}
       onClick={play}
       className={cn(
         'peer absolute inset-0 flex items-center justify-center opacity-0 outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100 group-data-[state=open]/row:opacity-100',
         overArt ? 'rounded-cover-sm text-white' : 'rounded-md text-foreground',
       )}
     >
-      {playing ? <Pause className="size-3.5" fill="currentColor" /> : <Play className="size-3.5" fill="currentColor" />}
+      {playing && !elsewhere ? <Pause className="size-3.5" fill="currentColor" /> : <Play className="size-3.5" fill="currentColor" />}
     </button>
   )
   const marker = (overArt: boolean) => (loading
@@ -382,7 +405,12 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
         )}
         {variant === 'playlist' && addedAt !== undefined && <div className="hidden truncate text-sm text-muted-foreground @2xl:block">{formatRelative(addedAt)}</div>}
 
-        <div className={actionsColumn}>
+        <div className={cn(actionsColumn, onContinue && rights.transport && continueRoom[variant])}>
+          {continueHere && rights.transport && (
+            <IconButton label="Continue from here" size="sm" className={rowAction} onClick={continueHere}>
+              <ArrowDownFromLine />
+            </IconButton>
+          )}
           {onAction && <SaveHeart id={track.id} liked={liked} onToggle={() => act('like')} title={track.title} tooltip={false} size="sm" className={cn(rowAction, !liked && revealed)} />}
           <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular @xs:block', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>
           {trigger(track.title, cn(rowAction, revealed))}
@@ -394,7 +422,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 }
 
 /** The names of the columns, laid out as a row is so that they sit over them. */
-function ListHeader({ variant, dated }: { variant: TrackListVariant; dated: boolean }) {
+function ListHeader({ variant, dated, continuable }: { variant: TrackListVariant; dated: boolean; continuable: boolean }) {
+  const rights = useJamRights()
   return (
     <div aria-hidden className="@container mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
@@ -403,7 +432,7 @@ function ListHeader({ variant, dated }: { variant: TrackListVariant; dated: bool
         {albumColumnOf(variant, dated) && <span className={albumColumnOf(variant, dated)}>Album</span>}
         {variant === 'playlist' && dated && <span className="hidden @2xl:block">Added</span>}
         {/* The clock sits over the durations, which end where the menu button starts. */}
-        <span className={cn(actionsColumn, 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
+        <span className={cn(actionsColumn, continuable && rights.transport && continueRoom[variant], 'pr-9 pointer-coarse:pr-11')}><Clock3 className="hidden size-3.5 @xs:block" /></span>
       </div>
     </div>
   )
@@ -488,7 +517,7 @@ export function TrackList({ tracks, discs, addedAt, addedByNames, header = true,
   })
   return selection.provide(
     <div>
-      {header && <ListHeader variant={variant} dated={addedAt !== undefined} />}
+      {header && <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />}
       <ol ref={list} aria-label={label} onKeyDown={selection.onListKeyDown} className="flex flex-col">
         {showDiscs
           ? discs.map((disc, index) => (
@@ -535,7 +564,7 @@ export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant
 
   return selection.provide(
     <div>
-      <ListHeader variant={variant} dated={addedAt !== undefined} />
+      <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />
       <ol
         ref={list}
         aria-label={label}

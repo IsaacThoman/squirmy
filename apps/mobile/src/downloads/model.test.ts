@@ -2,15 +2,15 @@ import { ApiError } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  acquireOutcome, afterAcquire, canPlay, collectionDownload, downloadStatus, downloadSymbol, extensionFor, fetchRecheckDelay,
-  maxFetchAsks, retryDelay, savedLimit, sizeMatches, songPage, unavailableReason, waitReason, withTrack, type CollectionRow, type DownloadRow,
+  acquireOutcome, afterAcquire, canPlay, collectionDownload, collectionMark, downloadStatus, extensionFor, markProgress, fetchRecheckDelay,
+  maxFetchAsks, retryDelay, savedLimit, sizeMatches, songPage, trackMark, unavailableReason, waitReason, withTrack, type CollectionRow, type DownloadRow,
   type DownloadState,
 } from './model';
 
 function track(id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary {
   return {
     id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 1000, album: null, disc: 1, position: 1, availability,
-    liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+    liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
   };
 }
 
@@ -148,6 +148,16 @@ describe('download rules', () => {
     expect(unavailableReason({ availability: 'server', explicit: true }, true, off)).toBe('Explicit content is off');
   });
 
+  it('never plays a blocked song, not even a download', () => {
+    const onDevice = () => true;
+    const blockedSong = { id: 'here', availability: 'server' as const, blocked: true, artists: [] };
+    expect(canPlay(blockedSong, { offline: true, onDevice, viewer: listener })).toBe(false);
+    expect(canPlay(blockedSong, { offline: false, onDevice, viewer: listener })).toBe(false);
+    expect(canPlay({ ...blockedSong, blocked: false }, { offline: false, onDevice, viewer: listener })).toBe(true);
+    expect(unavailableReason(blockedSong, false, listener)).toBe('Song blocked');
+    expect(unavailableReason(blockedSong, true, listener)).toBe('Song blocked');
+  });
+
   it('never plays a song by a blocked artist, not even a download', () => {
     const onDevice = (id: string) => id === 'here';
     const blockedViewer = { ...listener, blockedArtistIds: ['artist-1'] };
@@ -171,9 +181,26 @@ describe('download rules', () => {
   });
 
   it('marks downloads only, never where a streamed file comes from', () => {
-    expect(downloadSymbol(undefined)).toBeNull();
-    expect(downloadSymbol({ state: 'done', bytes: 1, gone: false })).toBe('arrow.down.circle.fill');
-    expect(downloadSymbol({ state: 'queued', wait: null })).toBe('arrow.down.circle.dotted');
+    expect(trackMark(undefined)).toBeNull();
+    expect(trackMark({ state: 'done', bytes: 1, gone: false })).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
+    expect(trackMark({ state: 'queued', wait: null })).toEqual({ symbol: 'arrow.down.circle.dotted', tone: 'quiet' });
+    expect(trackMark({ state: 'failed', error: 'x' })).toEqual({ symbol: 'exclamationmark.circle.fill', tone: 'danger' });
+    expect(trackMark({ state: 'failed', error: 'x', unavailable: true })).toMatchObject({ tone: 'quiet' });
+  });
+
+  it('shows a download under way as a ring that fills in steps, full only once it is done', () => {
+    expect(trackMark({ state: 'downloading', progress: 0.62 })).toEqual({ symbol: 'arrow.down.circle.dotted', tone: 'accent', progress: 0.6 });
+    expect(markProgress(0.999)).toBe(0.95);
+    expect(markProgress(1)).toBe(1);
+    expect(markProgress(-1)).toBe(0);
+  });
+
+  it('marks a collection missing only songs that will not come as downloaded', () => {
+    const base = { done: 2, total: 3, failed: 0, unavailable: 1, retryable: false, progress: 1, bytes: 1, wait: null, gone: false };
+    expect(collectionMark(undefined)).toBeNull();
+    expect(collectionMark({ ...base, state: 'incomplete' })).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
+    expect(collectionMark({ ...base, state: 'downloading', progress: 0.57 })).toMatchObject({ progress: 0.55 });
+    expect(collectionMark({ ...base, state: 'failed' })).toMatchObject({ tone: 'danger' });
   });
 
   it('reads a limit saved in 1000s as the same choice in 1024s', () => {

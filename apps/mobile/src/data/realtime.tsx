@@ -11,16 +11,24 @@ import { socketAddress } from '../account/address';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/bridge';
 import { applyChanges } from './changes';
 import { Echoes } from './echoes';
+import { socketTransports } from './nativeSocket';
 import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
+import { libraryStoreOf } from '../library-store/registry';
 import { refreshAfterReconnect } from './reconnect';
+import { ChangeRefetch } from './refetchThrottle';
+import { isShownQuery } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
-/** `own`: the echo of a change this device made, whose result it already shows. */
-type InvalidateListener = (keys: Keys, info: { own: boolean }) => void;
+/**
+ * `own`: the echo of a change this device made, whose result it already shows. `seq`: where
+ * the server's sync log stood once it recorded the message (the library store catches up to it).
+ */
+type MessageInfo = { own: boolean; seq?: string };
+type InvalidateListener = (keys: Keys, info: MessageInfo) => void;
 /** Called after the cache took the changes in, with what they set. */
-type ChangesListener = (plan: ChangePlan, info: { own: boolean }) => void;
+type ChangesListener = (plan: ChangePlan, info: MessageInfo) => void;
 
 type Realtime = {
   /** The signed-in user's socket, shared with the session client. Null while signed out. */
@@ -66,7 +74,8 @@ const batchMs = 100;
 
 /**
  * One socket.io connection while signed in, authenticated with the session token.
- * `invalidate` messages refresh the matching queries (collected for `batchMs`), and
+ * `invalidate` messages refresh the matching queries on screen (collected for `batchMs`, then
+ * at most once every few seconds each, see `ChangeRefetch`), and
  * `changes` patch the entities they name where they are cached; a reconnect refreshes what is on
  * screen, since messages may have been missed meanwhile. The connection is renewed when the app returns from being suspended and when
  * the network changes, since iOS drops sockets silently in both cases. While it stays
@@ -110,15 +119,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     if (!serverUrl || !token) return;
     const { origin, path } = socketAddress(serverUrl);
     // WebSocket first; long-polling when it cannot open, e.g. behind a proxy that does not
-    // pass on the upgrade. The web app gets the same fallback from socket.io's defaults.
+    // pass on the upgrade. The web app gets the same fallback from socket.io's defaults. On
+    // iOS the WebSocket is the app's own, off the main thread (`socketTransports`).
     const next: SquirmySocket = io(origin, {
-      path, auth: { token }, transports: ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
+      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
+    const changes = new ChangeRefetch(queryClient, isShownQuery);
     const batch = new RealtimeBatch<'own' | 'others'>(({ keys }) => {
       for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
-      for (const queryKey of keys.get('others') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'active' });
+      changes.changed(keys.get('others') ?? []);
     }, batchMs);
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
     let lastHeard = Date.now();
@@ -148,7 +159,9 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       heard();
       if (link.everConnected) {
         batch.clear();
-        void refreshAfterReconnect(queryClient);
+        changes.clear();
+        const store = libraryStoreOf(queryClient);
+        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
       }
       link = { ...link, connected: true, everConnected: true };
       updateOffline();
@@ -171,17 +184,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
         if (!parking.parked) next.connect();
       }, refusedRetryMs);
     });
-    next.on('invalidate', ({ keys }) => {
+    next.on('invalidate', ({ keys, seq }) => {
       const own = echoes.isOwn(keys);
       batch.invalidate(keys, own ? 'own' : 'others');
-      for (const listener of [...listeners]) listener(keys, { own });
+      for (const listener of [...listeners]) listener(keys, { own, seq });
     });
-    next.on('changes', ({ changes }: { changes: EntityChange[] }) => {
+    next.on('changes', ({ changes, seq }: { changes: EntityChange[]; seq?: string }) => {
       // A like or save made here comes back as a patch of that item.
       const own = echoes.isOwn(changes.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
       const plan = planChanges(changes);
       applyChanges(queryClient, plan, { own });
-      for (const listener of [...changeListeners]) listener(plan, { own });
+      for (const listener of [...changeListeners]) listener(plan, { own, seq });
     });
     next.io.on('ping', heard);
 
@@ -231,6 +244,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       setOffline(false);
       answers();
       batch.clear();
+      changes.clear();
       stopCarPlay();
       parking.dispose();
       presence.current = null;

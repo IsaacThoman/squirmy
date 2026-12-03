@@ -58,11 +58,6 @@ final class CarPlayRenderer {
   func make(_ model: CarPlayList) -> CPListTemplate {
     let template = CPListTemplate(title: model.title, sections: [])
     template.userInfo = ListState()
-    if model.id == "home" {
-      template.assistantCellConfiguration = CPAssistantCellConfiguration(
-        position: .bottom, visibility: .whileLimitedUIActive, assistantAction: .playMedia
-      )
-    }
     lists.add(template)
     render(model, into: template)
     return template

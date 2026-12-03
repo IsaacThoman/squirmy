@@ -120,9 +120,9 @@ export async function fileExplicit(file: { tags: { explicit?: boolean } | null; 
 
 /**
  * Refuses an explicit file to a user who does not allow explicit content (`explicit_not_allowed`),
- * or a file by a blocked artist (`artist_blocked`), with 403: the playback descriptor and the
- * stream routes, behind the queue's own filter, so a stale queue, an older app or a saved link
- * cannot play one.
+ * or a file by a blocked artist (`artist_blocked`) or of a blocked song (`track_blocked`), with
+ * 403: the playback descriptor and the stream routes, behind the queue's own filter, so a stale
+ * queue, an older app or a saved link cannot play one.
  */
 export async function assertFileAllowed(
   userId: string,

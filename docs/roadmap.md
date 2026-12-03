@@ -15,7 +15,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 2. Your files, playing
 
-- [x] Server core: auth, users, invites, settings, jobs, realtime transport
+- [x] Server core: auth, users, sign-up with approval, settings, jobs, realtime transport
 - [x] Library scan, tag reading, local-only catalog rows
 - [x] Recording credits, classical works and file advisories in the catalog and web app
 - [x] Artwork store and renditions
@@ -40,6 +40,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Signal path: each device reports what it plays; format pill and Track info on web, iOS and Apple TV
 - [x] Sleep timer held by the session: set anywhere, enforced by the server, faded out on the device that plays
 - [x] Queue changes as small diffs against a queue version, with the whole queue as a checkpoint
+- [x] Next in queue: songs queued by hand in a list of their own ahead of the context ("Next from: …"), kept when something new plays, and Continue from here for the song playing seen in another list (web, iOS and Apple TV)
 - [x] Listen together: a host's session that other users' sessions follow, each playing on their own device in step, with invites, a shared queue and per-listener plays (web and iOS)
 - [x] Squirmy speaker: a headless Connect device for a Raspberry Pi or Linux box, paired like a TV, gapless and bit-perfect through ALSA or PulseAudio/PipeWire, with a Docker image and a systemd unit
 
@@ -50,7 +51,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Album editions: each owned edition keeps its own release, a Versions control on web and iOS picks which edition and quality plays by default, and Track info switches one song's copy
 - [x] Enrichment: covers, artist images, bios, lyrics, external ids
 - [x] Managed roots: preview, apply, journal, undo (server and API)
-- [x] Admin screens (web): library folders, review queue, Fix match, Organize, users and invites, server settings, jobs
+- [x] Admin screens (web): library folders, review queue, Fix match, Organize, users and approvals, server settings, jobs
 - [x] Tag writing with verification
 - [x] Admin tag editor, duplicate and bitrate review, and scheduled file health checks
 
@@ -102,6 +103,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Webhooks, MQTT with Home Assistant discovery and scoped native API tokens
 - [x] Radio and autoplay (server, API, web and iOS, and Subsonic similar songs)
 - [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Because you listened to, Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [x] Recommended albums on genre pages, new to the listener and mostly by artists like the ones they play in the genre, on demand included for requesters (server, web, iOS and Apple TV; tvOS not yet checked on a device)
 - [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it ([sonic-analysis.md](./server/sonic-analysis.md))
 - [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
@@ -119,8 +121,10 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Listening now on web and iOS, with a per-account opt-in and explicit content filtering
 - [x] Optional Discord Rich Presence for the headless speaker over local Discord IPC
 - [x] OpenID Connect single sign-on (server, web, admin settings, iOS sign-in), linking accounts, and turning password sign-in off
+- [x] Sign-up with a username and password on web and iOS, with admin approval (or open, or off) in place of invites, and deleting your own account from Settings
 - [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, radio, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
 - [x] Artist blocking: per-user artist blocks that gray out and skip songs everywhere (including queues, mixes, stations, autoplay and downloads), exclude blocked artists from station and mix artwork, and show a blocked banner with Unblock on artist profiles (server, web, iOS and Apple TV)
+- [x] Song blocking: **Block song** in every song's menu grays out and skips that one song everywhere, as an artist block does (server, web, iOS and Apple TV)
 - [x] iOS outside the app: Now Playing and Jump back in widgets on the Home and Lock Screen, Siri, Shortcuts and Spotlight through App Intents, Siri suggestions from what you play, and a downloads Live Activity ([ios.md](./use/ios.md#widgets-siri-and-shortcuts))
 - [ ] A Live Activity while another device plays, which needs the server to push updates
 - [x] Public share links to albums, playlists and songs: expiring and revocable, a public page with previews or whole songs as the admin allows, managed in Settings and Admin → Sharing (server, web, and Share on iOS)

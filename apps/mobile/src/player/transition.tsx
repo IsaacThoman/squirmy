@@ -156,6 +156,11 @@ export function PlayerTransitionProvider({ children }: PropsWithChildren) {
   return <TransitionContext.Provider value={value}>{children}</TransitionContext.Provider>;
 }
 
+/** The player's transition, or null outside its provider. */
+export function useOptionalPlayerTransition() {
+  return useContext(TransitionContext);
+}
+
 export function usePlayerTransition() {
   const value = useContext(TransitionContext);
   if (!value) throw new Error('PlayerTransitionProvider is missing');

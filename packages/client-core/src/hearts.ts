@@ -1,12 +1,14 @@
 import type { EntityFields, LikeEntityType } from '@squirmy/contracts'
+import { entityIds } from './changes.js'
 
 /** Entities a heart puts in the library at once. An album page has no `inLibrary` of its own. */
 const joinsLibrary = (type: LikeEntityType) => type === 'track' || type === 'artist'
 
 /**
  * What a heart change shows at once, as the `patch` the server then sends. A saved track or
- * artist is in the library; after a removal only the server knows whether it still is (on the
- * collection, on a saved album), so `inLibrary` waits for its patch.
+ * artist is in the library; after a removal only the server knows whether it still is (a song
+ * of a saved album, or the server's collection for a user who includes it), so `inLibrary`
+ * waits for its patch.
  */
 export function heartFields(type: LikeEntityType, liked: boolean): EntityFields {
   return liked && joinsLibrary(type) ? { liked, inLibrary: true } : { liked }
@@ -18,6 +20,7 @@ export function heartFields(type: LikeEntityType, liked: boolean): EntityFields 
  */
 export function cachedInLibrary(answers: Iterable<unknown>, id: string): boolean | undefined {
   for (const data of answers) {
+    if (!entityIds(data).has(id)) continue
     const found = find(data, id)
     if (found !== undefined) return found
   }

@@ -1,5 +1,6 @@
 import {
   ActivityResponse,
+  SyncChanges, SyncChangesQuery, SyncRows, SyncRowsRequest, SyncSnapshotPage, SyncSnapshotQuery, SyncTracks, SyncTracksRequest,
   type LinkSsoRequest,
   type SsoExchangeRequest,
   SsoLinkStart,
@@ -38,6 +39,7 @@ import {
   ArtistDetail,
   ArtistPage,
   type ArtistReleasesQuery,
+  type DetailQuery,
   ArtistSummary,
   type Artwork,
   AuthResponse,
@@ -56,7 +58,8 @@ import {
   type CreateAppPasswordRequest,
   type CreateAcquisitionProviderRequest,
   type CreateImportRequest,
-  CreateInviteRequest,
+  AccountDeletion,
+  ApproveUserRequest,
   CreateLibraryRootRequest,
   type CreatePlaylistRequest,
   type CreateShareRequest,
@@ -75,6 +78,8 @@ import {
   DirectoryListing,
   type DirectoryQuery,
   GenrePage,
+  GenreRecommendations,
+  type GenreRecommendationsQuery,
   HistoryPage,
   HistoryImport,
   HistoryImports,
@@ -94,8 +99,6 @@ import {
   ImportList,
   type ImportListQuery,
   ImportOptions,
-  Invite,
-  InviteList,
   JobQueueStats,
   type LastFmConnectRequest,
   LastFmConnectStart,
@@ -145,7 +148,8 @@ import {
   PlaylistPerson,
   PlaylistPage,
   PlaylistSummary,
-  type RegisterRequest,
+  type DeleteAccountRequest,
+  type SignupRequest,
   RadioResponse,
   type RadioPresetRequest,
   type RematchAlbumRequest,
@@ -153,7 +157,7 @@ import {
   ScanRootResponse,
   type SearchFacets,
   type SearchResultKind,
-  SearchResults,
+  SearchResponse,
   ScrobblingStatus,
   ServerSettings,
   SmartPlaylistPreview,
@@ -223,7 +227,7 @@ export type ApiClientOptions = {
   onUnauthorized?: () => void
   /**
    * Sent as `X-Squirmy-Client`. The web app must send `web`: only then does the server
-   * set the session cookie on setup, login and register. Defaults to `client-core`.
+   * set the session cookie on setup, login and sign-up. Defaults to `client-core`.
    */
   client?: string
   /** For uploads. Default to `globalThis.XMLHttpRequest` and `globalThis.FormData`. */
@@ -298,10 +302,19 @@ export type CallOptions = { signal?: AbortSignalLike }
 type Input<T extends z.ZodType> = z.input<T>
 
 const DeviceList = page(DeviceInfo)
+
+/**
+ * A snapshot page with its frame and the Library's order checked and its rows taken as the
+ * server's own: a page carries thousands of rows (19 MB of them for a large library), and
+ * checking each cost a phone about as much as reading the JSON, for a read made once.
+ */
+const SyncSnapshotFrame = SyncSnapshotPage.extend({
+  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
+}).transform((page) => page as SyncSnapshotPage)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
 const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
-type SearchParams = SearchFacets & { q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
+type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
 type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary }
 
 /**
@@ -394,6 +407,7 @@ export function createApiClient(options: ApiClientOptions) {
 
   const get = <T>(path: string, schema: z.ZodType<T>, query?: Query, options: CallOptions = {}) => request('GET', path, { schema, query, ...options })
   const send = <T>(method: string, path: string, schema: z.ZodType<T>, body?: unknown) => request(method, path, { schema, body })
+  const search = (query: SearchParams, options?: CallOptions) => get('/search', SearchResponse, query, options)
   const id = encodeURIComponent
 
   return {
@@ -408,9 +422,12 @@ export function createApiClient(options: ApiClientOptions) {
       approveTvPairing: (body: Input<typeof ApproveTvPairing>) => send('POST', '/auth/tv-pairing/approve', Ok, body),
       login: (body: LoginRequest) => send('POST', '/auth/login', AuthResponse, body),
       logout: () => send('POST', '/auth/logout', Ok),
-      register: (body: RegisterRequest) => send('POST', '/auth/register', AuthResponse, body),
+      signup: (body: SignupRequest) => send('POST', '/auth/signup', AuthResponse, body),
       changePassword: (body: ChangePasswordRequest) => send('POST', '/auth/password', Ok, body),
       me: () => get('/auth/me', User),
+      /** What deleting the account asks for, or why it can't be deleted now. */
+      deletion: () => get('/me/deletion', AccountDeletion),
+      deleteAccount: (body: DeleteAccountRequest) => send('DELETE', '/me', Ok, body),
       appPasswords: () => get('/auth/app-passwords', AppPasswordList),
       /** The response is the only time `secret` is returned. */
       createAppPassword: (body: CreateAppPasswordRequest) => send('POST', '/auth/app-passwords', AppPassword, body),
@@ -460,21 +477,26 @@ export function createApiClient(options: ApiClientOptions) {
       users: () => get('/admin/users', UserList),
       createUser: (body: Input<typeof CreateUserRequest>) => send('POST', '/admin/users', User, body),
       updateUser: (userId: string, body: UpdateUserRequest) => send('PATCH', `/admin/users/${id(userId)}`, User, body),
+      /** Lets a `pending` account in. Denying one is `deleteUser`. */
+      approveUser: (userId: string, body: Input<typeof ApproveUserRequest> = {}) => send('POST', `/admin/users/${id(userId)}/approve`, User, body),
       deleteUser: (userId: string) => send('DELETE', `/admin/users/${id(userId)}`, Ok),
       userSecurity: (userId: string) => get(`/admin/users/${id(userId)}/security`, UserSecurity),
       revokeUserSession: (userId: string, sessionId: string) => send('DELETE', `/admin/users/${id(userId)}/sessions/${id(sessionId)}`, Ok),
       revokeUserSessions: (userId: string) => send('DELETE', `/admin/users/${id(userId)}/sessions`, Ok),
       resetTwoFactor: (userId: string) => send('DELETE', `/admin/users/${id(userId)}/two-factor`, Ok),
       testSso: () => send('POST', '/admin/sso/test', SsoTestResult),
-      invites: () => get('/admin/invites', InviteList),
-      createInvite: (body: Input<typeof CreateInviteRequest> = {}) => send('POST', '/admin/invites', Invite, body),
-      deleteInvite: (inviteId: string) => send('DELETE', `/admin/invites/${id(inviteId)}`, Ok),
       settings: () => get('/admin/settings', ServerSettings),
       updateSettings: (body: UpdateServerSettings) => send('PATCH', '/admin/settings', ServerSettings, body),
       jobs: () => get('/admin/jobs', JobList),
       directories: (query: DirectoryQuery = {}) => get('/admin/fs', DirectoryListing, query),
       /** How much the provider cache holds against its limit. */
       acquisitionUsage: () => get('/admin/acquisition/usage', AcquisitionUsage),
+    },
+    sync: {
+      snapshot: (query: SyncSnapshotQuery = {}, options?: CallOptions) => get('/sync/snapshot', SyncSnapshotFrame, SyncSnapshotQuery.parse(query), options),
+      changes: (query: SyncChangesQuery, options?: CallOptions) => get('/sync/changes', SyncChanges, SyncChangesQuery.parse(query), options),
+      tracks: (body: SyncTracksRequest) => send('POST', '/sync/tracks', SyncTracks, SyncTracksRequest.parse(body)),
+      rows: (body: Input<typeof SyncRowsRequest>) => send('POST', '/sync/rows', SyncRows, SyncRowsRequest.parse(body)),
     },
     library: {
       roots: () => get('/admin/library/roots', LibraryRootList),
@@ -520,6 +542,8 @@ export function createApiClient(options: ApiClientOptions) {
       artists: (query: Partial<LibraryQuery> = {}) => get('/library/artists', ArtistPage, query),
       tracks: (query: Partial<LibraryQuery> = {}) => get('/library/tracks', TrackPage, query),
       genres: (query: Partial<PageQuery> = {}) => get('/library/genres', GenrePage, query),
+      /** Albums of a genre picked for the user, none in their library: a genre page's Recommended. */
+      genreRecommendations: (query: GenreRecommendationsQuery) => get('/genres/recommended', GenreRecommendations, query),
       /** The server's albums (its collection), whatever is in the user's library: Home's See all. */
       collectionAlbums: (query: Partial<LibraryQuery> = {}) => get('/collection/albums', AlbumPage, query),
       /** The artists of the server's albums, by name. */
@@ -528,12 +552,14 @@ export function createApiClient(options: ApiClientOptions) {
       collectionTracks: (query: Partial<LibraryQuery> = {}) => get('/collection/tracks', TrackPage, query),
       /** Home's rails, ordered for the time of day in the device's time zone. */
       home: (query: HomeQuery = {}) => get('/home', HomeResponse, query),
-      artist: (artistId: string) => get(`/artists/${id(artistId)}`, ArtistDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      artist: (artistId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/artists/${id(artistId)}`, ArtistDetail, query, options),
       /** One section of an artist page, paged ("See all"). */
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get(`/artists/${id(artistId)}/releases`, AlbumPage, query),
-      album: (albumId: string) => get(`/albums/${id(albumId)}`, AlbumDetail),
+      /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
+      album: (albumId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/albums/${id(albumId)}`, AlbumDetail, query, options),
       track: (trackId: string, query: TrackQuery = {}) => get(`/tracks/${id(trackId)}`, TrackSummary, query),
-      lyrics: (trackId: string) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics),
+      lyrics: (trackId: string, query: DetailQuery = {}, options?: CallOptions) => get(`/tracks/${id(trackId)}/lyrics`, Lyrics, query, options),
       /** Tempo, key, energy and per-file timing (for transitions); see `TrackSonic`. */
       sonic: (trackId: string) => get(`/tracks/${id(trackId)}/sonic`, TrackSonic),
       trackSummaries: (body: TrackSummariesRequest) => send('POST', '/tracks/summaries', TrackSummariesResponse, body),
@@ -607,6 +633,8 @@ export function createApiClient(options: ApiClientOptions) {
       blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
       blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
       unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
+      blockTrack: (trackId: string) => send('PUT', `/me/blocked-tracks/${id(trackId)}`, Ok),
+      unblockTrack: (trackId: string) => send('DELETE', `/me/blocked-tracks/${id(trackId)}`, Ok),
     },
     sessions: {
       session: () => get('/me/session', SessionSnapshot),
@@ -616,8 +644,8 @@ export function createApiClient(options: ApiClientOptions) {
       jamPeople: () => get('/jams/people', JamPeople),
     },
     search: {
-      library: (query: SearchParams & { genre?: string }, options?: CallOptions) => get('/search/library', SearchResults, query, options),
-      catalog: (query: SearchParams, options?: CallOptions) => get('/search/catalog', SearchResults, query, options),
+      find: search,
+      library: async (query: Omit<SearchParams, 'catalog'>, options?: CallOptions) => (await search({ ...query, catalog: false }, options)).library,
     },
     integrations: {
       personalWebhooks: () => get('/me/webhooks', Webhook.array()),

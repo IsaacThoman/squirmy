@@ -1,5 +1,5 @@
 import type {
-  AccountSecurity, AppPassword, AuthSession, DeviceInfo, HistoryImport, Invite, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings,
+  AccountSecurity, AppPassword, AuthSession, DeviceInfo, HistoryImport, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings,
 } from '@squirmy/contracts'
 
 const at = (iso: string) => `2026-11-${iso}:00.000Z`
@@ -23,11 +23,7 @@ export const users: User[] = [
   { ...currentUser, id: '00000000-0000-4000-8600-000000000002', username: 'sam', displayName: 'Sam Okafor', role: 'member', canAcquire: false, createdAt: at('05T18:40') },
   { ...currentUser, id: '00000000-0000-4000-8600-000000000003', username: 'robin', displayName: null, role: 'member', canUpload: false, canAcquire: false, createdAt: at('11T12:03'), explicitRestricted: true, allowsExplicit: false },
   { ...currentUser, id: '00000000-0000-4000-8600-000000000004', username: 'kit', displayName: 'Kit', role: 'member', canUpload: false, canAcquire: false, createdAt: at('12T08:55'), disabled: true },
-]
-
-export const invites: Invite[] = [
-  { id: '00000000-0000-4000-8700-000000000001', code: 'BLUE-HOUR-7Q2M', role: 'member', canUpload: false, canAcquire: false, expiresAt: at('30T00:00'), usedBy: null, createdAt: at('16T10:00') },
-  { id: '00000000-0000-4000-8700-000000000002', code: 'GLASS-CITY-4KX9', role: 'member', canUpload: true, canAcquire: false, expiresAt: null, usedBy: 'robin', createdAt: at('10T10:00') },
+  { ...currentUser, id: '00000000-0000-4000-8600-000000000005', username: 'juno', displayName: null, role: 'pending', canUpload: false, canAcquire: false, createdAt: at('19T21:14') },
 ]
 
 export const appPasswords: AppPassword[] = [
@@ -97,7 +93,9 @@ export const serverSettings: ServerSettings = {
   fileHealthIntervalDays: 7,
   missingFileGraceDays: 14,
   transcodeCacheMaxBytes: 10 * 1024 ** 3,
-  registrationRequiresInvite: true,
+  newAccounts: 'approval',
+  pendingMessage: 'Message Ana on Signal and she’ll let you in.',
+  accountDeletionEnabled: true,
   importRootId: null,
   inboxPath: null,
   importMaxFileBytes: 4 * 1024 ** 3,
@@ -114,7 +112,6 @@ export const serverSettings: ServerSettings = {
   ssoUsernameClaim: 'preferred_username',
   ssoGroupsClaim: 'groups',
   ssoAllowedGroups: '',
-  ssoAutoCreateUsers: false,
   passwordLoginDisabled: false,
   ssoCallbackUrl: 'https://music.example.com/api/v1/auth/sso/callback',
   sharingEnabled: true,

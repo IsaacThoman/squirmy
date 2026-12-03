@@ -119,8 +119,7 @@ describe('AppShell', () => {
       await userEvent.type(await searchField(), 'blue hour')
       const options = within(await screen.findByRole('listbox', { name: 'Results' }))
       expect(await options.findByRole('option', { name: 'Blue Hour Album · Mira Vale' })).toBeInTheDocument()
-      expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue hour', limit: 20, scope: 'server' }, expect.anything())
-      await waitFor(() => expect(api.search.catalog).toHaveBeenLastCalledWith({ q: 'blue hour', limit: 20, scope: 'server' }, expect.anything()))
+      expect(api.search.find).toHaveBeenLastCalledWith({ q: 'blue hour', limit: 20, scope: 'server' }, expect.anything())
       expect(options.getAllByRole('option')[0]).toHaveAccessibleName('Blue Hour Album · Mira Vale')
       expect(options.getAllByRole('option').at(-1)).toHaveAccessibleName('See all results for “blue hour”')
 
@@ -206,11 +205,10 @@ describe('AppShell', () => {
       await screen.findByRole('option', { name: 'Blue Hour Album · Mira Vale' })
       await userEvent.keyboard('{Escape}')
 
-      api.search.library.mockReturnValue(new Promise<never>(() => {}))
-      api.search.catalog.mockReturnValue(new Promise<never>(() => {}))
+      api.search.find.mockReturnValue(new Promise<never>(() => {}))
       await press('k')
       await userEvent.type(await searchField(), 'amber')
-      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'amber', limit: 20, scope: 'server' }, expect.anything()))
+      await waitFor(() => expect(api.search.find).toHaveBeenLastCalledWith({ q: 'amber', limit: 20, scope: 'server' }, expect.anything()))
       expect(screen.getByRole('status', { name: 'Searching' })).toBeInTheDocument()
       expect(screen.getAllByRole('option')).toHaveLength(1)
       // Enter before the answer is in searches for what was typed.
@@ -225,11 +223,10 @@ describe('AppShell', () => {
       await userEvent.type(field, 'blue hour')
       await screen.findByRole('option', { name: 'Blue Hour Album · Mira Vale' })
 
-      api.search.library.mockReturnValue(new Promise<never>(() => {}))
-      api.search.catalog.mockReturnValue(new Promise<never>(() => {}))
+      api.search.find.mockReturnValue(new Promise<never>(() => {}))
       await userEvent.clear(field)
       await userEvent.type(field, 'amber')
-      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'amber', limit: 20, scope: 'server' }, expect.anything()))
+      await waitFor(() => expect(api.search.find).toHaveBeenLastCalledWith({ q: 'amber', limit: 20, scope: 'server' }, expect.anything()))
       await userEvent.keyboard('{Enter}')
       expect(where()).toBe('/search?q=amber')
     })
@@ -1047,6 +1044,31 @@ describe('AppShell', () => {
       await waitFor(() => expect(scroll.top).toBe(550))
       go('forward')
       expect(screen.getByRole('button', { name: 'Back to Search' })).toBeInTheDocument()
+    })
+
+    it('gives Liked Songs opened from the Library a breadcrumb back to it', async () => {
+      // jsdom lays nothing out, so the Library's virtual grid would show no tiles: every box is a screen's size.
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900)
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(220)
+      renderWithApp(<><AppRoutes /><Where /></>, '/library', fakeServices().services)
+      const main = await screen.findByRole('main', { hidden: true })
+      fireEvent.click(await within(main).findByRole('link', { name: /^Liked Songs/, hidden: true }))
+      await waitFor(() => expect(where()).toBe('/liked'))
+      expect(screen.getByRole('button', { name: 'Back to Library', hidden: true })).toBeInTheDocument()
+    })
+
+    it('gives Liked Songs opened from the sidebar a breadcrumb back to the page it was opened over, as a playlist has', async () => {
+      await renderShell()
+      fireEvent.click(await within(sidebar()).findByRole('link', { name: /^Liked Songs/ }))
+      await waitFor(() => expect(where()).toBe('/liked'))
+      expect(screen.getByRole('button', { name: 'Back to Home' })).toBeInTheDocument()
+    })
+
+    it('leaves the breadcrumb out of directly opened Liked Songs', async () => {
+      await renderShell('/liked')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Liked Songs', hidden: true })).toBeInTheDocument()
+      expect(screen.queryByRole('navigation', { name: 'Back navigation' })).toBeNull()
     })
 
     it('leaves the breadcrumb out of a directly opened album', async () => {

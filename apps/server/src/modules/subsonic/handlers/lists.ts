@@ -61,7 +61,7 @@ async function albumListIds(userId: string, params: Params, rootId: string | und
         where r.user_id = ${userId} and r.entity_type = 'album' and ${owned}
         order by r.rating desc, r.updated_at desc, a.id ${page}`)
     // Plays count as Home counts them (catalog/sql.ts): `frequent` as Most played, by completed
-    // plays; `recent` as Recently played and Jump back in, by any play but an early skip.
+    // plays; `recent` as the history, by any play but an early skip.
     case 'frequent':
       return ids(sql`
         select a.id from plays p join albums a on a.id = p.album_id

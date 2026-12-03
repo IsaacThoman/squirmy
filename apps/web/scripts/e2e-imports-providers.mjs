@@ -341,7 +341,10 @@ await mock.listen(mockPort, '127.0.0.1')
 const mockUrl = `http://127.0.0.1:${mockPort}`
 
 /** Catalog results for a query, as the server rates them for this user. */
-const catalog = async q => get(`/search/catalog?q=${encodeURIComponent(q)}&limit=20`)
+const catalog = async q => {
+  const found = await until(() => get(`/search?q=${encodeURIComponent(q)}&limit=20`), value => value.catalogStatus !== 'pending')
+  return found.catalog
+}
 /** A track of the catalog the library does not have, on demand, among the few the search page shows. */
 const asked = new Set()
 const shown = results => results?.tracks?.slice(0, 6) ?? []
@@ -582,7 +585,7 @@ await step('priced offers', async () => {
 })
 
 await step('fix match from the album page', async () => {
-  const album = (await get('/search/library?q=OK%20Computer&limit=5&scope=server')).albums.find(item => item.title === 'OK Computer')
+  const album = (await get('/search?catalog=false&q=OK%20Computer&limit=5&scope=server')).library.albums.find(item => item.title === 'OK Computer')
   await page.goto(`${base}/album/${album.id}`)
   await page.getByRole('button', { name: 'More options', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Fix match…' }).click()

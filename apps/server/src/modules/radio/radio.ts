@@ -8,7 +8,7 @@ import { isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { trackSummaries } from '../catalog/summaries.js'
-import { ensureAlbumDetail } from '../enrichment/detail.js'
+import { completeAlbumDetail } from '../enrichment/detail.js'
 import { isRequester, playable, suggest, type SuggestOptions } from './ranking.js'
 
 /** Tracks in a new radio, the seed included. */
@@ -23,7 +23,7 @@ const nothingPlayable = () => new AppError(409, 'nothing_playable', 'Nothing by 
 
 /**
  * The track (a resolved id) as a radio or a Similar songs mix starts from it, by the rule the
- * queue applies (`playable`); a blocked artist's song never starts one either. Else 409
+ * queue applies (`playable`); a blocked song, or one by a blocked artist, never starts one either. Else 409
  * `not_playable`.
  */
 export async function startableTrack(userId: string, trackId: string): Promise<TrackSummary> {
@@ -133,10 +133,10 @@ export async function artistRadio(userId: string, artistId: string, options: Sug
   let top = (await playableArtistTracks(userId, id, requester, salt))[0]
   if (!top && requester) {
     // An artist known only from search has albums without track lists, and so no tracks.
-    // Each fetch waits at most the page budget, so the radio still answers in seconds.
+    // Each fetch waits a few seconds at most, so the radio still answers in seconds.
     const albums = await tracklessCoveredAlbums(id, TRACK_LIST_FETCHES)
     if (albums.length > 0) {
-      await Promise.all(albums.map((albumId) => ensureAlbumDetail(albumId)))
+      await Promise.all(albums.map((albumId) => completeAlbumDetail(albumId)))
       top = (await playableArtistTracks(userId, id, requester, salt))[0]
     }
   }

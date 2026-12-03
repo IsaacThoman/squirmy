@@ -65,6 +65,7 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
     showRatings: false,
     setRating: vi.fn<LibraryActions['setRating']>(async () => {}),
     setArtistBlocked: vi.fn<LibraryActions['setArtistBlocked']>(async () => {}),
+    setTrackBlocked: vi.fn<LibraryActions['setTrackBlocked']>(async () => {}),
   } satisfies LibraryActions
   const on = { onToggle: vi.fn(), onNavigate: vi.fn(), onOpenSettings: vi.fn(), onPlayPlaylist: vi.fn(), onPlayLiked: vi.fn(), onLogout: vi.fn() }
   renderWithApp(

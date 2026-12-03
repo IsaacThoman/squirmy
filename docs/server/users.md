@@ -1,6 +1,6 @@
 # Users and access
 
-Everyone on a server shares one library. Likes, playlists, listening history, the wantlist and the playback session are each person's own. This page covers the first admin, inviting people, roles and permissions, and app passwords.
+Everyone on a server shares one library. Likes, playlists, listening history, the wantlist and the playback session are each person's own. This page covers the first admin, new accounts and approving them, roles and permissions, deleting accounts, and app passwords.
 
 ## The first admin
 
@@ -17,7 +17,7 @@ The server always keeps at least one active admin: the last one cannot be demote
 | **Can upload music** ([uploads](./adding-music.md#uploading)) | if granted | always |
 | **Can fetch missing music** (through an [acquisition provider](./acquisition.md)) | if granted | always |
 
-Shown as the **Upload** and **Fetch** badges next to a user in **Admin → Users & invites**.
+Shown as the **Upload** and **Fetch** badges next to a user in **Admin → Users**.
 
 ## Explicit content
 
@@ -25,28 +25,51 @@ Each person can turn explicit songs off for themselves in **Settings → Library
 
 With explicit content off, explicit songs are gray and never play: the server leaves them out of the queue, radio and Autoplay, search, Home's **Most played** and **Rediscover**, their mixes and Subsonic answers, and refuses to stream them (`explicit_not_allowed`), whatever an app asks. In someone else's [listening session](playback.md#listening-together) their device sits out the host's explicit songs and plays along again from the next one. A known clean version of a song (same artist and title, marked clean) is shown and played in its place. What counts as explicit is the file's advisory tag (`ITUNESADVISORY`, MP4 `rtng`, `EXPLICIT`), else Deezer's flag for the song; songs neither marks play for everyone. MusicBrainz has no such flag, so music identified only through MusicBrainz and untagged counts as clean.
 
-## Inviting people
+## New accounts
 
-1. Open **Admin → Users & invites** and choose **Invite someone**.
-2. Pick the role, **Can upload music**, **Can fetch missing music**, and when the link expires (**In a day**, **In 7 days**, **In 14 days**, **In 30 days** or **Never**).
-3. Copy the **Invite link** and send it. It looks like `https://music.example.com/register?invite=…`, built from the address you opened the admin page at, so open it at the public address before copying.
+Anyone who can reach the server can sign up with a username and a password, from **Create an account** on the web app's sign-in page or the iOS app's sign-in screen. No email address is needed. Apple TV only signs in; make the account on a phone or in a browser first.
 
-The person opens the link, chooses a username and a password, and is signed in. Each link works once. **Revoke** stops an unused link; accounts already made with it stay.
+**Admin → Server settings → Accounts → New accounts** decides what happens next:
 
-To make an account yourself instead, choose **Add user**, set a username, an optional display name and a password (at least 8 characters), and pass the password on.
+| Choice | What a new account gets |
+|---|---|
+| **Need approval** (the default) | It is signed in but waits. It sees your **Message while waiting**, and can sign out or delete itself, until you approve it. |
+| **Open** | A member account, without upload or fetch permissions, that can listen at once. |
+| **Off** | Nobody can sign up; the sign-in pages offer no sign-up. Add people yourself. |
 
-### Open registration
+[Single sign-on](./authentication.md#who-gets-in-and-as-whom) follows the same choice for someone the provider lets in who has no account here yet. While [password sign-in is off](./authentication.md#turning-password-sign-in-off), signing up with a password is off too.
 
-**Admin → Server settings → Registration → Require an invite to join** is on by default. Turned off, anyone who can reach the server can create a member account, without upload or fetch permissions, from the sign-in page. Leave it on for a server on the internet.
+Write the **Message while waiting** for people you don't know yet: how to reach you, or what you need from them before you let them in. It shows on their waiting screen, and changes there as you save it.
+
+### Approving people
+
+People waiting are listed first in **Admin → Users**, under **Waiting for approval**, oldest first, with when they signed up.
+
+- **Approve…** asks for their role and whether they **Can upload music** and **Can fetch missing music**. Their waiting screen opens the app on its own as soon as you approve, on the web and in the iOS app.
+- **Deny** deletes the account. While new accounts are open or need approval, they can sign up again.
+
+Until it is approved, an account can read only its own account and the server's name and settings for sign-in. Everything else answers `pending_approval`: the library, playback and streaming, settings, app passwords and API tokens, [Subsonic apps](./subsonic.md) (error 50), and listening together.
+
+### Adding people yourself
+
+**Add user** makes an account at once: set a username, an optional display name and email, a password (at least 8 characters), the role and permissions, and pass the password on. They can change it in **Settings → Account**.
 
 ## Managing accounts
 
-Each user's **Manage** menu in **Admin → Users & invites** has:
+Each user's **Manage** menu in **Admin → Users** has:
 
 - **Edit…**: display name, email, role, permissions and [explicit content](#explicit-content). The email address lets [single sign-on](./authentication.md#who-gets-in-and-as-whom) find the account; only admins set it.
 - **Reset password…**: sets a new password, signs them out everywhere and deletes their app passwords, so whoever had the account keeps nothing that still works.
 - **Disable account…**: signs them out everywhere, deletes their app passwords and blocks sign-in until **Enable account**.
-- **Delete account…**: deletes their likes, playlists and history too. The shared library stays.
+- **Delete account…**: deletes the account and everything only it had (see [Deleting accounts](#deleting-accounts)). The shared library stays.
+
+## Deleting accounts
+
+People can delete their own accounts from **Settings → Account → Delete account** on the web and in the iOS app, and from the waiting screen. They confirm with their password, or, for an account made by single sign-on without one, by typing their username; with [two-factor authentication](./authentication.md#two-factor-authentication) on, also with a code from their authenticator app or a recovery code. The iOS app also removes the account's downloads and streaming cache from that phone.
+
+Deleting an account, by its owner or by an admin, signs it out everywhere and removes its sessions, app passwords and API tokens, passkeys, two-factor settings, single sign-on links, share links, likes, ratings, playlists (with their collaborators), listening history, wantlist, settings and devices. Music the person uploaded stays in the library, and **Admin → Uploads** lists it without an uploader. Nothing brings a deleted account back.
+
+The last active admin cannot delete their account; make someone else an admin first. **Admin → Server settings → Accounts → Let people delete their accounts** is on by default. Turned off, only admins can delete accounts, and the delete screens say to ask one.
 
 ## Signing in and sessions
 

@@ -14,7 +14,8 @@ export type Found = Pick<SearchResults, 'artists' | 'albums' | 'tracks'>
 /** Plays considered, newest first. The same bound as the library search's tie-break. */
 const recentPlays = 1000
 
-export function rankInputs(found: Found): RankInput[] {
+/** `lyrics`: songs' lyric match strengths, by id (lyrics.ts). */
+export function rankInputs(found: Found, lyrics?: ReadonlyMap<string, number>): RankInput[] {
   return [
     ...found.artists.map((artist, position): RankInput => ({
       type: 'artist', id: artist.id, name: artist.name, artistCredit: null, artistNames: [], artistIds: [], albumId: null, position,
@@ -26,6 +27,7 @@ export function rankInputs(found: Found): RankInput[] {
     ...found.tracks.map((track, position): RankInput => ({
       type: 'track', id: track.id, name: track.title, artistCredit: track.artistCredit,
       albumTitle: track.album?.title, artistNames: track.artists.map((artist) => artist.name), artistIds: track.artists.map((artist) => artist.id), albumId: track.album?.id ?? null, position,
+      lyricMatch: lyrics?.get(track.id),
     })),
   ]
 }
@@ -37,6 +39,8 @@ type SignalOptions = {
   popularity?: ReadonlyMap<string, number>
   /** Ids known to be in the viewer's library beyond what the summaries say (the library search's answer). */
   owned?: Iterable<string>
+  /** Songs found by their lyrics, with each match's strength (lyrics.ts). */
+  lyrics?: ReadonlyMap<string, number>
 }
 
 /** What rank.ts weighs besides the names: popularity, the viewer's library, plays and likes. */
@@ -99,7 +103,7 @@ export async function withLiked(userId: string, found: Found): Promise<Found> {
 
 /** Every result of `found`, best first (`SearchResults.ranked`). */
 export async function rankFound(query: string, found: Found, options: SignalOptions = {}): Promise<Ranked[]> {
-  return rank(query, rankInputs(found), await searchSignals(found, options))
+  return rank(query, rankInputs(found, options.lyrics), await searchSignals(found, options))
 }
 
 /**

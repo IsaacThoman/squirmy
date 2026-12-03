@@ -43,6 +43,8 @@ export const EntityFields = z.object({
   library: AlbumLibrary.nullable(),
   /** A track's star rating from the viewer (`TrackSummary.rating`), null once removed. */
   rating: z.number().int().min(1).max(5).nullable(),
+  /** The viewer blocked the track itself (`TrackSummary.blocked`). */
+  blocked: z.boolean(),
 }).partial()
 export type EntityFields = z.infer<typeof EntityFields>
 
@@ -70,7 +72,11 @@ export const EntityChange = z.discriminatedUnion('kind', [
 ])
 export type EntityChange = z.infer<typeof EntityChange>
 
-export const EntityChanges = z.object({ changes: z.array(EntityChange) })
+/**
+ * `seq`: where the library sync's change log stood once this was recorded (`SyncSeq`), absent
+ * when it concerns nothing the sync keeps. A client whose sync is behind it asks for the changes.
+ */
+export const EntityChanges = z.object({ changes: z.array(EntityChange), seq: z.string().regex(/^\d+$/).optional() })
 export type EntityChanges = z.infer<typeof EntityChanges>
 
 /** The query key of an entity's own page, which an `updated` or `deleted` change refetches. */

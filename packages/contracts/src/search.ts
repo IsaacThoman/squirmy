@@ -31,16 +31,12 @@ export const SearchQuery = SearchFacets.extend({
   offset: z.coerce.number().int().min(0).max(450).default(0),
   /** Global search includes everything playable from files on the server. */
   scope: z.enum(['library', 'server']).optional(),
+  /** Restrict the library to albums in this genre, their tracks, and their artists. */
+  genre: z.string().trim().min(1).optional(),
+  /** Set false for a library-only lookup. Genre and facet searches are also library-only. */
+  catalog: z.stringbool().optional(),
 })
 export type SearchQuery = z.infer<typeof SearchQuery>
-
-/**
- * Query of `GET /search/library`. `genre`: only albums with that genre (matched ignoring
- * case), the tracks on them and the artists credited on them, so a search inside a genre of
- * the Library stays inside it.
- */
-export const LibrarySearchQuery = SearchQuery.extend({ genre: z.string().trim().min(1).optional() })
-export type LibrarySearchQuery = z.infer<typeof LibrarySearchQuery>
 
 /**
  * The single result a client can lead with, one of the items in `artists`, `albums` or
@@ -66,7 +62,7 @@ export type SearchTopResult = z.infer<typeof SearchTopResult>
 /**
  * One result's place in the single list a client shows, all kinds mixed. `score` is 0..1:
  * how well the name matches the query (the whole name, its start, a word of it, its
- * artist), scaled by how prominent the item is (the provider's fans and play counts, the
+ * artist; for a song, also its lyrics holding the query as a phrase), scaled by how prominent the item is (the provider's fans and play counts, the
  * viewer's library, plays and likes), so a famous artist whose name starts with the query
  * leads an obscure one named exactly that. Scores of the library's and the catalog's
  * answers to the same query are on one scale and may be compared.
@@ -78,11 +74,6 @@ export const SearchRanked = z.object({
 })
 export type SearchRanked = z.infer<typeof SearchRanked>
 
-/**
- * Shape of both `GET /search/library` and `GET /search/catalog`.
- * Catalog results are stored as stub catalog rows before they are returned, so every
- * item has a normal id and opens through the normal artist/album/track routes.
- */
 export const LyricSearchResult = z.object({ track: TrackSummary, snippet: z.string() })
 export type LyricSearchResult = z.infer<typeof LyricSearchResult>
 
@@ -112,3 +103,12 @@ export const SearchResults = z.object({
   ranked: z.array(SearchRanked),
 })
 export type SearchResults = z.infer<typeof SearchResults>
+
+/** GET /search. Catalog entries already have ids usable by the normal detail routes. */
+export const SearchResponse = z.object({
+  library: SearchResults,
+  catalog: SearchResults.nullable(),
+  /** Ask again for this page while pending. A failed catalog still leaves the library usable. */
+  catalogStatus: z.enum(['ready', 'pending', 'failed']),
+})
+export type SearchResponse = z.infer<typeof SearchResponse>

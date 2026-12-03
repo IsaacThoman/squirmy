@@ -1,6 +1,6 @@
 import {
   LibraryItemPage, Ok, PlaylistCollaborator, PlaylistDedupeResult, PlaylistDetail, PlaylistFolder, PlaylistImportResult,
-  PlaylistPage, PlaylistPerson, PlaylistSummary, queryKeys, SearchResults,
+  PlaylistPage, PlaylistPerson, PlaylistSummary, queryKeys, SearchResponse,
 } from '@squirmy/contracts'
 import { asc, eq } from 'drizzle-orm'
 import type { FastifyInstance, InjectOptions } from 'fastify'
@@ -68,7 +68,7 @@ describe('playlist power features', () => {
     expect(errorCode(await call(guest, `/playlists/${id}/people`), 403)).toBe('forbidden')
     expect(body(await call(guest, '/playlists'), PlaylistPage).items).toContainEqual(expect.objectContaining({ id, collaboratorRole: 'add' }))
     expect(body(await call(guest, '/library/items'), LibraryItemPage).items).toContainEqual(expect.objectContaining({ kind: 'playlist', playlist: expect.objectContaining({ id }) }))
-    const search = body(await call(guest, '/search/library?scope=server&type=playlist&q=private%20rehearsals'), SearchResults)
+    const search = body(await call(guest, '/search?catalog=false&scope=server&type=playlist&q=private%20rehearsals'), SearchResponse).library
     expect(search.playlists?.map(playlist => playlist.id)).toContain(id)
     expect(errorCode(await call(outsider, `/playlists/${id}/export?format=json`), 404)).toBe('playlist_not_found')
 
@@ -77,7 +77,7 @@ describe('playlist power features', () => {
     expect(added.collaborative).toBe(true)
     expect(added.items[0]?.addedByName).toBe('lune')
     expect(invalidate).toHaveBeenCalledWith([{ user: owner.id }, { user: guest.id }],
-      [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search()])
+      [queryKeys.playlists(), queryKeys.libraryItems(), queryKeys.home(), queryKeys.search(), queryKeys.playlist(id)])
     const item = added.items[0]!
     expect(errorCode(await call(guest, `/playlists/${id}/items/${item.itemId}`, { method: 'DELETE' }), 403)).toBe('forbidden')
     expect(errorCode(await call(guest, `/playlists/${id}/items/move`, { method: 'POST', payload: { itemId: item.itemId, toIndex: 0 } }), 403)).toBe('forbidden')

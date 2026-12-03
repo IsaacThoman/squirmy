@@ -14,6 +14,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   foreignKey,
   index,
   integer,
@@ -39,10 +40,12 @@ import type {
 const id = () => uuid('id').primaryKey()
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
 const createdAt = () => at('created_at').notNull().defaultNow()
+/** A full-text vector, written by Postgres (generated columns), never by the app. */
+const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' })
 const updatedAt = () => at('updated_at').notNull().defaultNow()
 const textArray = (name: string) => text(name).array().notNull().default(sql`'{}'::text[]`)
 
-export type UserRole = 'admin' | 'member'
+export type UserRole = import('@squirmy/contracts').UserRole
 export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passkey' | 'sso' | 'tv_pairing' | 'speaker_pairing'
 export type PairingDeviceKind = 'tv' | 'speaker'
 export type AuthChallengeKind = 'two_factor' | 'passkey_register' | 'passkey_login' | 'sso' | 'sso_exchange'
@@ -250,19 +253,6 @@ export const authChallenges = pgTable('auth_challenges', {
   uniqueIndex('auth_challenges_token_hash').on(t.tokenHash),
   index('auth_challenges_expires').on(t.expiresAt),
 ])
-
-export const invites = pgTable('invites', {
-  id: id(),
-  code: text('code').notNull(),
-  role: text('role').$type<UserRole>().notNull().default('member'),
-  canUpload: boolean('can_upload').notNull().default(false),
-  canAcquire: boolean('can_acquire').notNull().default(false),
-  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
-  expiresAt: at('expires_at'),
-  usedBy: uuid('used_by').references(() => users.id, { onDelete: 'set null' }),
-  usedAt: at('used_at'),
-  createdAt: createdAt(),
-}, (t) => [uniqueIndex('invites_code').on(t.code)])
 
 /** Credentials for Subsonic clients: one generated secret per client. */
 export const appPasswords = pgTable('app_passwords', {
@@ -605,7 +595,12 @@ export const lyrics = pgTable('lyrics', {
   source: text('source').notNull(),
   language: text('language'),
   fetchedAt: at('fetched_at').notNull().defaultNow(),
-}, (t) => [index('lyrics_search').using('gin', sql`to_tsvector('simple', search_lyric_text(${t.plain}, ${t.synced}))`).where(sql`not ${t.instrumental}`)])
+  /**
+   * The words lyric search matches, stored: ranking reads every candidate's word positions,
+   * and parsing the text again for each one is most of a search's time.
+   */
+  searchVector: tsvector('search_vector').generatedAlwaysAs(sql`to_tsvector('simple', search_lyric_text(plain, synced))`),
+}, (t) => [index('lyrics_search').using('gin', t.searchVector).where(sql`not ${t.instrumental}`)])
 
 // ---------------------------------------------------------------------------
 // Library: files on disk and everything derived from them.
@@ -1175,15 +1170,18 @@ export const homePicks = pgTable('home_picks', {
 })
 
 /**
- * When the user last started playback from a collection: an album, artist or playlist
- * page, or Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid). Written by the
- * sessions module when a `playTracks` command names one as its context; the Library's
- * "Recently played" order reads it. One row per collection, so it stays small however much
- * is played. Album and artist rows follow merges; rows of deleted entities are never members.
+ * When the user last started playback from a place: an album, artist or playlist page,
+ * Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid), a mix, the radio of a song
+ * (`track-radio`, the song's id) or an artist (`artist-radio`, the artist's id), or a station
+ * (`station`, `md5` of its id `preset:…` as a uuid). Written by the sessions module when a
+ * `playTracks` command names one as its context. The Library's "Recently played" order reads
+ * the albums, artists, playlists and Liked Songs; Home's Jump back in reads every kind. One
+ * row per place, so it stays small however much is played. Album and artist rows follow
+ * merges; rows of deleted entities are never members.
  */
 export const collectionPlays = pgTable('collection_plays', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked'>().notNull(),
+  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'track-radio' | 'artist-radio' | 'station'>().notNull(),
   entityId: uuid('entity_id').notNull(),
   playedAt: at('played_at').notNull().defaultNow(),
 }, (t) => [
@@ -1265,6 +1263,16 @@ export const blockedArtists = pgTable('blocked_artists', {
   index('blocked_artists_artist').on(t.artistId),
 ])
 
+/** Songs a user has blocked: like a blocked artist's, they show grayed out, refuse to play, and are skipped. */
+export const blockedTracks = pgTable('blocked_tracks', {
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  recordingId: uuid('recording_id').notNull().references(() => recordings.id, { onDelete: 'cascade' }),
+  createdAt: createdAt(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.recordingId] }),
+  index('blocked_tracks_recording').on(t.recordingId),
+])
+
 // ---------------------------------------------------------------------------
 // Acquisition providers: external services that can supply missing music.
 // ---------------------------------------------------------------------------
@@ -1334,6 +1342,11 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
    * order within a provider's `maxConcurrent`, so a prefetch never holds up what is playing.
    */
   origin: text('origin').$type<AcquisitionOrigin>().notNull().default('play'),
+  /**
+   * When the provider said it had delivered everything. Its import may take a while after
+   * that, and only a failing streak that began before then is ended by the delivery.
+   */
+  deliveredAt: at('delivered_at'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   completedAt: at('completed_at'),
@@ -1493,3 +1506,21 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   uniqueIndex('webhook_deliveries_event').on(t.webhookId, t.eventId),
   index('webhook_deliveries_recent').on(t.updatedAt),
 ])
+
+export const syncChanges = pgTable('sync_changes', {
+  seq: bigint('seq', { mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
+  userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  entity: text('entity').notNull(),
+  entityId: uuid('entity_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  index('sync_changes_user_seq_idx').on(t.userId, t.seq),
+  index('sync_changes_global_seq_idx').on(t.seq).where(sql`${t.userId} is null`),
+  index('sync_changes_created_idx').on(t.createdAt),
+])
+
+export const syncLogState = pgTable('sync_log_state', {
+  id: integer('id').primaryKey(),
+  currentSeq: bigint('current_seq', { mode: 'bigint' }).default(sql`0`).notNull(),
+  prunedThrough: bigint('pruned_through', { mode: 'bigint' }).default(sql`0`).notNull(),
+})

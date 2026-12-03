@@ -141,7 +141,7 @@ await step('setup wizard starts from the configured folder', async () => {
 await step('version', async () => {
   const { version } = await get('/setup/status')
   await page.goto(`${base}/admin/users`)
-  await heading('Users & invites').waitFor()
+  await heading('Users').waitFor()
   check('admin shows the server version', await page.getByText(`Squirmy ${version}`).filter({ visible: true }).first().isVisible(), version)
   const signedOut = await browser.newContext()
   const login = await signedOut.newPage()
@@ -212,8 +212,8 @@ await step('Organize names the template a preview used', async () => {
 
 await step('search leads with the best match', async () => {
   // The scan must have read the album's tags before the library can find it.
-  await until(() => get('/search/library?q=OK%20Computer&limit=20&scope=server'), results => results.top?.type === 'album', minutes(2), 1000)
-  const expected = await get('/search/library?q=OK%20Computer&limit=20&scope=server')
+  await until(async () => (await get('/search?catalog=false&q=OK%20Computer&limit=20&scope=server')).library, results => results.top?.type === 'album', minutes(2), 1000)
+  const expected = (await get('/search?catalog=false&q=OK%20Computer&limit=20&scope=server')).library
   await page.goto(`${base}/search`)
   await heading('Search').waitFor()
   const search = page.getByRole('searchbox', { name: 'Search' })
@@ -269,7 +269,7 @@ await mock.listen(mockPort, '127.0.0.1')
 await step('the queue shows fetching as loading, on the current song only', async () => {
   await send('POST', '/admin/acquisition/providers', { name: 'Shelf', baseUrl: `http://127.0.0.1:${mockPort}`, secret: 'mock-provider-secret' })
   await send('PATCH', '/admin/acquisition/policy', { deliveryBaseUrl: server })
-  const results = await until(() => get('/search/catalog?q=Boards%20of%20Canada&limit=20'), value => value.albums?.length > 0, 30_000, 1000)
+  const results = await until(async () => (await get('/search?q=Boards%20of%20Canada&limit=20')).catalog, value => value?.albums?.length > 0, 30_000, 1000)
   // An album with at least five tracks, none of them owned. Catalog albums learn their tracks once opened.
   let album = null
   for (const candidate of results.albums.filter(item => item.availability === 'none' || item.availability === 'on_demand')) {

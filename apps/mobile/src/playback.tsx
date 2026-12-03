@@ -1,11 +1,11 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artistBlocked, artworkUrl, createInitialSession, followsJam, isPlayable, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, isOtherContext, isTrackBlocked, playableIfUnblocked, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   sleepTimerChoices, sleepTimerLabel, splitSession,
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice, type Viewer,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -18,8 +18,8 @@ import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
-import { useAvailability, useDownloadManager } from './downloads/DownloadsProvider';
-import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, runningEngine } from './player/engine';
+import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
+import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
@@ -32,6 +32,7 @@ import {
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
+import { nextClock, type Clock, type ClockReading } from './player/clock';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -39,6 +40,8 @@ import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
+import { useShownSubscription } from './screenVisibility';
+import { deviceKind, deviceNoun } from './thisDevice';
 
 export type { QueueEntry };
 
@@ -71,6 +74,13 @@ const idleSnapshot = () => idle;
 const noSubscription = () => () => undefined;
 
 const RuntimeContext = createContext<Runtime | null>(null);
+type Availability = ReturnType<typeof useAvailabilityNow>;
+/**
+ * Which tracks can play, as of the last render, for commands to read as they run. A ref that
+ * never changes: holding the session's commands does not re-render a screen each time a file
+ * reaches the streaming cache or a download finishes.
+ */
+const AvailabilityContext = createContext<{ readonly current: Availability | null }>({ current: null });
 
 /**
  * The user's playback session, shared with their other devices through the server. A
@@ -95,6 +105,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
+  // Read when a command runs: following every file the caches keep would re-render the provider each time.
+  const availability = useAvailabilityNow();
+  const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
+  playable.current = availability;
   const { type } = Network.useNetworkState();
   const network: PlaybackNetwork = type === Network.NetworkStateType.CELLULAR ? 'cellular' : type === Network.NetworkStateType.WIFI ? 'wifi' : 'other';
   const qualityWifi = qualityFor(settings, 'wifi');
@@ -124,7 +138,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const report = (notice: PlaybackNotice, lasting = false) => playbackStatus.report(notice, { lasting });
     let cancelled = false;
     let teardown: (() => void) | undefined;
-    void clientDevice().then(device => {
+    // The engine starts off the JavaScript thread while the device id is read.
+    void Promise.all([clientDevice(), startEngine()]).then(([device, kind]) => {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
@@ -134,7 +149,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           const { session, isActiveDevice } = client.getSnapshot();
           if (isActiveDevice && !session.playing && session.current?.id === entryId) send({ type: 'play' });
         },
-      }, runningEngine());
+      }, kind);
       const stopAudioSession = connectAudioSession(engine);
       const stopOutput = followOutputSettings(engine);
       const saved = loadSession(account);
@@ -161,7 +176,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           ]);
         },
         onDetachedEnded: reason => {
-          const here = Platform.isTV ? 'This Apple TV' : 'This phone';
+          const here = `This ${deviceNoun()}`;
           report({ message: reason === 'expired'
             ? `${here} was away for over a week, so it’s playing with your other devices again.`
             : `${here} is playing with your other devices again.` });
@@ -176,8 +191,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
-          resolvePlayback: entry =>
-            resolvePlayback(entry, abr.quality, {
+          resolvePlayback: async entry => {
+            // Downloads and the streaming cache read their indexes off the JavaScript thread at
+            // launch; a song started meanwhile still plays from its file.
+            await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
+            return resolvePlayback(entry, abr.quality, {
               downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
               cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
@@ -187,7 +205,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
                   // The native engine keeps what it streams, under the key the cache gives the stream.
                   .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
               },
-            }, live.current.offline),
+            }, live.current.offline);
+          },
         },
       });
       const updateStreamQuality = () => {
@@ -264,7 +283,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session, queue } = client.getSnapshot();
         if (session.current?.id !== shown.entryId) return;
         const index = queue.playedInCycle.length;
-        const count = index + queue.queue.length + 1;
+        const count = index + queue.manual.length + queue.queue.length + 1;
         const key = `${shown.entryId}:${index}:${count}`;
         if (key === queuePosition) return;
         queuePosition = key;
@@ -495,7 +514,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (runtime && normalizationTarget !== undefined) runtime.client.setNormalizationTarget(normalizationTarget);
   }, [normalizationTarget, runtime]);
 
-  return <RuntimeContext.Provider value={runtime}>{children}</RuntimeContext.Provider>;
+  return <RuntimeContext.Provider value={runtime}>
+    <AvailabilityContext.Provider value={playable}>{children}</AvailabilityContext.Provider>
+  </RuntimeContext.Provider>;
 }
 
 /** What the server said when it refused to serve a track. */
@@ -506,7 +527,7 @@ function refusalMessage(error: unknown): string {
 
 function useSnapshot(): SessionClientSnapshot {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, runtime?.client.getSnapshot ?? idleSnapshot);
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), runtime?.client.getSnapshot ?? idleSnapshot);
 }
 
 function createActions(
@@ -518,7 +539,7 @@ function createActions(
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
   const keepBlocked = (track: TrackSummary) => {
     const viewer = viewerOf();
-    return artistBlocked(track, viewer) && isPlayable(track, viewer ? { ...viewer, blockedArtistIds: [] } : null);
+    return isTrackBlocked(track, viewer) && playableIfUnblocked(track, viewer);
   };
   const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last') => {
     const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined);
@@ -613,14 +634,14 @@ function createActions(
     playQueueEntryHere: (entryId: string, track: TrackSummary) => {
       if (!runtime) return false;
       const { queue, session: current } = runtime.client.getSnapshot();
-      const entry = [...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
-      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || queue.queue.includes(entry))
+      const entry = [...queue.manual, ...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
+      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || !queue.autoplayQueue.includes(entry))
         && startHere({ type: 'playQueueEntry', entryId }));
     },
     resumeHere: () => {
       if (!runtime) return false;
       const { session: current, queue } = runtime.client.getSnapshot();
-      if (!current.current && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
+      if (!current.current && !queue.manual.length && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
       if (current.playing && current.activeDeviceId !== runtime.device.id) return false;
       return Boolean(send({ type: 'play', playHere: true }));
     },
@@ -636,9 +657,12 @@ function createActions(
     removeWithUndo: (entryId: string, title?: string) =>
       undoable({ type: 'removeFromQueue', entryId }, title ? { message: 'Removed from queue', detail: title } : { message: 'Removed from queue' }),
     moveInQueue: (entryId: string, toIndex: number) => send({ type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex) }),
-    /** Up next for a queued entry; an autoplay suggestion is copied into the queue first. */
-    promote: (entry: QueueEntry, track: TrackSummary | undefined, autoplay: boolean) => {
-      if (!autoplay) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 });
+    /**
+     * Plays an entry of the queue next: one of Next in queue moves to its front; one of another
+     * list (`joins`: the rest of the context, a suggestion) moves into Next in queue.
+     */
+    promote: (entry: QueueEntry, track: TrackSummary | undefined, joins: boolean) => {
+      if (!joins) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 });
       send({ type: 'enqueue', tracks: [track ? seedOf(track) : { trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next' });
       send({ type: 'removeFromQueue', entryId: entry.id });
     },
@@ -649,16 +673,29 @@ function createActions(
     forgetPlayback: (trackId?: string) => runtime?.client.forgetPlayback(trackId),
     clearHistory: () => send({ type: 'clearHistory' }),
     clearQueue: () => {
-      if ((runtime?.client.getSnapshot() ?? idle).queue.queue.length) undoable({ type: 'clearQueue' }, { message: 'Queue cleared' });
+      if ((runtime?.client.getSnapshot() ?? idle).queue.manual.length) undoable({ type: 'clearQueue' }, { message: 'Queue cleared' });
       else send({ type: 'clearQueue' });
     },
     /**
-     * Pauses or resumes `trackId` when it is the current song, as tapping it again in a list
-     * does on the web; false when it is not (or it failed), so the tap plays it instead.
+     * Makes `tracks` (from `context`) what plays after the song playing, which is `tracks[index]`,
+     * without stopping it: "Continue from here" on that song's row in another list.
      */
-    toggleIfCurrent: (trackId: string) => {
+    continueFrom: (tracks: readonly TrackSummary[], index: number, context: PlaybackContext) => {
+      const current = session();
+      if (followsJam(current) || tracks[index]?.id !== current.current?.trackId) return;
+      // The row's own song plays already, whatever the list's others are.
+      const { seeds, startIndex } = playableSeeds(tracks, index, track => track === tracks[index] || canPlay(track), keepBlocked);
+      if (seeds.length) send({ type: 'continueFrom', tracks: seeds, index: startIndex, seed: randomSeed(), context });
+    },
+    /**
+     * Pauses or resumes `trackId` when it is the current song, as tapping it again in a list
+     * does on the web; false when it is not (or it failed), so the tap plays it instead. A row
+     * of another list than the one playing (`context`) plays that list from the song instead.
+     */
+    toggleIfCurrent: (trackId: string, context?: PlaybackContext) => {
       const current = session().current;
       if (current?.trackId !== trackId || current.state === 'failed') return false;
+      if (isOtherContext(context, session().context)) return false;
       send({ type: session().playing ? 'pause' : 'play' });
       return true;
     },
@@ -684,19 +721,10 @@ export function usePlaybackState() {
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
   const track = useTrack(current?.trackId, current?.albumId);
-  const { canPlay, viewer } = useAvailability();
+  const { canPlay, viewer } = useAvailabilityNow();
   const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
   const device = runtime?.device;
-  const route = useAudioRoute();
-  const rows = useMemo(() => {
-    const self: DeviceInfo = {
-      id: device?.id ?? '', name: device?.name ?? (Platform.isTV ? 'Apple TV' : 'iPhone'),
-      kind: device?.kind ?? (Platform.isTV ? 'tv' : 'ios'), canPlay: true, isActive: false, isCurrent: true,
-      // Its own row never says how long it has been quiet.
-      lastSeenAt: 0,
-    };
-    return deviceRows(devices, self, { activeDeviceId: session.activeDeviceId, playing: session.playing, away, onTv: Platform.isTV, route: Platform.isTV ? null : route });
-  }, [away, device, devices, route, session.activeDeviceId, session.playing]);
+  const rows = useDeviceRows(device, devices, session.activeDeviceId, session.playing, away);
   const output = outputDevice(rows);
   return {
     session,
@@ -728,6 +756,98 @@ export function usePlaybackState() {
     signal: snapshot.signal,
     actions,
   };
+}
+
+/** The user's devices as the device sheet and the player list them, this one included. */
+function useDeviceRows(
+  device: ClientDevice | undefined, devices: SessionClientSnapshot['devices'], activeDeviceId: string | null, playing: boolean,
+  away: SessionClientSnapshot['away'],
+) {
+  const route = useAudioRoute();
+  return useMemo(() => {
+    const self: DeviceInfo = {
+      id: device?.id ?? '', name: device?.name ?? deviceNoun(),
+      kind: device?.kind ?? deviceKind(), canPlay: true, isActive: false, isCurrent: true,
+      // Its own row never says how long it has been quiet.
+      lastSeenAt: 0,
+    };
+    return deviceRows(devices, self, { activeDeviceId, playing, away, onTv: Platform.isTV, route: Platform.isTV ? null : route });
+  }, [activeDeviceId, away, device, devices, playing, route]);
+}
+
+/**
+ * Where playback sounds, as `usePlaybackState` has it, read narrowly: a song change, a seek or
+ * a queue edit does not re-render the caller.
+ */
+export function usePlaybackOutput() {
+  const runtime = useContext(RuntimeContext);
+  const deviceId = runtime?.device.id ?? '';
+  const devices = useSessionValue(snapshot => snapshot.devices);
+  const activeDeviceId = useSessionValue(({ session }) => session.activeDeviceId);
+  const playing = useSessionValue(({ session }) => session.playing);
+  const away = useSessionValue(snapshot => snapshot.away);
+  const output = outputDevice(useDeviceRows(runtime?.device, devices, activeDeviceId, playing, away));
+  return {
+    output,
+    volume: useSessionValue(({ session }) => session.volumes[output.id] ?? 1),
+    /** Another device plays; this phone only controls it. */
+    remote: isRemote({ activeDeviceId }, deviceId),
+    /** This phone plays its own session, apart from the user's other devices. */
+    detached: useSessionValue(snapshot => snapshot.detached),
+  };
+}
+
+/** The current entry's id, or null when nothing is loaded. */
+export function useCurrentEntryId(): string | null {
+  return useSessionValue(({ session }) => session.current?.id ?? null);
+}
+
+/** The current entry's track, once its summary has loaded; re-renders only when that changes. */
+export function useCurrentTrack(): TrackSummary | undefined {
+  const trackId = useSessionValue(({ session }) => session.current?.trackId);
+  const albumId = useSessionValue(({ session }) => session.current?.albumId);
+  return useTrack(trackId, albumId);
+}
+
+/** The queue half of the session (history, Up next, Autoplay), which keeps its identity while it is unchanged. */
+export function useSessionQueue(): SessionClientSnapshot['queue'] {
+  return useSessionValue(snapshot => snapshot.queue);
+}
+
+/** The session's play order settings and what it plays from, as the queue shows them. */
+export function usePlaybackModes() {
+  return {
+    shuffle: useSessionValue(({ session }) => session.shuffle),
+    repeat: useSessionValue(({ session }) => session.repeat),
+    autoplay: useSessionValue(({ session }) => session.autoplay),
+    context: useSessionValue(({ session }) => session.context),
+  };
+}
+
+/** What the device playing says it plays (`SessionClientSnapshot.signal`). */
+export function usePlaybackSignal(): SessionClientSnapshot['signal'] {
+  return useSessionValue(snapshot => snapshot.signal);
+}
+
+/** Whether someone else's jam controls playback: only its host plays, pauses and skips. */
+export function useHostControls(): boolean {
+  return useSessionValue(({ session }) => followsJam(session));
+}
+
+/**
+ * A value the caller makes from the session, kept while `equal` finds the next one the same,
+ * so a selection that builds a new object (two entries out of the queue) re-renders only when
+ * what it picked changes.
+ */
+export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot) => T, equal: (a: T, b: T) => boolean): T {
+  const runtime = useContext(RuntimeContext);
+  const last = useRef<{ value: T } | null>(null);
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), () => {
+    const next = select(runtime?.client.getSnapshot() ?? idle);
+    if (last.current && equal(last.current.value, next)) return last.current.value;
+    last.current = { value: next };
+    return next;
+  });
 }
 
 /**
@@ -777,7 +897,7 @@ const noLoading = () => notLoading;
  */
 export function useLoading(): LoadingPhase {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.loading.subscribe ?? noSubscription, runtime?.loading.getSnapshot ?? noLoading).phase;
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), runtime?.loading.getSnapshot ?? noLoading).phase;
 }
 
 /**
@@ -798,10 +918,16 @@ export function useCrossfadeAvailable(): boolean {
   return useContext(RuntimeContext)?.crossfade ?? false;
 }
 
+/** Whether the current entry has been loading long enough to say "Still loading…" (`useLoading`'s `slow`). */
+export function useSlowLoading(): boolean {
+  const runtime = useContext(RuntimeContext);
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), () => runtime?.loading.getSnapshot().phase === 'slow');
+}
+
 /** `useLoading` for a row: its phase while `trackId` is the current entry's track, otherwise `none`. */
 export function useTrackLoading(trackId: string | undefined): LoadingPhase {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.loading.subscribe ?? noSubscription, () => {
+  return useSyncExternalStore(useShownSubscription(runtime?.loading.subscribe ?? noSubscription), () => {
     const loading = runtime?.loading.getSnapshot();
     return loading && trackId && loading.trackId === trackId ? loading.phase : 'none';
   });
@@ -823,24 +949,53 @@ export function useAppActive(): boolean {
  * this re-renders as it ticks.
  */
 export function usePosition(enabled = true): number {
+  // Read again on what moves the clock (a seek, a new song, play and pause), not on every session
+  // broadcast: a queue edit or a device's heartbeat leaves the position where it was.
+  return usePositionValue(250, enabled, identityPosition);
+}
+
+/**
+ * The current entry's clock, for a view that keeps time itself (the native scrubber), capped
+ * at `durationMs`. It changes only when the clock moves (a seek, a new song, play and pause, a
+ * stall), so nothing re-renders as it ticks. While it moves, the app is on screen and
+ * `enabled`, the position is read again every second and the clock set again only if it has
+ * drifted (`nextClock`): an engine that started late, or buffers without the session saying so.
+ */
+export function usePositionClock(durationMs: number, enabled = true): Clock {
   const runtime = useContext(RuntimeContext);
-  const { session } = useSnapshot();
+  const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
+  const rate = useSessionValue(({ session }) => session.rate ?? 1);
+  const key = useSessionValue(clockKey);
   const active = useAppActive();
-  const [position, setPosition] = useState(() => runtime?.seeks.position() ?? 0);
+  const [clock, setClock] = useState(() => {
+    const at = Date.now();
+    return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
+  });
   useEffect(() => {
-    const read = () => setPosition(runtime?.seeks.position() ?? 0);
-    read();
+    let before: ClockReading | undefined;
+    const read = (checking: boolean) => {
+      const reading = { positionMs: runtime?.seeks.position() ?? 0, at: Date.now() };
+      setClock(current => nextClock(current, reading, moving ? rate : 0, durationMs, checking ? before : undefined));
+      before = reading;
+    };
+    read(false);
     if (!runtime) return;
     // A seek kept for a song still being fetched moves the position without a session change.
-    const stopSeeks = runtime.seeks.subscribe(read);
-    if (!enabled || !active || !session.playing || session.stalled) return stopSeeks;
-    const timer = setInterval(read, 250);
+    const stopSeeks = runtime.seeks.subscribe(() => read(false));
+    if (!enabled || !active || !moving) return stopSeeks;
+    const timer = setInterval(() => read(true), 1000);
     return () => {
       stopSeeks();
       clearInterval(timer);
     };
-  }, [active, enabled, runtime, session]);
-  return position;
+  }, [active, durationMs, enabled, key, moving, rate, runtime]);
+  return clock;
+}
+
+/** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
+function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
+  const { current, positionMs, anchorAt, rate } = session;
+  return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
 }
 
 // Narrow subscriptions. A component that shows one fact about the session reads it here
@@ -849,18 +1004,28 @@ export function usePosition(enabled = true): number {
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
 /** Who added the entry, by name, while the session is in a jam; null otherwise. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
-  const jam = useSessionValue(({ session }) => session.jam);
+  const jam = useJam();
   return jam ? addedByName({ jam }, entry) : null;
+}
+
+/** The listening session the session is in ("Listen together"), which names who added each entry. */
+export function useJam(): JamInfo | undefined {
+  return useSessionValue(({ session }) => session.jam);
 }
 
 function useSessionValue<T>(select: (snapshot: SessionClientSnapshot) => T): T {
   const runtime = useContext(RuntimeContext);
-  return useSyncExternalStore(runtime?.client.subscribe ?? noSubscription, () => select(runtime?.client.getSnapshot() ?? idle));
+  return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), () => select(runtime?.client.getSnapshot() ?? idle));
 }
 
 /** Whether the session is playing (on whichever device plays it). */
 export function useIsPlaying(): boolean {
   return useSessionValue(snapshot => snapshot.session.playing);
+}
+
+/** The current entry's track, if any. */
+export function useCurrentTrackId(): string | null {
+  return useSessionValue(({ session }) => session.current?.trackId ?? null);
 }
 
 /** `playing` or `paused` while `trackId` is the current entry's track, otherwise null. */
@@ -869,15 +1034,24 @@ export function useCurrentTrackState(trackId: string | undefined): 'playing' | '
 }
 
 /**
- * The session's commands. The object changes only with the session runtime, so passing it
- * down does not re-render anything; which tracks are playable is read when a command runs.
+ * Whether `trackId` is the current song and `context`, the list its row is in, is another one
+ * than the session plays from (client-core's `isOtherContext`): its row then starts that list
+ * rather than pausing, and offers "Continue from here".
+ */
+export function useCurrentElsewhere(trackId: string | undefined, context: PlaybackContext | undefined): boolean {
+  return useSessionValue(({ session }) => Boolean(trackId) && session.current?.trackId === trackId && isOtherContext(context, session.context));
+}
+
+/**
+ * The session's commands. The object changes only with the session runtime, and holding it
+ * subscribes to nothing else, so passing it down does not re-render anything; which tracks are
+ * playable is read when a command runs.
  */
 export function usePlaybackActions(): PlaybackActions {
   const runtime = useContext(RuntimeContext);
-  const { canPlay, viewer } = useAvailability();
-  const live = useRef({ canPlay, viewer });
-  live.current = { canPlay, viewer };
-  return useMemo(() => createActions(runtime, track => live.current.canPlay(track), () => live.current.viewer), [runtime]);
+  const playable = useContext(AvailabilityContext);
+  return useMemo(() => createActions(runtime, track => playable.current?.canPlay(track) ?? false, () => playable.current?.viewer),
+    [playable, runtime]);
 }
 
 /**
@@ -899,10 +1073,7 @@ export function useActiveLyricLine(lines: readonly LyricLine[] | undefined, inte
 function usePositionValue(intervalMs: number, enabled: boolean, project: (position: number) => number): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
-  const clock = useSessionValue(({ session, isActiveDevice }) => {
-    const { current, positionMs, anchorAt, rate } = session;
-    return `${current?.id ?? ''}:${current?.state ?? ''}:${current?.durationMs ?? 0}:${positionMs}:${anchorAt}:${rate}:${isActiveDevice}`;
-  });
+  const clock = useSessionValue(clockKey);
   const active = useAppActive();
   const [reading, setReading] = useState(() => ({ project, value: project(runtime?.seeks.position() ?? 0) }));
   useEffect(() => {
@@ -991,7 +1162,7 @@ export function useSleepTimer(): SleepTimerState {
   }, [active, runtime, timer]);
   const choices = useMemo(() => sleepTimerChoices(context), [context]);
   const snapshot = runtime?.client.getSnapshot() ?? idle;
-  const view = { ...snapshot.session, queue: snapshot.queue.queue };
+  const view = { ...snapshot.session, manual: snapshot.queue.manual, queue: snapshot.queue.queue };
   const positionMs = runtime?.seeks.position();
   return {
     canSet, timer, choices, chosen: sleepTimerChoiceId(timer),

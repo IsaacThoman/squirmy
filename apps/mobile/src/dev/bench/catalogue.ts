@@ -41,8 +41,13 @@ export const catalogue: readonly CatalogueEntry[] = [
 
   // Detail pages
   { name: 'detail.album.open', driver: true, description: 'Album (13 songs): open, settle, fling, back.', conditions: open },
+  { name: 'detail.album.tap', driver: true, description: 'The first album of the Library\'s Albums grid, opened with a real tap (the tile hands over its summary and starts the request as the finger lands): open, settle, fling, back.', conditions: open },
+  { name: 'detail.album.reopen', driver: true, description: 'The first album of the Library\'s Albums grid, opened with a real tap once, then forgotten in memory but not on the device, and tapped again: an album seen before, opened after a relaunch. Its songs and sections are marked (`react.marks`): open, settle, fling, back.', conditions: play },
+  { name: 'detail.artist.tap', driver: true, description: 'The first artist of the Library\'s Artists, opened with a real tap: open, settle, fling, back.', conditions: open },
+  { name: 'detail.playlist.tap', driver: true, description: 'The first playlist of the Library\'s Playlists, opened with a real tap: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-multidisc.open', driver: true, description: 'Album with 3 discs: open, settle, fling, back.', conditions: open },
   { name: 'detail.album-huge.open', driver: true, description: 'Album with 80 songs: open, settle, fling, back.', conditions: open },
+  { name: 'detail.album-huge.resume', driver: true, description: 'Album with 80 songs, behind it the Library tab frozen: fling, then the Home button for 3 s and back. Fails on a loop of empty commits after the return (a frozen screen kept updating).', conditions: open },
   { name: 'detail.artist.open', driver: true, description: 'Artist with ~75 releases: open, settle, fling down, fling its first rail.', conditions: open },
   { name: 'detail.releases.open', driver: true, description: 'An artist\'s releases "See all": open, settle, fling.', conditions: open },
   { name: 'detail.songs.open', driver: true, description: 'An artist\'s top songs "See all": open, settle, fling.', conditions: open },
@@ -50,20 +55,25 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'detail.playlist-big.reorder', driver: true, description: 'Playlist of 5,000 songs: enter Reorder, drag a row down, leave Reorder.', conditions: play },
   { name: 'detail.playlist-small.open', driver: true, description: 'Playlist of ~40 songs: open, settle, fling, back.', conditions: open },
   { name: 'detail.liked.open', driver: true, description: 'Liked Songs (10,000): open, settle, fling down eight times.', conditions: open },
+  { name: 'detail.liked.deep', driver: true, description: 'Liked Songs (10,000): open, then forty flings down, each before the last has stopped: paging in and holding thousands of rows (memory at the end of the fling).', conditions: open },
+  { name: 'detail.playlist-big.deep', driver: true, description: 'Playlist of 5,000 songs: open, then forty flings down, each before the last has stopped: holding thousands of rows (memory at the end of the fling).', conditions: open },
   { name: 'detail.recent.open', driver: true, description: 'Recently Played: open, settle, fling down five times.', conditions: open },
+  { name: 'detail.album.invalidations', description: 'Album open over the Library tab: the server invalidates the library, Home and the album every half second for 10 s, as a scan does; requests and renders.', conditions: play },
   { name: 'detail.genre.open', driver: true, description: 'A genre from Search: open, settle, fling.', conditions: open },
 
   // Search
   { name: 'search.type', driver: true, description: 'Type a 12-character query one key at a time: per keystroke to results settled.', conditions: play },
-  { name: 'search.results.fling', driver: true, description: 'Search results for a broad query: fling down five times.', conditions: play },
+  { name: 'search.results.fling', driver: true, description: 'Search results for a broad query: fling down five times, once the test keyboard has switched back to the software one.', conditions: play },
 
   // Player
   { name: 'player.open-close', driver: true, description: 'Tap the mini-player to open Now Playing, settle; swipe it down closed, settle. Three rounds.', conditions: play },
   { name: 'player.skip.swipe', driver: true, description: 'Now Playing: swipe the titles to skip four times (artwork and backdrop change).', conditions: play },
   { name: 'player.backdrop.skip', description: 'Now Playing open: skip five times from code, each settled.', conditions: play },
   { name: 'player.lyrics', driver: true, description: 'Open Lyrics while a synced-lyrics song plays; 15 s of auto-scroll.', conditions: ['playing'] },
+  { name: 'player.toggle.fling', driver: true, description: 'Fling Liked Songs (10,000) six times while pausing and playing every 400 ms: each command timed until the server’s answer reaches JavaScript (`toggle` median, `toggle-worst`).', conditions: ['playing'] },
   { name: 'player.queue', driver: true, description: 'Open the queue (500 songs): settle, fling down five times, drag a row.', conditions: play },
   { name: 'player.idle', description: 'Now Playing open and still for 10 s: the cost of the progress ticking.', conditions: play },
+  { name: 'player.scrub', driver: true, description: 'Now Playing: drag the position slowly across half the bar (1 s), then quickly back past the start (0.15 s).', conditions: play },
 
   // Sheets
   { name: 'sheets.track-actions', description: 'Song menu sheet: open, settle, dismiss.', conditions: open },

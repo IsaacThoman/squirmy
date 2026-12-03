@@ -10,8 +10,8 @@
  * `played` (the default) lists what the user started playback from, newest first
  * (`collection_plays`, written by the sessions module), then everything else in the
  * `recent` order. An item's `recent` time is when it entered the library: an album's is
- * its save or, when the collection counts for the user, its newest collection file (library.ts), an artist's the latest of its own
- * save and its library albums' times, a playlist's its creation, Liked Songs' the latest
+ * its save or, when the collection counts for the user, its newest collection file (library.ts), an artist's the later of its
+ * own save and (when the collection counts) its collection albums' newest file, a playlist's its creation, Liked Songs' the latest
  * liked song. Under `played` a played item's second key is `-infinity` and a never-played
  * item's first, so the cursor says which part of the list it is in.
  *
@@ -20,13 +20,13 @@
  * reads as many rows more as the user has pins, so a page still fills once they are left out.
  */
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
-import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, type LibraryItemsQuery, type LibraryItemsSort } from '@squirmy/contracts'
+import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, LibraryItemsSort, type LibraryItemsQuery } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { sortKey } from '../../lib/text.js'
 import { playlistSummaries } from '../userdata/playlists.js'
 import { collectionCounts, collectionFile } from './availability.js'
-import { albumIsMember, artistIsMember, hasGenre, libraryAlbumIds, libraryAlbumsQuery, libraryShape, neverPlayed, type LibraryShape } from './library.js'
+import { albumIsMember, artistIsMember, hasGenre, libraryAlbumsQuery, libraryArtistIds, libraryShape, neverPlayed, type LibraryShape } from './library.js'
 import { after, cursorKeys, decode, encode, leadingBound, orderBy, toPage, type Ordering, type SortKey } from './pagination.js'
 import { isoTime, sortKeys, uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries } from './summaries.js'
@@ -81,10 +81,7 @@ function playlistIsVisible(playlist: string, userId: string): SQL {
 /** Artists by name (`title`), as creators (`artist`, ahead of their albums) or without a year (`year`). */
 function artistsByName(userId: string, sort: 'title' | 'artist' | 'year', cursor: string | undefined, limit: number, shape: LibraryShape): SQL {
   const name = sortKeys.name('ar')
-  const own = sql`select own.entity_id from likes own where own.user_id = ${userId} and own.entity_type = 'artist'`
-  const member = shape === 'small'
-    ? sql`ar.id = any(array(select aa.artist_id from album_artists aa where aa.album_id = any(array(${libraryAlbumIds(userId)})) union all ${own}))`
-    : artistIsMember('ar.id', userId)
+  const member = shape === 'small' ? sql`ar.id = any(array(${libraryArtistIds(userId)}))` : artistIsMember('ar.id', userId)
   let order = ordering(sort, sort === 'title' ? [name, 'ar.id'] : [name, "''::text", 'ar.id'])
   if (sort === 'year') {
     // Every artist's year is 0, so the branch is in name order: after an album with a year
@@ -103,29 +100,23 @@ function artistsByName(userId: string, sort: 'title' | 'artist' | 'year', cursor
 }
 
 /**
- * Artists by when they entered the library, newest first: the latest of the newest
- * collection file on an album crediting them (when the collection counts for the user), the latest save of such an album, and their
- * own save. One walk per way in, each keeping the artists whose time it holds (on a tie the
- * collection, then the album save), so every artist appears once. `unplayed` leaves out
- * the artists the user played from.
+ * Artists by when they entered the library, newest first: the later of their own save (the
+ * heart) and, when the collection counts for the user, the newest collection file on an
+ * album crediting them. A saved album does not bring its artists in, so its time is not
+ * theirs. One walk per way in, each keeping the artists whose time it holds (the collection
+ * on a tie), so every artist appears once. `unplayed` leaves out the artists the user
+ * played from.
  */
 function artistsByRecency(userId: string, cursor: string | undefined, limit: number, unplayed: boolean): SQL {
   const played = (artist: string) => (unplayed ? neverPlayed('artist', artist, userId) : sql`true`)
   const files = ordering('recent', ['f.added_at', 'credit.artist_id'])
-  const albumSaves = ordering('recent', ['s.created_at', 'credit.artist_id'])
   const ownSaves = ordering('recent', ['s.created_at', 's.entity_id'])
-  /** Condition: a collection file on an album crediting the artist, added at or after (`>=`) or after (`>`) `than`. */
   const counts = collectionCounts(userId)
-  const fileSince = (artist: string, comparison: '>' | '>=', than: string) => sql`(${counts} and exists (
+  /** Condition: a collection file on an album crediting the artist, added at or after `than`. */
+  const fileSince = (artist: string, than: string) => sql`(${counts} and exists (
     select 1 from album_artists other join media_files newer on newer.album_id = other.album_id
-    where other.artist_id = ${sql.raw(artist)} and ${collectionFile('newer')} and newer.added_at ${sql.raw(comparison)} ${sql.raw(than)}
+    where other.artist_id = ${sql.raw(artist)} and ${collectionFile('newer')} and newer.added_at >= ${sql.raw(than)}
   ))`
-  /** Condition: the user saved an album crediting the artist at or after (`>=`) or after (`>`) `than`. */
-  const albumSavedSince = (artist: string, comparison: '>' | '>=', than: string) => sql`exists (
-    select 1 from album_artists other join likes later
-      on later.user_id = ${userId} and later.entity_type = 'album' and later.entity_id = other.album_id
-    where other.artist_id = ${sql.raw(artist)} and later.created_at ${sql.raw(comparison)} ${sql.raw(than)}
-  )`
   const ownSavedAfter = (artist: string, than: string) => sql`exists (
     select 1 from likes own where own.user_id = ${userId} and own.entity_type = 'artist' and own.entity_id = ${sql.raw(artist)} and own.created_at > ${sql.raw(than)}
   )`
@@ -138,31 +129,15 @@ function artistsByRecency(userId: string, cursor: string | undefined, limit: num
         select 1 from album_artists other join media_files newer on newer.album_id = other.album_id
         where other.artist_id = credit.artist_id and ${collectionFile('newer')} and (newer.added_at, newer.id) > (f.added_at, f.id)
       )
-      and not ${albumSavedSince('credit.artist_id', '>', 'f.added_at')}
       and not ${ownSavedAfter('credit.artist_id', 'f.added_at')}
       and ${played('credit.artist_id')}
       and ${after(files, cursor)}
     order by ${orderBy(files)} limit ${limit})
     union all
-    (select credit.artist_id, ${cursorKeys(albumSaves)}
-    from likes s join album_artists credit on credit.album_id = s.entity_id
-    where s.user_id = ${userId} and s.entity_type = 'album' and ${leadingBound(albumSaves, cursor)}
-      and not exists (
-        select 1 from album_artists other join likes later
-          on later.user_id = ${userId} and later.entity_type = 'album' and later.entity_id = other.album_id
-        where other.artist_id = credit.artist_id and (later.created_at, later.entity_id) > (s.created_at, s.entity_id)
-      )
-      and not ${fileSince('credit.artist_id', '>=', 's.created_at')}
-      and not ${ownSavedAfter('credit.artist_id', 's.created_at')}
-      and ${played('credit.artist_id')}
-      and ${after(albumSaves, cursor)}
-    order by ${orderBy(albumSaves)} limit ${limit})
-    union all
     (select s.entity_id, ${cursorKeys(ownSaves)}
     from likes s
     where s.user_id = ${userId} and s.entity_type = 'artist' and ${leadingBound(ownSaves, cursor)}
-      and not ${fileSince('s.entity_id', '>=', 's.created_at')}
-      and not ${albumSavedSince('s.entity_id', '>=', 's.created_at')}
+      and not ${fileSince('s.entity_id', 's.created_at')}
       and ${played('s.entity_id')}
       and ${after(ownSaves, cursor)}
     order by ${orderBy(ownSaves)} limit ${limit})`
@@ -257,12 +232,14 @@ async function pins(userId: string, genre: string | undefined): Promise<Pin[]> {
  * many rows more, since that many of its rows may be left out. Exported for EXPLAIN in tests.
  */
 export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery, pinCount = 0): Promise<SQL> {
+  return itemsQuery(userId, query, pinCount, query.genre ? [] : await collections(userId))
+}
+
+async function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: number, list: Collection[]): Promise<SQL> {
   const { sort, genre } = query
   const limit = query.limit + 1 + pinCount
   const albumLimit = query.limit + pinCount
   const branches: SQL[] = []
-  // A genre keeps the list to its albums.
-  const list = genre ? [] : await collections(userId)
   if (sort === 'played') {
     const values = query.cursor ? decode(ordering('played', []), query.cursor) : undefined
     const neverPart = values?.[0] === '-infinity'
@@ -301,6 +278,28 @@ export async function libraryItemsQuery(userId: string, query: LibraryItemsQuery
     from (${sql.join(branches.map((branch) => sql`(${branch})`), sql` union all `)}) u
     where ${unpinned}
     order by ${orderBy(merged)} limit ${query.limit + 1}`
+}
+
+/** The Library's All orders without hydrating their items. */
+export async function libraryItemOrders(userId: string) {
+  const [pinned, list, played] = await Promise.all([
+    pins(userId, undefined),
+    collections(userId),
+    db.execute<{ id: string; at: string }>(sql`
+      select p.entity_id as id, ${isoTime('p.played_at')} as at from collection_plays p
+      where p.user_id = ${userId} and ${listsEntry('p', userId)}
+      order by p.entity_id`),
+  ])
+  const order = {} as Record<LibraryItemsSort, string[]>
+  for (const sort of LibraryItemsSort.options) {
+    const rows = await db.execute<{ id: string }>(await itemsQuery(userId, { sort, limit: 2 ** 31 - 1 }, pinned.length, list))
+    order[sort] = rows.map((row) => row.id)
+  }
+  return {
+    pins: pinned.filter((pin) => pin.shows).map((pin) => pin.id),
+    order,
+    playedAt: Object.fromEntries(played.map(({ id, at }) => [id, at])),
+  }
 }
 
 /** One page of the Library's All; the first starts with the pinned items. */

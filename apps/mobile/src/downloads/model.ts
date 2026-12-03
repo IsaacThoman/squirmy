@@ -1,4 +1,4 @@
-import { ApiError, ARTIST_BLOCKED_LABEL, artistBlocked, EXPLICIT_OFF_LABEL, explicitBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { ApiError, blockedLabel, EXPLICIT_OFF_LABEL, explicitBlocked, isTrackBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   AcquisitionJob, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
@@ -392,15 +392,16 @@ export function unreferenced(rows: Iterable<DownloadRow>, collections: Iterable<
 }
 
 /**
- * Whether `track` can be played now: an explicit song never can for a viewer who has
- * explicit content off, not even a download made before; otherwise a download or a cached
- * copy always can; with no connection nothing else can; otherwise client-core's rule decides
- * (`isPlayable`: what the server has, and what it fetches for this viewer).
+ * Whether `track` can be played now: a blocked song (or one by a blocked artist), or an
+ * explicit song for a viewer who has explicit content off, never can, not even a download
+ * made before; otherwise a download or a cached copy always can; with no connection nothing
+ * else can; otherwise client-core's rule decides (`isPlayable`: what the server has, and what
+ * it fetches for this viewer).
  */
-export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, { offline, onDevice, viewer }: {
+export function canPlay(track: Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }, { offline, onDevice, viewer }: {
   offline: boolean; onDevice: (trackId: string) => boolean; viewer: Viewer | null | undefined;
 }): boolean {
-  if (artistBlocked(track, viewer)) return false;
+  if (isTrackBlocked(track, viewer)) return false;
   if (explicitBlocked(track, viewer)) return false;
   if (onDevice(track.id)) return true;
   if (offline) return false;
@@ -417,24 +418,73 @@ export function savedLimit<T extends number | null | undefined>(bytes: T): T {
   return (Number.isInteger(decimal) ? decimal * GIGABYTE : bytes) as T;
 }
 
-/** The small mark a downloaded (or downloading) track carries next to its artist. */
-export function downloadSymbol(download: TrackDownload | undefined): string | null {
+/**
+ * The small mark after a song's or a collection's title: an SF Symbol in one of the palette's
+ * tones, or, while it downloads, a ring `progress` full (`symbol` is what stands in for the
+ * ring where none can be drawn). Downloaded is the accent colour, a failure the error colour.
+ */
+export type DownloadMark = { symbol: string; tone: 'accent' | 'quiet' | 'danger'; progress?: number };
+
+/** A ring moves in twentieths: progress comes four times a second, and each step redraws the row. */
+const markSteps = 20;
+
+/** Progress as the ring shows it, rounded down so it is full only once the download is. */
+export function markProgress(progress: number): number {
+  return Math.floor(Math.min(1, Math.max(0, progress)) * markSteps) / markSteps;
+}
+
+/** A track's mark (`DownloadMark`), or none when it is not downloaded. */
+export function trackMark(download: TrackDownload | undefined): DownloadMark | null {
   switch (download?.state) {
-    case 'done': return 'arrow.down.circle.fill';
-    case 'queued':
-    case 'downloading': return 'arrow.down.circle.dotted';
-    case 'failed': return 'exclamationmark.circle';
+    case 'done': return { symbol: 'arrow.down.circle.fill', tone: 'accent' };
+    case 'downloading': return { symbol: 'arrow.down.circle.dotted', tone: 'accent', progress: markProgress(download.progress) };
+    case 'queued': return { symbol: 'arrow.down.circle.dotted', tone: 'quiet' };
+    case 'failed': return download.unavailable
+      ? { symbol: 'exclamationmark.circle', tone: 'quiet' }
+      : { symbol: 'exclamationmark.circle.fill', tone: 'danger' };
     default: return null;
   }
 }
 
 /**
- * Why a gray track is gray, in the one or two words every surface uses: an explicit song for
- * a viewer who has explicit content off says so; offline it is "Not downloaded" (it would play
+ * A collection's mark (`DownloadMark`), or none when it is not downloaded. One that is missing
+ * only songs that will not come is as downloaded as it can be.
+ */
+export function collectionMark(download: CollectionDownload | undefined): DownloadMark | null {
+  switch (download?.state) {
+    case 'done':
+    case 'incomplete': return { symbol: 'arrow.down.circle.fill', tone: 'accent' };
+    case 'downloading': return { symbol: 'arrow.down.circle.dotted', tone: 'accent', progress: markProgress(download.progress) };
+    case 'queued': return { symbol: 'arrow.down.circle.dotted', tone: 'quiet' };
+    case 'failed': return { symbol: 'exclamationmark.circle.fill', tone: 'danger' };
+    default: return null;
+  }
+}
+
+/** The download a tile of `kind` stands for, by the tile's key; none for kinds that are never downloaded. */
+export function tileDownloadId(kind: string, key: string): string | null {
+  switch (kind) {
+    case 'album': return albumCollectionId(key);
+    case 'artist': return artistCollectionId(key);
+    case 'playlist': return playlistCollectionId(key);
+    case 'liked': return likedId;
+    default: return null;
+  }
+}
+
+/** What tells two marks apart, for a row's key. */
+export function markKey(mark: DownloadMark | null | undefined): string {
+  return mark ? `${mark.symbol}:${mark.tone}:${mark.progress ?? ''}` : '';
+}
+
+/**
+ * Why a gray track is gray, in the one or two words every surface uses: a blocked song (or
+ * one by a blocked artist) and an explicit song for a viewer who has explicit content off say so; offline it is "Not downloaded" (it would play
  * with a connection), otherwise "Not available".
  */
-export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; artists?: readonly { id: string }[] }, offline: boolean, viewer: Viewer | null | undefined): string {
-  if (artistBlocked(track, viewer)) return ARTIST_BLOCKED_LABEL;
+export function unavailableReason(track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null; blocked?: boolean; artists?: readonly { id: string }[] }, offline: boolean, viewer: Viewer | null | undefined): string {
+  const blocked = blockedLabel(track, viewer);
+  if (blocked) return blocked;
   if (explicitBlocked(track, viewer)) return EXPLICIT_OFF_LABEL;
   return offline && isPlayable(track, viewer) ? NOT_DOWNLOADED_LABEL : UNAVAILABLE_LABEL;
 }

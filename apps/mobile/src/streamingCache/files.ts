@@ -1,5 +1,6 @@
 import { uuid } from 'expo';
 import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
+import { fileSizes } from '../../modules/folders';
 import type { CacheFiles } from './manager';
 
 /**
@@ -43,7 +44,7 @@ export function cacheFiles(): CacheFiles {
       if (target.exists) target.delete();
     },
     exists: name => file(name).exists,
-    list: () => new Map(directory.exists
+    list: async () => await fileSizes(directory.uri) ?? new Map(directory.exists
       ? directory.list().flatMap(entry => entry instanceof File ? [[entry.name, Number(entry.size)] as const] : []) : []),
     uri: name => file(name).uri,
     newName: extension => `${uuid.v4()}.${extension}`,

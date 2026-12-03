@@ -20,14 +20,18 @@ export function artworkTransform(frame: ArtworkFrame, base: number) {
   };
 }
 
-type Queue = { history: readonly QueueEntry[]; queue: readonly QueueEntry[]; autoplayQueue: readonly QueueEntry[] };
+type Queue = { history: readonly QueueEntry[]; manual: readonly QueueEntry[]; queue: readonly QueueEntry[]; autoplayQueue: readonly QueueEntry[] };
 
 /**
  * The entries whose artwork Now Playing should have ready before they play: the next `ahead`
- * (Up next, then the Autoplay suggestions) and the one before, which Previous goes back to.
+ * (Next in queue, the rest of the context, then the Autoplay suggestions) and the one before,
+ * which Previous goes back to.
  */
 export function upcomingArtworkEntries(queue: Queue, ahead = 2): QueueEntry[] {
-  const next = [...queue.queue, ...queue.autoplayQueue].slice(0, ahead);
+  // Read each list only as far as it needs: they can hold thousands of entries.
+  const next = queue.manual.slice(0, ahead);
+  if (next.length < ahead) next.push(...queue.queue.slice(0, ahead - next.length));
+  if (next.length < ahead) next.push(...queue.autoplayQueue.slice(0, ahead - next.length));
   const previous = queue.history.at(-1);
   return previous ? [...next, previous] : next;
 }

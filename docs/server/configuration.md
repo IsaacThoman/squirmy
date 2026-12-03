@@ -78,13 +78,14 @@ Stored in the `server_settings` table, from `ServerSettings` in `packages/contra
 | | Wantlist | `wantlistEnabled` | off | Turns on the [wantlist](../use/wantlist.md), a list of music the server does not have yet. Off, the apps show no trace of it and wants stay stored, so turning it back on brings them back. |
 | Sharing (in **Admin → Sharing**) | Share links | `sharingEnabled` | on | Lets members make public links to albums, playlists and songs. Off, every link stops working but is kept. See [Share links](./sharing.md). |
 | | What a shared page plays | `sharePlayback` | 30-second previews | `previews`, `full` or `off`: what people opening a share link can hear. |
-| Registration | Require an invite to join | `registrationRequiresInvite` | on | Off lets anyone who can reach the server create a member account. |
+| Accounts | New accounts | `newAccounts` | Need approval (`approval`) | `approval`, `open` or `off`: whether people can sign up, and whether you approve them first. Single sign-on follows it too. See [New accounts](./users.md#new-accounts). |
+| | Message while waiting | `pendingMessage` | a short note | Shown to accounts waiting for approval. |
+| | Let people delete their accounts | `accountDeletionEnabled` | on | Off, only admins can delete accounts. See [Deleting accounts](./users.md#deleting-accounts). |
 | Single sign-on | Issuer URL, Client ID, Client secret | `ssoIssuerUrl`, `ssoClientId`, `ssoClientSecret` | not set | The OpenID Connect provider. See [Single sign-on](./authentication.md#single-sign-on-openid-connect). The secret is stored encrypted. |
 | | Button name | `ssoName` | `Single sign-on` | Shown as **Sign in with …**. |
 | | Scopes | `ssoScopes` | `openid profile email` | Must include `openid`. |
 | | Username claim, Groups claim | `ssoUsernameClaim`, `ssoGroupsClaim` | `preferred_username`, `groups` | Where a new account's username and a person's groups come from. |
 | | Allowed groups | `ssoAllowedGroups` | empty | Only members of one of these groups may sign in. Empty lets in everyone the provider accepts. |
-| | Create accounts | `ssoAutoCreateUsers` | off | Makes a member account for someone with none here. |
 | | Offer single sign-on | `ssoEnabled` | off | Shows **Sign in with …** and lets people connect their accounts. |
 | | Turn off password sign-in | `passwordLoginDisabled` | off | Single sign-on and passkeys only. See [Turning password sign-in off](./authentication.md#turning-password-sign-in-off). |
 | Metadata sources | MusicBrainz | `musicBrainzEnabled` | on | Identifies albums and fills in discographies. Off means nothing new is identified. |

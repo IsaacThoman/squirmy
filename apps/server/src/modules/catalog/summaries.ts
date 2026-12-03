@@ -10,8 +10,9 @@ import { trackCredits, trackExplicit, trackWorks } from './credits.js'
 import type { AlbumSummary, ArtistRef, ArtistSummary, Artwork, TrackSummary } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { getServerSettings } from '../../lib/settings.js'
 import { retryFailedAfterMs } from '../artwork/index.js'
-import { albumAvailability, inLibraryAlbum, inLibraryRecording, saved, trackAvailability } from './availability.js'
+import { albumAvailability, inLibraryArtist, inLibraryRecording, trackAvailability } from './availability.js'
 import { resolveMerged } from './redirects.js'
 import { placeholderArtist, remoteAsset, uuidArray } from './sql.js'
 
@@ -64,6 +65,8 @@ type TrackRow = ArtworkColumns & {
   durationMs: number
   explicit: boolean | null
   hasLyrics: boolean
+  /** A lyrics row exists: the file had lyrics, or a lookup ran (`none` when it found none). */
+  lyricsKnown: boolean
   albumId: string | null
   albumTitle: string | null
   disc: number | null
@@ -133,12 +136,13 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
 
   const pairs = [...new Map(known.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
   const ids = [...new Set(pairs.map((pair) => pair.id))]
-  const [rows, artists, liked, availability, inLibrary, contributors, works, rated] = await Promise.all([
+  const [rows, artists, liked, availability, inLibrary, contributors, works, rated, blocked, lookups] = await Promise.all([
     db.execute<TrackRow>(sql`
       select req.id, req.album_id as "albumContext", r.mbid, r.title, r.artist_credit as "artistCredit",
         r.primary_artist_id as "primaryArtistId", coalesce(r.duration_ms, place.duration_ms, 0) as "durationMs",
         ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)} as explicit,
         exists (select 1 from lyrics l where l.recording_id = r.id and (l.synced is not null or l.plain is not null)) as "hasLyrics",
+        exists (select 1 from lyrics l where l.recording_id = r.id) as "lyricsKnown",
         al.id as "albumId", al.title as "albumTitle", place.disc, place.position,
         coalesce(own.id, other.id) as "artworkId", coalesce(own.color, other.color) as "artworkColor",
         coalesce(own.thumbhash, other.thumbhash) as "artworkThumbhash"
@@ -173,7 +177,12 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
     db.execute<{ id: string; rating: number }>(sql`
       select entity_id as id, rating from ratings
       where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${uuidArray(ids)})`),
+    db.execute<{ id: string }>(sql`
+      select recording_id as id from blocked_tracks
+      where user_id = ${userId} and recording_id = any(${uuidArray(ids)})`),
+    getServerSettings().then((settings) => settings.lrclibEnabled),
   ])
+  const blockedIds = new Set(blocked.map((row) => row.id))
   const ratingOf = new Map(rated.map((row) => [row.id, row.rating]))
 
   const likedIds = new Set(liked.map((row) => row.id))
@@ -198,8 +207,10 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
       explicit: row.explicit,
       credits: contributors.get(row.id),
       works: works.get(row.id),
-      hasLyrics: row.hasLyrics,
+      // Not looked up yet: the lyrics route looks, unless lookups are off.
+      hasLyrics: row.hasLyrics || (row.lyricsKnown || !lookups ? false : null),
       rating: ratingOf.get(row.id) ?? null,
+      blocked: blockedIds.has(row.id),
     }
   })
 }
@@ -250,9 +261,9 @@ export async function albumSummaries(albumIds: readonly string[]): Promise<Album
 }
 
 /**
- * Summaries of artists, in input order. `inLibrary` is true when `userId` saved the artist,
- * or it is credited on an album in their library (without a user, on a collection album).
- * Being featured on a track, or credited on music fetched for playing, does not count.
+ * Summaries of artists, in input order. `inLibrary` is true when `userId` hearted the artist,
+ * or the collection counts for them and credits it (`inLibraryArtist`; without a user, credited
+ * on a collection album). A saved album or liked song does not bring its artists in.
  */
 export async function artistSummaries(artistIds: readonly string[], userId: string | null = null): Promise<ArtistSummary[]> {
   const resolved = await resolveMerged('artists', artistIds)
@@ -261,9 +272,7 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   const rows = await db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; inLibrary: boolean; blocked: boolean }>(sql`
     select a.id, a.mbid, a.name,
       art.id as "artworkId", art.color as "artworkColor", art.thumbhash as "artworkThumbhash",
-      (${userId ? sql`${saved('artist', 'a.id', userId)} or ` : sql``}exists (
-        select 1 from album_artists aa where aa.artist_id = a.id and ${inLibraryAlbum('aa.album_id', userId)}
-      )) as "inLibrary",
+      ${inLibraryArtist('a.id', userId)} as "inLibrary",
       ${userId ? sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)` : sql`false`} as blocked
     from artists a left join assets art on art.id = a.image_asset_id and ${servable('art')}
       -- A placeholder (Various Artists) is no one: a picture a store or search gave it

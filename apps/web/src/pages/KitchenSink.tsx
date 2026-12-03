@@ -3,7 +3,7 @@ import type { DirectoryListing, Import, ImportAlbum, ImportOptions, LibraryRoot,
 import { Bell, Check, Heart, Inbox, MoreHorizontal, Play, Plus, Settings, Shuffle, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { LoginView, RegisterView, SetupAccountView, SetupDoneView, SetupLibraryView, SplashView, UnreachableView } from '@/components/auth/AuthViews'
+import { LoginView, PendingView, SetupAccountView, SetupDoneView, SetupLibraryView, SignupView, SplashView, UnreachableView } from '@/components/auth/AuthViews'
 import { FolderPicker } from '@/components/auth/FolderPicker'
 import { ImportDetail } from '@/components/imports/ImportDetail'
 import { ImportsList } from '@/components/imports/ImportsList'
@@ -155,7 +155,7 @@ const pickerStates: { label: string; path: string; listing: DirectoryListing | u
   { label: 'refused', path: '/root', listing: undefined, error: 'No such directory' },
 ]
 
-const authViews = ['Sign in page', 'Register page', 'Setup: account', 'Setup: music', 'Setup: first folder', 'Setup: done', 'Unreachable', 'Splash'] as const
+const authViews = ['Sign in page', 'Sign-up page', 'Waiting for approval', 'Setup: account', 'Setup: music', 'Setup: first folder', 'Setup: done', 'Unreachable', 'Splash'] as const
 type AuthView = (typeof authViews)[number]
 
 const later = () => new Promise<void>(resolve => { setTimeout(resolve, 600) })
@@ -582,8 +582,9 @@ function BeforeSignIn() {
       <Chooser label="Page before sign-in" options={authViews} value={view} onChange={setView} />
       {view && (
         <div className="overflow-hidden rounded-xl border [&>div]:min-h-0">
-          {view === 'Sign in page' && <LoginView serverName="Squirmy" version="1.4.0" inviteRequired onSubmit={later} />}
-          {view === 'Register page' && <RegisterView serverName="Squirmy" version="1.4.0" inviteCode="" inviteRequired onSubmit={later} />}
+          {view === 'Sign in page' && <LoginView serverName="Squirmy" version="1.4.0" newAccounts="approval" onSubmit={later} />}
+          {view === 'Sign-up page' && <SignupView serverName="Squirmy" version="1.4.0" newAccounts="approval" onSubmit={later} />}
+          {view === 'Waiting for approval' && <PendingView serverName="Squirmy" version="1.4.0" username="juno" message="Message Ana on Signal and she’ll let you in." onSignOut={() => {}} onDeleteAccount={() => {}} />}
           {view === 'Setup: account' && <SetupAccountView onCreateAdmin={later} />}
           {view === 'Setup: music' && <SetupLibraryView {...library} roots={roots} alreadyAdded={roots[0].id} />}
           {view === 'Setup: first folder' && <SetupLibraryView {...library} roots={[]} />}

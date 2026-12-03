@@ -2,7 +2,7 @@ import { searchItemKey, type SearchItem } from '@squirmy/client-core';
 import type { AlbumDetail, AlbumSummary, ArtistSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { localLibrary } from './localLibrary';
-import { localMatch, localResults, localSearch, oneEditApart, type LocalLibrary } from './localSearch';
+import { localIndex, localMatch, localResults, localSearch, oneEditApart, searchLocalIndex, type LocalLibrary } from './localSearch';
 
 const ref = (name: string) => ({ id: `artist-${name}`, name });
 const artist = (name: string, inLibrary = true): ArtistSummary => ({ id: `artist-${name}`, mbid: null, name, image: null, inLibrary, blocked: false });
@@ -12,7 +12,7 @@ const album = (title: string, by: string, extra: Partial<AlbumSummary> = {}): Al
 });
 const track = (title: string, by: string, extra: Partial<TrackSummary> = {}): TrackSummary => ({
   id: `track-${title}`, mbid: null, title, artistCredit: by, artists: [ref(by)], durationMs: 1000, album: null, disc: null, position: null,
-  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, ...extra,
+  availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false, ...extra,
 });
 const playlist = (name: string): PlaylistSummary => ({
   id: `playlist-${name}`, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [],
@@ -83,6 +83,19 @@ describe('localSearch', () => {
     expect(localSearch('  ', kept, { plays: everything })).toEqual([]);
   });
 
+  it('keeps the first copy of an item that matches, not one before it that does not', () => {
+    const older = { ...track('Karma Police', 'Radiohead'), title: 'Untitled' };
+    const copies = library({ tracks: [older, track('Karma Police', 'Radiohead')] });
+    expect(localSearch('karma', copies, { plays: everything }).map(item => item.type === 'track' && item.track.title)).toEqual(['Karma Police']);
+  });
+
+  it('answers every query from one index as it does from the library itself', () => {
+    const index = localIndex(kept);
+    for (const query of ['radiohead karma', 'radiohead', 'karma', 'police', 'ok computr', 'the clash', '']) {
+      expect(keys(searchLocalIndex(query, index, { plays: everything }))).toEqual(keys(localSearch(query, kept, { plays: everything })));
+    }
+  });
+
   it('answers as the server’s library search does, for the Library', () => {
     const results = localResults(localSearch('radiohead', kept, { plays: everything }));
     expect(results.artists.map(item => item.name)).toEqual(['Radiohead']);
@@ -95,7 +108,7 @@ describe('localLibrary', () => {
   const page = <T,>(items: T[]) => ({ pages: [{ items, nextCursor: null }], pageParams: [undefined] });
   const albumPage = (title: string, library: AlbumDetail['library'], tracks: TrackSummary[]): AlbumDetail => ({
     ...album(title, 'Fixture'), releaseDate: null, genres: [], description: null, label: null, durationMs: 1, liked: false, wanted: false,
-    library, discs: [{ disc: 1, title: null, tracks }], versions: [], ownedVersions: [], versionId: null,
+    library, discs: [{ disc: 1, title: null, tracks }], versions: [], moreBy: null, ownedVersions: [], versionId: null,
   });
   const queries = [
     { queryKey: ['library', 'items', 'recent'], data: page([{ kind: 'album', album: album('Listed', 'Fixture'), playedAt: null, pinned: false }]) },

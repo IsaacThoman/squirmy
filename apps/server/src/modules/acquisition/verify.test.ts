@@ -92,6 +92,21 @@ describe('delivery verification', () => {
     expect(await verifyDelivery(job([coded.id], codedImport))).toEqual([coded.id])
   })
 
+  it('takes a store copy whose title credits a guest, but not another version under that title', async () => {
+    // Heaven Knows: stores sell "Nice to meet you (feat. Central Cee)" (2:42); the CD has a solo take (2:03).
+    const artist = await createArtist({ name: 'PinkPantheress' })
+    const guest = await createArtist({ name: 'PinkPantheress feat. Central Cee' })
+    const album = await requested({ artist: guest, title: 'Nice to meet you', durationMs: 162_413 })
+    const albumImport = newId()
+    await delivered(albumImport, { artist: guest, title: 'Nice to meet you (feat. Central Cee)', durationMs: 162_413 })
+    expect(await verifyDelivery(job([album.id], albumImport))).toEqual([album.id])
+
+    const solo = await requested({ artist, title: 'Nice to meet you', durationMs: 123_373, isrcs: ['GBAYE2301420'] })
+    const soloImport = newId()
+    await delivered(soloImport, { artist: guest, title: 'Nice to meet you (feat. Central Cee)', durationMs: 162_413, isrcs: ['GBAYE2301689'] })
+    expect(await verifyDelivery(job([solo.id], soloImport))).toEqual([])
+  })
+
   it('refuses a different length, a different title, and two different MusicBrainz recordings', async () => {
     const artist = await createArtist({ name: 'Strict Act' })
     const cases = [

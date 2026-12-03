@@ -12,7 +12,7 @@ const album = (id: string): AlbumSummary => ({
 });
 const track = (id: string): TrackSummary => ({
   id, mbid: null, title: id, artistCredit: 'Artist', artists: [], durationMs: 200_000,
-  album: album('Album'), disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null,
+  album: album('Album'), disc: 1, position: 1, availability: 'server', liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 });
 const entry = (id: string, trackId: string, state: QueueEntry['state'] = 'ready'): QueueEntry =>
   ({ id, trackId, albumId: 'Album', durationMs: 200_000, state });

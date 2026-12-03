@@ -56,7 +56,9 @@ async function check(params: Params): Promise<SubsonicUser> {
   return user
 }
 
-/** The user the request's credentials belong to. Throws a SubsonicError with code 10, 40, 43 or 44. */
+/** The user the request's credentials belong to. Throws a SubsonicError with code 10, 40, 43, 44, or 50 for an account still waiting for approval. */
 export async function authenticate(params: Params): Promise<SubsonicUser> {
-  return check(params)
+  const user = await check(params)
+  if (user.role === 'pending') throw new SubsonicError(ErrorCode.notAuthorized, 'Your account is waiting for an admin to approve it')
+  return user
 }

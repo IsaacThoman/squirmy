@@ -23,7 +23,7 @@ const wanted = shot => !only || only.includes(shot.name)
 const signedOutShots = [
   { name: 'login', path: '/login', width: 1024 },
   { name: 'login', path: '/login', width: 390, height: 844 },
-  { name: 'register', path: '/register?invite=INVITE', width: 1024 },
+  { name: 'signup', path: '/signup', width: 1024 },
 ]
 
 await mkdir(out, { recursive: true })
@@ -222,7 +222,6 @@ const shots = [
   { name: 'admin-search-index', path: '/admin/search-index' },
   { name: 'admin-providers', path: '/admin/providers', height: 1300 },
   { name: 'admin-users', path: '/admin/users' },
-  { name: 'admin-invite', path: '/admin/users', click: 'Invite someone', then: 'Create invite' },
   { name: 'admin-settings', path: '/admin/settings', height: 1500 },
   { name: 'admin-jobs', path: '/admin/jobs' },
   { name: 'kitchen-sink', path: '/dev/kitchen-sink', height: 6200 },
