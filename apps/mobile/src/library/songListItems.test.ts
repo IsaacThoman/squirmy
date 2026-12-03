@@ -109,6 +109,29 @@ describe('songListSnapshot', () => {
     const snapshot = songListSnapshot({ sections: [{ id: 's', rows: [] }], header: false, footer: false, inset: 8, insetTrailing: 22, bottomPadding: 0 });
     expect(snapshot.sections).toEqual([{ id: 'section:s', kind: 'song', items: [], inset: 8, insetTrailing: 22 }]);
   });
+
+  it('places extra browse sections after the footer and an after slot last', () => {
+    const snapshot = songListSnapshot({
+      sections: [{ id: '1', rows: ['1|a'] }],
+      header: true,
+      footer: true,
+      extra: [
+        { id: 'title:versions', kind: 'browseTitle', items: ['title:versions'], inset: 22 },
+        { id: 'rail:versions', kind: 'rail', items: ['rail:versions'], inset: 0 },
+      ],
+      after: true,
+      inset: 8,
+      bottomPadding: 155,
+    });
+    expect(snapshot.sections.map(section => [section.id, section.kind, section.slot ?? null, section.items])).toEqual([
+      ['header', 'song', 'header', []],
+      ['section:1', 'song', null, ['1|a']],
+      ['footer', 'song', 'footer', []],
+      ['title:versions', 'browseTitle', null, ['title:versions']],
+      ['rail:versions', 'rail', null, ['rail:versions']],
+      ['after', 'song', 'after', []],
+    ]);
+  });
 });
 
 describe('row ids', () => {
