@@ -36,35 +36,61 @@ async function open(queryClient: QueryClient, id: string, stored?: AlbumDetail) 
   return queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
 }
 
+const keptAlbum = queryKeys.album('kept');
+const savedKey = `squirmy.query-cache.v4.page:${buster}:${hashOf(keptAlbum)}`;
+const answer = { ...album('kept', 'old'), versions: [album('other', 'Deluxe')], moreBy: { artist: { id: 'r', name: 'Low Hum' }, albums: [album('more', 'Later')] } };
+
+/** The album's answer, saved on an earlier launch. */
+function saveAnswer() {
+  kept.set(`squirmy.query-cache.v4.index:${buster}`, JSON.stringify({ buster, pages: [[hashOf(keptAlbum), Date.now() - 60_000, 10]] }));
+  kept.set(savedKey, JSON.stringify({ queryKey: keptAlbum, queryHash: hashOf(keptAlbum), state: { data: answer, dataUpdatedAt: Date.now() - 60_000, status: 'success' } }));
+}
+
 describe('the persisted page cache and the library store', () => {
   afterEach(() => {
     stopRestoring();
     kept.clear();
   });
 
-  it('does not save the pages the store keeps, and the store’s page is the one a page opens with', async () => {
+  it('opens a library album with the store’s songs and the saved answer’s other versions and More by', async () => {
     const queryClient = new QueryClient();
     attachLibraryStore(queryClient, { patch: () => undefined, covers: key => key[0] === 'album' && key[1] === 'kept' });
-    // An older copy of the store's album, saved before the store kept it, and another album.
-    kept.set(`squirmy.query-cache.v4.index:${buster}`, JSON.stringify({ buster, pages: [[hashOf(queryKeys.album('kept')), Date.now() - 60_000, 10]] }));
-    kept.set(`squirmy.query-cache.v4.page:${buster}:${hashOf(queryKeys.album('kept'))}`,
-      JSON.stringify({ queryKey: queryKeys.album('kept'), queryHash: hashOf(queryKeys.album('kept')), state: { data: album('kept', 'old'), dataUpdatedAt: Date.now() - 60_000, status: 'success' } }));
+    saveAnswer();
     await restorePages(queryClient, buster);
 
-    expect((await open(queryClient, 'kept', album('kept', 'from the store')))?.title).toBe('from the store');
-    // Without the store's page (not read yet), the saved copy still opens the page.
-    queryClient.removeQueries({ queryKey: queryKeys.album('kept') });
+    const opened = await open(queryClient, 'kept', album('kept', 'from the store'));
+    expect(opened?.title).toBe('from the store');
+    expect(opened?.versions).toEqual(answer.versions);
+    expect(opened?.moreBy).toEqual(answer.moreBy);
+    // Still the store's time: the page asks the server as before.
+    expect(queryClient.getQueryState(keptAlbum)?.dataUpdatedAt).toBe(0);
+    // Without the store's page (not read yet), the saved copy opens the page whole.
+    queryClient.removeQueries({ queryKey: keptAlbum });
     expect((await open(queryClient, 'kept'))?.title).toBe('old');
+  });
 
+  it('keeps a library album’s saved answer while the page holds only the store’s copy, and saves the next answer', async () => {
+    const queryClient = new QueryClient();
+    attachLibraryStore(queryClient, { patch: () => undefined, covers: key => key[0] === 'album' && key[1] === 'kept' });
+    saveAnswer();
+    await restorePages(queryClient, buster);
+    await open(queryClient, 'kept', album('kept', 'from the store'));
     queryClient.setQueryData(queryKeys.album('elsewhere'), album('elsewhere', 'outside the library'));
-    queryClient.setQueryData(queryKeys.album('kept'), album('kept', 'from the server'));
     saveCache(queryClient, buster).flush();
     await vi.waitFor(() => expect(pageKeys().some(key => key.endsWith(hashOf(queryKeys.album('elsewhere'))))).toBe(true));
-    // The store's album is not written again: its page is the store's.
-    const keptPage = `squirmy.query-cache.v4.page:${buster}:${hashOf(queryKeys.album('kept'))}`;
-    expect(kept.get(keptPage)).toContain('"old"');
-    // And the older copy goes once the store has it (the store's pulls do this).
+    expect(kept.get(savedKey)).toContain('"old"');
+
+    // The server's answer is saved, for its versions, though the store keeps the album.
+    queryClient.setQueryData(keptAlbum, { ...answer, title: 'from the server' });
+    saveCache(queryClient, buster).flush();
+    await vi.waitFor(() => expect(kept.get(savedKey)).toContain('"from the server"'));
+  });
+
+  it('forgets a saved page when asked', async () => {
+    const queryClient = new QueryClient();
+    saveAnswer();
+    await restorePages(queryClient, buster);
     forgetSavedPages(key => key[0] === 'album' && key[1] === 'kept');
-    await vi.waitFor(() => expect(kept.has(keptPage)).toBe(false));
+    await vi.waitFor(() => expect(kept.has(savedKey)).toBe(false));
   });
 });
