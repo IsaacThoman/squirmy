@@ -168,8 +168,7 @@ function DetailPageContent({
   // The system tabs take the middle of the top row. Move a wide action group below
   // them if its buttons cannot fit entirely on their side.
   const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
-  const tabBarWidth = 280;
-  const inTabBar = floatingNav.inTabBar && actionsWidth <= (width - tabBarWidth) / 2 - gutter;
+  const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
   const navSpace = inTabBar ? 0 : tablet ? navHeight : albumNavSize;
