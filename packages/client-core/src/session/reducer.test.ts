@@ -7,6 +7,8 @@ import {
   HISTORY_LIMIT,
   joinSession,
   positionAt,
+  PREVIOUS_DISPLAY_LIMIT,
+  queueBehind,
   queueChanged,
   reduceSession,
   type Session,
@@ -600,6 +602,94 @@ describe('reduceSession', () => {
       expect(run(session, { type: 'playQueueEntry', entryId: 'missing' })).toBe(session)
     })
 
+    it('playQueueEntry rewinds to an entry in playedInCycle, matching repeated previous steps while keeping manual', () => {
+      let session = playing(6)
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'enqueue', tracks: seeds(9), placement: 'last' })
+      expect(currentTrack(session)).toBe(4)
+      expect(trackNumbers(session.playedInCycle)).toEqual([1, 2, 3])
+      expect(trackNumbers(session.history)).toEqual([1, 2, 3])
+      expect(trackNumbers(session.queue)).toEqual([5, 6])
+
+      // Rewinding to track 2 returns tracks 3 and 4 to the front of queue and drops 2 and 3 from history.
+      const target = session.playedInCycle[1]!
+      const rewound = run(session, { type: 'playQueueEntry', entryId: target.id })
+      expect(currentTrack(rewound)).toBe(2)
+      expect(rewound.playing).toBe(true)
+      expect(rewound.fromManual).toBe(false)
+      expect(trackNumbers(rewound.playedInCycle)).toEqual([1])
+      expect(trackNumbers(rewound.history)).toEqual([1])
+      expect(trackNumbers(rewound.manual)).toEqual([9])
+      expect(trackNumbers(rewound.queue)).toEqual([3, 4, 5, 6])
+
+      // Stepping previous twice from the same paused/playing point reaches the same queue and history.
+      let stepped = run(session, { type: 'previous', restart: false })
+      stepped = run(stepped, { type: 'previous', restart: false })
+      expect(currentTrack(stepped)).toBe(currentTrack(rewound))
+      expect(trackNumbers(stepped.playedInCycle)).toEqual(trackNumbers(rewound.playedInCycle))
+      expect(trackNumbers(stepped.history)).toEqual(trackNumbers(rewound.history))
+      expect(trackNumbers(stepped.manual)).toEqual(trackNumbers(rewound.manual))
+      expect(trackNumbers(stepped.queue)).toEqual(trackNumbers(rewound.queue))
+    })
+
+    it('playQueueEntry rewinding from a manual track puts it back at the front of manual', () => {
+      let session = playing(5, { startIndex: 3 })
+      session = run(session, { type: 'enqueue', tracks: seeds(8, 9), placement: 'next' })
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(8)
+      expect(session.fromManual).toBe(true)
+      expect(trackNumbers(session.playedInCycle)).toEqual([1, 2, 3, 4])
+
+      session = run(session, { type: 'playQueueEntry', entryId: session.playedInCycle[1]!.id })
+      expect(currentTrack(session)).toBe(2)
+      expect(session.fromManual).toBe(false)
+      expect(trackNumbers(session.playedInCycle)).toEqual([1])
+      expect(trackNumbers(session.manual)).toEqual([8, 9])
+      expect(trackNumbers(session.queue)).toEqual([3, 4, 5])
+    })
+
+    it('playQueueEntry rewinds in shuffled order and keeps playOrder intact', () => {
+      let session = playing(8, { shuffle: true, seed: 7 })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'next' })
+      const firstPlayed = session.playedInCycle[0]!
+      const expectedAfter = [...session.playedInCycle.slice(1), session.current!, ...session.queue]
+      session = run(session, { type: 'playQueueEntry', entryId: firstPlayed.id })
+      expect(session.current?.id).toBe(firstPlayed.id)
+      expect(session.playedInCycle).toEqual([])
+      expect(session.queue.map(entry => entry.id)).toEqual(expectedAfter.map(entry => entry.id))
+      expect(session.queue.every(entry => session.playOrder.includes(entry.id))).toBe(true)
+    })
+
+    it('playQueueEntry ignores unplayable entries in playedInCycle and skips unplayable ones in between', () => {
+      let session = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: [seed(1), seed(2, { blocked: true }), seed(3), seed(4)],
+        startIndex: 3,
+        seed: 1,
+      })
+      expect(run(session, { type: 'playQueueEntry', entryId: session.playedInCycle[1]!.id })).toBe(session)
+      session = run(session, { type: 'playQueueEntry', entryId: session.playedInCycle[0]!.id })
+      expect(currentTrack(session)).toBe(1)
+      expect(trackNumbers(session.queue)).toEqual([3, 4])
+      expect(session.playedInCycle).toEqual([])
+    })
+
+    it('queueBehind caps playedInCycle and removes only displayed entries from history', () => {
+      const make = (id: string) => ({ id })
+      const older = [make('old-1'), make('old-2')]
+      const cycle = Array.from({ length: PREVIOUS_DISPLAY_LIMIT + 5 }, (_, index) => make(`c-${index}`))
+      const { history, previous } = queueBehind([...older, ...cycle, make('manual-1')], cycle)
+      expect(previous).toHaveLength(PREVIOUS_DISPLAY_LIMIT)
+      expect(previous[0]!.id).toBe('c-5')
+      expect(previous.at(-1)!.id).toBe(`c-${PREVIOUS_DISPLAY_LIMIT + 4}`)
+      // Entries in history beyond the displayed cap stay visible under History, as do older and manual entries.
+      expect(history.map(entry => entry.id)).toEqual(['old-1', 'old-2', 'c-0', 'c-1', 'c-2', 'c-3', 'c-4', 'manual-1'])
+    })
+
     it('removeFromQueue removes from the queue, playOrder and autoplay queue', () => {
       let session = run(run(playing(4), { type: 'setShuffle', value: true, seed: 2 }), { type: 'setAutoplayQueue', tracks: seeds(50) })
       const victim = session.queue[0]!
@@ -904,7 +994,7 @@ describe('reduceSession under random commands', () => {
       durationMs: random() < 0.1 ? 0 : 1000 + int(300_000),
       ...(random() < 0.15 ? { blocked: true } : {}),
     }))
-    const entryIds = [...session.queue, ...session.autoplayQueue, ...(session.current ? [session.current] : [])].map(entry => entry.id)
+    const entryIds = [...session.queue, ...session.autoplayQueue, ...session.playedInCycle, ...(session.current ? [session.current] : [])].map(entry => entry.id)
     const anEntry = () => (entryIds.length && random() < 0.9 ? pick(entryIds) : 'missing')
     const device = () => pick(['phone', 'web', 'tv'])
     const commands: (() => AnySessionCommand)[] = [
