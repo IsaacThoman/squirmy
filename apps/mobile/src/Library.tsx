@@ -29,7 +29,7 @@ import { useRecentSearches, useSearchList } from './library/useSearchList';
 import { radioFailure } from './library/failures';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
-import { BrowseBackButton } from './library/AlbumButtons';
+import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
 import { useArtistRadio } from './library/useArtistRadio';
@@ -335,6 +335,20 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
   };
 
+  // Where a pushed page's Back is in the tab bar's row, its search button goes there too, past the tabs.
+  const searchInTabBar = onBack !== undefined && floatingNav.inTabBar;
+  const searchButton = {
+    icon: showSearch ? 'xmark' : 'magnifyingglass',
+    label: showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library',
+    onPress: () => {
+      tapFeedback();
+      if (showSearch) setQuery('');
+      // The field opens at the top of the page, which the floating button may be far from.
+      else if (searchInTabBar) scrollToTop();
+      setShowSearch(!showSearch);
+    },
+  };
+
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} songs={songList} showSongHeading={!showSongs}
       columns={columns} tileSize={size} onEndReached={loadMore ? library.loadMore : undefined}
@@ -350,12 +364,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           }} />}>
           <OfflineBadge />
           {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
-          <BrowseButton glass icon={showSearch ? 'xmark' : 'magnifyingglass'}
-            label={showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library'} onPress={() => {
-            tapFeedback();
-            if (showSearch) setQuery('');
-            setShowSearch(!showSearch);
-          }} />
+          {!searchInTabBar && <BrowseButton glass {...searchButton} />}
         </TitleRow>
         {currentFolder && <View style={styles.sortRow}>
           <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
@@ -396,7 +405,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><BrowseBackButton onPress={onBack} /></View>}
+    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
+      <BrowseBackButton onPress={onBack} />
+      {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
+    </View>}
   </View>;
 }
 
@@ -590,6 +602,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   titleSlot: { flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight },
   titleEnd: { flexDirection: 'row', alignItems: 'center', gap: 12, marginLeft: 'auto', minHeight: titleRowHeight },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
+  navEnd: { marginLeft: 'auto' },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
