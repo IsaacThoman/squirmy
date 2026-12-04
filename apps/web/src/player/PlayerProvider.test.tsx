@@ -103,29 +103,59 @@ describe('PlayerProvider', () => {
     expect(within(screen.getByRole('list', { name: 'Blue Hour tracks' })).getByRole('button', { name: `Save ${first.title} to library` })).toBeInTheDocument()
   })
 
-  it('asks before clearing the history, then clears it at once and says so on the status line', async () => {
+  it('asks before clearing the history, then clears it at once without removing Previous from', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
+    // Start the album a second time so the first song stays in History (not part of the new cycle),
+    // then advance once so Previous from: Blue Hour also has a song.
+    await playAlbum()
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
-    await waitFor(() => expect(socket.session.history).toHaveLength(1))
+    await waitFor(() => expect(socket.session.history).toHaveLength(2))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
 
     // Cancel keeps it.
     await userEvent.click(within(panel).getByRole('button', { name: 'Clear history' }))
     const ask = await screen.findByRole('dialog', { name: 'Clear history?' })
     await userEvent.click(within(ask).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Clear history?' })).toBeNull())
-    expect(socket.session.history).toHaveLength(1)
+    expect(socket.session.history).toHaveLength(2)
 
     await userEvent.click(within(panel).getByRole('button', { name: 'Clear history' }))
     await userEvent.click(within(await screen.findByRole('dialog', { name: 'Clear history?' })).getByRole('button', { name: 'Clear history' }))
     await waitFor(() => expect(socket.session.history).toEqual([]))
     expect(within(panel).queryByRole('heading', { name: 'History' })).toBeNull()
+    expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
     const player = screen.getByRole('region', { name: 'Player' })
     expect(within(player).getByText('History cleared')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('shows previous cycle tracks under Previous from without duplicating them in History, and rewinds when clicked', async () => {
+    const { services, socket } = fakeServices()
+    const tracks = blueHour.discs[0].tracks.filter(song => song.availability !== 'none')
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    // Play a track from another album first so History has a song from before Blue Hour.
+    await playAlbum()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
+    await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[2]!.id))
+    await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+
+    // Both played tracks are in Previous from: Blue Hour and not duplicated under History.
+    expect(within(panel).queryByRole('heading', { name: 'History' })).toBeNull()
+    const previous = within(panel).getByRole('region', { name: 'Previous from: Blue Hour' })
+    expect(await within(previous).findByRole('button', { name: `Play ${tracks[0]!.title}` })).toBeInTheDocument()
+    expect(within(previous).getByRole('button', { name: `Play ${tracks[1]!.title}` })).toBeInTheDocument()
+
+    // Clicking the first song rewinds the cycle so tracks[1] and tracks[2] return to Next from.
+    await userEvent.click(within(previous).getByRole('button', { name: `Play ${tracks[0]!.title}` }))
+    await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[0]!.id))
+    expect(socket.session.playedInCycle).toEqual([])
+    expect(socket.session.queue.slice(0, 2).map(entry => entry.trackId)).toEqual([tracks[1]!.id, tracks[2]!.id])
   })
 
   it('says what a command from elsewhere told it on the status line, under the song', async () => {

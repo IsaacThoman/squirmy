@@ -130,7 +130,7 @@ describe('SortableQueue', () => {
 
 describe('QueueContent', () => {
   it('fades the artwork of history rows, never their words', () => {
-    const state = { current: null, playing: false, waiting: false, manual: [], queue: [], history: items, autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off' } as unknown as PlayerState
+    const state = { current: null, playing: false, waiting: false, manual: [], queue: [], history: items, previous: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off' } as unknown as PlayerState
     const player = { state, controls: new Proxy({}, { get: () => vi.fn() }) as PlayerControls } satisfies Player
     renderWithApp(<QueueContent player={player} />)
     const title = screen.getByText('Amber')
@@ -138,29 +138,42 @@ describe('QueueContent', () => {
   })
 
   const queueState = (overrides: Partial<PlayerState>) => ({
-    current: null, playing: false, waiting: false, manual: [], queue: [], history: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off', context: null, outage: null, ...overrides,
+    current: null, playing: false, waiting: false, manual: [], queue: [], history: [], previous: [], autoplayQueue: [], autoplay: false, shuffle: false, repeat: 'off', context: null, outage: null, ...overrides,
   }) as unknown as PlayerState
   const render = (state: PlayerState, props: { modes?: boolean } = {}) => {
     const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
     renderWithApp(<QueueContent player={{ state, controls }} {...props} />)
   }
 
-  it('lists the history first, oldest at the top, then the song playing, the songs queued by hand, the rest and autoplay', () => {
+  it('lists the history, previous songs in this cycle, the song playing, the songs queued by hand, the rest and autoplay', () => {
     const [first, second, third] = items
     render(queueState({
       context: { type: 'album', id: 'a1', title: 'Night Drives' },
-      history: [first, second],
+      history: [first],
+      previous: [{ ...second, entry: { ...second.entry, id: 'p0' } }],
       current: third,
       manual: [{ ...second, entry: { ...second.entry, id: 'm0' } }],
       queue: [{ ...first, entry: { ...first.entry, id: 'q0' } }],
     }))
     const headings = screen.getAllByRole('heading').map(heading => heading.textContent)
-    expect(headings).toEqual(['Queue', 'History', 'Next in queue', 'Next from: Night Drives', 'Autoplay'])
+    expect(headings).toEqual(['Queue', 'History', 'Previous from: Night Drives', 'Next in queue', 'Next from: Night Drives', 'Autoplay'])
     const titles = screen.getAllByText(/^(Soft Signal|Amber|Passing Glass)$/).map(node => node.textContent)
     expect(titles).toEqual(['Soft Signal', 'Amber', 'Passing Glass', 'Amber', 'Soft Signal'])
     const history = screen.getByRole('heading', { name: 'History' })
+    const previous = screen.getByRole('heading', { name: 'Previous from: Night Drives' })
     const playing = screen.getByRole('region', { name: 'Now playing' })
-    expect(history.compareDocumentPosition(playing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(history.compareDocumentPosition(previous) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(previous.compareDocumentPosition(playing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('plays an entry clicked under Previous from by its entry id', () => {
+    const playEntry = vi.fn()
+    const [first, second] = items
+    const controls = new Proxy({}, { get: (_, key) => (key === 'playEntry' ? playEntry : vi.fn()) }) as PlayerControls
+    renderWithApp(<QueueContent player={{ state: queueState({ previous: [{ ...first, entry: { ...first.entry, id: 'p0' } }], current: second }), controls }} />)
+    expect(screen.getByRole('heading', { name: 'Previous' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Play Soft Signal' }))
+    expect(playEntry).toHaveBeenCalledWith('p0')
   })
 
   it('names where the rest comes from, and shows Next in queue only while songs were queued by hand', () => {

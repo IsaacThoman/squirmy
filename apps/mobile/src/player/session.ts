@@ -241,7 +241,7 @@ export function nextDownloaded(
   return candidates.find(entry => entry.state === 'ready' && !entry.blocked && isDownloaded(entry.trackId)) ?? null;
 }
 
-export { MANUAL_QUEUE_TITLE, nextFromTitle } from '@squirmy/client-core';
+export { MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle } from '@squirmy/client-core';
 
 /**
  * Where a row of the queue sits, for what its menu offers: its list (Next in queue, the rest of
