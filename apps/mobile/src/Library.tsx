@@ -143,13 +143,17 @@ function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: nu
   return { top: nav.contentTop, rowTop: nav.top - (titleRowHeight - navButtonHeight) / 2, titleRoom: room };
 }
 
-/** A tab's title and the buttons after it. With `titleRoom` (`useTitleRow`) the tabs are between them. */
+/** A tab's title, then the offline mark and the buttons. With `titleRoom` (`useTitleRow`) the tabs are between them. */
 function TitleRow({ title, titleRoom, style, children }: PropsWithChildren<{ title: ReactNode; titleRoom?: number; style?: ViewStyle }>) {
   const styles = useStyles();
   // In the tab bar's row a title that wraps, such as a long folder name, grows downward and leaves the buttons beside the tabs.
   return <View style={[styles.pageHeader, titleRoom !== undefined && styles.tabRowHeader, style]}>
     <View style={[styles.titleSlot, titleRoom === undefined ? styles.flex : { width: titleRoom }]}>{title}</View>
-    <View style={styles.titleEnd}>{children}</View>
+    <View style={styles.titleEnd}>
+      {/* The symbol alone: with the word beside it, a title such as Playlists broke apart. */}
+      <OfflineBadge iconOnly />
+      {children}
+    </View>
   </View>;
 }
 
@@ -179,12 +183,13 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   return <View style={styles.page}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} stations={stations}
       top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
+      {/* On a narrow phone, with the offline mark beside it, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
-        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
+        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
+          style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
         {onOpenDevices && <BrowseButton label="Playback devices" icon={deviceNoun() === 'iPad' ? 'laptopcomputer.and.ipad' : 'laptopcomputer.and.iphone'} glass onPress={onOpenDevices} />}
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </TitleRow>
-      <OfflineBadge style={styles.homeOffline} />
       {!home.data && <QueryState query={home} what="your music" />}
       {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
         action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
@@ -362,7 +367,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             setFolderId(null);
             scrollToTop();
           }} />}>
-          <OfflineBadge />
           {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
           {!searchInTabBar && <BrowseButton glass {...searchButton} />}
         </TitleRow>
@@ -582,7 +586,6 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     <TitleRow titleRoom={titleRoom} title={<TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds"
       sections={searchSections} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />}>
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
-      <OfflineBadge />
     </TitleRow>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
     <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
@@ -595,7 +598,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
   homeHeader: { marginBottom: 19 },
-  homeOffline: { marginLeft: gutter, marginTop: -9, marginBottom: 19, alignSelf: 'flex-start' },
   pageTitle: { color: colors.text, fontSize: 37, letterSpacing: -1.65, fontWeight: '800' },
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
   tabRowHeader: { alignItems: 'flex-start' },
