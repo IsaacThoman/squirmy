@@ -12,7 +12,7 @@ import { Button, SystemButton } from '../Button';
 import { TabRoot } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { Ambience } from './Ambience';
-import { Carousel, coverSize, sideLeft, type CoverRef } from './Carousel';
+import { Carousel, coverMiddle, coverSize, sideLeft, type CoverRef } from './Carousel';
 import { ink } from './ink';
 import { Modes, Panels } from './Controls';
 import { Lyrics } from './Lyrics';
@@ -101,7 +101,7 @@ function Playing() {
     {/* Alone, the cover is in the middle, not above the buttons at the right: up from them leads to it. */}
     {panel === 'none' && cover && <TVFocusGuideView destinations={[cover]} style={styles.toCover} />}
     {panel === 'lyrics' && <PanelView>
-      <Lyrics track={track} live={focused} height={lyricsReach[chrome]} />
+      <Lyrics track={track} live={focused} height={lyricsReach[chrome]} middle={coverMiddle} />
     </PanelView>}
     <View style={styles.controls}>
       <Animated.View style={{ opacity: controls }}>

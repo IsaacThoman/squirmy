@@ -70,7 +70,8 @@ final class CarPlayArtwork {
     ] as CFDictionary)
   }
 
-  static func placeholder(size: CGFloat, scale: CGFloat, dark: Bool) -> UIImage {
+  /** A cover still loading, or a place that has none: the app's colors and a symbol (a note unless it says). */
+  static func placeholder(size: CGFloat, scale: CGFloat, dark: Bool, symbol name: String = "music.note") -> UIImage {
     let size = CGSize(width: size, height: size)
     let format = UIGraphicsImageRendererFormat()
     format.scale = scale
@@ -82,7 +83,7 @@ final class CarPlayArtwork {
         : UIColor(red: 0.36, green: 0.26, blue: 0.62, alpha: 1)
       fill.setFill()
       context.fill(rect)
-      let symbol = UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: size.width * 0.36))
+      let symbol = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size.width * 0.36))
       if let symbol = symbol?.withTintColor(ink, renderingMode: .alwaysOriginal) {
         let origin = CGPoint(x: (size.width - symbol.size.width) / 2, y: (size.height - symbol.size.height) / 2)
         symbol.draw(at: origin)
