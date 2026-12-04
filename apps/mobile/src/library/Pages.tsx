@@ -30,11 +30,13 @@ import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
 import { CollectionGridRow } from './BrowseControls';
+import { gridLayout } from './gridLayout';
+import { useLibraryView } from './libraryView';
 import { useDownloadControl } from './DownloadControl';
 import { playAllFailure, radioFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
 import { heartButton } from './heart';
 import {
-  albumCollection, albumTypeLabels, artistCollection, collectionBackdrop, CollectionCover, CollectionRail, EmptyState, FailureLine, gridColumns, gutter, likedCollection, nearEnd, songListInset,
+  albumCollection, albumTypeLabels, artistCollection, collectionBackdrop, CollectionCover, CollectionRail, EmptyState, FailureLine, gutter, likedCollection, nearEnd, songListInset,
   mixCollection, OfflineBadge, playlistCollection,
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
@@ -1132,8 +1134,8 @@ function CollectionGridPage({ title, detail, sections, header, footer, onBack, o
   const { width, fontScale } = useWindowDimensions();
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
-  const columns = gridColumns(width, fontScale);
-  const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
+  // The size chosen in the Library, so its grids and these match.
+  const { columns, tileSize: size } = gridLayout(width, fontScale, useLibraryView().size);
   const entries = useMemo(() => gridSections(sections.map(section => ({ ...section, items: section.items.map(collectionDim) })), columns),
     [sections, columns, collectionDim]);
   const renderEntry = useCallback(({ item: entry }: { item: GridEntry<Collection> }) => 'heading' in entry
