@@ -1,8 +1,8 @@
 import type { Lyrics } from '@squirmy/contracts'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
-import { blurReach, lineLook, resumeFollowMs } from '@/lib/lyrics'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lineLook, resumeFollowMs } from '@/lib/lyrics'
 import { PositionClock, PositionContext } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import { LyricsPane } from './Lyrics'
@@ -104,6 +104,103 @@ describe('LyricsPane', () => {
   })
 })
 
+const long: Lyrics = { ...synced, lines: Array.from({ length: 40 }, (_, index) => ({ startMs: 1000 * (index + 1), text: `Line ${index + 1}` })) }
+
+describe('LyricsPane in a tall window', () => {
+  it('blurs every line but the sung one, however far from it', () => {
+    let at = 0
+    const clock = new PositionClock(() => at)
+    renderWithApp(<PositionContext value={clock}><LyricsPane lyrics={long} status="ready" onSeek={vi.fn()} /></PositionContext>)
+    const options = screen.getAllByRole('option')
+    const sharp = () => options.filter(option => !option.className.includes('[filter:blur(var(--lyric-blur))]') || option.style.getPropertyValue('--lyric-blur') === '0px')
+    // Before the first line every line waits blurred, down to the last: a tall window shows many.
+    expect(sharp()).toEqual([])
+    expect(options[39]!.style.getPropertyValue('--lyric-blur')).toBe('5.5px')
+    for (const sung of [0, 20, 39]) {
+      at = long.lines[sung]!.startMs
+      act(() => clock.sync())
+      expect(sharp()).toEqual([options[sung]])
+    }
+  })
+})
+
+describe('following the song', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  /** Every time the list is put somewhere: the line brought to the middle, gliding (`smooth`) or at once (`auto`). */
+  function watch() {
+    const moves: string[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options) {
+      moves.push(`${this.textContent} ${(options as ScrollIntoViewOptions).behavior}`)
+    })
+    const sizes: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) { this.callback = callback }
+      observe() { sizes.push(() => this.callback([], this as unknown as ResizeObserver)) }
+      unobserve() {}
+      disconnect() {}
+    })
+    let at = 0
+    const clock = new PositionClock(() => at)
+    const seek = (ms: number) => { at = ms; act(() => clock.sync()) }
+    const pane = (lyrics: Lyrics) => <PositionContext value={clock}><LyricsPane lyrics={lyrics} status="ready" onSeek={vi.fn()} /></PositionContext>
+    return { moves, seek, pane, resize: () => act(() => sizes.forEach(report => report())) }
+  }
+
+  it('glides from line to line, and back to the first from far down after a seek to before it', () => {
+    const { moves, seek, pane } = watch()
+    render(pane(long))
+    expect(moves).toEqual(['Line 1 auto'])
+    seek(21_000)
+    expect(moves.at(-1)).toBe('Line 21 smooth')
+    seek(500)
+    expect(moves.at(-1)).toBe('Line 1 smooth')
+  })
+
+  it('puts the next song\'s first line in place at once', () => {
+    const { moves, seek, pane } = watch()
+    const { rerender } = render(pane(long))
+    seek(30_000)
+    seek(0)
+    moves.length = 0
+    rerender(pane({ ...synced, trackId: '00000000-0000-4000-8300-000000000003' }))
+    expect(moves).toEqual(['One auto'])
+  })
+
+  it('puts the sung line back in place at once when the window changes size', () => {
+    const { moves, seek, pane, resize } = watch()
+    render(pane(long))
+    seek(21_000)
+    moves.length = 0
+    const scroller = screen.getByRole('listbox', { name: 'Lyrics' }).parentElement!
+    Object.defineProperty(scroller, 'clientHeight', { value: 900, configurable: true })
+    resize()
+    expect(moves).toEqual(['Line 21 auto'])
+    // A report of the size it already has moves nothing.
+    resize()
+    expect(moves).toEqual(['Line 21 auto'])
+    seek(22_000)
+    expect(moves.at(-1)).toBe('Line 22 smooth')
+  })
+
+  it('leaves the list where a reader put it through a resize', () => {
+    const { moves, seek, pane, resize } = watch()
+    render(pane(long))
+    seek(21_000)
+    const list = screen.getByRole('listbox', { name: 'Lyrics' })
+    fireEvent.wheel(list, { deltaY: 40 })
+    moves.length = 0
+    Object.defineProperty(list.parentElement!, 'clientHeight', { value: 500, configurable: true })
+    resize()
+    seek(22_000)
+    expect(moves).toEqual([])
+  })
+})
+
 describe('word-timed lyrics', () => {
   const words: Lyrics = {
     ...synced,
@@ -161,7 +258,7 @@ describe('lineLook', () => {
     expect(lineLook(-1, false).blur).toBeCloseTo(1.1)
     expect(lineLook(3, false).blur).toBeCloseTo(3.3)
     expect(lineLook(6, false).blur).toBe(5.5)
-    expect(lineLook(blurReach + 1, false)).toEqual({ opacity: 0.3, blur: 0 })
+    expect(lineLook(40, false)).toEqual({ opacity: 0.3, blur: 5.5 })
     expect(lineLook(4, true)).toEqual({ opacity: 0.62, blur: 0 })
   })
 })
