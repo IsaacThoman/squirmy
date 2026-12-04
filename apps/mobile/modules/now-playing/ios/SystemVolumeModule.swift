@@ -18,7 +18,7 @@ public class SystemVolumeModule: Module {
   private var observation: NSKeyValueObservation?
   /** An off-screen volume view whose slider `setVolume` moves. */
   private var setter: MPVolumeView?
-  /** Counts moves, so only the last one's timer hides the setter. */
+  /** Counts moves, so only the last one's timer detaches the setter. */
   private var moves = 0
 
   public func definition() -> ModuleDefinition {
@@ -73,20 +73,20 @@ public class SystemVolumeModule: Module {
   private func move(to volume: Float) {
     moves += 1
     let move = moves
-    // Shown only around a move: a volume view in the window keeps the system's volume
+    // Attached only around a move: a volume view in the window keeps the system's volume
     // indicator away, from the side buttons too.
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
       guard let self, self.moves == move else {
         return
       }
-      self.setter?.isHidden = true
+      self.setter?.removeFromSuperview()
     }
-    if let setter, let slider = setter.volumeSlider, setter.window != nil, !setter.isHidden {
+    if let setter, let slider = setter.volumeSlider, setter.window != nil {
       slider.value = volume
       return
     }
-    // The volume view only drives the system volume while it is in a window and shown, and
-    // builds its slider lazily: add or show it off screen, and move the slider on the next turn.
+    // The volume view only drives the system volume while it is in a window, and builds its
+    // slider lazily: add it off screen, and move the slider on the next turn.
     guard let window = UIApplication.shared.connectedScenes
       .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else {
@@ -95,7 +95,6 @@ public class SystemVolumeModule: Module {
     let view = setter ?? MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 40))
     view.alpha = 0.01
     view.isUserInteractionEnabled = false
-    view.isHidden = false
     if view.superview == nil {
       window.addSubview(view)
     }
@@ -126,6 +125,11 @@ class SystemVolumeView: ExpoView {
   /** How far the track is pulled past an end, in points on screen, negative to the left. */
   private var stretch: CGFloat = 0
   private let endHaptic = UIImpactFeedbackGenerator(style: .light)
+  /** Whether `volumeView` was last attached while this view and every ancestor were visible. */
+  private var registeredInWindow = false
+  /** Polls ancestor opacity while Now Playing fades in, until `MPVolumeView` can register. */
+  private var visibilityTimer: Timer?
+  private var visibilityChecks = 0
 
   var tint: UIColor? {
     didSet { style() }
@@ -135,22 +139,140 @@ class SystemVolumeView: ExpoView {
   }
   /**
    * Whether the slider is on screen. A volume view in a window keeps the system's volume
-   * indicator from showing, even under a parent faded out, so one that is mounted but unseen
-   * (Now Playing collapsed into the mini-player) is hidden: the side buttons then show the
-   * system's indicator.
+   * indicator from showing, so one that is mounted but unseen (Now Playing collapsed into the
+   * mini-player) is detached from the view hierarchy while off screen: the side buttons then
+   * show the system's indicator. When it comes back, an ancestor may still be at opacity 0
+   * while Now Playing fades in; iOS ignores an `MPVolumeView` attached under an invisible
+   * ancestor and does not re-check when that ancestor's opacity animates to 1, so we
+   * re-attach once this view and its ancestors are visible in the window.
    */
   var onScreen = true {
-    didSet { volumeView.isHidden = !onScreen }
+    didSet {
+      guard onScreen != oldValue else {
+        return
+      }
+      syncAttachment()
+    }
   }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     // Only the slider: choosing where the sound goes is in the device sheet.
     volumeView.showsRouteButton = false
-    addSubview(volumeView)
     let pan = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
     pan.maximumNumberOfTouches = 1
     addGestureRecognizer(pan)
+  }
+
+  deinit {
+    visibilityTimer?.invalidate()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      stopWaitingForVisibility()
+      registeredInWindow = false
+    } else {
+      syncAttachment()
+    }
+  }
+
+  private var isVisibleInWindow: Bool {
+    guard window != nil, !bounds.isEmpty else {
+      return false
+    }
+    var current: UIView? = self
+    while let view = current {
+      let presented = view.layer.presentation()?.opacity ?? view.layer.opacity
+      if view.isHidden || view.alpha < 0.95 || presented < 0.95 {
+        return false
+      }
+      current = view.superview
+    }
+    return true
+  }
+
+  private func syncAttachment() {
+    guard onScreen else {
+      detachVolumeView()
+      return
+    }
+    guard window != nil else {
+      return
+    }
+    let wasAttached = volumeView.superview === self
+    if isVisibleInWindow {
+      stopWaitingForVisibility()
+      if !wasAttached || !registeredInWindow {
+        reattachVolumeView()
+      }
+      return
+    }
+    attachVolumeView()
+    registeredInWindow = false
+    startWaitingForVisibility()
+  }
+
+  private func attachVolumeView() {
+    if volumeView.superview !== self {
+      addSubview(volumeView)
+    }
+    place(springing: false)
+    style()
+  }
+
+  private func detachVolumeView() {
+    stopWaitingForVisibility()
+    registeredInWindow = false
+    volumeView.removeFromSuperview()
+  }
+
+  private func reattachVolumeView() {
+    guard onScreen, window != nil else {
+      return
+    }
+    volumeView.removeFromSuperview()
+    addSubview(volumeView)
+    place(springing: false)
+    styled = nil
+    style()
+    volumeView.layoutIfNeeded()
+    registeredInWindow = true
+  }
+
+  private func startWaitingForVisibility() {
+    guard visibilityTimer == nil else {
+      return
+    }
+    visibilityChecks = 0
+    let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+      self?.checkVisibility()
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    visibilityTimer = timer
+  }
+
+  private func stopWaitingForVisibility() {
+    visibilityTimer?.invalidate()
+    visibilityTimer = nil
+    visibilityChecks = 0
+  }
+
+  private func checkVisibility() {
+    guard onScreen, window != nil, !registeredInWindow else {
+      stopWaitingForVisibility()
+      return
+    }
+    if !dragging, isVisibleInWindow {
+      stopWaitingForVisibility()
+      reattachVolumeView()
+      return
+    }
+    visibilityChecks += 1
+    if visibilityChecks >= 100 {
+      stopWaitingForVisibility()
+    }
   }
 
   /** Only a sideways drag moves the volume: one that goes up or down is swiping Now Playing away. */
@@ -175,12 +297,22 @@ class SystemVolumeView: ExpoView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    guard volumeView.superview === self else {
+      return
+    }
     place(springing: false)
     style()
+    if onScreen, !registeredInWindow, !dragging, isVisibleInWindow {
+      stopWaitingForVisibility()
+      reattachVolumeView()
+    }
   }
 
   /** The volume view fills this view, and reaches past the side it is pulled toward. */
   private func place(springing: Bool) {
+    guard volumeView.superview === self else {
+      return
+    }
     let frame = CGRect(x: bounds.minX + min(stretch, 0), y: bounds.minY, width: bounds.width + abs(stretch), height: bounds.height)
     guard springing, window != nil, !UIAccessibility.isReduceMotionEnabled else {
       volumeView.frame = frame
@@ -246,6 +378,10 @@ class SystemVolumeView: ExpoView {
   private var styled: (tint: UIColor?, trackTint: UIColor?, dragging: Bool, slider: UISlider?)?
 
   private func style() {
+    guard volumeView.superview === self else {
+      styled = nil
+      return
+    }
     let slider = volumeView.volumeSlider
     if let styled, styled.tint == tint, styled.trackTint == trackTint, styled.dragging == dragging, styled.slider === slider {
       return
