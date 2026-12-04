@@ -231,13 +231,12 @@ export function SheetFacts({ title, rows }: SheetFactsProps) {
 /** This phone's volume, which is the system's: the system slider, which the side buttons move too. */
 export function SheetSystemVolume({ label }: { label: string }) {
   const colors = useColors();
-  const { width } = useWindowDimensions();
   if (!SystemVolumeSlider) return null;
   return <VStack alignment="leading" spacing={6} modifiers={[padding({ top: 6 })]}>
     <Text modifiers={[font({ textStyle: 'footnote', weight: 'semibold' }), foregroundStyle(colors.muted)]}>{label}</Text>
-    {/* 44 pt to touch, as in Now Playing; the track inside stays 6 pt. */}
-    <RNHostView matchContents>
-      <View style={{ width: width - 44, height: 44 }}>
+    {/* Keep the 44 pt touch height and take the width from the sheet's SwiftUI layout. */}
+    <RNHostView matchContents={{ vertical: true }}>
+      <View style={{ height: 44 }}>
         <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} style={{ flex: 1 }} />
       </View>
     </RNHostView>

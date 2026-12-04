@@ -1,16 +1,16 @@
 import { ApiError } from '@squirmy/client-core';
-import { queryKeys, type Lyrics, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts';
+import { queryKeys, type AlbumDetail, type Lyrics, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
-import { useLyrics, useSimilarMix, type KeptLyrics } from './queries';
+import { usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
   radio: { trackMix: vi.fn(), albumMix: vi.fn() },
-  catalog: { lyrics: vi.fn() },
+  catalog: { lyrics: vi.fn(), album: vi.fn() },
   prime: vi.fn(),
 }));
 vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog }) }));
@@ -71,6 +71,54 @@ describe('useSimilarMix', () => {
 
     expect(client.getQueryCache().getAll()).toEqual([]);
     expect(fake.prime).not.toHaveBeenCalled();
+  });
+});
+
+describe('usePagePrefetch', () => {
+  beforeEach(() => vi.resetAllMocks());
+  const albumOf = (availability: TrackSummary['availability']) => ({
+    id: 'a1', title: 'Amber Fires', discs: [{ disc: 1, title: null, tracks: [{ ...track, availability }] }], versions: [], moreBy: null,
+  }) as unknown as AlbumDetail;
+
+  function renderPrefetch(client: QueryClient, availability?: Parameters<typeof usePagePrefetch>[0]) {
+    let prefetch!: ReturnType<typeof usePagePrefetch>;
+    function Probe() {
+      prefetch = usePagePrefetch(availability);
+      return null;
+    }
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    return prefetch;
+  }
+
+  it('asks for an album’s Similar songs mix with its page as a finger lands', async () => {
+    const client = new QueryClient();
+    fake.catalog.album.mockResolvedValue(albumOf('server'));
+    fake.radio.albumMix.mockResolvedValue(detail);
+    renderPrefetch(client, { offline: false, viewer: null })('album', 'a1');
+    await vi.waitFor(() => expect(client.getQueryData(queryKeys.similarMix('album', 'a1'))).toEqual(detail));
+    expect(fake.catalog.album).toHaveBeenCalledExactlyOnceWith('a1');
+    expect(fake.radio.albumMix).toHaveBeenCalledExactlyOnceWith('a1');
+  });
+
+  it('does not ask for the mix of a page fetched ahead, offline, or of an album with nothing to play', async () => {
+    fake.catalog.album.mockReturnValue(new Promise(() => undefined));
+    renderPrefetch(new QueryClient(), { offline: false, viewer: null })('album', 'a1', { later: true });
+    renderPrefetch(new QueryClient(), { offline: true, viewer: null })('album', 'a1');
+    renderPrefetch(new QueryClient())('album', 'a1');
+    const known = new QueryClient();
+    known.setQueryData(queryKeys.album('a1'), albumOf('none'));
+    renderPrefetch(known, { offline: false, viewer: null })('album', 'a1');
+    await Promise.resolve();
+    expect(fake.radio.albumMix).not.toHaveBeenCalled();
+  });
+
+  it('leaves a mix the server refuses as an error, with the page’s request unharmed', async () => {
+    const client = new QueryClient();
+    fake.catalog.album.mockResolvedValue(albumOf('server'));
+    fake.radio.albumMix.mockRejectedValue(new ApiError(409, 'not_playable', 'Nothing to play'));
+    renderPrefetch(client, { offline: false, viewer: null })('album', 'a1');
+    await vi.waitFor(() => expect(client.getQueryState(queryKeys.similarMix('album', 'a1'))?.status).toBe('error'));
+    await vi.waitFor(() => expect(client.getQueryData(queryKeys.album('a1'))).toEqual(albumOf('server')));
   });
 });
 

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import type { NativeListProps } from '../../modules/lists';
-import { useListData, useListId } from '../native/nativeList';
+import type { ListItem, ListSection, NativeListProps } from '../../modules/lists';
+import { useListData } from '../native/nativeList';
 import { usePlayerCovers } from '../player/visibility';
 import { unavailableOpacity, useColors } from '../theme';
 import { useNativeSongRows } from './nativeSongRows';
@@ -13,14 +13,19 @@ export type SongListViewProps = Pick<NativeListProps, 'listId' | 'layoutMode' | 
 
 /**
  * A native list of songs (`modules/lists` in list mode): its sections' rows, sent as they come near
- * the view, and what the list's events do to them (`useNativeSongRows`), with a header and a footer
- * slot when the page has them. `menus` must be rendered: it answers the rows' menus as they open.
+ * the view, and what the list's events do to them (`useNativeSongRows`), with optional header,
+ * footer, browse sections (such as an album's rails) and `after` slot. `menus` must be rendered:
+ * it answers the rows' menus as they open.
  */
-export function useSongListView(sections: readonly SongPageSection[], { name, header, footer, inset, insetTrailing, bottomPadding, onEndReached }: {
-  name: string; header: boolean; footer: boolean; inset: number; insetTrailing?: number; bottomPadding: number; onEndReached?: () => void;
+export function useSongListView(sections: readonly SongPageSection[], {
+  listId, header, footer, extraSections, extraItems, after, inset, insetTrailing, bottomPadding, onEndReached, onBrowseAction, onBrowseMenuRequest,
+}: {
+  listId: string; header: boolean; footer: boolean;
+  extraSections?: readonly ListSection[]; extraItems?: Readonly<Record<string, ListItem>>; after?: boolean;
+  inset: number; insetTrailing?: number; bottomPadding: number; onEndReached?: () => void;
+  onBrowseAction?: NativeListProps['onAction']; onBrowseMenuRequest?: NativeListProps['onMenuRequest'];
 }): { listProps: SongListViewProps; menus: React.ReactNode } {
   const colors = useColors();
-  const listId = useListId(name);
   const songSections = useMemo(() => sections.map(({ id, songs }) => ({ id, songs })), [sections]);
   const rows = useNativeSongRows(songSections, { onEndReached });
   const covered = usePlayerCovers(rows.playingHere);
@@ -41,32 +46,33 @@ export function useSongListView(sections: readonly SongPageSection[], { name, he
       id: section.id, rows: shown.current(section.id), heading: Boolean(section.heading), separatorTrailing: section.separatorTrailing,
       reorder: Boolean(section.songs.playlist && section.songs.tracks.length > 1),
     })),
-    header, footer, inset, insetTrailing, bottomPadding,
+    header, footer, extra: extraSections, after, inset, insetTrailing, bottomPadding,
     // `shown` reads `rows.ids` and the dropped order.
-  }), [rows.ids, droppedOrder, shapes, header, footer, inset, insetTrailing, bottomPadding]);
-  const { resync } = useListData(listId, shape, rows.items);
+  }), [rows.ids, droppedOrder, shapes, header, footer, extraSections, after, inset, insetTrailing, bottomPadding]);
+  const items = useMemo(() => (extraItems ? { ...rows.items, ...extraItems } : rows.items), [extraItems, rows.items]);
+  const { resync } = useListData(listId, shape, items);
   // A playlist being reordered shows its rows' handles.
   const editing = sections.some(section => section.songs.playlist?.editing);
 
-  const onAction = useCallback<NativeListProps['onAction']>(({ nativeEvent }) => {
-    rows.onAction(nativeEvent);
-  }, [rows]);
-  const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(({ nativeEvent }) => {
-    rows.onMenuRequest(nativeEvent);
-  }, [rows]);
+  const onAction = useCallback<NativeListProps['onAction']>(event => {
+    if (!rows.onAction(event.nativeEvent)) onBrowseAction?.(event);
+  }, [onBrowseAction, rows]);
+  const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
+    if (!rows.onMenuRequest(event.nativeEvent)) onBrowseMenuRequest?.(event);
+  }, [onBrowseMenuRequest, rows]);
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent }) => {
     rows.onVisibleRange(nativeEvent.ranges);
   }, [rows]);
   // A playlist row dragged by its handle: the list says which row it now follows, and the
   // playlist moves it there. A drop the playlist won't take goes back to the list's order at once.
-  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after } }) => {
+  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after: afterRow } }) => {
     const moved = rows.rowOf(item);
     const playlist = moved?.songs?.playlist;
-    const neighbour = after ? rows.rowOf(after)?.row.playlist?.itemId ?? null : null;
-    const index = moved?.row.playlist && playlist && !(after && !neighbour)
+    const neighbour = afterRow ? rows.rowOf(afterRow)?.row.playlist?.itemId ?? null : null;
+    const index = moved?.row.playlist && playlist && !(afterRow && !neighbour)
       ? playlistMoveIndex(playlist.itemIds, moved.row.playlist.itemId, neighbour) : null;
     const section = songRowOfId(item)?.section;
-    const order = section === undefined ? null : movedOrder(shown.current(section), item, after ?? null);
+    const order = section === undefined ? null : movedOrder(shown.current(section), item, afterRow ?? null);
     if (index === null || !moved?.row.playlist || !playlist || section === undefined || !order) {
       resync();
       return;
