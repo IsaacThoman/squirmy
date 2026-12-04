@@ -20,6 +20,7 @@ import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
 import { useAppearance, useColors } from '../src/theme';
+import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
 export const unstable_settings = { anchor: '(tabs)' };
@@ -59,7 +60,7 @@ export default function RootLayout() {
                             <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
                             <SystemSurfaces />
                             {BenchRunner && <BenchRunner />}
-                            <Routes />
+                            <WatchCompanion><Routes /></WatchCompanion>
                           </PlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>

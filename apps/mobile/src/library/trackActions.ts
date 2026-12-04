@@ -14,6 +14,7 @@ import { songsId, type TrackDownload } from '../downloads/model';
 import { useCurrentTrackState, usePlaybackActions } from '../playback';
 import { usePlayerTransition } from '../player/transition';
 import { playbackStatus } from '../player/usePlaybackStatus';
+import { useWatchDownload } from '../watch/downloadsContext';
 import { pageHref } from './links';
 import { tabIn } from './tabs';
 import { createStartGuard } from './pending';
@@ -68,11 +69,12 @@ export function useTrackActionRunner(inSheet = false) {
   const manager = useDownloadManager();
   const serverUrl = useServerUrl();
   const setRating = useSetRating();
-  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating });
-  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating };
+  const watchDownload = useWatchDownload();
+  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating, watchDownload });
+  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating, watchDownload };
 
   const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist }: TrackActionOptions = {}) => {
-    const { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, serverUrl, setRating } = live.current;
+    const { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, serverUrl, setRating, watchDownload } = live.current;
     switch (action.id) {
       case 'play': return actions.playNow(track);
       case 'resume': return actions.play();
@@ -84,6 +86,7 @@ export function useTrackActionRunner(inSheet = false) {
       case 'like': return setLiked('track', track.id, true, track.title);
       case 'unlike': return setLiked('track', track.id, false, track.title);
       case 'download': return void manager?.addTrack(track);
+      case 'downloadToWatch': return watchDownload?.([track], track.title);
       case 'retryDownload': return void manager?.retry();
       case 'removeDownload': return void manager?.removeTrack(track.id);
       case 'radio': {
@@ -157,6 +160,7 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   const wantlist = useWantlistEnabled();
   const sharing = useSharingEnabled();
   const ratings = useRatingsEnabled();
+  const watch = Boolean(useWatchDownload());
   const wanted = useWanted(track?.id);
   const likeFailure = useLikeFailure('track', track?.id);
   const wantFailure = useWantFailure(track?.id);
@@ -168,7 +172,7 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     onRemove: options.playlist.onRemove ?? ((itemId: string) => playlists.removeItem(options.playlist!.id, itemId)),
   };
   // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
-  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings, watch },
     { playlist, album: options.album, artist: options.artist })
     .map(function bind(action): TrackAction {
       return { ...action, run: () => perform(track, action, { playlist }), children: action.children?.map(bind) };

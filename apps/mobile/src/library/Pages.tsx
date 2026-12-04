@@ -19,7 +19,7 @@ import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
 import {
-  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
+  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist, useViewer,
 } from '../downloads/DownloadsProvider';
 import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { announce, useBriefFailures } from '../inlineFeedback';
@@ -67,6 +67,8 @@ import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled, useTransitionStarted } from './useSettled';
+import { watchDownloadAction } from '../watch/downloads';
+import { useWatchDownload } from '../watch/downloadsContext';
 
 const albumNavSize = 44;
 const navActionGap = 10;
@@ -332,6 +334,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
+  const watchDownload = useWatchDownload();
   const download = useDownloadActions();
   const liked = useLiked('album', id, data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -430,6 +433,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       reportQueued(data.title, placement);
     },
     openSimilar: albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
+    downloadToWatch: awaiting ? undefined : watchDownloadAction(watchDownload, tracks, data.title, viewer),
     addToPlaylist: () => onOpen(albumPlaylistSheet(data.id)),
     setSaved: saved => setLiked('album', data.id, saved, data.title),
     setWanted: want => setWanted('album', data.id, want, data.title),
@@ -709,6 +713,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const data = isNotFound(playlist.error) ? undefined : (playlist.isPlaceholderData ? kept ?? playlist.data : playlist.data ?? kept);
   const actions = usePlaybackActions();
   const { offline } = useRealtime();
+  const watchViewer = useViewer();
+  const watchDownload = useWatchDownload();
   const edits = usePlaylistActions();
   // A removal, move or deletion the server refused: put back, and said under the header.
   const failure = usePlaylistFailure(id);
@@ -762,6 +768,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     } },
   ]);
   // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
+  const watchAction = loaded ? watchDownloadAction(watchDownload, tracks, data.name, watchViewer) : undefined;
   const menu = [
     ...playActions(playable, {
       play: shuffle => play(shuffle),
@@ -770,6 +777,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         reportQueued(data.name, placement);
       },
     }),
+    ...watchAction ? [watchAction] : [],
     ...mine ? [
       // A smart playlist's rules, with its name and visibility, are edited in one sheet.
       ...smart ? [{ title: 'Edit Rules', icon: 'slider.horizontal.3', onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],

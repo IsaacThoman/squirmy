@@ -15,6 +15,7 @@ import { sameRow, songRows, type SongRowItem } from './rows';
 import { nearRows, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
 import { trackActions, useDownloadedOnItsOwn, useTrackActionRunner, type TrackAction, type TrackActionOptions } from './trackActions';
 import { useShownSubscription } from '../screenVisibility';
+import { useWatchDownload } from '../watch/downloadsContext';
 
 /** A section of songs in a native list: its rows come from `songs`, as a `SongList`'s do. */
 export type NativeSongSection = { id: string; songs: SongListProps };
@@ -339,8 +340,9 @@ function SongRowMenu({ request, row, options, perform, onAnswer }: {
   const wanted = useWanted(track.id);
   const wantFailure = useWantFailure(track.id);
   const viewer = useViewer();
+  const watch = Boolean(useWatchDownload()) && !row.forceUnavailable;
   useLayoutEffect(() => {
-    const actions = trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+    const actions = trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings, watch },
       options(playable));
     onAnswer(request, trackMenuEntries(actions), id => runTrackEntry(actions, id, perform));
     // Answered once, as the menu opens.

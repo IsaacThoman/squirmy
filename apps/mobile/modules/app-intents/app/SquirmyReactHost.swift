@@ -1,11 +1,12 @@
 internal import Expo
 import React
+internal import SquirmyWatchConnectivity
 import UIKit
 
 /**
  * React Native runs once per process. It starts in the phone's window, as Expo starts it, or,
- * when Siri, Shortcuts or a widget launches the app in the background for an intent, without a
- * window: the intent needs the JavaScript session client. A window that connects later shows
+ * when Siri, Shortcuts, a widget or Apple Watch needs the JavaScript session client in the
+ * background without a window. A window that connects later shows
  * that same React Native root rather than starting a second app beside it.
  */
 @MainActor
@@ -20,7 +21,7 @@ enum SquirmyReactHost {
           let delegate = factory.delegate else {
       return
     }
-    NSLog("[surfaces] Starting React Native without a window for an App Intent")
+    NSLog("[surfaces] Starting React Native without a window")
     // Fabric starts the surface when the bundle has loaded, with or without a window.
     let view = factory.rootViewFactory.view(
       withModuleName: provider.reactNativeFactoryModuleName,
@@ -35,6 +36,12 @@ enum SquirmyReactHost {
   fileprivate static func adopt(_ root: UIViewController?) {
     if controller == nil { controller = root }
   }
+}
+
+/// The WatchConnectivity pod asks the app target to start its existing session client.
+@objc(SquirmyWatchReactHost)
+final class SquirmyWatchReactHost: NSObject, SquirmyWatchReactHosting {
+  @MainActor static func start() { SquirmyReactHost.startIfNeeded() }
 }
 
 /// The phone's scene: Expo's, unless React Native already started without a window.

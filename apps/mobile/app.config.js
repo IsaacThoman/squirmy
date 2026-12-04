@@ -46,6 +46,7 @@ module.exports = ({ config }) => {
   // SQUIRMY_IOS_WIDGETS=0 leaves out the widget extension and its App Group.
   plugins.push(['./modules/app-intents/app.plugin.js', { widgets: process.env.SQUIRMY_IOS_WIDGETS !== '0' }]);
   plugins.push(['./modules/carplay/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_CARPLAY === '1' }]);
+  plugins.push(['./watch/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_WATCH !== '0' }]);
 
   // A Release build with bench mode (src/dev/bench), installed beside the real app.
   if (variant === 'bench') {

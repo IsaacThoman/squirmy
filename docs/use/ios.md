@@ -41,6 +41,16 @@ Then pick one:
 
 For working on the app itself, the [README](https://github.com/IsaacThoman/squirmy#mobile-app) describes the **Squirmy Dev** development build, which installs next to the regular app and loads code from Metro.
 
+## Apple Watch
+
+Squirmy includes a companion for Apple Watch running watchOS 10 or later. Install it from **Available Apps** in the iPhone’s Watch app if it didn’t install automatically. Open Squirmy on your signed-in iPhone and on the watch.
+
+- **Control playback.** The watch shows the song and playback device your iPhone is controlling in Squirmy. Use the transport buttons to play, pause or skip. If the watch can’t reach the phone, open Squirmy on your iPhone to reconnect.
+- **Download music.** On iPhone, open a song, album or playlist’s menu and choose **Download to Apple Watch**. Squirmy prepares AAC copies of playable songs already on your server and the system delivers them in the background. Open **Downloads** on your iPhone for transfer status. Keep Squirmy open on iPhone while it prepares a collection. Delivery can take a while and continues in the background after preparation. The **Wi-Fi only** setting applies when the phone prepares downloads. Repeating the action on an album or playlist skips songs the watch has already received. Choose it from an individual song’s menu to send a fresh copy.
+- **Listen without your phone.** Open **Downloads** on the watch and tap a song. Playback continues through the downloaded songs on the watch, using a supported Apple Watch speaker or Bluetooth audio output. To switch back to remote controls, tap **iPhone controls**. Swipe left on a downloaded song and tap the trash button to remove the watch copy.
+
+The watch keeps its own files for each Squirmy account. Switching accounts or signing out hides the previous account’s music once the watch receives the change. Removing an account from the iPhone also clears its watch downloads when the devices sync. Downloads play in a separate queue on the watch.
+
 ## Connecting to your server
 
 1. On first launch, **Connect to your server** asks for its address. Type it as you would in a browser: `music.example.com`, or `http://192.168.1.20:4747` on your home network. Without `http://` or `https://`, the app tries HTTPS first and then HTTP.

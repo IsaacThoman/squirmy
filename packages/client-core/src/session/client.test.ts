@@ -455,6 +455,37 @@ describe('SessionClient sync', () => {
     expect(client.getSnapshot().session.repeat).toBe('off')
   })
 
+  it('reports the acknowledgement of an interactive remote command', async () => {
+    const { server, client, transport, settle } = setup({ canPlay: false })
+    await settle()
+    const confirmed = client.dispatchConfirmed({ type: 'setRepeat', value: 'all' }, 2400)
+    expect(client.getSnapshot().session.repeat).toBe('off')
+    transport.flush()
+    await expect(confirmed).resolves.toBe(true)
+    expect(client.getSnapshot().session.repeat).toBe('all')
+
+    server.rejecting = true
+    const refused = client.dispatchConfirmed({ type: 'setRepeat', value: 'one' }, 2400)
+    transport.flush()
+    await expect(refused).resolves.toBe(false)
+    expect(client.getSnapshot().session.repeat).toBe('all')
+  })
+
+  it('does not replay an interactive remote command after a disconnect', async () => {
+    const { server, client, transport, settle } = setup({ canPlay: false })
+    await settle()
+    const before = server.commands.length
+    const confirmed = client.dispatchConfirmed({ type: 'setRepeat', value: 'all' }, 2400)
+    transport.disconnect()
+    await expect(client.dispatchConfirmed({ type: 'setRepeat', value: 'one' }, 2400)).resolves.toBe(false)
+    await vi.advanceTimersByTimeAsync(2400)
+    await expect(confirmed).resolves.toBe(false)
+    transport.connect()
+    await settle()
+    expect(server.commands).toHaveLength(before)
+    expect(client.getSnapshot().session.repeat).toBe('off')
+  })
+
   it('drops a command whose ack times out while connected', async () => {
     const { client, settle } = setup({ canPlay: false })
     await settle()

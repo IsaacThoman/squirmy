@@ -14,6 +14,7 @@ import { useColors } from '../theme';
 import {
   capNote, capOptions, downloadQualityNote, downloadQualityOptions, useDownloadsScreen, wifiNote, type DownloadItem,
 } from './screen';
+import { useWatchStatus } from '../watch/downloadsContext';
 
 const coverSize = 44;
 // No limit is 0 here: a menu's values are plain numbers.
@@ -51,6 +52,7 @@ export function DownloadsScreen() {
       {screen.artists.length > 0 && <Items title="Artists" items={screen.artists} onOpen={open} />}
       {screen.playlists.length > 0 && <Items title="Playlists" items={screen.playlists} onOpen={open} />}
       {screen.songs.length > 0 && <Items title="Songs" items={screen.songs} onOpen={open} />}
+      <WatchTransfers />
       {settings && <>
         <Section title="Download Quality" footer={<Text>{downloadQualityNote}</Text>}>
           <SheetPickerRow label="Quality" value={settings.downloadQuality} options={downloadQualityOptions} onChange={screen.setQuality} />
@@ -69,6 +71,32 @@ export function DownloadsScreen() {
     </Form>
     </VStack>
   </Host>;
+}
+
+function WatchTransfers() {
+  const colors = useColors();
+  const status = useWatchStatus();
+  if (!status?.isPaired) return null;
+  if (!status.isWatchAppInstalled) {
+    return <Section title="Apple Watch" footer={<Text>Install Squirmy from the Watch app on your iPhone.</Text>}>
+      <Text>Squirmy isn’t installed on your watch</Text>
+    </Section>;
+  }
+  const waiting = status.transfers.filter(transfer => transfer.state === 'queued' || transfer.state === 'sent').length;
+  const downloaded = status.transfers.filter(transfer => transfer.state === 'downloaded').length;
+  const failed = status.preparationFailed + status.transfers.filter(transfer => transfer.state === 'failed').length;
+  const transferError = status.transfers.find(transfer => transfer.state === 'failed')?.error;
+  const subtitle = waiting ? 'Transfers continue when your watch is nearby. Keep Squirmy open on your iPhone while it prepares the songs.'
+    : failed ? transferError ?? 'Choose Download to Apple Watch again from the song, album or playlist menu.'
+      : 'Choose Download to Apple Watch from a song, album or playlist menu.';
+  const value = foregroundStyle(colors.muted);
+  return <Section title="Apple Watch" footer={<Text>{subtitle}</Text>}>
+    {downloaded > 0 && <LabeledContent label="On Apple Watch"><Text modifiers={[value]}>{String(downloaded)}</Text></LabeledContent>}
+    {status.preparing > 0 && <LabeledContent label="Preparing"><Text modifiers={[value]}>{String(status.preparing)}</Text></LabeledContent>}
+    {waiting > 0 && <LabeledContent label="Transferring"><Text modifiers={[value]}>{String(waiting)}</Text></LabeledContent>}
+    {failed > 0 && <LabeledContent label="Failed"><Text modifiers={[foregroundStyle(colors.danger)]}>{String(failed)}</Text></LabeledContent>}
+    {!downloaded && !status.preparing && !waiting && !failed && <Text>Ready for downloads</Text>}
+  </Section>;
 }
 
 /** A group of downloads; a row opens its page, a swipe removes it. */

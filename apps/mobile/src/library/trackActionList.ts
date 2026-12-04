@@ -4,6 +4,7 @@ import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
 import type { Page } from './links';
 import { similarSongsId } from './similarSongs';
+import { canDownloadToWatch, watchDownloadIcon, watchDownloadTitle } from '../watch/downloads';
 
 /** One thing to do with a track: a command, a page to open, or a sheet to open. */
 export type TrackAction = {
@@ -31,7 +32,7 @@ export type TrackAction = {
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
   | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockTrack' | 'unblockTrack' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
-  | 'credits' | 'continue';
+  | 'credits' | 'continue' | 'downloadToWatch';
 
 export type TrackActionOptions = {
   /** The playlist the track is shown in, for "Remove from playlist". */
@@ -75,6 +76,8 @@ export type TrackActionState = {
   sharing?: boolean;
   /** The user shows star ratings (`showRatings`): the menu offers 1 to 5 stars, as on web. */
   ratings?: boolean;
+  /** Squirmy is installed on this iPhone's paired watch. */
+  watch?: boolean;
 };
 
 /**
@@ -148,6 +151,8 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     // Stars grade a song beside the heart; they never put it in the library.
     ratings && online && ratingAction(track),
     downloadAction,
+    Boolean(state.watch) && online && canDownloadToWatch(track, viewer) &&
+      { id: 'downloadToWatch', title: watchDownloadTitle, icon: watchDownloadIcon },
     playable && online && { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus', sheet: true,
       href: { pathname: '/add-to-playlist', params: { trackId: track.id, albumId: track.album?.id ?? '' } } },
     // The server seeds the radio by the queue's rule, so a song that plays only from the
