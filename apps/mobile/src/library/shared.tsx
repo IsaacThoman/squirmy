@@ -145,15 +145,19 @@ export function useCollectionDim() {
   }, [kept, offline, viewer]);
 }
 
-/** Says the server cannot be reached, next to (or under) a page's title. */
-export function OfflineBadge({ style }: { style?: StyleProp<ViewStyle> }) {
+/**
+ * Says the server cannot be reached, beside a page's title or back button. `iconOnly` leaves the
+ * word to VoiceOver, where a large title and its buttons need the room.
+ */
+export function OfflineBadge({ iconOnly, style }: { iconOnly?: boolean; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const styles = useStyles();
   const { offline } = useRealtime();
   if (!offline) return null;
-  return <View style={[styles.offline, style]} accessibilityRole="text" accessibilityLabel="Offline. Only downloaded and cached music plays.">
-    <Icon name="wifi.slash" size={13} color={colors.muted} />
-    <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.offlineText}>Offline</Text>
+  return <View style={[styles.offline, iconOnly && styles.offlineIconOnly, style]} accessible accessibilityRole="text"
+    accessibilityLabel="Offline. Only downloaded and cached music plays.">
+    <Icon name="wifi.slash" size={iconOnly ? 16 : 13} color={colors.muted} />
+    {!iconOnly && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.offlineText}>Offline</Text>}
   </View>;
 }
 
@@ -318,6 +322,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   loading: { paddingVertical: 60, alignItems: 'center' },
   // At least 28 tall, taller when the text is large, so the word is never cut.
   offline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surface },
+  offlineIconOnly: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', paddingHorizontal: 0, paddingVertical: 0 },
   offlineText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
   // Stretched and wrapping, as the download's status line is, so a long line stays on the page at large sizes.
   failure: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginTop: 14, alignSelf: 'stretch', marginHorizontal: gutter },
