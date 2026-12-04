@@ -27,6 +27,8 @@ export type LyricsProps = {
   ref?: Ref<LyricsHandle>;
   /** A side pane has its own room, so the transport can stay visible beside it. */
   keepControls?: boolean;
+  /** In a side pane, the middle of the cover beside it, in points from the page's top: the sung line is centred on it. */
+  coverMiddle?: number;
   /** The page hides the transport while lyrics play untouched, and shows it again; see `lyricsChrome`. */
   onControlsHidden?: (hidden: boolean) => void;
 };

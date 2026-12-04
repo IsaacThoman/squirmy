@@ -1,3 +1,4 @@
+import { LYRIC_GAP } from '@squirmy/client-core';
 import type { Lyrics, LyricWord, TrackSummary } from '@squirmy/contracts';
 
 /** A line to show: its words' times when the lyrics have them, and a translation to show under it. */
@@ -8,9 +9,9 @@ export type LyricLine = { text: string; startMs: number | null; words?: readonly
  * server's reading, `lines`, with word times and translations), the plain text otherwise.
  */
 export function lyricLines(lyrics: Pick<Lyrics, 'plain' | 'lines'> | null | undefined): { lines: LyricLine[]; synced: boolean } {
-  // Empty timed lines mark instrumental gaps; they keep the timing but are not shown.
-  const shown: LyricLine[] = (lyrics?.lines ?? []).filter(line => line.text);
-  if (shown.length) return { lines: shown, synced: true };
+  const timed = lyrics?.lines ?? [];
+  // Empty timed lines mark instrumental gaps; lyrics that are nothing but gaps have no words to follow.
+  if (timed.some(line => line.text)) return { lines: timed.map(line => line.text ? line : { ...line, text: LYRIC_GAP }), synced: true };
   const plain = (lyrics?.plain ?? '').split(/\r?\n/).map(text => text.trim()).filter(Boolean);
   return { lines: plain.map(text => ({ text, startMs: null })), synced: false };
 }
@@ -23,6 +24,21 @@ export function wordsStarted(words: readonly Pick<LyricWord, 'startMs'>[], posit
   let count = 0;
   while (count < words.length && words[count]!.startMs <= positionMs) count += 1;
   return { count, nextAt: words[count]?.startMs ?? null };
+}
+
+/** Where a line is drawn on a lyrics page: its top and height, in points. */
+export type LineBox = { top: number; height: number };
+
+/** The space under a line of lyrics on the phone and iPad, part of its row. */
+export const lineSpacing = 20;
+
+/**
+ * Where the sung line's top sits on a page, in points from the page's top. Beside the cover
+ * (iPad and TV, as on the web) the line is centred on `middle`, the cover's middle, though never
+ * above `highest`. Without one (the phone, whose lyrics sit under the song's title) it is at `highest`.
+ */
+export function sungLineTop(height: number, highest: number, middle?: number): number {
+  return middle === undefined ? highest : Math.max(highest, Math.round(middle - height / 2));
 }
 
 /** The index of the line sung at `positionMs`, or -1 before the first. */
