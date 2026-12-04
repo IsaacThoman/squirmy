@@ -338,26 +338,19 @@ const waiting: Record<WaitReason, string> = {
 const songs = (count: number) => plural(count, 'song');
 
 /**
- * The line under a collection's buttons while it is downloaded or downloading. It counts
+ * The line on a collection's page while it is downloaded or downloading. It counts
  * every song of the collection, says "Downloaded" only once all of them are on the device,
  * and names the songs that will not come ("1 not available"). A song the server is still
  * getting counts as downloading, like one whose transfer runs.
  */
-export function downloadStatus(download: CollectionDownload): { icon: string; text: string; retry?: boolean } {
+export function downloadStatus(download: CollectionDownload): { text: string; retry?: boolean } {
   const missing = download.unavailable ? ` · ${download.unavailable} not available` : '';
   switch (download.state) {
-    case 'queued': return { icon: 'arrow.down.circle.dotted', text: (download.wait ? waiting[download.wait] : 'Waiting to download') + missing };
-    case 'downloading': return {
-      icon: 'arrow.down.circle.dotted', text: `Downloading ${Math.min(download.done + 1, download.total)} of ${download.total}${missing}`,
-    };
-    case 'failed': return { icon: 'exclamationmark.circle', text: `${songs(download.failed)} couldn’t be downloaded${missing}`, retry: true };
-    case 'incomplete': return {
-      icon: 'exclamationmark.circle', text: `${download.done} of ${download.total} downloaded${missing}`, retry: download.retryable,
-    };
-    case 'done': return {
-      icon: 'arrow.down.circle.fill',
-      text: download.gone ? 'Downloaded · No longer on the server' : `Downloaded · ${formatBytes(download.bytes)}`,
-    };
+    case 'queued': return { text: (download.wait ? waiting[download.wait] : 'Waiting to download') + missing };
+    case 'downloading': return { text: `Downloading ${Math.min(download.done + 1, download.total)} of ${download.total}${missing}` };
+    case 'failed': return { text: `${songs(download.failed)} couldn’t be downloaded${missing}`, retry: true };
+    case 'incomplete': return { text: `${download.done} of ${download.total} downloaded${missing}`, retry: download.retryable };
+    case 'done': return { text: download.gone ? 'Downloaded · No longer on the server' : `Downloaded · ${formatBytes(download.bytes)}` };
   }
 }
 
