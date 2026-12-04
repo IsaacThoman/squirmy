@@ -38,6 +38,23 @@ describe('LyricsPane', () => {
     expect(screen.getByText('Lyrics from LRCLIB')).toBeInTheDocument()
   })
 
+  it('shows an instrumental gap as a line of its own, sung while the break lasts', () => {
+    const gapped: Lyrics = { ...synced, lines: [{ startMs: 1000, text: 'One' }, { startMs: 2000, text: '' }, { startMs: 3000, text: 'Three' }] }
+    renderWithApp(<PositionContext.Provider value={new PositionClock(() => 2500)}><LyricsPane lyrics={gapped} status="ready" onSeek={vi.fn()} /></PositionContext.Provider>)
+    expect(screen.getByRole('option', { name: '♪' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('holds the first line at the middle of the pane before it is sung', () => {
+    const reveal = vi.spyOn(Element.prototype, 'scrollIntoView')
+    try {
+      renderWithApp(<PositionContext.Provider value={new PositionClock(() => 0)}><LyricsPane lyrics={synced} status="ready" onSeek={vi.fn()} /></PositionContext.Provider>)
+      expect(reveal.mock.contexts.at(-1)).toBe(screen.getByRole('option', { name: 'One' }))
+      expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ block: 'center' }))
+    } finally {
+      reveal.mockRestore()
+    }
+  })
+
   it('is one stop for Tab, moved through with the arrow keys, and seeks with Enter', async () => {
     const onSeek = vi.fn()
     renderWithApp(<><button type="button">Before</button><LyricsPane lyrics={synced} status="ready" onSeek={onSeek} /><button type="button">After</button></>)
