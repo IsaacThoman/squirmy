@@ -12,6 +12,12 @@ export function usesNativeTabs(): boolean {
 }
 
 /**
+ * The widest the mini-player gets; past it, as in a wide iPad window, it stays centered. The
+ * system's accessory takes the same number from the `react-native-screens` patch.
+ */
+export const miniPlayerMaxWidth = 600;
+
+/**
  * The glass tab bar and the mini-player above it, measured from the top of the home
  * indicator's inset to the top of the mini-player. Neither grows with Dynamic Type: the tab
  * bar shows large labels in a popover instead, and the accessory has a fixed height.
