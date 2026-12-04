@@ -28,6 +28,7 @@ export type AlbumMenuRunners = {
   play: (shuffle: boolean) => void;
   enqueue: (placement: 'next' | 'last') => void;
   openSimilar?: () => void;
+  downloadToWatch?: RowAction;
   addToPlaylist: () => void;
   setSaved?: (saved: boolean) => void;
   setWanted?: (wanted: boolean) => void;
@@ -47,6 +48,7 @@ export function albumActions(state: AlbumMenuState, run: AlbumMenuRunners): RowA
     ...playActions(plays, run),
     !offline && plays && run.openSimilar !== undefined && { title: 'Similar songs', icon: 'waveform', onPress: run.openSimilar },
     !offline && songsKnown && { title: 'Add to playlist', icon: 'text.badge.plus', onPress: run.addToPlaylist },
+    run.downloadToWatch ?? false,
     // A refused change was set back, so the entry that would make it again says it failed (as the track menu does).
     saved !== undefined && run.setSaved !== undefined && libraryEntry(saved, run.setSaved),
     want !== undefined && !offline && run.setWanted !== undefined && wantEntry(want, run.setWanted),

@@ -1,0 +1,74 @@
+diff --git a/node_modules/expo-file-system/ios/FileSystemDownloadTask.swift b/node_modules/expo-file-system/ios/FileSystemDownloadTask.swift
+--- a/node_modules/expo-file-system/ios/FileSystemDownloadTask.swift
++++ b/node_modules/expo-file-system/ios/FileSystemDownloadTask.swift
+@@ -234,5 +234,6 @@
+ struct DownloadTaskOptions: Record {
+   @Field var headers: [String: String]?
+   @Field var sessionType: NetworkTaskSessionType = .background
++  @Field var allowsCellularAccess: Bool = true
+   @Field var deferBackgroundSessionCompletion: Bool = false
+ }
+@@ -270,4 +271,5 @@
+     var request = URLRequest(url: url)
++    request.allowsCellularAccess = options?.allowsCellularAccess ?? true
+     if let headers = options?.headers {
+       for (key, value) in headers {
+         request.setValue(value, forHTTPHeaderField: key)
+diff --git a/node_modules/expo-file-system/src/NetworkTasks.types.ts b/node_modules/expo-file-system/src/NetworkTasks.types.ts
+--- a/node_modules/expo-file-system/src/NetworkTasks.types.ts
++++ b/node_modules/expo-file-system/src/NetworkTasks.types.ts
+@@ -153,6 +153,13 @@
+  * Options for download task operations.
+  */
+ export type DownloadTaskOptions = {
++  /**
++   * Whether a new iOS download request may run over cellular, including in the background.
++   * Resuming retains the original request’s policy.
++   * @default true
++   * @platform ios
++   */
++  allowsCellularAccess?: boolean;
+   /**
+    * Custom headers to include in the request.
+    */
+diff --git a/node_modules/expo-file-system/build/NetworkTasks.types.d.ts b/node_modules/expo-file-system/build/NetworkTasks.types.d.ts
+--- a/node_modules/expo-file-system/build/NetworkTasks.types.d.ts
++++ b/node_modules/expo-file-system/build/NetworkTasks.types.d.ts
+@@ -146,6 +146,13 @@
+  * Options for download task operations.
+  */
+ export type DownloadTaskOptions = {
++    /**
++     * Whether a new iOS download request may run over cellular, including in the background.
++     * Resuming retains the original request’s policy.
++     * @default true
++     * @platform ios
++     */
++    allowsCellularAccess?: boolean;
+     /**
+      * Custom headers to include in the request.
+      */
+diff --git a/node_modules/expo-file-system/src/NetworkTasks.ts b/node_modules/expo-file-system/src/NetworkTasks.ts
+--- a/node_modules/expo-file-system/src/NetworkTasks.ts
++++ b/node_modules/expo-file-system/src/NetworkTasks.ts
+@@ -295,6 +295,7 @@
+         headers: this._options?.headers,
+         sessionType: this._options?.sessionType,
+         deferBackgroundSessionCompletion: this._options?.deferBackgroundSessionCompletion,
++        allowsCellularAccess: this._options?.allowsCellularAccess,
+       })
+     );
+     this._inFlightOperation = operation;
+diff --git a/node_modules/expo-file-system/build/NetworkTasks.js b/node_modules/expo-file-system/build/NetworkTasks.js
+--- a/node_modules/expo-file-system/build/NetworkTasks.js
++++ b/node_modules/expo-file-system/build/NetworkTasks.js
+@@ -234,7 +234,8 @@
+         const operation = this._runDownloadOperation(()=>this._nativeTask.start(this._url, this._destination, {
+                 headers: this._options?.headers,
+                 sessionType: this._options?.sessionType,
+-                deferBackgroundSessionCompletion: this._options?.deferBackgroundSessionCompletion
++                deferBackgroundSessionCompletion: this._options?.deferBackgroundSessionCompletion,
++                allowsCellularAccess: this._options?.allowsCellularAccess
+             }));
+         this._inFlightOperation = operation;
+         return operation;

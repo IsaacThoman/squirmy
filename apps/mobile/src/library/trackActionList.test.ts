@@ -13,6 +13,16 @@ const state = (parts: Partial<TrackActionState> = {}): TrackActionState => ({
 const ids = (...args: Parameters<typeof trackActions>) => trackActions(...args).map(action => action.id);
 
 describe('trackActions', () => {
+  it('offers Apple Watch downloads for server files permitted for the viewer', () => {
+    const paired = state({ watch: true, viewer: { role: 'member', canAcquire: true, allowsExplicit: false } });
+    expect(ids(track(), paired)).toContain('downloadToWatch');
+    expect(ids(track(), { ...paired, watch: false })).not.toContain('downloadToWatch');
+    expect(ids(track(), { ...paired, offline: true })).not.toContain('downloadToWatch');
+    expect(ids(track({ availability: 'on_demand' }), paired)).not.toContain('downloadToWatch');
+    expect(ids(track({ explicit: true }), paired)).not.toContain('downloadToWatch');
+    expect(ids(track({ blocked: true }), paired)).not.toContain('downloadToWatch');
+  });
+
   it('offers Continue from here first, only for the song playing from another list', () => {
     expect(ids(track(), state({ current: 'playing' }), { continueHere: true })[0]).toBe('continue');
     expect(ids(track(), state({ current: 'playing' }))).not.toContain('continue');

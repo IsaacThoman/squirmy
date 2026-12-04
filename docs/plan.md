@@ -181,6 +181,11 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 - Offline downloads: files through `expo-file-system`, an index in `expo-sqlite`, and a Wi-Fi-only option.
 - Android keeps compiling through the existing fallbacks but is not a focus. Subsonic clients cover it.
 
+**Apple Watch**
+
+- An iPhone companion made with SwiftUI. Its Now Playing controls the session the iPhone follows.
+- Send music from the iPhone to watch storage for independent offline playback.
+
 **Apple TV**
 
 - Bonjour discovery and QR sign-in approved from a phone, with manual connection and password sign-in where supported.

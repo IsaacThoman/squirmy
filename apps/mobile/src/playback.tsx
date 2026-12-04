@@ -47,6 +47,7 @@ export type { QueueEntry };
 
 type Runtime = {
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
+  account: string;
   updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
@@ -453,7 +454,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       client.start();
       followPlaying();
       holdWhilePreparing();
-      setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
+      setRuntime({ client, device, loading, seeks, account, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
@@ -851,24 +852,27 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
 }
 
 /**
- * The session client for a request from outside the app (Siri, Shortcuts, a widget's button):
- * null until it runs. `settled` resolves true once every command made has reached the server
- * and, for `playback`, once the music sounds here or another device was told to play; false
- * if that took longer than `timeoutMs`.
+ * The session client for requests from outside the app. `settled` can wait for the
+ * connection, pending commands or playback. `dispatchConfirmed` reports the reply to one
+ * online command.
  */
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
   return useMemo(() => runtime && {
+    account: runtime.account,
     snapshot: () => runtime.client.getSnapshot(),
     positionMs: () => runtime.seeks.position(),
-    settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
+    dispatchConfirmed: (command: SessionCommand, timeoutMs: number) => runtime.client.dispatchConfirmed(command, timeoutMs),
+    settled: (wait: 'connection' | 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
   }, [runtime]);
 }
 
-function settled(runtime: Runtime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
+function settled(runtime: Runtime, wait: 'connection' | 'command' | 'playback', timeoutMs: number): Promise<boolean> {
   const done = () => {
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
-    if (connection !== 'online' || runtime.client.save().pending.some(pending => pending.ackVersion === null)) return false;
+    if (connection !== 'online') return false;
+    if (wait === 'connection') return true;
+    if (runtime.client.save().pending.some(pending => pending.ackVersion === null)) return false;
     // Nothing to start (the server paused it), or another device plays it.
     if (wait === 'command' || !session.playing || !isActiveDevice) return true;
     return !session.stalled && runtime.loading.getSnapshot().phase === 'none';

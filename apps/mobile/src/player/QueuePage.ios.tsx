@@ -21,6 +21,7 @@ import {
   useSleepTimer, useSlowLoading,
 } from '../playback';
 import { unavailableOpacity, useColors } from '../theme';
+import { useWatchDownload } from '../watch/downloadsContext';
 import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { STILL_LOADING_LABEL } from './loading';
@@ -349,8 +350,9 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
   const wanted = useWanted(track?.id);
   const wantFailure = useWantFailure(track?.id);
   const viewer = useViewer();
+  const watch = Boolean(useWatchDownload());
   useLayoutEffect(() => {
-    const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
+    const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings, watch }) : [];
     const actions = position ? queuedEntryActions(listed, position) : listed;
     const entries = [...trackMenuEntries(actions), ...position ? queuePlacementEntries(position) : []];
     onAnswer(request, entries, id => runTrackEntry(actions, id, action => {

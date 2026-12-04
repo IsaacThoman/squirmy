@@ -483,17 +483,34 @@ export class SessionClient {
    */
   dispatch(command: SessionCommand): string | null {
     const parsed = SessionCommand.parse(command)
-    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
-    // The server refuses these. Applying one until it does would stop this device's audio
-    // for the round trip, so it is not tried at all.
-    if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
-    // The same for what only a jam's host may do, while this user follows someone's jam.
-    if (followsJam(this.local) && !this.memberMay(parsed)) return null
+    if (!this.canDispatch(parsed)) return null
     const commandId = this.newCommandId()
     this.enqueue(parsed, commandId)
     this.recompute(parsed.type === 'seek')
     this.flush()
     return commandId
+  }
+
+  /**
+   * Sends an interactive remote command once, while online, and reports the server's
+   * acknowledgement. The server broadcasts the resulting state as it does to other remotes.
+   */
+  dispatchConfirmed(command: SessionCommand, timeoutMs: number): Promise<boolean> {
+    const parsed = SessionCommand.parse(command)
+    if (this.connection !== 'online' || !this.transport.isConnected() || timeoutMs <= 0 || !this.canDispatch(parsed)) {
+      return Promise.resolve(false)
+    }
+    return new Promise(resolve => {
+      this.transport.request('session:command', { commandId: this.newCommandId(), command: parsed }, timeoutMs,
+        (_error, ack) => resolve(ack?.ok === true))
+    })
+  }
+
+  private canDispatch(command: SessionCommand): boolean {
+    if (command.type === 'setRate' && command.rate !== 1 && this.airPlay) return false
+    // The server refuses these across session boundaries, or while the user follows a jam.
+    if (command.type === 'transfer' && this.outOfSession(command.deviceId)) return false
+    return !followsJam(this.local) || this.memberMay(command)
   }
 
   /**
