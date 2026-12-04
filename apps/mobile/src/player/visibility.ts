@@ -18,6 +18,24 @@ export function usePlayerShown(): boolean {
 }
 
 /**
+ * Whether Now Playing is fully open and at rest (neither expanding, dragging nor collapsing).
+ * Background preparation, such as mounting hidden lyrics, waits for this so opening and closing
+ * transitions keep every frame.
+ */
+export function usePlayerSettled(): boolean {
+  const { motion } = usePlayerTransition();
+  const [settled, setSettled] = useState(() =>
+    motion.active.get() && motion.expanding.get() && !motion.dragging.get() && motion.lead.get() > 0.985 && motion.follow.get() > 0.985);
+  useAnimatedReaction(
+    () => motion.active.value && motion.expanding.value && !motion.dragging.value && motion.lead.value > 0.985 && motion.follow.value > 0.985,
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setSettled, now);
+    },
+  );
+  return settled;
+}
+
+/**
  * Whether Now Playing hides the screen under it (`coversScreen`); false outside the player's
  * transition. With `enabled` false it follows nothing and stays false: a list with no song
  * playing in it renders nothing again as the player opens and closes.

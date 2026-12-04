@@ -1,3 +1,4 @@
+import { homeSectionTitled } from '@squirmy/client-core'
 import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts'
 import { FolderPlus, Search } from 'lucide-react'
 import { useMemo } from 'react'
@@ -81,7 +82,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
             case 'items':
               if (!section.items.length) return null
               return (
-                <Rail key={section.id} title={section.title}>
+                <Rail key={section.id} title={section.title} untitled={!homeSectionTitled(section)}>
                   {section.items.map(item => <RailItem key={itemKey(item)}><ItemCard item={item} {...handlers} /></RailItem>)}
                 </Rail>
               )

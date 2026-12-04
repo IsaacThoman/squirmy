@@ -38,6 +38,14 @@ describe('personal home', () => {
     expect(within(rail).getByText('Radio')).toBeInTheDocument()
   })
 
+  it('leads with Jump back in under no visible title, still named for screen readers', async () => {
+    renderHome(personalHome)
+    const rail = await screen.findByRole('region', { name: 'Jump back in' })
+    expect(within(rail).getByRole('heading', { name: 'Jump back in' })).toHaveClass('sr-only')
+    const made = screen.getByRole('region', { name: 'Made for you' })
+    expect(within(made).getByRole('heading', { name: 'Made for you' })).not.toHaveClass('sr-only')
+  })
+
   it('plays a mix from its card as a whole, with the mix as its context', async () => {
     const fake = renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Made for you' })
