@@ -43,6 +43,9 @@ export function useVirtualRows({
     }),
     // Keep the shell's Back/Forward scroll restoration, and the queue's placement on Now Playing.
     initialOffset: () => scroller?.scrollTop ?? 0,
+    // Lists share a scroller with other sections (e.g. the queue's History and Previous); never let
+    // a newly mounted virtualizer scroll the container back to a stale initialOffset when it attaches.
+    scrollToFn: () => {},
     rangeExtractor: range => {
       const indexes = new Set(defaultRangeExtractor(range))
       if (pinned !== undefined && pinned >= 0 && pinned < count) indexes.add(pinned)
