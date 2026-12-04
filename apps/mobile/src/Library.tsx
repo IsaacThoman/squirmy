@@ -1,8 +1,8 @@
 import { albumPresentation, canFetch, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
@@ -29,7 +29,7 @@ import { useRecentSearches, useSearchList } from './library/useSearchList';
 import { radioFailure } from './library/failures';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
-import { BrowseBackButton } from './library/AlbumButtons';
+import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
 import { useArtistRadio } from './library/useArtistRadio';
@@ -48,7 +48,7 @@ import { usePlaybackActions } from './playback';
 import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
-import { useBrowseTopInset, useFloatingNav } from './tabChrome';
+import { navButtonHeight, useFloatingNav } from './tabChrome';
 
 
 export type BrowseProps = {
@@ -121,6 +121,38 @@ function useTabRetap(onRetap: () => void) {
   }), [navigation, tabs]);
 }
 
+/** The height of a tab's title row (`pageHeader`). */
+const titleRowHeight = 48;
+/** The width a tab's title needs beside the tabs at the default text size: "Listen now", the widest, and a little air. */
+const tabTitleWidth = 190;
+
+/**
+ * Where a tab's title row goes. On iPad it shares the tab bar's row, as a pushed page's buttons
+ * do, with the title before the tabs and its buttons after them: `titleRoom` is the width the
+ * title has there. Elsewhere, and where the title would not fit before the tabs, the row is `gap`
+ * under the safe area. `top` is the safe area's, which the status bar's edge covers.
+ */
+function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: number } {
+  const nav = useFloatingNav(gap);
+  const { fontScale } = useWindowDimensions();
+  const room = nav.side - gutter;
+  if (!nav.inTabBar || room < tabTitleWidth * Math.min(fontScale, displayFontScale)) {
+    return { top: nav.contentTop, rowTop: nav.contentTop + gap };
+  }
+  // The row is a little taller than the tabs, and centred on them.
+  return { top: nav.contentTop, rowTop: nav.top - (titleRowHeight - navButtonHeight) / 2, titleRoom: room };
+}
+
+/** A tab's title and the buttons after it. With `titleRoom` (`useTitleRow`) the tabs are between them. */
+function TitleRow({ title, titleRoom, style, children }: PropsWithChildren<{ title: ReactNode; titleRoom?: number; style?: ViewStyle }>) {
+  const styles = useStyles();
+  // In the tab bar's row a title that wraps, such as a long folder name, grows downward and leaves the buttons beside the tabs.
+  return <View style={[styles.pageHeader, titleRoom !== undefined && styles.tabRowHeader, style]}>
+    <View style={[styles.titleSlot, titleRoom === undefined ? styles.flex : { width: titleRoom }]}>{title}</View>
+    <View style={styles.titleEnd}>{children}</View>
+  </View>;
+}
+
 export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenDevices, onOpenAccount, bottomInset = 155 }: BrowseProps) {
   const styles = useStyles();
   // One of each for the screen's life, so the rails, which take them, are not drawn again for them.
@@ -129,8 +161,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   latest.current = { onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu };
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
-  const top = useBrowseTopInset();
-  const contentGap = 12;
+  const { top, rowTop, titleRoom } = useTitleRow(12);
   const { state } = useAccount();
   const home = useHome();
   const stations = useSteadyStations(useStationPlayback());
@@ -147,12 +178,12 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 
   return <View style={styles.page}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} stations={stations}
-      top={top} contentGap={contentGap} bottomInset={bottomInset} header={<>
-      <View style={[styles.pageHeader, styles.homeHeader]}>
-        <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Listen now</Text>
+      top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
+      <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
+        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
         {onOpenDevices && <BrowseButton label="Playback devices" icon={deviceNoun() === 'iPad' ? 'laptopcomputer.and.ipad' : 'laptopcomputer.and.iphone'} glass onPress={onOpenDevices} />}
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
-      </View>
+      </TitleRow>
       <OfflineBadge style={styles.homeOffline} />
       {!home.data && <QueryState query={home} what="your music" />}
       {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
@@ -189,6 +220,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const floatingNav = useFloatingNav(8);
   const { contentTop: top } = floatingNav;
   const contentGap = 12;
+  const titleRow = useTitleRow(contentGap);
   const { width, fontScale } = useWindowDimensions();
   const actions = usePlaybackActions();
   const list = useRef<LibraryListHandle>(null);
@@ -294,12 +326,27 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const title = server ? 'On this server' : currentFolder?.name ?? category;
   const scrollToTop = () => list.current?.scrollToTop(false);
   const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
-  // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in the tab bar's row.
-  const contentTop = top + (onBack && !floatingNav.inTabBar ? backButtonSpace : contentGap);
+  // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
+  // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
+  const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
 
   const newPlaylist = () => {
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
+  };
+
+  // Where a pushed page's Back is in the tab bar's row, its search button goes there too, past the tabs.
+  const searchInTabBar = onBack !== undefined && floatingNav.inTabBar;
+  const searchButton = {
+    icon: showSearch ? 'xmark' : 'magnifyingglass',
+    label: showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library',
+    onPress: () => {
+      tapFeedback();
+      if (showSearch) setQuery('');
+      // The field opens at the top of the page, which the floating button may be far from.
+      else if (searchInTabBar) scrollToTop();
+      setShowSearch(!showSearch);
+    },
   };
 
   return <View style={styles.page}>
@@ -307,24 +354,18 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       columns={columns} tileSize={size} onEndReached={loadMore ? library.loadMore : undefined}
       top={top} contentTop={contentTop} bottomInset={bottomInset} onOpen={onOpen}
       header={<>
-        <View style={[styles.pageHeader, styles.libraryHeader]}>
-          {server
-            ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
-            : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} value={category} onChange={next => {
-              tapFeedback();
-              setCategory(next);
-              setFolderId(null);
-              scrollToTop();
-            }} />}
+        <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} style={styles.libraryHeader} title={server
+          ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
+          : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} value={category} onChange={next => {
+            tapFeedback();
+            setCategory(next);
+            setFolderId(null);
+            scrollToTop();
+          }} />}>
           <OfflineBadge />
           {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
-          <BrowseButton glass icon={showSearch ? 'xmark' : 'magnifyingglass'}
-            label={showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library'} onPress={() => {
-            tapFeedback();
-            if (showSearch) setQuery('');
-            setShowSearch(!showSearch);
-          }} />
-        </View>
+          {!searchInTabBar && <BrowseButton glass {...searchButton} />}
+        </TitleRow>
         {currentFolder && <View style={styles.sortRow}>
           <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
         </View>}
@@ -364,7 +405,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><BrowseBackButton onPress={onBack} /></View>}
+    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
+      <BrowseBackButton onPress={onBack} />
+      {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
+    </View>}
   </View>;
 }
 
@@ -410,7 +454,7 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
 export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
   const colors = useColors();
   const styles = useStyles();
-  const top = useBrowseTopInset();
+  const { rowTop, titleRoom } = useTitleRow(12);
   const { width, fontScale } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
@@ -534,13 +578,12 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       </View>
     </View>;
 
-  return <View style={[styles.page, { paddingTop: top + 12 }]}>
-    <View style={styles.pageHeader}>
-      <TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds" sections={searchSections}
-        value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />
+  return <View style={[styles.page, { paddingTop: rowTop }]}>
+    <TitleRow titleRoom={titleRoom} title={<TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds"
+      sections={searchSections} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />}>
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
       <OfflineBadge />
-    </View>
+    </TitleRow>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
     <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
       stale={list.stale} radioFailed={radio.failed} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer}
@@ -554,8 +597,12 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   homeHeader: { marginBottom: 19 },
   homeOffline: { marginLeft: gutter, marginTop: -9, marginBottom: 19, alignSelf: 'flex-start' },
   pageTitle: { color: colors.text, fontSize: 37, letterSpacing: -1.65, fontWeight: '800' },
-  pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 12 },
+  pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
+  tabRowHeader: { alignItems: 'flex-start' },
+  titleSlot: { flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight },
+  titleEnd: { flexDirection: 'row', alignItems: 'center', gap: 12, marginLeft: 'auto', minHeight: titleRowHeight },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
+  navEnd: { marginLeft: 'auto' },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },

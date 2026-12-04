@@ -11,8 +11,11 @@ import { LyricButton } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import LyricsEmpty from './LyricsEmpty';
 import { selectionFeedback } from './design';
-import { lineInView, lyricLines } from './lyrics';
+import { lineInView, lyricLines, shouldAnimateLyricMove, type LyricScrollState } from './lyrics';
 import { usePlayerShown } from './visibility';
+
+/** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
+const hideFadeMs = 250;
 
 /** What Now Playing can tell the lyrics page: a touch on the transport, which keeps it up. */
 export type LyricsHandle = { touchControls: () => void };
@@ -24,6 +27,8 @@ export type LyricsProps = {
   ref?: Ref<LyricsHandle>;
   /** A side pane has its own room, so the transport can stay visible beside it. */
   keepControls?: boolean;
+  /** In a side pane, the middle of the cover beside it, in points from the page's top: the sung line is centred on it. */
+  coverMiddle?: number;
   /** The page hides the transport while lyrics play untouched, and shows it again; see `lyricsChrome`. */
   onControlsHidden?: (hidden: boolean) => void;
 };
@@ -42,10 +47,11 @@ export default function LyricsPage({ track, selected }: LyricsProps) {
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  const sung = useActiveLyricLine(synced ? lines : undefined, 250, visible && synced);
+  const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const active = synced ? Math.max(0, sung) : -1;
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const lineCenters = useRef<number[]>([]);
+  const contentHeight = useRef(0);
   const [viewport, setViewport] = useState(0);
   // Whether the active line has been laid out. Lines lay out after the page appears, and while
   // paused the active line never changes, so without this the page would open on the first
@@ -57,17 +63,38 @@ export default function LyricsPage({ track, selected }: LyricsProps) {
   const [following, setFollowing] = useState(true);
   const momentum = useRef(false);
   const follows = following || !synced;
+  const [lingering, setLingering] = useState(visible);
+  if (visible && !lingering) setLingering(true);
+  const drawn = visible || (shown && lingering);
+  const lastScrolled = useRef<LyricScrollState | null>(null);
 
   useEffect(() => {
-    if (!visible) setFollowing(true);
-  }, [visible]);
-
-  useEffect(() => {
-    const center = lineCenters.current[active];
-    if (visible && follows && viewport && center !== undefined) {
-      scroll.current?.scrollTo({ y: Math.max(0, center - viewport * 0.33), animated: active > 0 });
+    if (!shown) {
+      lastScrolled.current = null;
+      setLingering(false);
+      setFollowing(true);
+      return;
     }
-  }, [active, visible, viewport, placed, follows]);
+    if (visible || !lingering) return;
+    const timer = setTimeout(() => {
+      setLingering(false);
+      setFollowing(true);
+    }, hideFadeMs);
+    return () => clearTimeout(timer);
+  }, [visible, shown, lingering]);
+
+  useEffect(() => {
+    if (!shown) return;
+    if (!follows) {
+      if (lastScrolled.current) lastScrolled.current = { sung: active, following: false };
+      return;
+    }
+    const center = lineCenters.current[active];
+    if (!viewport || center === undefined) return;
+    const animate = shouldAnimateLyricMove(lastScrolled.current, { sung: active, following: follows }, drawn);
+    lastScrolled.current = { sung: active, following: follows };
+    scroll.current?.scrollTo({ y: Math.max(0, center - viewport * 0.33), animated: animate });
+  }, [active, shown, drawn, viewport, placed, follows]);
 
   const browse = () => setFollowing(false);
   const settle = (offset: number) => {
@@ -89,6 +116,11 @@ export default function LyricsPage({ track, selected }: LyricsProps) {
           ref={scroll}
           contentInsetAdjustmentBehavior="never"
           onLayout={(event) => setViewport(event.nativeEvent.layout.height)}
+          onContentSizeChange={(_, height) => {
+            if (contentHeight.current === height) return;
+            contentHeight.current = height;
+            setPlaced(count => count + 1);
+          }}
           contentContainerStyle={{ paddingTop: 22, paddingBottom: viewport * 0.6 }}
           showsVerticalScrollIndicator={false}
           onScrollBeginDrag={browse}
@@ -107,11 +139,13 @@ export default function LyricsPage({ track, selected }: LyricsProps) {
           {lines.map((line, index) => (
             <View key={index} onLayout={(event) => {
               const { y, height } = event.nativeEvent.layout;
-              lineCenters.current[index] = y + height / 2;
-              if (index === active) setPlaced(count => count + 1);
+              const center = y + height / 2;
+              const changed = lineCenters.current[index] !== center;
+              lineCenters.current[index] = center;
+              if (changed && index === active) setPlaced(count => count + 1);
             }}>
               {synced && index === active && line.words?.length
-                ? <SungLyricButton line={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')} active
+                ? <SungLyricButton line={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')} active live={shown}
                   onPress={() => { selectionFeedback(); setFollowing(true); actions.seek(line.startMs!); }} />
                 : <LyricButton line={line.text} translation={shownLyricAlternates(line, shownAlternates).join('\n')} active={!synced || index === active}
                   onPress={line.startMs === null ? undefined : () => { selectionFeedback(); setFollowing(true); actions.seek(line.startMs!); }} />}

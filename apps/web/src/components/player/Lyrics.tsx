@@ -1,4 +1,4 @@
-import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core'
+import { availableLyricAlternates, LYRIC_GAP, shownLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics, LyricWord } from '@squirmy/contracts'
 import { MessageSquareQuote } from 'lucide-react'
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
@@ -53,7 +53,9 @@ function SungWords({ words, visible }: { words: readonly LyricWord[]; visible: b
 /**
  * Synced lyrics follow the clock and seek on click; plain lyrics just scroll. As in the iOS app,
  * the sung line is bright and sharp and the others dim and blur more the farther they are, while
- * the list follows the song. A reader who scrolls by hand sees every line sharp, and a few
+ * the list follows the song, holding the sung line (before it, the first) at the middle of the
+ * pane, as the iPad and Apple TV do beside the cover. An instrumental gap is a line of its own
+ * (`LYRIC_GAP`). A reader who scrolls by hand sees every line sharp, and a few
  * seconds after they stop the list goes back to the sung line. Reduced motion or transparency
  * keeps the dimming and drops the blur, and the line under the pointer or the keyboard is sharp. Lyrics with
  * word times light the sung line word by word (`SungWords`), and a line's translation is under it. Synced lines are
@@ -89,7 +91,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
   useEffect(() => {
     // While the keyboard moves through the lines, or a reader scrolls, the list stays where they put it.
     if (!visible || browsing) return
-    lineRefs.current[active]?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
+    lineRefs.current[Math.max(0, active)]?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
   }, [active, browsing, lines, shown, visible])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -131,7 +133,15 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
       </div>}
       {/* The room above the first line and below the last is a share of the pane's own height, never of
           the screen's, so it stays within the space between the title and the controls. */}
-      <div onWheel={onReaderScroll} onTouchMove={onReaderScroll} className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block before:h-2/5 after:block after:h-2/5 [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]">
+      <div
+        onWheel={onReaderScroll}
+        onTouchMove={onReaderScroll}
+        className={cn(
+          'scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block after:block [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]',
+          // Half the pane above and below synced lines, so the first and the last reach its middle too.
+          lines.length ? 'before:h-1/2 after:h-1/2' : 'before:h-2/5 after:h-2/5',
+        )}
+      >
         {lines.length
           ? (
             <div
@@ -162,7 +172,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
                     look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]',
                   )}
                 >
-                  {index === active && line.words?.length ? <SungWords words={line.words} visible={visible} /> : line.text || '♪'}
+                  {index === active && line.words?.length ? <SungWords words={line.words} visible={visible} /> : line.text || LYRIC_GAP}
                   {shownLyricAlternates(line, shown).map((text, alternate) => <span key={alternate} className="mt-1 block text-lg font-medium leading-snug tracking-normal text-muted-foreground lg:text-xl">{text}</span>)}
                 </div>
               })}

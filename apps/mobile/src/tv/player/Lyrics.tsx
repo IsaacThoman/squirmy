@@ -9,7 +9,7 @@ import {
 import { useLyrics } from '../../data/queries';
 import { useActiveLyricLine, usePlaybackActions, useWordsStarted } from '../../playback';
 import {
-  blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, writtenBy, type LyricLine, type LineLook,
+  blurReachFor, edgeFade, lineLook, lyricCredits, lyricLines, lyricTiming, sungLineTop, writtenBy, type LineBox, type LyricLine, type LineLook,
 } from '../../player/lyrics';
 import { lyricsEmptyState } from '../../player/lyricsEmptyState';
 import { Icon } from '../../ui';
@@ -19,8 +19,6 @@ import { ink } from './ink';
 // The TV fork types this wrapper with the ScrollView class rather than its props.
 const TextScroll = Animated.createAnimatedComponent(TVTextScrollView as unknown as ComponentType<ScrollViewProps>);
 
-/** The sung line's top sits this far down the page, with the line before it fading out above. */
-const anchor = 250;
 /** Lines fade out over this much of the page at its top and bottom edges, instead of being cut. */
 const edge = 150;
 /** The phone's lyrics, scaled for a screen across the room: its 34 pt lines are 62 pt here, so its blur is too. */
@@ -34,23 +32,26 @@ type Props = {
   live: boolean;
   /** How far down the screen the lyrics may go: to the controls while they show, near the bottom once they fade. */
   height: number;
+  /** The middle of the cover beside them, in points from the page's top: the sung line is centred on it. */
+  middle: number;
 };
 
 /**
  * The lyrics beside the cover, drawn as the phone draws them: big bold lines, the one being sung
- * bright and sharp and lit word by word when the lyrics time their words, the others dim and
- * blurred more the farther they are, moving up as the song goes. The remote moves through the
- * lines (all of them readable meanwhile) and Select seeks to one; a few seconds after it rests the
- * lyrics follow the song again. Lines fade out at the page's edges rather than being cut through.
+ * bright and sharp, level with the cover's middle, and lit word by word when the lyrics time
+ * their words, the others dim and blurred more the farther they are, moving up as the song goes.
+ * The remote moves through the lines (all of them readable meanwhile) and Select seeks to one; a
+ * few seconds after it rests the lyrics follow the song again. Lines fade out at the page's edges rather than being cut through.
  * Unsynced lyrics are a page the remote scrolls. Without lyrics it says why, in the phone's words.
  */
-export const Lyrics = memo(function Lyrics({ track, live, height }: Props) {
+export const Lyrics = memo(function Lyrics({ track, live, height, middle }: Props) {
   const lyrics = useLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credit = lyricCredits(lyrics.data);
   return <View style={[styles.page, { height }]}>
     {lines.length
-      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} /> : <PlainLyrics key={track?.id} lines={lines} credit={credit} />
+      ? synced ? <SyncedLyrics key={track?.id} lines={lines} credit={credit} live={live} middle={middle} />
+        : <PlainLyrics key={track?.id} lines={lines} credit={credit} />
       : <NoLyrics lyrics={lyrics} hasLyrics={track?.hasLyrics} />}
   </View>;
 });
@@ -69,15 +70,21 @@ function useBlurs(): boolean {
   return !blocked.motion && !blocked.transparency;
 }
 
-/** The page's scroll offset on the native driver, and its height, for the lines' edge fades. */
+/** The page's scroll offset on the native driver, and its height, for the lines' edge fades; `top` is where it starts. */
 function useScrollFrame() {
   const scrollY = useRef(new Animated.Value(0)).current;
   const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true }), [scrollY]);
-  const [viewport, setViewport] = useState(0);
-  return { scrollY, onScroll, viewport, onLayout: (event: { nativeEvent: { layout: { height: number } } }) => setViewport(event.nativeEvent.layout.height) };
+  const [{ top, viewport }, setFrame] = useState({ top: 0, viewport: 0 });
+  return {
+    scrollY, onScroll, top, viewport,
+    onLayout: (event: { nativeEvent: { layout: { y: number; height: number } } }) => {
+      const { y, height } = event.nativeEvent.layout;
+      setFrame({ top: y, viewport: height });
+    },
+  };
 }
 
-function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; credit: string | null; live: boolean }) {
+function SyncedLyrics({ lines, credit, live, middle }: { lines: readonly LyricLine[]; credit: string | null; live: boolean; middle: number }) {
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shown, setShown] = useState({ translation: true, romanized: false });
   // The page draws again only when the sung line changes; the sung line itself follows its words (`SungText`).
@@ -87,7 +94,7 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
   const frame = useScrollFrame();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const rows = useRef(new Map<number, LyricRowRef>());
-  const tops = useRef<number[]>([]);
+  const boxes = useRef<LineBox[]>([]);
   const focused = useRef<number | null>(null);
   const followingFocus = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -123,18 +130,20 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
   const following = reading === null;
   const targetRef = useRef(target);
   targetRef.current = target;
-  const onLineLayout = useCallback((index: number, top: number) => {
-    tops.current[index] = top;
+  // The cover's middle from the top of the scroll view, which starts lower under the translation toggles.
+  const centre = middle - frame.top;
+  const onLineLayout = useCallback((index: number, box: LineBox) => {
+    boxes.current[index] = box;
     if (index === targetRef.current) setPlaced(count => count + 1);
   }, []);
   useEffect(() => {
     if (!live) return;
-    const top = tops.current[target];
-    if (top === undefined) return;
+    const box = boxes.current[target];
+    if (!box) return;
     const moveFocus = following && focused.current !== null && focused.current !== target;
     // Put the sung line in place before giving focus back to it, so the remote can still move to
     // the lines beside it and Select never acts on a line that has scrolled away.
-    scroll.current?.scrollTo({ y: Math.max(0, top - anchor), animated: blurs && !moveFocus });
+    scroll.current?.scrollTo({ y: Math.max(0, box.top - sungLineTop(box.height, 0, centre)), animated: blurs && !moveFocus });
     if (!moveFocus) return;
     const previous = focused.current;
     const next = requestAnimationFrame(() => {
@@ -143,7 +152,7 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
       rows.current.get(target)?.requestTVFocus();
     });
     return () => cancelAnimationFrame(next);
-  }, [blurs, following, live, placed, target]);
+  }, [blurs, centre, following, live, placed, target]);
 
   return <>
     {alternates.length > 0 && <View style={styles.alternates}>
@@ -151,7 +160,7 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
         accessibilityLabel={`${label}, ${shown[field] ? 'shown' : 'hidden'}`} active={shown[field]}
         onPress={() => setShown(current => ({ ...current, [field]: !current[field] }))} />)}
     </View>}
-    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.synced, { paddingBottom: Math.max(frame.viewport, 600) }]}
+    <Animated.ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.synced, { paddingTop: centre, paddingBottom: Math.max(frame.viewport, 600) }]}
       showsVerticalScrollIndicator={false} removeClippedSubviews={false} scrollEventThrottle={16}
       onScroll={frame.onScroll} onLayout={frame.onLayout}>
       {lines.map((line, index) => {
@@ -172,16 +181,16 @@ function SyncedLyrics({ lines, credit, live }: { lines: readonly LyricLine[]; cr
  * Something on a lyrics page, faded at the page's edges as it scrolls (`edgeFade`). It measures
  * itself, so a line that wraps again (a translation shown) fades by its new height.
  */
-function Fading({ scrollY, viewport, onTop, children }: {
-  scrollY: Animated.Value; viewport: number; onTop?: (top: number) => void; children: ReactNode;
+function Fading({ scrollY, viewport, onPlace, children }: {
+  scrollY: Animated.Value; viewport: number; onPlace?: (box: LineBox) => void; children: ReactNode;
 }) {
-  const [box, setBox] = useState<{ top: number; height: number } | null>(null);
+  const [box, setBox] = useState<LineBox | null>(null);
   const fade = useMemo(() => box && viewport ? scrollY.interpolate({ ...edgeFade(box.top, box.height, viewport, edge), extrapolate: 'clamp' }) : 0,
     [box, scrollY, viewport]);
   return <Animated.View style={{ opacity: fade }} onLayout={event => {
     const { y, height } = event.nativeEvent.layout;
     setBox(current => current?.top === y && current.height === height ? current : { top: y, height });
-    onTop?.(y);
+    onPlace?.({ top: y, height });
   }}>{children}</Animated.View>;
 }
 
@@ -191,12 +200,12 @@ const Line = memo(function Line({ index, line, alternate, dim, blurred, sung, sc
   /** The line's look (`lineLook`) as two numbers, so a line whose look holds does not draw again. */
   dim: number; blurred: number; sung: boolean;
   scrollY: Animated.Value; viewport: number; rows: Map<number, LyricRowRef>;
-  onLayout: (index: number, top: number) => void;
+  onLayout: (index: number, box: LineBox) => void;
   onFocus: (index: number) => void; onBlur: (index: number) => void; onSelect: (index: number) => void;
 }) {
   const [focused, setFocused] = useState(false);
   const shown = focused ? { opacity: 1, blur: 0 } : { opacity: dim, blur: blurred };
-  return <Fading scrollY={scrollY} viewport={viewport} onTop={top => onLayout(index, top)}>
+  return <Fading scrollY={scrollY} viewport={viewport} onPlace={box => onLayout(index, box)}>
     <Pressable ref={row => { if (row) rows.set(index, row as LyricRowRef); else rows.delete(index); }}
       accessibilityRole="button" accessibilityLabel={line.text} accessibilityHint="Seek to this line" tvParallaxProperties={{ enabled: false }}
       onFocus={() => { setFocused(true); onFocus(index); }} onBlur={() => { setFocused(false); onBlur(index); }}
@@ -276,7 +285,7 @@ const styles = StyleSheet.create({
   page: { width: '100%' },
   scroll: { flex: 1 },
   alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 60, paddingBottom: 12 },
-  synced: { paddingTop: anchor, gap: 34 },
+  synced: { gap: 34 },
   lyricRow: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 4, marginHorizontal: -14 },
   lyricFocused: { backgroundColor: ink.selection },
   host: { width: '100%' },
