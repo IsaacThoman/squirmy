@@ -1075,14 +1075,14 @@ function usePositionValue(intervalMs: number, enabled: boolean, project: (positi
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
   const clock = useSessionValue(clockKey);
   const active = useAppActive();
-  const [reading, setReading] = useState(() => ({ project, value: project(runtime?.seeks.position() ?? 0) }));
+  const [reading, setReading] = useState(() => ({ project, enabled, value: project(runtime?.seeks.position() ?? 0) }));
   useEffect(() => {
     let previous: number | undefined;
     const read = () => {
       const next = project(runtime?.seeks.position() ?? 0);
       if (next === previous) return;
       previous = next;
-      setReading(current => current.project === project && current.value === next ? current : { project, value: next });
+      setReading(current => current.project === project && current.enabled === enabled && current.value === next ? current : { project, enabled, value: next });
     };
     read();
     if (!runtime) return;
@@ -1095,8 +1095,8 @@ function usePositionValue(intervalMs: number, enabled: boolean, project: (positi
       clearInterval(timer);
     };
   }, [active, clock, enabled, intervalMs, moving, project, runtime]);
-  // New lyrics can arrive between reads. Use their own line even on that first render.
-  return reading.project === project ? reading.value : project(runtime?.seeks.position() ?? 0);
+  // New lyrics, or waking up after being paused while hidden, can move the line between reads; use it on that first render.
+  return reading.project === project && (reading.enabled || !enabled) ? reading.value : project(runtime?.seeks.position() ?? 0);
 }
 
 /**
@@ -1109,7 +1109,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
   // Seeks and track changes move the clock without a word starting.
   const anchor = useSessionValue(({ session }) => `${session.current?.id ?? ''}:${session.positionMs}:${session.anchorAt}`);
   const active = useAppActive();
-  const [started, setStarted] = useState(() => (words ? wordsStarted(words, runtime?.seeks.position() ?? 0).count : 0));
+  const [reading, setReading] = useState(() => ({ words, enabled, count: words ? wordsStarted(words, runtime?.seeks.position() ?? 0).count : 0 }));
   useEffect(() => {
     if (!words?.length || !runtime) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1117,7 +1117,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       clearTimeout(timer);
       const at = runtime.seeks.position();
       const { count, nextAt } = wordsStarted(words, at);
-      setStarted(count);
+      setReading(current => current.words === words && current.enabled === enabled && current.count === count ? current : { words, enabled, count });
       if (enabled && active && moving && nextAt !== null) timer = setTimeout(read, Math.max(16, nextAt - at));
     };
     read();
@@ -1127,7 +1127,9 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       clearTimeout(timer);
     };
   }, [active, anchor, enabled, moving, runtime, words]);
-  return started;
+  return reading.words === words && (reading.enabled || !enabled)
+    ? reading.count
+    : (words ? wordsStarted(words, runtime?.seeks.position() ?? 0).count : 0);
 }
 
 export type SleepTimerState = {

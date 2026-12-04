@@ -3,8 +3,8 @@ import type { LyricWord } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
-  Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue, withTiming,
-  type SharedValue,
+  cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
+  withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
@@ -14,8 +14,8 @@ import { SungLyricButton } from './SungLyric';
 import { useColors } from '../theme';
 import { selectionFeedback } from './design';
 import {
-  blurReachFor, chromeDeadline, initialChrome, lineLook, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, springRemaining, waveDuration,
-  type ChromeEvent, type ChromeRules,
+  blurReachFor, chromeDeadline, initialChrome, lineLook, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
+  springRemaining, waveDuration, type ChromeEvent, type ChromeRules, type LyricScrollState,
 } from './lyrics';
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
@@ -23,8 +23,8 @@ import { usePlayerShown } from './visibility';
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
-/** Opening the page, the lines rise this far into place. */
-const entrance = 90;
+/** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
+const hideFadeMs = 250;
 
 
 type AccessibilitySetting = 'reduceMotionChanged' | 'reduceTransparencyChanged' | 'screenReaderChanged';
@@ -68,7 +68,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  const sung = useActiveLyricLine(synced ? lines : undefined, 250, visible && synced);
+  // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
+  // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
+  const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const reduceTransparency = useAccessibilitySetting('reduceTransparencyChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
@@ -90,9 +92,27 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const browsing = !following;
 
   useImperativeHandle(ref, () => ({ touchControls: () => dispatch({ type: 'touchControls' }) }), [dispatch]);
+  // Stay drawn until the panel finishes fading out so hiding lyrics never snaps browsing or a wave mid-fade.
+  const [lingering, setLingering] = useState(visible);
+  if (visible && !lingering) setLingering(true);
   useEffect(() => {
-    if (visible) dispatch({ type: 'show' });
-  }, [visible, dispatch]);
+    if (visible) {
+      dispatch({ type: 'show' });
+      return;
+    }
+    if (!shown) {
+      setLingering(false);
+      dispatch({ type: 'hide' });
+      return;
+    }
+    if (!lingering) return;
+    const timer = setTimeout(() => {
+      setLingering(false);
+      dispatch({ type: 'hide' });
+    }, hideFadeMs);
+    return () => clearTimeout(timer);
+  }, [visible, shown, lingering, dispatch]);
+  const drawn = visible || (shown && lingering);
   useEffect(() => dispatch({ type: 'rules' }), [rules.canHide, dispatch]);
   useEffect(() => {
     const deadline = chromeDeadline(chrome);
@@ -113,35 +133,50 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const reach = blurReachFor(viewport);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
   const [placed, setPlaced] = useState(0);
-  const entering = useRef(true);
+  const lastScrolled = useRef<LyricScrollState | null>(null);
   // The sung line's top sits this far down the page: enough for the line before it to show above.
   const anchor = Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
 
   useEffect(() => {
-    if (!visible) entering.current = true;
-  }, [visible]);
+    if (!shown) lastScrolled.current = null;
+  }, [shown]);
 
   useEffect(() => {
+    if (!shown) return;
+    if (!following) {
+      if (lastScrolled.current) lastScrolled.current = { sung, following: false };
+      return;
+    }
     const top = lineTops.current[Math.max(0, sung)];
-    if (!visible || !following || !viewport || top === undefined) return;
+    if (!viewport || top === undefined) return;
     // Tops are measured inside the lines' block, which starts `anchor` down the page: the sung
     // line's top is where the page scrolls to put it `anchor` from the top.
     const target = Math.max(0, top);
-    const enter = entering.current;
-    const rise = enter && !reduceMotion ? entrance : 0;
-    entering.current = false;
+    const animate = shouldAnimateLyricMove(lastScrolled.current, { sung, following }, drawn);
+    lastScrolled.current = { sung, following };
     const { shift, clock } = wave;
     const reach = viewport * waveReach;
     scheduleOnUI(() => {
       'worklet';
-      const delta = enter ? rise : target - offset.value;
+      const delta = target - offset.value;
+      if (!animate) {
+        // Already at target: leave an active wave alone (e.g. a re-layout or fade-out mid-wave).
+        if (Math.abs(delta) < 1) return;
+        cancelAnimation(clock);
+        shift.value = 0;
+        clock.value = waveDuration;
+        scrollTo(scroll, 0, target, false);
+        return;
+      }
       if (Math.abs(delta) < 1) {
         scrollTo(scroll, 0, target, false);
         return;
       }
-      if (!enter && (reduceMotion || Math.abs(delta) > reach)) {
+      if (reduceMotion || Math.abs(delta) > reach) {
         // A long way (a seek, or back from reading ahead) scrolls there; Reduce Motion jumps.
+        cancelAnimation(clock);
         shift.value = 0;
+        clock.value = waveDuration;
         scrollTo(scroll, 0, target, !reduceMotion);
         return;
       }
@@ -154,7 +189,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
         (finished) => { if (finished) shift.value = 0; });
     });
     // `wave`'s values and `scroll` are stable; `placed` re-runs this once the sung line has a place.
-  }, [sung, visible, following, viewport, placed, anchor, reduceMotion]);
+  }, [sung, shown, drawn, following, viewport, placed, anchor, reduceMotion]);
 
   // Which way a reader scrolls, read on the UI thread: on through the lyrics hides the
   // transport and back up brings it back, told to JS only when the way turns.
@@ -191,8 +226,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
   const lineLaidOut = useCallback((index: number, top: number) => {
+    const changed = lineTops.current[index] !== top;
     lineTops.current[index] = top;
-    if (index === watchedRef.current) setPlaced(count => count + 1);
+    if (changed && index === watchedRef.current) setPlaced(count => count + 1);
   }, []);
 
   if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
@@ -218,8 +254,11 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
           scrollable.value = contentHeight.current - event.nativeEvent.layout.height;
         }}
         onContentSizeChange={(_, height) => {
+          const changed = contentHeight.current !== height;
           contentHeight.current = height;
           scrollable.value = height - viewport;
+          // A scroll issued while content was still growing may have been clamped; re-check once it grows.
+          if (changed) setPlaced(count => count + 1);
         }}
         contentContainerStyle={[styles.content, { paddingTop: anchor, paddingBottom: screenHeight * 0.6 }]}
         scrollsToTop={false}
@@ -247,8 +286,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
           {lines.map((line, index) => {
             // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
             const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
+            const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-              startMs={line.startMs} active={timed && index === sung}
+              startMs={line.startMs} active={active} live={active && shown}
               opacity={look.opacity} blur={look.blur}
               onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
@@ -266,6 +306,7 @@ type LyricRowProps = {
   translation?: string;
   startMs: number | null;
   active: boolean;
+  live: boolean;
   opacity: number;
   blur: number;
   onSeek: (startMs: number) => void;
@@ -287,7 +328,7 @@ function Riding({ wave, children }: PropsWithChildren<{ wave: Wave }>) {
   return <Animated.View style={style}>{children}</Animated.View>;
 }
 
-const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, active, opacity, blur, onSeek, onLayout, watched }: LyricRowProps) {
+const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, active, live, opacity, blur, onSeek, onLayout, watched }: LyricRowProps) {
   const top = useRef<number | null>(null);
   const laidOut = (event: LayoutChangeEvent) => {
     top.current = event.nativeEvent.layout.y;
@@ -300,14 +341,14 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
   return (
     <View onLayout={laidOut}>
       {active && words?.length
-        ? <SungLyricButton line={text} words={words} translation={translation} active opacity={opacity} blur={blur}
+        ? <SungLyricButton line={text} words={words} translation={translation} active live={live} opacity={opacity} blur={blur}
           onPress={startMs === null ? undefined : () => onSeek(startMs)} />
         : <LyricButton line={text} translation={translation} active={active} opacity={opacity} blur={blur}
           onPress={startMs === null ? undefined : () => onSeek(startMs)} />}
     </View>
   );
 }, (before, after) => before.text === after.text && before.words === after.words && before.translation === after.translation && before.startMs === after.startMs && before.active === after.active &&
-  before.opacity === after.opacity && before.blur === after.blur && before.watched === after.watched &&
+  before.live === after.live && before.opacity === after.opacity && before.blur === after.blur && before.watched === after.watched &&
   before.index === after.index && before.onSeek === after.onSeek && before.onLayout === after.onLayout);
 
 const styles = StyleSheet.create({
