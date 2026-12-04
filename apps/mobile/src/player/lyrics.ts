@@ -1,4 +1,5 @@
-import type { Lyrics, LyricWord } from '@squirmy/contracts';
+import { LYRIC_GAP } from '@squirmy/client-core';
+import type { Lyrics, LyricWord, TrackSummary } from '@squirmy/contracts';
 
 /** A line to show: its words' times when the lyrics have them, and a translation to show under it. */
 export type LyricLine = { text: string; startMs: number | null; words?: readonly LyricWord[]; translation?: string };
@@ -8,9 +9,9 @@ export type LyricLine = { text: string; startMs: number | null; words?: readonly
  * server's reading, `lines`, with word times and translations), the plain text otherwise.
  */
 export function lyricLines(lyrics: Pick<Lyrics, 'plain' | 'lines'> | null | undefined): { lines: LyricLine[]; synced: boolean } {
-  // Empty timed lines mark instrumental gaps; they keep the timing but are not shown.
-  const shown: LyricLine[] = (lyrics?.lines ?? []).filter(line => line.text);
-  if (shown.length) return { lines: shown, synced: true };
+  const timed = lyrics?.lines ?? [];
+  // Empty timed lines mark instrumental gaps; lyrics that are nothing but gaps have no words to follow.
+  if (timed.some(line => line.text)) return { lines: timed.map(line => line.text ? line : { ...line, text: LYRIC_GAP }), synced: true };
   const plain = (lyrics?.plain ?? '').split(/\r?\n/).map(text => text.trim()).filter(Boolean);
   return { lines: plain.map(text => ({ text, startMs: null })), synced: false };
 }
@@ -23,6 +24,21 @@ export function wordsStarted(words: readonly Pick<LyricWord, 'startMs'>[], posit
   let count = 0;
   while (count < words.length && words[count]!.startMs <= positionMs) count += 1;
   return { count, nextAt: words[count]?.startMs ?? null };
+}
+
+/** Where a line is drawn on a lyrics page: its top and height, in points. */
+export type LineBox = { top: number; height: number };
+
+/** The space under a line of lyrics on the phone and iPad, part of its row. */
+export const lineSpacing = 20;
+
+/**
+ * Where the sung line's top sits on a page, in points from the page's top. Beside the cover
+ * (iPad and TV, as on the web) the line is centred on `middle`, the cover's middle, though never
+ * above `highest`. Without one (the phone, whose lyrics sit under the song's title) it is at `highest`.
+ */
+export function sungLineTop(height: number, highest: number, middle?: number): number {
+  return middle === undefined ? highest : Math.max(highest, Math.round(middle - height / 2));
 }
 
 /** The index of the line sung at `positionMs`, or -1 before the first. */
@@ -145,6 +161,8 @@ export type ChromeRules = { canHide: boolean; synced: boolean };
 export type ChromeEvent =
   /** The page came on screen. */
   | { type: 'show' }
+  /** The page has gone off screen: stop its timers and return to following the sung line. */
+  | { type: 'hide' }
   /** The rules changed: playback paused, VoiceOver turned on, lyrics loaded. */
   | { type: 'rules' }
   /** A tap on the lyrics, or on a line: the transport comes back and the page follows the song again. */
@@ -175,6 +193,8 @@ export function lyricsChrome(state: LyricsChrome, event: ChromeEvent, now: numbe
   switch (event.type) {
     case 'show':
       return { controls: true, following: true, hideAt, resumeAt: null };
+    case 'hide':
+      return initialChrome;
     case 'rules':
       if (!rules.canHide) return { ...state, controls: true, hideAt: null };
       return state.controls && state.hideAt === null ? { ...state, hideAt } : state;
@@ -244,4 +264,51 @@ export function springRemaining(elapsedMs: number): number {
   const decay = springDamping * omega;
   const ringing = omega * Math.sqrt(1 - springDamping * springDamping);
   return Math.exp(-decay * t) * (Math.cos(ringing * t) + (decay / ringing) * Math.sin(ringing * t));
+}
+
+/** The state a lyrics page was last positioned for. */
+export type LyricScrollState = { sung: number; following: boolean };
+
+/**
+ * Whether moving the lyrics to the sung line should animate rather than land straight in place.
+ * Only a visible page moving to a new sung line, or returning from browsing, animates; initial
+ * layout, resizing, catching up while hidden, and revealing the page all land directly in place.
+ */
+export function shouldAnimateLyricMove(previous: LyricScrollState | null, next: LyricScrollState, visible: boolean): boolean {
+  return visible && previous !== null && (previous.sung !== next.sung || !previous.following);
+}
+
+/** The song a mounted lyrics page holds. */
+export type HeldLyrics = { entryId: string | null; track: TrackSummary | undefined };
+
+/** How long Now Playing stays on a new song before hidden lyrics switch to it (past skip swipes and panel fade-out). */
+export const lyricsPrepareDelayMs = 350;
+
+export type LyricsPreparePlan =
+  | { kind: 'keep' }
+  | { kind: 'now'; target: HeldLyrics | null }
+  | { kind: 'delay'; target: HeldLyrics | null; ms: number };
+
+/**
+ * Decides when hidden lyrics should mount or switch to the playing song. Visible lyrics always
+ * follow at once. Hidden lyrics mount as soon as Now Playing settles open so the first reveal
+ * has no layout stall, and switch songs after a short pause so rapid skips do not lay out every
+ * track passed over.
+ */
+export function planLyricsPrepare(
+  held: HeldLyrics | null,
+  current: HeldLyrics,
+  { visible, selected, settled, shown }: { visible: boolean; selected: boolean; settled: boolean; shown: boolean },
+): LyricsPreparePlan {
+  const same = held !== null && held.entryId === current.entryId && held.track === current.track;
+  if (visible) return same ? { kind: 'keep' } : { kind: 'now', target: current };
+  const ready = settled || (selected && !shown);
+  if (!ready) return { kind: 'keep' };
+  if (current.entryId === null) {
+    return held === null ? { kind: 'keep' } : { kind: 'delay', target: null, ms: lyricsPrepareDelayMs };
+  }
+  if (same) return { kind: 'keep' };
+  // First mount once Now Playing settles, or a metadata update for the same entry (no remount), applies at once.
+  if (held === null || held.entryId === current.entryId) return { kind: 'now', target: current };
+  return { kind: 'delay', target: current, ms: lyricsPrepareDelayMs };
 }
