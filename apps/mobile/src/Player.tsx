@@ -658,9 +658,9 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
 }
 
 /**
- * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, and the slider
- * is hidden so the side buttons show the system's volume indicator, which a slider in the
- * window would keep away.
+ * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, so the native
+ * volume view is detached until Now Playing is open: side buttons show the system's volume
+ * indicator while collapsed, and suppress it once Now Playing is on screen.
  */
 function PlayerSystemVolume() {
   const styles = useStyles();
