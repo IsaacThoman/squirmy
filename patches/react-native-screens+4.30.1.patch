@@ -582,3 +582,32 @@ index 5da1196..8f58771 100644
    // edge swipe to dismiss should take precedence over scrolling (both horizontally and vertically)
    return isEdgeSwipeGestureRecognizer && [self isScrollViewPanGestureRecognizer:otherGestureRecognizer];
  }
+diff --git a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm b/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm
+index b806d38..422dc3f 100644
+--- a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm
++++ b/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm
+@@ -2,6 +2,10 @@
+ 
+ #if RNS_TABS_BOTTOM_ACCESSORY_AVAILABLE
+ 
++// The mini-player stops growing here in a wide iPad window, and UIKit centers it.
++// Keep in step with `miniPlayerMaxWidth` in apps/mobile/src/tabChrome.ts.
++static const CGFloat RNSTabsBottomAccessoryMaxWidth = 600;
++
+ @implementation RNSTabsBottomAccessoryWrapperView
+ 
+ - (CGSize)sizeThatFits:(CGSize)size
+@@ -11,10 +15,10 @@ - (CGSize)sizeThatFits:(CGSize)size
+   //
+   // Default implementation returns current bounds, therefore the accessory keeps stale
+   // width when available space grows (e.g. after hiding the sidebar or rotating the
+-  // device). By returning the proposed size, we make sure that the accessory always
+-  // takes full available width.
++  // device). By answering from the proposed size, we make sure that the accessory
++  // takes the available width, up to the maximum.
+   // See https://github.com/software-mansion/react-native-screens/issues/4728.
+-  return size;
++  return CGSizeMake(MIN(size.width, RNSTabsBottomAccessoryMaxWidth), size.height);
+ }
+ 
+ @end
