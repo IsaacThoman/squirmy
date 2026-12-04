@@ -10,6 +10,8 @@ type RailProps = {
   href?: string
   /** A rail inside a titled group, such as "Albums" under "In your library". */
   quiet?: boolean
+  /** Its title only for screen readers (Home's Jump back in); the paging buttons keep a row of their own. */
+  untitled?: boolean
   children: ReactNode
 }
 
@@ -20,7 +22,7 @@ type RailProps = {
 const atEnd = 'aria-disabled:pointer-events-none aria-disabled:opacity-40'
 
 /** A titled, horizontally scrolling row, with paging buttons on wide screens while it overflows. */
-export function Rail({ title, href, quiet, children }: RailProps) {
+export function Rail({ title, href, quiet, untitled, children }: RailProps) {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   const [edges, setEdges] = useState({ start: true, end: true })
   // Back to this page returns the row to where it was left.
@@ -46,21 +48,30 @@ export function Rail({ title, href, quiet, children }: RailProps) {
     scroller.scrollBy({ left: direction * scroller.clientWidth * 0.85, behavior: scrollBehavior() })
   }
 
+  const paging = !(edges.start && edges.end) && (
+    <div className="hidden md:flex">
+      <IconButton label="Scroll back" tooltip={false} size="sm" aria-disabled={edges.start || undefined} className={atEnd} onClick={() => page(-1)}><ChevronLeft /></IconButton>
+      <IconButton label="Scroll forward" tooltip={false} size="sm" aria-disabled={edges.end || undefined} className={atEnd} onClick={() => page(1)}><ChevronRight /></IconButton>
+    </div>
+  )
+
   return (
     <section aria-label={title} className="min-w-0">
-      <SectionHeader
-        title={title}
-        href={href}
-        quiet={quiet}
-        // Over the row below, which is positioned too: a paging button's 44 px touch area reaches into it.
-        className="relative z-1"
-        action={!(edges.start && edges.end) && (
-          <div className="hidden md:flex">
-            <IconButton label="Scroll back" tooltip={false} size="sm" aria-disabled={edges.start || undefined} className={atEnd} onClick={() => page(-1)}><ChevronLeft /></IconButton>
-            <IconButton label="Scroll forward" tooltip={false} size="sm" aria-disabled={edges.end || undefined} className={atEnd} onClick={() => page(1)}><ChevronRight /></IconButton>
-          </div>
+      {untitled
+        ? <>
+          <h2 className="sr-only">{title}</h2>
+          {paging && <div className="relative z-1 mb-3 hidden justify-end md:flex">{paging}</div>}
+        </>
+        : (
+          <SectionHeader
+            title={title}
+            href={href}
+            quiet={quiet}
+            // Over the row below, which is positioned too: a paging button's 44 px touch area reaches into it.
+            className="relative z-1"
+            action={paging}
+          />
         )}
-      />
       {/*
         * The row runs to the page's edges; its padding keeps the cards on the gutter and their focus rings unclipped.
         * Positioned, so it also clips what is absolutely positioned inside it (a song list's screen-reader text):

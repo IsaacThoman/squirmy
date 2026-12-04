@@ -33,12 +33,16 @@ struct CarPlayRow: Decodable, Equatable {
   var playing: Bool?
   var disclosure: Bool?
   var images: [CarPlayTile]?
+  var chips: Bool?
 }
 
 struct CarPlayTile: Decodable, Equatable {
   var id: String
   var title: String
   var imageUrl: URL?
+  var icon: String?
+  var round: Bool?
+  var enabled: Bool?
 }
 
 struct CarPlayNowPlaying: Decodable, Equatable {
