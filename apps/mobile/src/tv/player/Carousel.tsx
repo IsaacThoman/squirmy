@@ -19,6 +19,9 @@ import {
 
 /** The system's music app: 524 pt covers 40 pt apart, the one playing centred. */
 export const coverSize = 524;
+const coverTop = 170;
+/** How far down the screen the middle of the cover playing is. */
+export const coverMiddle = coverTop + coverSize / 2;
 const stride = coverSize + 40;
 const centreLeft = (1920 - coverSize) / 2;
 /** With the lyrics shown the cover playing moves to the left, beside them. */
@@ -294,7 +297,7 @@ function PlayingMark({ color }: { color: string }) {
 }
 
 const styles = StyleSheet.create({
-  strip: { position: 'absolute', left: 0, top: 170, width: 1920, height: 640 },
+  strip: { position: 'absolute', left: 0, top: coverTop, width: 1920, height: 640 },
   slot: { position: 'absolute', top: 0, width: coverSize },
   cover: { width: coverSize },
   words: { marginTop: 16, alignItems: 'center', gap: 2, paddingHorizontal: 12 },
