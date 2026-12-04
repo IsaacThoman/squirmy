@@ -16,7 +16,7 @@ import { newId } from '../../lib/ids.js'
 import { libraryPath, serveFile, withLibraryFile, type StreamRequest, type StreamResponse } from './files.js'
 import { fragmentedSourceFrames } from './gapless.js'
 import { rewritePacketDurations } from './mp4.js'
-import { codecFamily, fragmentedEncoder, mp4Options, outputBitDepth, outputSampleRate, profiles, sourceSampleRate, type MediaFile, type TranscodeProfile } from './profiles.js'
+import { codecFamily, fragmentedEncoder, mp4Options, outputBitDepth, outputSampleRate, profiles, sourceSampleRate, stereoDownmix, type MediaFile, type TranscodeProfile } from './profiles.js'
 
 type TranscodeRow = typeof transcodes.$inferSelect
 
@@ -371,6 +371,7 @@ function ffmpegArgs(input: string, file: MediaFile, profile: TranscodeProfile, s
   }
   if (seek?.trimFrames) filters.push(`aresample=${sampleRate}`, `atrim=start_sample=${seek.trimFrames}`)
   if (filters.length) filters.push('asetpts=PTS-STARTPTS')
+  if (!copy) filters.push(stereoDownmix)
   // With copyts, the side muxer reports where the first packet sits on the source
   // timeline even though the MP4 muxer rebases the fragment timestamps to zero.
   const muxer = remuxSeek ? [
@@ -384,7 +385,6 @@ function ffmpegArgs(input: string, file: MediaFile, profile: TranscodeProfile, s
     '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     ...metadata.flatMap(([key, value]) => value === undefined || value === '' ? [] : ['-metadata', `${key}=${value}`]),
     ...(sampleRate && !copy ? ['-ar', String(sampleRate)] : []),
-    ...(!copy && profiles[profile].codec === 'mp3' && (file.channels ?? 0) > 2 ? ['-ac', '2'] : []),
     ...(filters.length ? ['-af', filters.join(',')] : []),
     ...(profile === 'flac_mp4' ? ['-sample_fmt', outputBitDepth(file, profile) === 16 ? 's16' : 's32'] : []),
     ...(copy && codecFamily(file) === 'aac' ? ['-bsf:a', 'aac_adtstoasc'] : []),
@@ -657,7 +657,10 @@ export async function openTranscode(file: MediaFile, profile: TranscodeProfile, 
   }
 }
 
-const transcodeFailed = (error: Error) => error instanceof AppError ? error : new AppError(500, 'transcode_failed', 'The file could not be transcoded')
+/** The encoder's error, with ffmpeg's stderr tail, rides along as `cause` for the log. */
+const transcodeFailed = (error: Error) => error instanceof AppError
+  ? error
+  : Object.assign(new AppError(500, 'transcode_failed', 'The file could not be transcoded'), { cause: error })
 
 /** Kills every running encoder and waits for each to clean up. For shutdown. */
 export async function stopTranscodes() {

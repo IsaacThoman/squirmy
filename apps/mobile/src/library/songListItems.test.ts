@@ -36,12 +36,12 @@ describe('songListItem', () => {
   it('draws a playlist’s row with its cover, who added it, and Remove first among its trailing swipes', () => {
     const playlist = { id: 'p', itemIds: ['i1'], editing: false, onMove: () => undefined, onRemove: () => undefined };
     const [row] = songRows({ tracks: [track('a', { explicit: true })], playlist, addedByNames: ['Sam'] });
-    const { song } = songListItem(row!, { ...idle, cover, liked: true, mark: 'arrow.down.circle.fill' });
+    const { song } = songListItem(row!, { ...idle, cover, liked: true, mark: { symbol: 'arrow.down.circle.fill', tone: 'accent' } });
     expect(song.cover).toEqual(cover);
     expect(song.number).toBeUndefined();
     expect(song.detail).toBe('Artist · Added by Sam');
     expect(song.explicit).toBe(true);
-    expect(song.mark).toBe('arrow.down.circle.fill');
+    expect(song.mark).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
     expect(song.trailing).toEqual(['remove', 'next', 'last']);
     expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'accent' });
     expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');
@@ -108,6 +108,29 @@ describe('songListSnapshot', () => {
   it('insets rows that end on the gutter from the trailing side', () => {
     const snapshot = songListSnapshot({ sections: [{ id: 's', rows: [] }], header: false, footer: false, inset: 8, insetTrailing: 22, bottomPadding: 0 });
     expect(snapshot.sections).toEqual([{ id: 'section:s', kind: 'song', items: [], inset: 8, insetTrailing: 22 }]);
+  });
+
+  it('places extra browse sections after the footer and an after slot last', () => {
+    const snapshot = songListSnapshot({
+      sections: [{ id: '1', rows: ['1|a'] }],
+      header: true,
+      footer: true,
+      extra: [
+        { id: 'title:versions', kind: 'browseTitle', items: ['title:versions'], inset: 22 },
+        { id: 'rail:versions', kind: 'rail', items: ['rail:versions'], inset: 0 },
+      ],
+      after: true,
+      inset: 8,
+      bottomPadding: 155,
+    });
+    expect(snapshot.sections.map(section => [section.id, section.kind, section.slot ?? null, section.items])).toEqual([
+      ['header', 'song', 'header', []],
+      ['section:1', 'song', null, ['1|a']],
+      ['footer', 'song', 'footer', []],
+      ['title:versions', 'browseTitle', null, ['title:versions']],
+      ['rail:versions', 'rail', null, ['rail:versions']],
+      ['after', 'song', 'after', []],
+    ]);
   });
 });
 

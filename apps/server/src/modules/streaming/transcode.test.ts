@@ -84,6 +84,7 @@ describe('transcodes', () => {
   let root: string
   let scratch: string
   let userId = ''
+  const logLines: string[] = []
 
   /**
    * A library file row for `source`. Rows must have distinct paths, so a source that exists
@@ -114,7 +115,7 @@ describe('transcodes', () => {
   beforeAll(async () => {
     await streamingModule.jobs!(jobs)
     await startJobs({ work: true })
-    app = await buildApp()
+    app = await buildApp({ logStream: { write: (line) => { logLines.push(line) } } })
     userId = (await createUser()).id
     root = await mkdtemp(path.join(tmpdir(), 'squirmy-transcode-'))
     scratch = await mkdtemp(path.join(tmpdir(), 'squirmy-transcode-out-'))
@@ -159,6 +160,35 @@ describe('transcodes', () => {
     expect(ranged.statusCode).toBe(206)
     expect(ranged.headers).toMatchObject({ 'accept-ranges': 'bytes', 'content-type': mime, 'content-range': `bytes 100-199/${first.rawPayload.length}` })
     expect(ranged.rawPayload.equals(first.rawPayload.subarray(100, 200))).toBe(true)
+  })
+
+  // Provider "Dolby Atmos" files: E-AC-3 5.1(side) in MP4, which libopus refused without a
+  // downmix. The row says two channels, as the probe stored before it read the dec3 box.
+  it.each([
+    ['aac_256', 'aac'], ['opus_128', 'opus'], ['mp3_320', 'mp3'],
+    ['flac_mp4', 'flac'], ['opus_mp4_192', 'opus'], ['opus_mp4_96', 'opus'], ['aac_mp4_256', 'aac'], ['aac_mp4_128', 'aac'],
+  ] as const)('downmixes a 5.1 E-AC-3 source to stereo for %s', async (profile, codec) => {
+    await makeTone(root, { path: 'c/atmos.m4a', durationSec: 2, sampleRate: 48_000, eac3: true, layout: '5.1(side)' })
+    const file = await addFile('c/atmos.m4a', { durationMs: 2000 })
+    await db.update(mediaFiles).set({ container: 'mp4', codec: 'eac3', lossless: false, sampleRate: 48_000, channels: 2, bitrate: 192_000 })
+      .where(eq(mediaFiles.id, file.id))
+    const response = await fetch(file.id, profile)
+    expect(response.statusCode).toBe(200)
+    const output = path.join(scratch, `atmos-${profile}.out`)
+    await writeFile(output, response.rawPayload)
+    const { stdout } = await run('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=codec_name,channels,channel_layout', output])
+    expect(JSON.parse(stdout).streams).toEqual([{ codec_name: codec, channels: 2, channel_layout: 'stereo' }])
+    expect(await decodedSeconds(output)).toBeCloseTo(2, 1)
+  })
+
+  it('keeps a mono source mono', async () => {
+    await makeTone(root, { path: 'c/mono.flac', durationSec: 1, layout: 'mono' })
+    const file = await addFile('c/mono.flac', { durationMs: 1000 })
+    const response = await fetch(file.id, 'opus_128')
+    const output = path.join(scratch, 'mono.opus')
+    await writeFile(output, response.rawPayload)
+    const { stdout } = await run('ffprobe', ['-v', 'error', '-of', 'json', '-show_entries', 'stream=channels', output])
+    expect(JSON.parse(stdout).streams).toEqual([{ channels: 1 }])
   })
 
   it('encodes again when the source file is replaced', async () => {
@@ -257,6 +287,10 @@ describe('transcodes', () => {
     const failed = await fetch(file.id, 'opus_128')
     expect(failed.statusCode).toBe(500)
     expect(failed.json().error.code).toBe('transcode_failed')
+    // ffmpeg's own words reach the log, so a 500 in production says why.
+    const logged = logLines.map((line) => JSON.parse(line) as { level: number; err?: { message: string } })
+      .find((entry) => entry.level === 50 && entry.err?.message.includes('ffmpeg exited with'))
+    expect(logged?.err?.message).toMatch(/The file could not be transcoded: ffmpeg exited with \d+: .*Invalid data found/s)
     expect(await row(file.id, 'opus_128')).toMatchObject({ status: 'failed' })
     expect(await readdir(path.join(cacheRoot(), file.id))).toEqual([])
 
