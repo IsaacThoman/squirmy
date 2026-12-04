@@ -3,7 +3,7 @@ import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from '
 import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { MANUAL_QUEUE_TITLE, nextFromTitle, plural } from '@squirmy/client-core';
+import { MANUAL_QUEUE_TITLE, nextFromTitle, plural, previousFromTitle, queueBehind } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
@@ -44,35 +44,37 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
   const colors = useColors();
   const styles = useStyles();
   const { session, queue, actions } = usePlaybackState();
-  const { history } = queue;
+  const { history, previous } = queueBehind(queue.history, queue.playedInCycle);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const scrollGesture = useNativeGesture();
-  const historyHeight = history.length ? historyLead + history.length * rowHeight + historyTrail : 0;
-  const historyOffset = useRef(historyHeight);
-  const initialOffset = useRef({ x: 0, y: historyHeight });
+  const sectionHeight = (count: number) => (count ? historyLead + count * rowHeight + historyTrail : 0);
+  const aboveHeight = sectionHeight(history.length) + sectionHeight(previous.length);
+  const hasAbove = history.length > 0 || previous.length > 0;
+  const aboveOffset = useRef(aboveHeight);
+  const initialOffset = useRef({ x: 0, y: aboveHeight });
   const firstLayout = useRef(true);
-  const scrollY = useRef(historyHeight);
+  const scrollY = useRef(aboveHeight);
   const [viewport, setViewport] = useState(0);
   const [historyVisible, setHistoryVisible] = useState(false);
 
   useEffect(() => {
-    const shift = historyHeight - historyOffset.current;
-    historyOffset.current = historyHeight;
+    const shift = aboveHeight - aboveOffset.current;
+    aboveOffset.current = aboveHeight;
     if (!shift) return;
     const target = Math.max(0, scrollY.current + shift);
     scrollY.current = target;
-    setHistoryVisible(target < historyHeight - 16);
+    setHistoryVisible(target < aboveHeight - 16);
     const frame = requestAnimationFrame(() => scroll.current?.scrollTo({ y: target, animated: false }));
     return () => cancelAnimationFrame(frame);
-  }, [historyHeight]);
+  }, [aboveHeight]);
 
   const showHistory = () => {
     selectionFeedback();
-    scroll.current?.scrollTo({ y: Math.max(0, historyHeight - viewport * 0.8), animated: true });
+    scroll.current?.scrollTo({ y: Math.max(0, aboveHeight - viewport * 0.8), animated: true });
   };
   const jumpToCurrent = () => {
     selectionFeedback();
-    scroll.current?.scrollTo({ y: historyHeight, animated: true });
+    scroll.current?.scrollTo({ y: aboveHeight, animated: true });
   };
   const clearHistory = () => {
     if (Platform.OS === 'web') {
@@ -89,7 +91,7 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
     <View style={styles.screen}>
       <View style={styles.queueHeader}>
         <Text accessibilityRole="header" style={styles.queueTitle}>Play queue</Text>
-        {history.length > 0 && (
+        {hasAbove && (
           <Pressable style={styles.historyJump} accessibilityRole="button" onPress={historyVisible ? jumpToCurrent : showHistory}>
             <Icon name={historyVisible ? 'waveform' : 'clock.arrow.circlepath'} color={colors.accent} size={14} />
             <Text style={styles.historyJumpText}>{historyVisible ? 'Up next' : 'History'}</Text>
@@ -106,16 +108,16 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
           onContentSizeChange={() => {
             if (firstLayout.current) {
               firstLayout.current = false;
-              scroll.current?.scrollTo({ y: historyHeight, animated: false });
+              scroll.current?.scrollTo({ y: aboveHeight, animated: false });
             }
           }}
           onScroll={(event) => {
             scrollY.current = event.nativeEvent.contentOffset.y;
-            setHistoryVisible(scrollY.current < historyHeight - 16);
+            setHistoryVisible(scrollY.current < aboveHeight - 16);
           }}
           scrollEventThrottle={32}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.queueContent, { minHeight: historyHeight + viewport }]}
+          contentContainerStyle={[styles.queueContent, { minHeight: aboveHeight + viewport }]}
         >
           {history.length > 0 && (
             <View style={styles.historySection}>
@@ -130,6 +132,21 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
                   key={entry.id}
                   entry={entry}
                   onPress={actions.playNow}
+                  onTrackMenu={onTrackMenu}
+                />
+              ))}
+            </View>
+          )}
+          {previous.length > 0 && (
+            <View style={styles.historySection}>
+              <View style={[styles.sectionHeader, styles.historyHeader]}>
+                <Text style={styles.sectionTitle}>{previousFromTitle(session.context)}</Text>
+              </View>
+              {previous.map((entry) => (
+                <TrackRow
+                  key={entry.id}
+                  entry={entry}
+                  onPress={() => actions.playQueueEntry(entry.id)}
                   onTrackMenu={onTrackMenu}
                 />
               ))}

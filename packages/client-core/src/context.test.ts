@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextLabel, isOtherContext, nextFromTitle, searchContext } from './context.js'
+import { contextLabel, isOtherContext, nextFromTitle, previousFromTitle, searchContext } from './context.js'
 
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
@@ -26,6 +26,15 @@ describe('nextFromTitle', () => {
     expect(nextFromTitle({ type: 'liked', id: null, title: null })).toBe('Next from: Liked Songs')
     expect(nextFromTitle({ type: 'other', id: null, title: null })).toBe('Next up')
     expect(nextFromTitle(null)).toBe('Next up')
+  })
+})
+
+describe('previousFromTitle', () => {
+  it('names where the previous entries come from, and says Previous without a name', () => {
+    expect(previousFromTitle({ type: 'album', id: 'a', title: 'Blue' })).toBe('Previous from: Blue')
+    expect(previousFromTitle({ type: 'liked', id: null, title: null })).toBe('Previous from: Liked Songs')
+    expect(previousFromTitle({ type: 'other', id: null, title: null })).toBe('Previous')
+    expect(previousFromTitle(null)).toBe('Previous')
   })
 })
 
