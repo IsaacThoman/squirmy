@@ -56,7 +56,6 @@ export type BrowseProps = {
   link: (page: Page, id: string) => Href;
   onOpen: (href: Href) => void;
   onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }) => void;
-  onOpenDevices?: () => void;
   onOpenAccount?: () => void;
   onOpenDownloads?: () => void;
   /** A page pushed over the tab's own: its back button. */
@@ -157,7 +156,7 @@ function TitleRow({ title, titleRoom, style, children }: PropsWithChildren<{ tit
   </View>;
 }
 
-export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenDevices, onOpenAccount, bottomInset = 155 }: BrowseProps) {
+export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenAccount, bottomInset = 155 }: BrowseProps) {
   const styles = useStyles();
   // One of each for the screen's life, so the rails, which take them, are not drawn again for them.
   const link = useStableLink(anyLink);
@@ -183,11 +182,10 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   return <View style={styles.page}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} stations={stations}
       top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
-      {/* On a narrow phone, with the offline mark beside it, the title shrinks to stay on one line. */}
+      {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
         title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
           style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
-        {onOpenDevices && <BrowseButton label="Playback devices" icon={deviceNoun() === 'iPad' ? 'laptopcomputer.and.ipad' : 'laptopcomputer.and.iphone'} glass onPress={onOpenDevices} />}
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </TitleRow>
       {!home.data && <QueryState query={home} what="your music" />}
