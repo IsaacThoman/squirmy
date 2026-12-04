@@ -1,3 +1,4 @@
+import { homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection } from '@squirmy/contracts';
 import { memo, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -22,7 +23,7 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu, st
   const tracks = useMemo(() => section.kind === 'tracks' ? section.tracks.slice(0, homeSongLimit) : [], [section]);
   const context = { type: 'other' as const, id: section.id, title: section.title };
   return <View style={styles.homeSection}>
-    <SectionTitle title={section.title} onPress={homeSeeAllPress(section, { link, onOpen }, tapFeedback)} />
+    {homeSectionTitled(section) && <SectionTitle title={section.title} onPress={homeSeeAllPress(section, { link, onOpen }, tapFeedback)} />}
     {section.kind !== 'tracks' && <CollectionRail items={items} size={homeRailSize(section)} stations={stations} />}
     {section.kind === 'tracks' && <View style={styles.trackList}>
       <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={context}
