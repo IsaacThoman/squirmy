@@ -73,7 +73,7 @@ describe('songs the server does not have yet', () => {
     expect(downloadStatus(summed([done('a'), done('b'), row('c', 'fetching', 'on_demand')], undefined, 'offline')).text)
       .toBe('Waiting for the server');
     expect(downloadStatus(summed([done('a'), done('b'), row('c', 'unavailable', 'on_demand')]))).toEqual({
-      icon: 'exclamationmark.circle', text: '2 of 3 downloaded · 1 not available', retry: true,
+      text: '2 of 3 downloaded · 1 not available', retry: true,
     });
     // A song with no row is one the server has no file of and would not get for this user.
     expect(downloadStatus(summed([done('a'), done('b')], ['a', 'b', 'c'])).text).toBe('2 of 3 downloaded · 1 not available');

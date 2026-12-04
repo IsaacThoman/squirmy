@@ -3,8 +3,11 @@ import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles } from '../theme';
 
-/** A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its place. */
-export type DetailLine = { text: string; spoken?: string };
+/**
+ * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
+ * place. With an `action` the line is a button: the action's name ends it, in the accent colour.
+ */
+export type DetailLine = { text: string; spoken?: string; action?: { label: string; onPress: () => void } };
 
 /**
  * `artistLinks` makes the artist line open those artists' pages: one directly, several from a choice.
@@ -50,9 +53,16 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
       </Pressable>
       : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>)}
     {info ? <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{info}</Text> : null}
-    {details?.map((line, index) => line
-      ? <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>{line.text}</Text>
-      : null)}
+    {details?.map((line, index) => {
+      if (!line) return null;
+      const { action } = line;
+      const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>
+        {line.text}{action && <> · <Text style={styles.action}>{action.label}</Text></>}
+      </Text>;
+      return action
+        ? <Pressable key={index} accessibilityRole="button" onPress={action.onPress} hitSlop={8} style={({ pressed }) => pressed && styles.pressed}>{text}</Pressable>
+        : text;
+    })}
     {menu.sheet}
   </View>;
 }
@@ -63,6 +73,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
   title: { color: colors.text, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
   line: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  action: { color: colors.accent, fontWeight: '600' },
   pressed: { opacity: 0.6 },
 }));
 

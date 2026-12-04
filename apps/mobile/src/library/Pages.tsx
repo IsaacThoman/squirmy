@@ -28,7 +28,7 @@ import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
-import { AlbumMetadata, type AlbumMetadataProps } from './AlbumMetadata';
+import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
@@ -110,8 +110,10 @@ type DetailProps = {
   info: string;
   buttons?: AlbumPlaybackProps['actions'];
   nav: readonly (AlbumNavProps | false)[];
-  /** A line under the buttons, such as the download's progress. */
+  /** Lines under the buttons, such as why something did not work. */
   status?: ReactNode;
+  /** The download's status, the last of the lines under the facts. */
+  download?: DetailLine | false;
   /** A playlist's description, under the header. An album's and an artist's come after their music. */
   description?: string | null;
   onBack: () => void;
@@ -157,7 +159,7 @@ function DetailPage(props: DetailProps) {
 }
 
 function DetailPageContent({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details,
+  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, download,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
@@ -206,8 +208,9 @@ function DetailPageContent({
   const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }])}>
     <CollectionCover item={item} size={artSize} radius={artRadius} />
   </ZoomTarget>;
+  // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
-    details={details} />;
+    details={download ? [...details ?? [], download] : details} />;
   const header = <>
     <View style={[styles.header, { paddingTop: top + navSpace + (beside ? 18 : 12) }]}>
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
@@ -467,7 +470,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       note ? { text: note } : null,
       tracks.length > 0 && { text: songCount(tracks, data.durationMs) },
     ]}
-    buttons={buttons} status={<>{control.status}{versionFailed && <FailureLine message={versionFailure(data.title)} />}</>}
+    buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
       // The heart saves the album to the library. The placeholder does not know whether it is saved.
       !album.isPlaceholderData && { ...heartButton(liked, data.title, likeFailure),
@@ -644,7 +647,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     nav={[
       download?.nav ?? false,
       menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
-    ]} status={<>{playAll?.failed && <FailureLine message={playAllFailure} />}{download?.status}</>}
+    ]} download={download?.line} status={playAll?.failed && <FailureLine message={playAllFailure} />}
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
     // The spinner for the next page hangs under the last song, in the room left for the mini-player:
     // the footer keeps its height, so the list never lays its songs out again for it.
@@ -782,7 +785,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }) }]}
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
     description={data.description}
-    status={<>{failure && <FailureLine message={failure} />}{control.status}</>}
+    download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
       control.nav,
       editsItems && Platform.OS === 'ios' && tracks.length > 1 && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down',
@@ -884,10 +887,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={data.image?.color ?? null} title={data.name}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
     info={artistFacts(data, { blocked, placeholder, viewer, lead: true })}
+    download={control.line}
     status={<>
       {radioFailed && <FailureLine message={`${radioFailure}.`} />}
       {downloadError && !kept && <FailureLine message={downloadError} />}
-      {control.status}
     </>}
     nav={[
       !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
