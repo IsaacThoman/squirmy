@@ -12,6 +12,12 @@ export type TimedWord = { startMs: number; endMs: number; text: string }
 export type TimedLyric = { startMs: number; text: string; words?: TimedWord[]; translation?: string; romanized?: string }
 type SourceLyric = Omit<TimedLyric, 'words'> & { words?: (Omit<TimedWord, 'endMs'> & { endMs?: number })[] }
 
+/**
+ * What an empty timed line shows, on every client: it marks an instrumental gap, and is sung like
+ * any other line, so the words before it do not stay lit through a break.
+ */
+export const LYRIC_GAP = '♪'
+
 const stamp = /\[(\d+):(\d+(?:[.:]\d+)?)\]/g
 const wordStamp = /<(\d+):(\d+(?:[.:]\d+)?)>/g
 const offsetTag = /^\[offset:\s*([+-]?\d+)\]/im

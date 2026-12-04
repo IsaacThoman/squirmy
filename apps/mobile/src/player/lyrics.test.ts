@@ -1,18 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeLine, blurReach, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome, lyricTiming,
-  scrollRun, scrollTurn, springRemaining, waveDuration, wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
+  scrollRun, scrollTurn, springRemaining, sungLineTop, waveDuration, wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
 } from './lyrics';
 
 describe('lyricLines', () => {
-  it('takes the server\'s lines, with word times and translations, leaving out instrumental gaps', () => {
+  it('takes the server\'s lines, with word times and translations, showing instrumental gaps as the web does', () => {
     const words = [{ startMs: 1000, endMs: 1400, text: 'Paper ' }, { startMs: 1400, endMs: 2000, text: 'boats' }];
     const { lines, synced } = lyricLines({ plain: null, lines: [
       { startMs: 1000, text: 'Paper boats', words, translation: 'Kami no fune' },
       { startMs: 3000, text: '' },
     ] });
     expect(synced).toBe(true);
-    expect(lines).toEqual([{ startMs: 1000, text: 'Paper boats', words, translation: 'Kami no fune' }]);
+    expect(lines).toEqual([{ startMs: 1000, text: 'Paper boats', words, translation: 'Kami no fune' }, { startMs: 3000, text: '♪' }]);
+    // The line before a break stops being the sung one when the break starts.
+    expect(activeLine(lines, 3500)).toBe(1);
+  });
+
+  it('has nothing to follow in lyrics that are only gaps', () => {
+    expect(lyricLines({ lines: [{ startMs: 0, text: '' }], plain: null })).toEqual({ synced: false, lines: [] });
   });
 
   it('falls back to plain text', () => {
@@ -34,6 +40,23 @@ describe('activeLine', () => {
 
   it('never highlights plain lyrics', () => {
     expect(activeLine([{ text: 'A', startMs: null }], 10_000)).toBe(-1);
+  });
+});
+
+describe('sungLineTop', () => {
+  it('holds the line near the top where there is no cover beside it', () => {
+    expect(sungLineTop(40, 66)).toBe(66);
+    expect(sungLineTop(200, 66)).toBe(66);
+  });
+
+  it('centres the line on the cover\'s middle, however many rows it wraps to', () => {
+    expect(sungLineTop(40, 66, 320)).toBe(300);
+    expect(sungLineTop(120, 66, 320)).toBe(260);
+  });
+
+  it('never puts it above the highest place, in a short window or for a very tall line', () => {
+    expect(sungLineTop(40, 66, 70)).toBe(66);
+    expect(sungLineTop(700, 0, 292)).toBe(0);
   });
 });
 

@@ -12,7 +12,7 @@ import { IconButton, Symbol, TrackMenu, hitShape, plainButton } from '../native/
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
 import { PLAYBACK_SPEEDS } from './speed';
-import { writtenBy } from './lyrics';
+import { lineSpacing, writtenBy } from './lyrics';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
@@ -138,7 +138,7 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   const text = <Text modifiers={[
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
     // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
-    hitShape, frame({ maxWidth: Infinity, alignment: 'leading' }), padding({ bottom: 20 }), ...look,
+    hitShape, frame({ maxWidth: Infinity, alignment: 'leading' }), padding({ bottom: lineSpacing }), ...look,
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
   ]}>{spans.length || second.length ? [...(spans.length ? spans : [<Text key="line">{line}</Text>]), ...second] : line}</Text>;
   return <View style={styles.lyricRow}>
