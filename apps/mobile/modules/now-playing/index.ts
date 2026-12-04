@@ -108,7 +108,7 @@ export type SystemVolumeSliderProps = ViewProps & {
   trackTint?: string;
   /**
    * False while the slider is mounted but not on screen. iOS hides its own volume indicator
-   * while a volume slider is in the window, so an unseen one is hidden. Defaults to true.
+   * while a volume slider is in the window, so an unseen one is detached. Defaults to true.
    */
   onScreen?: boolean;
 };
