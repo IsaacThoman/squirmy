@@ -57,7 +57,9 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
 /** The status as one of the page's lines: how far a download is, and Retry for what failed. */
 function downloadLine(download: CollectionDownload, onRetry: () => void): DetailLine {
   if (download.total === 0) return { text: 'No songs available to download' };
-  const { text, retry } = downloadStatus(download);
+  const { text: status, retry } = downloadStatus(download);
+  // The column beside the cover is narrow: "1 not available" wraps as a whole, not after its count.
+  const text = status.replace(/(\d+) not available/, '$1 not available');
   return {
     text: download.state === 'downloading' ? `${text} · ${Math.round(markProgress(download.progress) * 100)}%` : text,
     action: retry ? { label: 'Retry', onPress: onRetry } : undefined,
