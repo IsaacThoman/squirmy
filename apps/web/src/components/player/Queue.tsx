@@ -1,4 +1,4 @@
-import { addedByName, MANUAL_QUEUE_TITLE, nextFromTitle, readsUnavailable, type SessionOutage } from '@squirmy/client-core'
+import { addedByName, MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle, readsUnavailable, type SessionOutage } from '@squirmy/client-core'
 import { ArrowDownToLine, ArrowUpToLine, Heart, Infinity as InfinityIcon, ListMusic, ListPlus, Plus, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Equalizer } from '@/components/music/Equalizer'
@@ -50,16 +50,19 @@ type QueueContentProps = {
 }
 
 /** The lists whose headings the bar above the queue takes over once they scroll away. */
-type QueueSection = 'history' | 'manual' | 'next' | 'autoplay'
+type QueueSection = 'history' | 'previous' | 'manual' | 'next' | 'autoplay'
 
 
 /**
- * The whole queue, laid out as the iOS app's: the history at the top, oldest first, then the song
- * playing with the toggles under it, then Next in queue (the songs added by hand, while there
- * are any), Next from (the rest of what is playing, under its name) and the Autoplay suggestions. It opens on the song
- * playing, with the history above, out of view until scrolled to; as songs finish and join the
- * history the view keeps its place. The bar above the queue says where it is: "Queue", or, once a
- * list's heading has scrolled away, that list's heading, so the list scrolls under nothing.
+ * The whole queue, laid out as the iOS app's: the history at the top, oldest first, then
+ * Previous from (the entries behind the song playing in this cycle, so scrolling up matches
+ * what Previous steps back to), then the song playing with the toggles under it, then Next in
+ * queue (the songs added by hand, while there are any), Next from (the rest of what is
+ * playing, under its name) and the Autoplay suggestions. It opens on the song playing, with
+ * the history and previous songs above, out of view until scrolled to; as songs finish and
+ * move above it the view keeps its place. The bar above the queue says where it is: "Queue",
+ * or, once a list's heading has scrolled away, that list's heading, so the list scrolls under
+ * nothing.
  */
 export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onClose, onNavigate, className }: QueueContentProps) {
   const { state, controls } = player
@@ -69,16 +72,19 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const id = useId()
   const [clearingHistory, setClearingHistory] = useState(false)
   const home = useRef<HTMLDivElement>(null)
+  const above = useRef<HTMLDivElement>(null)
   const historyList = useRef<HTMLElement>(null)
-  const viewHeight = useQueuePlacement(home, historyList, shown, state.history)
+  const previousList = useRef<HTMLElement>(null)
+  const viewHeight = useQueuePlacement(home, above, shown, state.history, state.previous)
   const manualList = useRef<HTMLElement>(null)
   const dropArea = useRef<HTMLDivElement>(null)
   const nextList = useRef<HTMLElement>(null)
   const autoplayList = useRef<HTMLElement>(null)
-  const section = useScrolledSection(home, { history: historyList, manual: manualList, next: nextList, autoplay: autoplayList })
+  const section = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList })
   const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} disabled={!rights.transport} aria-label="Autoplay" />
   const headings: Record<QueueSection, { title: string; detail?: string | null; icon?: ReactNode }> = {
     history: { title: 'History' },
+    previous: { title: previousFromTitle(state.context) },
     manual: { title: MANUAL_QUEUE_TITLE, detail: songsLabel(state.manual.length) },
     next: {
       title: nextFromTitle(state.context),
@@ -92,6 +98,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   }
   const shownHeading = section ? headings[section] : null
   const drop = useQueueDrop(dropArea, state.manual.length, rights)
+  const hasAbove = state.history.length > 0 || state.previous.length > 0
   return (
     <div className={cn('flex min-h-0 flex-col', className)}>
       <div className={cn('flex h-12 shrink-0 items-center gap-2 border-b', onClose ? 'pl-4 pr-2' : 'border-foreground/10 px-2')}>
@@ -112,19 +119,31 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
         {onClose && <IconButton label="Close queue" tooltip={false} size="sm" onClick={onClose} className={touchTarget}><X /></IconButton>}
       </div>
       <ScrollArea className="min-h-0 flex-1">
-        {/* The queue keeps its own place as the history grows above it (`useQueuePlacement`); the browser's scroll anchoring would move it twice. */}
+        {/* The queue keeps its own place as the lists above grow (`useQueuePlacement`); the browser's scroll anchoring would move it twice. */}
         <div data-drop-target="" className={cn('flex flex-col pb-4 [overflow-anchor:none]', onClose && 'px-2')} {...drop.handlers}>
-          {state.history.length > 0 && (
-            <section ref={historyList} aria-labelledby={`${id}-history`} className="pb-3">
-              <QueueHeading id={`${id}-history`} action={rights.transport && <ClearButton label="Clear history" onClick={() => setClearingHistory(true)} />}>
-                History
-              </QueueHeading>
-              <QueueRows items={state.history} onPlay={controls.playEntry} onNavigate={onNavigate} />
-            </section>
+          {hasAbove && (
+            <div ref={above}>
+              {state.history.length > 0 && (
+                <section ref={historyList} aria-labelledby={`${id}-history`} className="pb-3">
+                  <QueueHeading id={`${id}-history`} action={rights.transport && <ClearButton label="Clear history" onClick={() => setClearingHistory(true)} />}>
+                    History
+                  </QueueHeading>
+                  <QueueRows items={state.history} onPlay={controls.playEntry} onNavigate={onNavigate} />
+                </section>
+              )}
+              {state.previous.length > 0 && (
+                <section ref={previousList} aria-labelledby={`${id}-previous`} className="pb-3">
+                  <QueueHeading id={`${id}-previous`}>
+                    {headings.previous.title}
+                  </QueueHeading>
+                  <QueueRows items={state.previous} onPlay={controls.playEntry} onNavigate={onNavigate} />
+                </section>
+              )}
+            </div>
           )}
 
-          {/* At least a screen from the song playing down, so the queue can rest on it with the history above, however short the queue is. */}
-          <div style={{ minHeight: state.history.length ? viewHeight : undefined }}>
+          {/* At least a screen from the song playing down, so the queue can rest on it with the lists above out of view, however short the queue is. */}
+          <div style={{ minHeight: hasAbove ? viewHeight : undefined }}>
             <div ref={home}>
               {state.current && (
                 <section aria-label="Now playing">
@@ -233,12 +252,13 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
 
 /**
  * Where the queue scrolls to. Each time it is shown it rests on the song playing (`home`), with
- * the history above out of view. While the song playing is in view or scrolled past, a song that
- * finishes and joins the history moves everything down by its row, and the view follows, so the
- * reader keeps their place; up in the history, nothing moves.
+ * the history and previous songs above out of view. While the song playing is in view or
+ * scrolled past, anything joining or leaving those lists moves everything down or up, and the
+ * view follows, so the reader keeps their place; up in the history or previous songs, nothing
+ * moves.
  */
-function useQueuePlacement(home: RefObject<HTMLElement | null>, history: RefObject<HTMLElement | null>, shown: boolean, entries: readonly QueueItem[]) {
-  const historyHeight = useRef<number | null>(null)
+function useQueuePlacement(home: RefObject<HTMLElement | null>, above: RefObject<HTMLElement | null>, shown: boolean, history: readonly QueueItem[], previous: readonly QueueItem[]) {
+  const aboveHeight = useRef<number | null>(null)
   // How tall the scroller's view is: the part from the song playing down is at least that.
   const [viewHeight, setViewHeight] = useState(0)
   useLayoutEffect(() => {
@@ -263,16 +283,16 @@ function useQueuePlacement(home: RefObject<HTMLElement | null>, history: RefObje
     scroller.scrollTop += home.current.getBoundingClientRect().top - scroller.getBoundingClientRect().top
   }, [home, shown, viewHeight])
   useLayoutEffect(() => {
-    const height = history.current?.offsetHeight ?? 0
-    const before = historyHeight.current
-    historyHeight.current = height
+    const height = above.current?.offsetHeight ?? 0
+    const before = aboveHeight.current
+    aboveHeight.current = height
     const grown = before === null ? 0 : height - before
     const scroller = scrollParent(home.current, { overflowing: false })
     if (!grown || !scroller || !home.current) return
-    // Where the song playing was drawn before the history grew under it.
+    // Where the song playing was drawn before the lists above it changed height.
     const homeTop = home.current.getBoundingClientRect().top - grown
     if (homeTop <= scroller.getBoundingClientRect().top + 1) scroller.scrollTop += grown
-  }, [home, history, entries])
+  }, [home, above, history, previous])
   return viewHeight
 }
 

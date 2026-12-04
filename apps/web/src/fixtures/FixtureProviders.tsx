@@ -216,21 +216,21 @@ function reduce(state: PlayerState, action: Action): PlayerState {
     case 'patch':
       return { ...state, ...action.patch(state) }
     case 'next': {
-      const history = state.current ? [...state.history, state.current] : state.history
+      const previous = state.current ? [...state.previous, state.current] : state.previous
       if (state.repeat === 'one' && state.current) return state
       const [queued, ...manual] = state.manual
-      if (queued) return withCurrent({ ...state, history, manual }, queued)
+      if (queued) return withCurrent({ ...state, previous, manual }, queued)
       const [next, ...queue] = state.queue
-      if (next) return withCurrent({ ...state, history, queue }, next)
+      if (next) return withCurrent({ ...state, previous, queue }, next)
       const [suggested, ...autoplayQueue] = state.autoplay ? state.autoplayQueue : []
-      if (suggested) return withCurrent({ ...state, history, autoplayQueue }, suggested)
-      return { ...withCurrent({ ...state, history }, null), playing: false }
+      if (suggested) return withCurrent({ ...state, previous, autoplayQueue }, suggested)
+      return { ...withCurrent({ ...state, previous }, null), playing: false }
     }
     case 'previous': {
-      const previous = state.history.at(-1)
+      const previous = state.previous.at(-1)
       if (!previous) return state
       const queue = state.current ? [state.current, ...state.queue] : state.queue
-      return withCurrent({ ...state, history: state.history.slice(0, -1), queue }, previous)
+      return withCurrent({ ...state, previous: state.previous.slice(0, -1), queue }, previous)
     }
     case 'ready': {
       const ready = (entry: QueueItem): QueueItem => ({ ...entry, entry: { ...entry.entry, state: 'ready' } })
@@ -238,13 +238,20 @@ function reduce(state: PlayerState, action: Action): PlayerState {
     }
     case 'play': {
       const start = action.tracks[action.startIndex]
+      const previous = playable(action.tracks.slice(0, action.startIndex)).map(item)
       const [current, ...queue] = playable([start, ...action.tracks.slice(action.startIndex + 1)]).map(item)
-      const history = state.current ? [...state.history, state.current] : state.history
-      return { ...withCurrent({ ...state, history, queue, context: action.context }, current ?? null), playing: Boolean(current) }
+      const history = state.current ? [...state.history, ...state.previous, state.current] : [...state.history, ...state.previous]
+      return { ...withCurrent({ ...state, history, previous, queue, context: action.context }, current ?? null), playing: Boolean(current) }
     }
     case 'continueFrom': {
       if (!state.current || action.tracks[action.index]?.id !== state.current.track.id) return state
-      return { ...state, context: action.context, queue: playable(action.tracks.slice(action.index + 1)).map(item), autoplayQueue: [] }
+      return {
+        ...state,
+        context: action.context,
+        previous: playable(action.tracks.slice(0, action.index)).map(item),
+        queue: playable(action.tracks.slice(action.index + 1)).map(item),
+        autoplayQueue: [],
+      }
     }
     case 'enqueue': {
       const added = playable(action.tracks).map(item)
@@ -252,6 +259,17 @@ function reduce(state: PlayerState, action: Action): PlayerState {
       return { ...state, manual: action.placement === 'next' ? [...added, ...state.manual] : [...state.manual, ...added] }
     }
     case 'playEntry': {
+      const inPrevious = state.previous.findIndex(entry => entry.entry.id === action.entryId)
+      if (inPrevious >= 0) {
+        const target = state.previous[inPrevious]!
+        const returned = [...state.previous.slice(inPrevious + 1), ...(state.current ? [state.current] : [])]
+        return withCurrent({
+          ...state,
+          previous: state.previous.slice(0, inPrevious),
+          queue: [...returned, ...state.queue],
+          playing: true,
+        }, target)
+      }
       const all = [...state.manual, ...state.queue, ...state.autoplayQueue, ...state.history]
       const target = all.find(entry => entry.entry.id === action.entryId)
       if (!target) return state
@@ -296,6 +314,7 @@ function init(initial?: Partial<PlayerState>): Clock {
       manual: [],
       queue: queued(['soft-signal', 'blue-in-the-dark', 'underwater-light', 'stay-until-morning', 'night-swimming-demo', 'amber', 'passing-glass']),
       history: queued(['riverside', 'static-bloom', 'copper-lines']),
+      previous: [],
       autoplayQueue: queued(['strange-seasons', 'violet-noise-song', 'paper-flowers', 'tail-lights']),
       devices,
       thisDeviceId,

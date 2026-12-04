@@ -439,11 +439,14 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  * - `enqueue`: adds to `manual`: `next` at its front (Play next), `last` at its end (Add to
  *   queue), so either plays before the rest of the context. Changes nothing when `manual`
  *   and `queue` would grow past `QUEUE_LIMIT`.
- * - `playQueueEntry`: play an entry of `manual`, `queue` or the autoplay queue now, as
- *   streaming apps do. One of `manual` leaves it and the rest stay. Past one of `queue`,
- *   the entries before it go behind the current one in `playedInCycle`, unplayed, and
- *   `manual` stays. Past a suggestion, `queue` goes behind the same way and the
- *   suggestions before it are dropped.
+ * - `playQueueEntry`: play an entry of `manual`, `queue`, `autoplayQueue` or `playedInCycle`
+ *   now. One of `manual` leaves it and the rest stay. Past one of `queue`, the entries before
+ *   it go behind the current one in `playedInCycle`, unplayed, and `manual` stays. Past a
+ *   suggestion, `queue` goes behind the same way and the suggestions before it are dropped.
+ *   For one of `playedInCycle`, playback rewinds to it as stepping `previous` back to it
+ *   does: it becomes current, the playable entries after it in `playedInCycle` and the
+ *   current entry (to `manual` when `fromManual`, else `queue`) return to the front of their
+ *   lists, and those entries leave `history`.
  * - `removeFromQueue`: remove an entry of `manual`, `queue` or the autoplay queue.
  * - `moveInQueue`: move an entry within its own list (`manual`, `queue` or the autoplay
  *   queue); `toIndex` indexes that list. With shuffle on, `queue`'s new order becomes the
