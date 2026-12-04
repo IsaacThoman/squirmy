@@ -31,6 +31,11 @@ describe('scrollEdgeReveal', () => {
     expect(to - from).toBe(12);
   });
 
+  it('keeps the edge off content that starts inside the safe area until the page scrolls', () => {
+    // A title row beside the iPad's tabs starts above the safe area's bottom.
+    expect(scrollEdgeReveal(82, 14, -52)).toEqual([0, 12]);
+  });
+
   it('measures an edge under a pinned header from two thirds of its fade', () => {
     expect(scrollEdgeBlur(0, 12)).toBe(8);
     expect(scrollEdgeReveal(0, 12)).toEqual([-8, 4]);
