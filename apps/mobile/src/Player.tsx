@@ -29,13 +29,14 @@ import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
-import { usePlayerShown } from './player/visibility';
+import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
 import { ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
+import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
@@ -113,7 +114,6 @@ function NowPlaying() {
   const router = useRouter();
   const { motion, variants, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
-  const [seenLyrics, setSeenLyrics] = useState(false);
   const [seenQueue, setSeenQueue] = useState(false);
   // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
@@ -158,6 +158,8 @@ function NowPlaying() {
   const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
     Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
+  // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
+  const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
@@ -396,8 +398,7 @@ function NowPlaying() {
 
   const togglePage = (next: DetailPage) => {
     selectionFeedback();
-    if (next === 'lyrics') setSeenLyrics(true);
-    else setSeenQueue(true);
+    if (next === 'queue') setSeenQueue(true);
     setPage(current => current === next ? 'player' : next);
   };
   const openTrackMenu = (id: string, albumId?: string | null) => router.push({ pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
@@ -440,11 +441,12 @@ function NowPlaying() {
     <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
       nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
   </Animated.View>;
-  const lyricsPanel = seenLyrics && <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
+  const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} onControlsHidden={setLyricsHideControls} />
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
+      onControlsHidden={setLyricsHideControls} />
   </Animated.View>;
 
   return (
@@ -485,7 +487,7 @@ function NowPlaying() {
                       </Animated.View>
                     </View>
                   </GestureDetector>
-                  {!docked && (seenLyrics || seenQueue) && <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
+                  {!docked && <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
                     accessibilityElementsHidden={artworkPage} importantForAccessibility={artworkPage ? 'no-hide-descendants' : 'auto'}>
                     <Animated.View style={[styles.metadata, styles.compactMetadata, compactNowPlayingStyle]}>{trackDetails(true)}</Animated.View>
                     <View style={styles.detailPanel}>
@@ -511,7 +513,7 @@ function NowPlaying() {
                   </GestureDetector>
                 </Animated.View>
               </Animated.View>
-              {docked && (seenLyrics || seenQueue) && <GestureDetector gesture={paneDismiss}>
+              {docked && <GestureDetector gesture={paneDismiss}>
                 <Animated.View style={[styles.tabletPane, { width: paneWidth - 12 }, paneStyle]}
                   pointerEvents={paneOpen ? 'auto' : 'none'} accessibilityElementsHidden={!paneOpen}
                   importantForAccessibility={paneOpen ? 'auto' : 'no-hide-descendants'}>
@@ -539,21 +541,35 @@ function NowPlaying() {
 }
 
 /**
- * The lyrics of the song playing, while they can be seen. Hidden (another page is up, or Now
- * Playing is collapsed), the page keeps the song it showed rather than lay out every line of each
- * new one nobody sees; the new song's lyrics are fetched meanwhile, and the page takes them up,
- * from their first line, as it shows again.
+ * The lyrics of the song playing, fetched ahead of time and mounted behind Now Playing once it
+ * settles open so revealing lyrics is immediate and already in position. Switching songs while
+ * hidden waits past skip swipes and the panel's fade-out (`planLyricsPrepare`).
  */
 function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   const shown = usePlayerShown();
+  const settled = usePlayerSettled();
   const visible = props.selected && shown;
   const entryId = useCurrentEntryId();
   const track = useCurrentTrack();
-  // Fetched now, so the page has the lines when it shows them.
+  // Fetched now, so the page has the lines even on the very first reveal.
   useTrackLyrics(track);
-  const [held, setHeld] = useState({ entryId, track });
-  if (visible && (held.entryId !== entryId || held.track !== track)) setHeld({ entryId, track });
-  const showing = visible ? { entryId, track } : held;
+  const current = useMemo<HeldLyrics>(() => ({ entryId, track }), [entryId, track]);
+  const [held, setHeld] = useState<HeldLyrics | null>(() => (visible ? current : null));
+  const plan = planLyricsPrepare(held, current, { visible, selected: props.selected, settled, shown });
+  if (visible && plan.kind === 'now') setHeld(plan.target);
+  const planTarget = plan.kind === 'keep' ? null : plan.target;
+  const planDelay = plan.kind === 'delay' ? plan.ms : 0;
+  useEffect(() => {
+    if (visible || plan.kind === 'keep') return;
+    if (plan.kind === 'now') {
+      setHeld(planTarget);
+      return;
+    }
+    const timer = setTimeout(() => setHeld(planTarget), planDelay);
+    return () => clearTimeout(timer);
+  }, [visible, plan.kind, planTarget, planDelay]);
+  const showing = visible ? current : held;
+  if (!showing) return null;
   return <LyricsPage key={showing.entryId ?? 'none'} {...props} track={showing.track} />;
 }
 

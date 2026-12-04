@@ -8,10 +8,12 @@ export function scrollEdgeBlur(solid: number, fade: number): number {
 
 /**
  * The scroll offsets over which a scroll edge shows (iOS): from where the content first reaches
- * the bottom of its blur, 12 points on. Before that the content stands clear of it.
+ * the bottom of its blur, 12 points on. Before that the content stands clear of it. Content that
+ * starts inside the safe area (a negative gap: a title row beside the iPad's tabs) would be under
+ * the blur at rest, so there the edge comes in as soon as the page scrolls.
  */
 export function scrollEdgeReveal(solid: number, fade: number, contentGap = 0): [number, number] {
-  const reachesEdge = solid - scrollEdgeBlur(solid, fade) + contentGap;
+  const reachesEdge = contentGap < 0 ? 0 : solid - scrollEdgeBlur(solid, fade) + contentGap;
   return [reachesEdge, reachesEdge + 12];
 }
 
