@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { TrackSummary } from '@squirmy/contracts';
 import {
-  activeLine, blurReach, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome, lyricTiming,
-  scrollRun, scrollTurn, springRemaining, waveDuration, wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
+  activeLine, blurReach, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome,
+  lyricsPrepareDelayMs, lyricTiming, planLyricsPrepare, scrollRun, scrollTurn, shouldAnimateLyricMove, springRemaining, waveDuration, wordsStarted,
+  type ChromeEvent, type ChromeRules, type LyricsChrome,
 } from './lyrics';
 
 describe('lyricLines', () => {
@@ -207,6 +209,12 @@ describe('lyricsChrome', () => {
     expect(run([['show', 0], ['scroll', 1000], ['show', 9000]])).toMatchObject({ controls: true, following: true, resumeAt: null });
   });
 
+  it('clears timers and resumes following when hidden', () => {
+    const hidden = run([['show', 0], ['scroll', 1000], ['rest', 2000], ['hide', 2500]]);
+    expect(hidden).toEqual(initialChrome);
+    expect(chromeDeadline(hidden)).toBeNull();
+  });
+
   it('tells which way a reader scrolls without following a wobble', () => {
     const steps = (list: number[]) => list.reduce(scrollRun, 0);
     expect(steps([4, 5, 6])).toBe(15);
@@ -294,5 +302,60 @@ describe('edgeFade', () => {
     const short = edgeFade(1000, 100, 200, 80);
     expect(short.inputRange).toEqual([900, 950, 950, 1000]);
     expect(edgeFade(1000, 300, 200, 80).outputRange).toEqual([0, 0]);
+  });
+});
+
+describe('shouldAnimateLyricMove', () => {
+  it('snaps on initial positioning, hidden updates, layout re-measures, and revealing the page', () => {
+    expect(shouldAnimateLyricMove(null, { sung: 3, following: true }, true)).toBe(false);
+    expect(shouldAnimateLyricMove({ sung: 2, following: true }, { sung: 3, following: true }, false)).toBe(false);
+    expect(shouldAnimateLyricMove({ sung: 3, following: true }, { sung: 3, following: true }, true)).toBe(false);
+  });
+
+  it('animates only when a visible page advances to a new line or returns from browsing', () => {
+    expect(shouldAnimateLyricMove({ sung: 2, following: true }, { sung: 3, following: true }, true)).toBe(true);
+    expect(shouldAnimateLyricMove({ sung: 3, following: false }, { sung: 3, following: true }, true)).toBe(true);
+    expect(shouldAnimateLyricMove({ sung: 3, following: false }, { sung: 3, following: true }, false)).toBe(false);
+  });
+});
+
+describe('planLyricsPrepare', () => {
+  const trackA = { id: 't1', title: 'One' } as TrackSummary;
+  const trackAUpdated = { id: 't1', title: 'One', liked: true } as TrackSummary;
+  const trackB = { id: 't2', title: 'Two' } as TrackSummary;
+  const a = { entryId: 'e1', track: trackA };
+  const aUpdated = { entryId: 'e1', track: trackAUpdated };
+  const b = { entryId: 'e2', track: trackB };
+  const none = { entryId: null, track: undefined };
+
+  it('waits while Now Playing is collapsed or mid-transition, then mounts immediately once settled', () => {
+    expect(planLyricsPrepare(null, a, { visible: false, selected: false, settled: false, shown: false })).toEqual({ kind: 'keep' });
+    expect(planLyricsPrepare(null, a, { visible: false, selected: false, settled: false, shown: true })).toEqual({ kind: 'keep' });
+    expect(planLyricsPrepare(null, a, { visible: false, selected: false, settled: true, shown: true })).toEqual({ kind: 'now', target: a });
+  });
+
+  it('applies metadata updates for the same entry immediately and delays song switches while hidden', () => {
+    expect(planLyricsPrepare(a, a, { visible: false, selected: false, settled: true, shown: true })).toEqual({ kind: 'keep' });
+    expect(planLyricsPrepare(a, aUpdated, { visible: false, selected: false, settled: true, shown: true })).toEqual({ kind: 'now', target: aUpdated });
+    expect(planLyricsPrepare(a, b, { visible: false, selected: false, settled: true, shown: true })).toEqual({
+      kind: 'delay', target: b, ms: lyricsPrepareDelayMs,
+    });
+  });
+
+  it('switches immediately when visible, and updates selected lyrics in the background while collapsed', () => {
+    expect(planLyricsPrepare(null, a, { visible: true, selected: true, settled: false, shown: true })).toEqual({ kind: 'now', target: a });
+    expect(planLyricsPrepare(a, b, { visible: true, selected: true, settled: true, shown: true })).toEqual({ kind: 'now', target: b });
+    expect(planLyricsPrepare(a, a, { visible: true, selected: true, settled: true, shown: true })).toEqual({ kind: 'keep' });
+    expect(planLyricsPrepare(a, b, { visible: false, selected: true, settled: false, shown: false })).toEqual({
+      kind: 'delay', target: b, ms: lyricsPrepareDelayMs,
+    });
+  });
+
+  it('clears hidden lyrics when playback stops and still shows the empty state when visible', () => {
+    expect(planLyricsPrepare(null, none, { visible: false, selected: false, settled: true, shown: true })).toEqual({ kind: 'keep' });
+    expect(planLyricsPrepare(a, none, { visible: false, selected: false, settled: true, shown: true })).toEqual({
+      kind: 'delay', target: null, ms: lyricsPrepareDelayMs,
+    });
+    expect(planLyricsPrepare(null, none, { visible: true, selected: true, settled: true, shown: true })).toEqual({ kind: 'now', target: none });
   });
 });
