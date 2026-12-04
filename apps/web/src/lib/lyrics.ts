@@ -46,8 +46,6 @@ export function activeLine(lines: readonly TimedLyric[], positionMs: number): nu
 /** How a line is drawn: its opacity, and how blurred it is in px. */
 export type LineLook = { opacity: number; blur: number }
 
-/** Lines farther than this from the sung one are only dimmed: they are well out of view while it is followed. */
-export const blurReach = 8
 const blurStep = 1.1
 const blurMax = 5.5
 const dimmed = 0.3
@@ -59,12 +57,13 @@ export const resumeFollowMs = 3000
 /**
  * How a line looks `distance` lines from the one being sung, as the iOS app (and Apple Music)
  * draws lyrics: the sung line bright and sharp, the others dim and blurred more the farther they
- * are. While a reader scrolls (`browsing`) nothing is blurred. Before the first line is sung every
+ * are, up to a limit. No line is too far to blur: how many are on screen depends on the window,
+ * so a distance past which they are taken to be out of view leaves sharp lines in a tall one.
+ * While a reader scrolls (`browsing`) nothing is blurred. Before the first line is sung every
  * line waits dim, counted from just above the first.
  */
 export function lineLook(distance: number, browsing: boolean): LineLook {
   if (distance === 0) return { opacity: 1, blur: 0 }
   if (browsing) return { opacity: browsed, blur: 0 }
-  const away = Math.abs(distance)
-  return { opacity: dimmed, blur: away <= blurReach ? Math.min(blurMax, away * blurStep) : 0 }
+  return { opacity: dimmed, blur: Math.min(blurMax, Math.abs(distance) * blurStep) }
 }
