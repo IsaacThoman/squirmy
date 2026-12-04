@@ -158,6 +158,8 @@ function NowPlaying() {
   const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
     Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
+  // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
+  const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
@@ -444,7 +446,8 @@ function NowPlaying() {
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} onControlsHidden={setLyricsHideControls} />
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
+      onControlsHidden={setLyricsHideControls} />
   </Animated.View>;
 
   return (
