@@ -1,26 +1,23 @@
 import { isPlayable } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
-import type { ReactNode } from 'react';
-import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert } from 'react-native';
 import { useRealtime } from '../data/realtime';
-import { isAccessibilitySize } from '../fontScale';
 import { useCollectionDownload, useDownloadActions, useViewer } from '../downloads/DownloadsProvider';
-import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { downloadStatus, markProgress, type CollectionDownload } from '../downloads/model';
-import { createThemedStyles, useColors } from '../theme';
-import { Icon } from '../ui';
 import type { AlbumNavProps } from './AlbumButtons';
+import type { DetailLine } from './AlbumMetadata';
 import { tapFeedback } from './shared';
 
 /**
- * The download button of an album, playlist or Liked Songs, and its status line. It is
- * offered when something of `tracks` plays for this user (client-core's `isPlayable`): what
- * the server has, and for a user who may have music fetched, what it can get, which the
- * download asks it for. Offline, only a download already made shows. While it downloads, a ring
- * around the button fills with it; once downloaded the button and the line take the accent colour.
+ * The download button of an album, playlist or Liked Songs, and its status, a line under the
+ * page's facts. It is offered when something of `tracks` plays for this user (client-core's
+ * `isPlayable`): what the server has, and for a user who may have music fetched, what it can
+ * get, which the download asks it for. Offline, only a download already made shows. While it
+ * downloads, a ring around the button fills with it; once downloaded the button takes the
+ * accent colour.
  */
 export function useDownloadControl(collectionId: string, title: string, tracks: readonly TrackSummary[] | boolean | undefined,
-  start: () => void, { removeOnFailure = false }: { removeOnFailure?: boolean } = {}): { nav: AlbumNavProps | false; status: ReactNode } {
+  start: () => void, { removeOnFailure = false }: { removeOnFailure?: boolean } = {}): { nav: AlbumNavProps | false; line: DetailLine | false } {
   const download = useCollectionDownload(collectionId);
   const actions = useDownloadActions();
   const viewer = useViewer();
@@ -54,37 +51,17 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
   } else {
     nav = { icon: 'arrow.down.circle.dotted', label: `Waiting to download ${title}. Stop download`, onPress: () => remove(true) };
   }
-  return { nav, status: download ? <DownloadStatus download={download} onRetry={actions.retry} /> : null };
+  return { nav, line: download ? downloadLine(download, actions.retry) : false };
 }
 
-function DownloadStatus({ download, onRetry }: { download: CollectionDownload; onRetry: () => void }) {
-  const colors = useColors();
-  const styles = useStyles();
-  const { icon, text, retry } = download.total === 0
-    ? { icon: 'arrow.down.circle', text: 'No songs available to download', retry: false }
-    : downloadStatus(download);
-  // At accessibility sizes the icon goes above the line, which then has the page's whole width.
-  const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
-  const downloading = download.state === 'downloading' && download.total > 0;
-  const done = download.state === 'done' && download.total > 0;
-  const failed = download.state === 'failed';
-  return <View style={[styles.status, stacked && styles.stacked]} accessibilityRole="text">
-    {downloading
-      ? <ProgressRing progress={markProgress(download.progress)} size={12} thickness={1.5} color={colors.accent} track={colors.sliderTrack} />
-      : <Icon name={failed ? 'exclamationmark.circle.fill' : icon} size={13} color={failed ? colors.danger : done ? colors.accent : colors.muted} />}
-    <Text style={[styles.text, done && styles.done]}>{downloading ? `${text} · ${Math.round(markProgress(download.progress) * 100)}%` : text}</Text>
-    {retry && <Pressable accessibilityRole="button" hitSlop={10} onPress={onRetry}>
-      <Text style={styles.retry}>Retry</Text>
-    </Pressable>}
-  </View>;
+/** The status as one of the page's lines: how far a download is, and Retry for what failed. */
+function downloadLine(download: CollectionDownload, onRetry: () => void): DetailLine {
+  if (download.total === 0) return { text: 'No songs available to download' };
+  const { text: status, retry } = downloadStatus(download);
+  // The column beside the cover is narrow: "1 not available" wraps as a whole, not after its count.
+  const text = status.replace(/(\d+) not available/, '$1 not available');
+  return {
+    text: download.state === 'downloading' ? `${text} · ${Math.round(markProgress(download.progress) * 100)}%` : text,
+    action: retry ? { label: 'Retry', onPress: onRetry } : undefined,
+  };
 }
-
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  // Stretched to the header's width and the text allowed to wrap: a centered row as wide as
-  // its text overflowed both edges of the page at large sizes.
-  status: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginTop: 14, alignSelf: 'stretch' },
-  stacked: { flexDirection: 'column', gap: 4 },
-  text: { color: colors.muted, fontSize: 13, fontWeight: '600', flexShrink: 1, textAlign: 'center' },
-  done: { color: colors.accent },
-  retry: { color: colors.accent, fontSize: 13, fontWeight: '700' },
-}));
