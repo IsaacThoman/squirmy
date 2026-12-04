@@ -54,9 +54,9 @@ function SungWords({ words, visible }: { words: readonly LyricWord[]; visible: b
  * Synced lyrics follow the clock and seek on click; plain lyrics just scroll. As in the iOS app,
  * the sung line is bright and sharp and the others dim and blur more the farther they are, while
  * the list follows the song, holding the sung line (before it, the first) at the middle of the
- * pane, as the iPad and Apple TV do beside the cover. An instrumental gap is a line of its own
- * (`LYRIC_GAP`). A reader who scrolls by hand sees every line sharp, and a few
- * seconds after they stop the list goes back to the sung line. Reduced motion or transparency
+ * pane, as the iPad and Apple TV do beside the cover, and again when the pane changes size. An
+ * instrumental gap is a line of its own (`LYRIC_GAP`). A reader who scrolls by hand sees every
+ * line sharp, and a few seconds after they stop the list goes back to the sung line. Reduced motion or transparency
  * keeps the dimming and drops the blur, and the line under the pointer or the keyboard is sharp. Lyrics with
  * word times light the sung line word by word (`SungWords`), and a line's translation is under it. Synced lines are
  * one stop for Tab, a list the arrow keys move through (Home and End go to the ends), and Enter
@@ -88,11 +88,27 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
   }
   useEffect(() => () => window.clearTimeout(resume.current), [])
 
+  // The box the lines scroll in. Its size says where the sung line belongs, and changes with the window.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  const [size, setSize] = useState('')
+  useEffect(() => {
+    if (!scroller) return
+    const observer = new ResizeObserver(() => setSize(`${scroller.clientWidth}x${scroller.clientHeight}`))
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [scroller])
+
+  // The lyrics the list was last put in place for, and the size it had then.
+  const placed = useRef<{ lines: typeof lines; size: string } | null>(null)
   useEffect(() => {
     // While the keyboard moves through the lines, or a reader scrolls, the list stays where they put it.
-    if (!visible || browsing) return
-    lineRefs.current[Math.max(0, active)]?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
-  }, [active, browsing, lines, shown, visible])
+    if (!visible || browsing || !scroller) return
+    // The list glides from line to line. New lyrics, or a new size, are put in place at once: there
+    // is nothing to glide from, and a browser may drop a glide begun as the page goes full screen.
+    const behavior = placed.current?.lines === lines && placed.current.size === size ? scrollBehavior() : 'auto'
+    placed.current = { lines, size }
+    lineRefs.current[Math.max(0, active)]?.scrollIntoView({ block: 'center', behavior })
+  }, [active, browsing, lines, scroller, shown, size, visible])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = cursor ?? tabStop
@@ -132,12 +148,14 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
         </Button>)}
       </div>}
       {/* The room above the first line and below the last is a share of the pane's own height, never of
-          the screen's, so it stays within the space between the title and the controls. */}
+          the screen's, so it stays within the space between the title and the controls. The pane places
+          the list itself: Chromium's scroll anchoring would move it by that room again going full screen. */}
       <div
+        ref={setScroller}
         onWheel={onReaderScroll}
         onTouchMove={onReaderScroll}
         className={cn(
-          'scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block after:block [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]',
+          'scrollbar-none min-h-0 flex-1 overflow-y-auto px-1 before:block after:block [overflow-anchor:none] [mask-image:linear-gradient(transparent,black_18%,black_82%,transparent)]',
           // Half the pane above and below synced lines, so the first and the last reach its middle too.
           lines.length ? 'before:h-1/2 after:h-1/2' : 'before:h-2/5 after:h-2/5',
         )}
