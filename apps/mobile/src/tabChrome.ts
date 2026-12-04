@@ -39,7 +39,9 @@ export function useTabChrome(): { contentInset: number } {
 }
 
 /** The pushed pages' floating buttons: the back button and the round buttons beside it. */
-const navButtonHeight = 44;
+export const navButtonHeight = 44;
+/** The room the system's tab bar takes in the middle of the top row of a wide iPad window. */
+const tabBarWidth = 280;
 
 function useBrowseWindow() {
   const { top } = useSafeAreaInsets();
@@ -48,11 +50,7 @@ function useBrowseWindow() {
   const windowed = Platform.OS === 'ios' && Platform.isPad && usesNativeTabs()
     && (width < screen.width || height < screen.height);
   // Window controls draw over the first row without contributing to the window's safe area.
-  return { top: windowed ? Math.max(top, navButtonHeight) : top, windowed };
-}
-
-export function useBrowseTopInset(): number {
-  return useBrowseWindow().top;
+  return { top: windowed ? Math.max(top, navButtonHeight) : top, width, windowed };
 }
 
 /**
@@ -61,17 +59,19 @@ export function useBrowseTopInset(): number {
  * On iPad the glass tab bar floats at the top of the page, inside its safe area. The buttons then
  * sit in the tab bar's row (`inTabBar`), at either side of it, as a system navigation bar's do
  * there, and the page keeps no room for them over its content. Elsewhere they float `gap` under
- * the safe area.
+ * the safe area. `contentTop` is where the page's content starts without them, and `side` the
+ * width either side of the tabs.
  */
-export function useFloatingNav(gap: number): { top: number; contentTop: number; inTabBar: boolean } {
-  const { top, windowed } = useBrowseWindow();
+export function useFloatingNav(gap: number): { top: number; contentTop: number; inTabBar: boolean; side: number } {
+  const { top, width, windowed } = useBrowseWindow();
+  const side = (width - tabBarWidth) / 2;
   // The status bar's inset. Inside a native tab the safe area also takes in a tab bar at the top.
   const statusBar = initialWindowMetrics?.insets.top ?? top;
   // None in a narrow window, where an iPad puts the tab bar at the bottom.
   const tabBar = top - statusBar;
   if (!windowed && Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() && tabBar >= navButtonHeight) {
     // The tab bar's glass starts right under the status bar and is as tall as the buttons.
-    return { top: statusBar, contentTop: top, inTabBar: true };
+    return { top: statusBar, contentTop: top, inTabBar: true, side };
   }
-  return { top: top + gap, contentTop: top, inTabBar: false };
+  return { top: top + gap, contentTop: top, inTabBar: false, side };
 }
