@@ -16,12 +16,13 @@ import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
+import { gutter, largeTextScale } from './gridLayout';
 import { stationSubtitle } from './pageText';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
 
-export const gutter = 22;
+export { gutter, largeTextScale };
 /**
  * How far a list of songs sits from the screen's edges. Less than the page's gutter, as in
  * Apple Music: a row pads its own number or cover in (`numberedRowLead`, `songRowLead`), so they line up
@@ -40,21 +41,6 @@ export const numberedRowLead = songRowLead - 4;
 export const albumTypeLabels: Record<AlbumSummary['type'], string> = {
   album: 'Album', ep: 'EP', single: 'Single', compilation: 'Compilation', live: 'Live', soundtrack: 'Soundtrack', other: 'Release',
 };
-/** From this text scale (the accessibility sizes) grids and tiles make room for the text. */
-export const largeTextScale = 1.6;
-/** From this one (the third accessibility size) a phone's grid has one column: in two, a one-word credit no longer fits. */
-const largestTextScale = 2.5;
-
-/**
- * Columns of a grid of tiles. At accessibility text sizes a phone shows two, wider, so a
- * title keeps more than its first few letters, and at the largest sizes one.
- */
-export function gridColumns(width: number, fontScale: number): number {
-  if (width >= 650) return fontScale >= largeTextScale ? 3 : 4;
-  if (fontScale >= largestTextScale) return 1;
-  return fontScale >= largeTextScale ? 2 : 3;
-}
-
 /**
  * How wide a rail's tiles are: `size`, or at accessibility text sizes most of the screen's
  * width, so a title wraps into words rather than letters and the next tile still peeks in.
