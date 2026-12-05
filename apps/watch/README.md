@@ -63,6 +63,23 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 | `TEST_RUNNER_SQUIRMY_DEVICE=<name>` | hand playback to that Connect device, control it, take it back |
 | `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>` | the album to download (Discovery in the demo library) |
 | `TEST_RUNNER_SQUIRMY_OFFLINE=1` | with the server stopped: play the downloaded album offline |
+| `TEST_RUNNER_SQUIRMY_PAIRED_PHONE=1` | the `PairingUITests`, on a watch simulator paired with an iPhone one (below) |
+
+### Testing with a paired iPhone
+
+Pair a watch simulator with an iPhone one (`xcrun simctl pair <watch> <iphone>`), boot both, build the iOS app
+(which embeds this one) and sign it in to a test server. `PairingUITests` then signs the watch in with the iPhone
+and moves playback to it; whether the iPhone app is in front, in the background or not running is yours to set up.
+What simulators do not do as devices do:
+
+- **Installing.** The paired watch may not install the embedded app by itself (`appconduitd` reports no free space
+  there). Install it with `xcrun simctl install <watch> <Squirmy.app>/Watch/SquirmyWatch.app`.
+- **Queued transfers.** The Simulator does not support `transferUserInfo`, so a download or sign-out from the
+  iPhone arrives only through the message sent while the watch app is open.
+- **A backgrounded iPhone app that plays nothing** is killed about a second after leaving the foreground:
+  the Simulator does not suspend an app with background audio, so WatchConnectivity reconnects in an app the
+  system believes suspended, and `filecoordinationd` kills it (`launchd_sim` logs who sent the signal). The next
+  message from the watch launches it again in the background. To keep it running there, have it playing.
 
 ## Test hooks (DEBUG builds only)
 
@@ -76,6 +93,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_PAIR=1` with `SQUIRMY_SERVER` | shows a pairing code and QR instead |
 | `SQUIRMY_ROUTE=<route>` | opens a screen once signed in |
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
+| `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
 
 With `simctl`, prefix them with `SIMCTL_CHILD_`. With XCUITest, set them in `launchEnvironment`.
 
@@ -407,8 +425,10 @@ next to `.webp`.
 
 ## WatchConnectivity
 
-Dictionaries with a type in `t`. `accountKey` is the server origin, then `|`, then the user id. The full protocol
-is in the watch app spec. The watch's side is `App/Connectivity/PhoneLink.swift`.
+Dictionaries with a type in `t`. `accountKey` is the server's address as the iPhone app writes it (no trailing
+slash, scheme and host in lower case, with any path a reverse proxy serves it under), then `|`, then the user id.
+The watch's side is `App/Connectivity/PhoneLink.swift`, the iPhone's `apps/mobile/modules/watch` and
+`apps/mobile/src/watch`.
 
 | Direction | Message | Answer |
 |---|---|---|
@@ -417,4 +437,11 @@ is in the watch app spec. The watch's side is `App/Connectivity/PhoneLink.swift`
 | watch → phone | `{t:"phone.wake"}` | `{ok, deviceId, name}` once the phone's session is connected |
 | watch → phone (context) | `{t:"watch.status", signedIn, accountKey, serverUrl, username, deviceId, downloads:[{kind,id,title,done,total,bytes,state}], storageBytes}` | |
 | phone → watch (context) | `{t:"phone.context", signedIn, accountKey, serverUrl, userId, username, deviceId, deviceName}` | a watch signed in through the phone signs out with it |
-| phone → watch (message or user info) | `{t:"download.add", accountKey, kind, id, title}`, `{t:"download.remove", accountKey, kind, id}`, `{t:"signOut", accountKey}` | ignored for another account |
+| phone → watch (user info, and a message while the watch app is open) | `{t:"download.add", accountKey, kind, id, title, sentAt}`, `{t:"download.remove", accountKey, kind, id, sentAt}`, `{t:"signOut", accountKey, sentAt}` | ignored for another account |
+
+The two copies of a command carry the same `sentAt` (seconds since 1970). `PhoneInbox` carries out each one once
+and drops one older than what it already took for the same item, so a queued download cannot undo a later removal.
+Downloads that arrive while the watch is signed out wait for their account to sign in; those for another account
+than the one signed in are ignored. A download whose song list cannot be read yet (offline, or the app launched
+just to receive it) is kept and read later (`DownloadService.request`). `phone.context` also names the watch app's
+installation (`watchInstallation`, which the watch ignores), so a reinstalled watch app is sent a context again.

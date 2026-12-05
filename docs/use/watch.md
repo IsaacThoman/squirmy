@@ -23,9 +23,9 @@ Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings
 
 ## Downloading from your iPhone
 
-While a watch with Squirmy is paired, the ⋯ menu of an album, a playlist, a mix and Liked Songs in the iOS app has **Download to Apple Watch**. The watch downloads it straight from your server, at its own pace: you don't need to keep either app open, and a request made while the watch is away waits for it. Once it is on the watch, the same menu says **Remove from Apple Watch**. Downloaded playlists and Liked Songs stay up to date as they change.
+While a watch with Squirmy is paired, the ⋯ menu of an album, a playlist, a mix and Liked Songs in the iOS app has **Download to Apple Watch**. The watch downloads it straight from your server, at its own pace: you don't need to keep either app open, and a request made while the watch is away or signed out waits for it. Once it is on the watch, the same menu says **Remove from Apple Watch**. Downloaded playlists and Liked Songs stay up to date as they change.
 
-The menu is not offered while the watch is signed in to another account: the watch only takes downloads for the account it uses.
+The menu is not offered while the watch is signed in to another account: the watch only takes downloads for the account it uses, and requests still waiting when it signs in to another are forgotten.
 
 ## Apple Watch in the iOS app's Settings
 
@@ -43,7 +43,7 @@ The watch lists your iPhone among your devices even when Squirmy isn't open on i
 
 ## Building it yourself
 
-The watch app is in `apps/watch` and is embedded in the iOS app when you build that ([The iOS app](./ios.md#getting-the-app)). Its bundle identifiers follow the iOS app's: `<bundle id>.watchkitapp` for the app and `<bundle id>.watchkitapp.widgets` for its complications, which share the iOS app's App Group, `group.<bundle id>`, when the [widgets](./ios.md#building-with-widgets) are on. Xcode's automatic signing registers both with your team.
+The watch app is in `apps/watch` and is embedded in the iOS app when you build that ([The iOS app](./ios.md#getting-the-app)). Its bundle identifiers follow the iOS app's: `<bundle id>.watchkitapp` for the app and `<bundle id>.watchkitapp.widgets` for its complications, and the two share an App Group on the watch, `group.<bundle id>.watch`, when the [widgets](./ios.md#building-with-widgets) are on. Xcode's automatic signing registers both with your team.
 
 To build the iOS app without the watch app, prebuild with `SQUIRMY_IOS_WATCH=0`:
 
