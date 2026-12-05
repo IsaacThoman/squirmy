@@ -15,6 +15,17 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.isaacthoman.squirmy.watch</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>squirmy-watch</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Squirmy connects to your music server on your local network.</string>
 </dict>
