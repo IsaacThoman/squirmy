@@ -57,6 +57,7 @@ final class AppModel {
   @ObservationIgnored private var pairingTask: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var statusTask: Task<Void, Never>?
+  @ObservationIgnored private let nowPlaying = NowPlayingPublisher()
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -318,13 +319,18 @@ final class AppModel {
       self.tracks?.apply(changes)
       Task { await self.cache?.apply(changes) }
     })
-    subscriptions.append(session.subscribe { [weak self] _ in self?.scheduleSave() })
+    subscriptions.append(session.subscribe { [weak self] _ in
+      guard let self else { return }
+      self.scheduleSave()
+      self.nowPlaying.update(self)
+    })
 
     playback.attach(client: session, tracks: tracks, baseURL: account.serverURL)
     downloads.attach(account: account, cache: cache, tracks: tracks)
     session.start()
     socket.start()
     phase = .ready
+    nowPlaying.update(self)
     if settings.autoOpenNowPlaying, session.snapshot.session.current != nil, session.snapshot.session.playing, route == nil { route = .nowPlaying }
     sendPhoneStatus()
 
@@ -349,6 +355,7 @@ final class AppModel {
     socket?.stop()
     playback.detach()
     downloads.detach(wipe: wipe)
+    nowPlaying.clear()
     if let cache { Task { await cache.store.clear() } }
     if wipe, let folder = stateFolder { try? FileManager.default.removeItem(at: folder) }
     tracks?.clear()
