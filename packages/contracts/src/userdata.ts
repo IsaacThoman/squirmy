@@ -444,3 +444,15 @@ export const WantItem = z.discriminatedUnion('type', [
 export type WantItem = z.infer<typeof WantItem>
 export const WantPage = page(WantItem)
 export type WantPage = z.infer<typeof WantPage>
+
+/** `PUT/DELETE /me/cache-pins/:type/:id`: pin an item in the provider cache so eviction never deletes it. */
+export const CachePinEntityType = z.enum(['album', 'track', 'playlist'])
+export type CachePinEntityType = z.infer<typeof CachePinEntityType>
+
+/** `GET /me/cache-pins`: ids the viewer pinned in the server cache. Empty while cache pins are off. */
+export const CachePinsResponse = z.object({
+  albumIds: z.array(Id),
+  trackIds: z.array(Id),
+  playlistIds: z.array(Id),
+})
+export type CachePinsResponse = z.infer<typeof CachePinsResponse>
