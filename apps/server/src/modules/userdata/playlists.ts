@@ -311,6 +311,7 @@ export async function deletePlaylist(userId: string, id: string): Promise<void> 
     const row = await lockOwned(tx, userId, id)
     const members = await collaboratorIds(tx, id)
     await tx.delete(playlists).where(eq(playlists.id, id))
+    await tx.execute(sql`delete from cache_pins where entity_type = 'playlist' and entity_id = ${id}`)
     return { row, members }
   })
   // Before the lists: a page open on it closes rather than keep showing the old copy.

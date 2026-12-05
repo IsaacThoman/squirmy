@@ -987,6 +987,8 @@ export const queryKeys = {
   playlistFolders: () => ['playlists', 'folders'] as const,
   history: () => ['history'] as const,
   wants: () => ['wants'] as const,
+  /** The user's cache pins (`GET /me/cache-pins`). */
+  cachePins: () => ['cache-pins'] as const,
   /** The user's blocked artists (`GET /me/blocked-artists`). */
   blockedArtists: () => ['blocked-artists'] as const,
   search: () => ['search'] as const,
