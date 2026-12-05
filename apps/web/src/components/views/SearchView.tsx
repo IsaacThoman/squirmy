@@ -27,6 +27,7 @@ import { pillClass } from '@/components/ui/tabs'
 import { albumPresentation, canFetch, genreColor, isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useOffline } from '@/offline/context'
 import { useViewer } from '@/player/on-demand-context'
 import { useJamRights, usePlayerControls, useTrackPlayback } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
@@ -247,6 +248,7 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
   const rights = useJamRights()
   const resultMenu = useResultMenus()
   const viewer = useViewer()
+  const offline = useOffline()
   const navigate = useNavigate()
   // Songs found can be picked with ⌘/Ctrl-click and Shift-click, as in a track list, across the
   // list and its Credits section; a click plays one.
@@ -291,6 +293,8 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
           wanted: actions.isWanted?.(track),
           playlists: actions.playlists,
           canShare: actions.canShare,
+          canDownloadFile: actions.canDownloadFile,
+          offline,
           ratings: actions.ratings,
           act: action => actions.onAction(action, track, songIndex!),
           navigate: to => void navigate(to),

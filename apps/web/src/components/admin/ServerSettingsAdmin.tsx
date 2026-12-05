@@ -1,4 +1,4 @@
-import { UpdateServerSettings, type LibraryRoot, type NewAccounts, type ServerSettings, type SsoTestResult } from '@squirmy/contracts'
+import { UpdateServerSettings, type FileDownloads, type LibraryRoot, type NewAccounts, type ServerSettings, type SsoTestResult } from '@squirmy/contracts'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -64,6 +64,9 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
             <DraftField id="server-name" field="serverName" value={settings.serverName} schema={UpdateServerSettings} onSave={onSave} className="w-64" />
           </Row>
           {toggle('wantlistEnabled', 'Wantlist', 'Lets people keep a list of music the server does not have yet. Off hides it everywhere; wants are kept for when it is back on.')}
+          <SettingRow label="File downloads" description={fileDownloadNotes[settings.fileDownloads]}>
+            {save => <Select label="File downloads" className="w-44" value={settings.fileDownloads} options={fileDownloadOptions} onValueChange={value => void save(() => onSave({ fileDownloads: value }))} />}
+          </SettingRow>
         </Section>
 
         <AccountSettings settings={settings} onSave={onSave} toggle={toggle} />
@@ -117,6 +120,18 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
       {editing && <SecretDialog secret={editing} isSet={secretSet(settings, editing)} onOpenChange={open => { if (!open) setEditing(null) }} onSave={onSave} />}
     </div>
   )
+}
+
+const fileDownloadOptions = [
+  { value: 'off', label: 'Off' },
+  { value: 'admins', label: 'Admins only' },
+  { value: 'all', label: 'Everyone' },
+] as const
+
+const fileDownloadNotes: Record<FileDownloads, string> = {
+  off: 'The web app does not offer saving audio files to disk. Offline downloads in the apps keep working.',
+  admins: 'Admins can download original song files from the web app. Offline downloads keep working for everyone.',
+  all: 'Anyone signed in can download original song files from the web app.',
 }
 
 const newAccountOptions = [
