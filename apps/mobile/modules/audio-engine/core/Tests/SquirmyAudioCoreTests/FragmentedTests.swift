@@ -5,7 +5,7 @@ import XCTest
 /// boundaries with the descriptor's numbers, seeks inside a stream, and a seek past what has
 /// arrived of a transcode still being sent.
 final class FragmentedTests: XCTestCase {
-  private let profiles = ["flac_mp4", "opus_mp4_192", "opus_mp4_96", "aac_mp4_256", "aac_mp4_128"]
+  private let profiles = ["flac_mp4", "opus_mp4_192", "opus_mp4_96", "aac_mp4_256", "aac_mp4_160"]
   private var directory: URL!
 
   override func setUp() {

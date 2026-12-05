@@ -22,17 +22,19 @@ describe('profile decisions', () => {
 
   it.each<[string, Parameters<typeof chooseProfile>[0], StreamQuality, ReadonlySet<string>, string]>([
     ['lossless original, browser', flac, 'original', browser, 'original'],
-    ['lossless high', flac, 'high', browser, 'aac_256'],
-    ['lossless data saver with opus', flac, 'data_saver', browser, 'opus_128'],
+    ['lossless high with opus', flac, 'high', browser, 'opus_192'],
+    ['lossless high without opus', flac, 'high', avPlayer, 'aac_256'],
+    ['lossless data saver with opus', flac, 'data_saver', browser, 'opus_96'],
     ['lossless data saver without opus', flac, 'data_saver', avPlayer, 'mp3_192'],
     ['lossless original, client without flac', flac, 'original', parseCodecs('aac,mp3'), 'aac_256'],
+    ['lossless original, opus client without flac', flac, 'original', parseCodecs('opus,aac,mp3'), 'opus_192'],
     ['alac original on AVPlayer', alac, 'original', avPlayer, 'original'],
     ['alac original, mp3-only client', alac, 'original', legacy, 'mp3_320'],
     ['192k mp3 asked high: already enough', mp3(192), 'high', browser, 'original'],
-    ['320k mp3 asked high: smaller transcode', mp3(320), 'high', browser, 'aac_256'],
+    ['320k mp3 asked high: smaller transcode', mp3(320), 'high', browser, 'opus_192'],
     ['192k mp3 data saver without opus: already enough', mp3(192), 'data_saver', avPlayer, 'original'],
-    ['192k mp3 data saver with opus', mp3(192), 'data_saver', browser, 'opus_128'],
-    ['128k mp3 data saver with opus: already enough', mp3(128), 'data_saver', browser, 'original'],
+    ['192k mp3 data saver with opus', mp3(192), 'data_saver', browser, 'opus_96'],
+    ['96k mp3 data saver with opus: already enough', mp3(96), 'data_saver', browser, 'original'],
     ['160k vorbis on AVPlayer, high: smallest profile that holds it', vorbis(160), 'high', avPlayer, 'mp3_192'],
     ['96k vorbis on an aac-only client', vorbis(96), 'original', parseCodecs('aac'), 'aac_256'],
     ['320k vorbis on AVPlayer', vorbis(320), 'original', avPlayer, 'aac_256'],
@@ -48,10 +50,11 @@ describe('profile decisions', () => {
     expect(chooseProfile(mp3(320), 'original', parseCodecs('aac'), { containers })).toBe('aac_mp4_256')
     expect(chooseProfile(mp3(128), 'high', mse, { containers })).toBe('original')
     expect(chooseProfile(mp3(320), 'high', mse, { containers })).toBe('aac_mp4_256')
+    expect(chooseProfile(flac, 'data_saver', mse, { containers, engine: 'mse' })).toBe('aac_mp4_160')
     expect(chooseProfile(flac, 'original', mse, { containers })).toBe('copy_mp4')
     expect(chooseProfile(alac, 'original', mse, { containers })).toBe('flac_mp4')
     expect(chooseProfile(alac, 'original', avPlayer, { containers, engine: 'native' })).toBe('original')
-    expect(chooseProfile(flac, 'data_saver', avPlayer, { containers, engine: 'native' })).toBe('aac_mp4_256')
+    expect(chooseProfile(flac, 'data_saver', avPlayer, { containers, engine: 'native' })).toBe('aac_mp4_160')
     expect(chooseProfile({ ...vorbis(96), codec: 'Opus' }, 'original', parseCodecs('aac,opus'), { containers, engine: 'mse' })).toBe('aac_mp4_256')
   })
 
