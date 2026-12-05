@@ -73,6 +73,7 @@ struct RouteDestination: View {
     case .playlist(let id): PlaylistView(id: id)
     case .mix(let id): MixView(id: id)
     case .signIn: OnboardingView()
+    case .browse(let route): BrowseDestination(route: route)
     case .nowPlaying, .queue, .devices, .lyrics: EmptyView()
     }
   }

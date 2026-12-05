@@ -1,199 +1,198 @@
 import SwiftUI
 
 /**
- * The Library's lists and a plain song list the detail stubs share. Working stubs until the
- * designed screens replace them.
+ * The Library's lists: Playlists, Artists, Albums and Songs. Each pages in from the server as
+ * the crown nears its end (a library may hold thousands), shows the saved pages offline, and
+ * sorts where the server can (the choice is remembered). Every row has its menu.
  */
-struct LikedSongsView: View {
-  var body: some View {
-    TrackListView(title: "Liked Songs", endpoint: .likedTracks(limit: 200), context: .liked, download: (.liked, likedSongsId), menu: .liked())
-  }
-}
-
-struct SongsView: View {
-  var body: some View {
-    TrackListView(title: "Songs", endpoint: .libraryTracks(limit: 200), context: PlaybackContext(type: .other, title: "Songs"))
-  }
-}
-
 struct PlaylistsView: View {
   @Environment(AppModel.self) private var app
-  @State private var playlists = Loader<Page<PlaylistSummary>>()
+  @State private var playlists = PagedLoader<PlaylistSummary> { .playlists(limit: 100, cursor: $0) }
+  @State private var creating = false
 
   var body: some View {
     List {
-      ForEach(playlists.value?.items ?? []) { playlist in
-        NavigationLink(value: Route.playlist(playlist.id)) {
-          HStack(spacing: 8) {
-            CoverView(artwork: playlist.artworks.first, points: 34, cornerRadius: Theme.thumbRadius, symbol: "music.note.list").frame(width: 34, height: 34)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(playlist.name).lineLimit(2)
-              Text(plural(playlist.trackCount, "song")).font(.footnote).foregroundStyle(Theme.secondary)
-            }
+      if !app.isOffline {
+        TextFieldLink(prompt: Text("Playlist name")) {
+          HStack(spacing: 9) {
+            Image(systemName: "plus")
+              .font(.system(size: 16, weight: .semibold))
+              .foregroundStyle(Theme.accent)
+              .frame(width: 38, height: 38)
+              .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text("New Playlist").foregroundStyle(Theme.text)
+            Spacer(minLength: 0)
+            if creating { ProgressView().controlSize(.small).frame(width: 20) }
           }
+        } onSubmit: { name in
+          Task { await create(name) }
+        }
+        .accessibilityIdentifier("newPlaylist")
+      }
+      ForEach(playlists.items) { playlist in
+        NavigationLink(value: Route.playlist(playlist.id)) {
+          CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks))
         }
         .actionMenu(.playlist(playlist))
+        .onAppear { playlists.appeared(playlist, app) }
       }
-      ListLoadState(loader: playlists) { await playlists.load(app, .playlists(limit: 200), refresh: true) }
+      LoadMoreRow(loader: playlists)
+      LoadState(
+        isLoading: playlists.isLoading, error: playlists.error, isEmpty: playlists.isEmpty,
+        empty: EmptyStateView(title: "No playlists yet", message: "Make one here, or on your iPhone.", symbol: "music.note.list")
+      ) { Task { await playlists.load(app, refresh: true) } }
     }
-    .navigationTitle("Playlists")
-    .task { await playlists.load(app, .playlists(limit: 200)) }
+    .browseTitle("Playlists")
+    .task { await playlists.load(app) }
+    .refreshable { await playlists.load(app, refresh: true) }
+  }
+
+  private func create(_ name: String) async {
+    creating = true
+    defer { creating = false }
+    if await app.createPlaylist(named: name, adding: []) {
+      app.notice = Notice("Made “\(name.trimmingCharacters(in: .whitespaces))”", kind: .success, symbol: "music.note.list")
+      Haptics.success()
+      await playlists.load(app, refresh: true)
+    }
   }
 }
 
 struct ArtistsView: View {
   @Environment(AppModel.self) private var app
-  @State private var artists = Loader<Page<ArtistSummary>>()
+  @AppStorage("library.sort.artists") private var sort = LibraryListSort.title
+  @State private var artists = PagedLoader<ArtistSummary> { .libraryArtists(sort: .title, limit: 100, cursor: $0) }
 
   var body: some View {
     List {
-      ForEach(artists.value?.items ?? []) { artist in
+      SortPicker(sort: $sort, options: [.title, .recent])
+      ForEach(artists.items) { artist in
         NavigationLink(value: Route.artist(artist.id)) {
-          HStack(spacing: 8) {
-            CoverView(artwork: artist.image, points: 34, circle: true, symbol: "music.mic").frame(width: 34, height: 34)
-            Text(artist.name).lineLimit(2)
-          }
+          CollectionRow(title: artist.name, faded: artist.blocked, art: .portrait(artist.image))
         }
         .actionMenu(.artist(artist))
+        .onAppear { artists.appeared(artist, app) }
       }
-      ListLoadState(loader: artists) { await artists.load(app, .libraryArtists(limit: 200), refresh: true) }
+      LoadMoreRow(loader: artists)
+      LoadState(
+        isLoading: artists.isLoading, error: artists.error, isEmpty: artists.isEmpty,
+        empty: EmptyStateView(title: "No artists yet", message: "Heart an artist, or a song or album of theirs.", symbol: "music.mic")
+      ) { Task { await artists.load(app, refresh: true) } }
     }
-    .navigationTitle("Artists")
-    .task { await artists.load(app, .libraryArtists(limit: 200)) }
+    .browseTitle("Artists")
+    .task(id: sort) {
+      let sort = sort.server
+      await artists.reset(app) { .libraryArtists(sort: sort, limit: 100, cursor: $0) }
+    }
+    .refreshable { await artists.load(app, refresh: true) }
   }
 }
 
 struct AlbumsView: View {
   @Environment(AppModel.self) private var app
-  @State private var albums = Loader<Page<AlbumSummary>>()
+  @AppStorage("library.sort.albums") private var sort = LibraryListSort.title
+  @State private var albums = PagedLoader<AlbumSummary> { .collectionAlbums(sort: .title, limit: 100, cursor: $0) }
 
   var body: some View {
     List {
-      ForEach(albums.value?.items ?? []) { album in
+      SortPicker(sort: $sort, options: [.title, .artist, .recent, .year])
+      ForEach(albums.items) { album in
         NavigationLink(value: Route.album(album.id)) {
-          HStack(spacing: 8) {
-            CoverView(artwork: album.artwork, points: 34, cornerRadius: Theme.thumbRadius).frame(width: 34, height: 34)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(album.title).lineLimit(2)
-              Text(album.artistCredit).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1)
-            }
-          }
+          CollectionRow(
+            title: album.title, subtitle: sort == .year ? [album.year.map(String.init), album.artistCredit].compactMap { $0 }.joined(separator: " · ") : album.artistCredit,
+            download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork)
+          )
         }
         .accessibilityLabel("\(album.title), \(album.artistCredit)")
         .actionMenu(.album(album))
+        .onAppear { albums.appeared(album, app) }
       }
-      ListLoadState(loader: albums) { await albums.load(app, .collectionAlbums(sort: .title, limit: 200), refresh: true) }
+      LoadMoreRow(loader: albums)
+      LoadState(
+        isLoading: albums.isLoading, error: albums.error, isEmpty: albums.isEmpty,
+        empty: EmptyStateView(title: "No albums yet", message: "Heart an album and it’s here.", symbol: "square.stack")
+      ) { Task { await albums.load(app, refresh: true) } }
     }
-    .navigationTitle("Albums")
-    .task { await albums.load(app, .collectionAlbums(sort: .title, limit: 200)) }
+    .browseTitle("Albums")
+    .task(id: sort) {
+      let sort = sort.server
+      await albums.reset(app) { .collectionAlbums(sort: sort, limit: 100, cursor: $0) }
+    }
+    .refreshable { await albums.load(app, refresh: true) }
   }
 }
 
-/**
- * A list of songs that plays from the one tapped with the list as its context: Liked Songs,
- * Songs, and the detail stubs. Each row has its menu.
- */
-struct TrackListView: View {
-  let title: String
-  let endpoint: Endpoint<Page<TrackSummary>>
-  let context: PlaybackContext
-  var download: (DownloadKind, String)?
-  var menu: MenuSubject?
+struct SongsView: View {
   @Environment(AppModel.self) private var app
-  @State private var tracks = Loader<Page<TrackSummary>>()
+  @AppStorage("library.sort.songs") private var sort = LibraryListSort.recent
+  @State private var songs = PagedLoader<TrackSummary> { .libraryTracks(sort: .recent, limit: 100, cursor: $0) }
+
+  private let context = PlaybackContext(type: .other, title: "Songs")
 
   var body: some View {
-    let items = tracks.value?.items ?? []
+    let tracks = songs.items
     List {
-      if !items.isEmpty {
-        PlayShuffleRow(tracks: items, context: context)
-      }
-      ForEach(Array(items.enumerated()), id: \.element.id) { index, track in
-        Button { app.play(items, from: index, context: context) } label: { SongRow(track: track) }
+      if !tracks.isEmpty { PlayShuffleButtons(tracks: tracks, context: context) }
+      SortPicker(sort: $sort, options: [.recent, .title, .artist])
+      ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+        Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: track) }
           .actionMenu(.track(track))
           .accessibilityIdentifier("track-\(index)")
+          .onAppear { songs.appeared(track, app) }
       }
-      if let download { DownloadRow(kind: download.0, id: download.1, title: title) }
-      ListLoadState(loader: tracks, emptyTitle: "No songs yet") { await tracks.load(app, endpoint, refresh: true) }
+      LoadMoreRow(loader: songs)
+      LoadState(
+        isLoading: songs.isLoading, error: songs.error, isEmpty: songs.isEmpty,
+        empty: EmptyStateView(title: "No songs yet", message: "Heart a song and it’s here.", symbol: "music.note")
+      ) { Task { await songs.load(app, refresh: true) } }
     }
-    .navigationTitle(title)
-    .toolbar {
-      if let menu { ToolbarItem(placement: .bottomBar) { HStack { Spacer(); MenuButton(menu) } } }
+    .browseTitle("Songs")
+    .task(id: sort) {
+      let sort = sort.server
+      await songs.reset(app) { .libraryTracks(sort: sort, limit: 100, cursor: $0) }
     }
-    .task { await tracks.load(app, endpoint) }
+    .refreshable { await songs.load(app, refresh: true) }
   }
 }
 
-/// Play and Shuffle, side by side, at the top of a song list.
-struct PlayShuffleRow: View {
-  let tracks: [TrackSummary]
-  let context: PlaybackContext
-  @Environment(AppModel.self) private var app
+/// How a Library list is sorted, in the iPhone app's words.
+enum LibraryListSort: String, CaseIterable, Identifiable {
+  case recent, title, artist, year
 
-  var body: some View {
-    HStack(spacing: 6) {
-      Button { app.play(tracks, context: context) } label: { Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity) }
-        .buttonStyle(.glassProminent)
-        .tint(Theme.accent)
-        .foregroundStyle(Theme.onAccent)
-        .accessibilityIdentifier("playAlbum")
-      Button { app.play(tracks, context: context, shuffle: true) } label: { Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity) }
-        .buttonStyle(.glass)
-        .accessibilityIdentifier("shuffle")
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .recent: "Recently Added"
+    case .title: "Title"
+    case .artist: "Artist"
+    case .year: "Year"
     }
-    .labelStyle(.iconOnly)
-    .listRowBackground(Color.clear)
   }
-}
 
-/// Download, its progress, or Remove, for a whole list.
-struct DownloadRow: View {
-  let kind: DownloadKind
-  let id: String
-  let title: String
-  @Environment(AppModel.self) private var app
-
-  var body: some View {
-    if let progress = app.downloads.progress(kind, id) {
-      HStack {
-        DownloadGlyph(state: DownloadState(progress), color: Theme.accent, size: 16)
-        Text(progress.state == .done ? "Downloaded" : "\(progress.done) of \(progress.total)")
-          .font(.footnote)
-          .foregroundStyle(Theme.secondary)
-          .accessibilityIdentifier("downloadState")
-          .accessibilityValue("\(progress.state.rawValue) \(progress.done)/\(progress.total)")
-        Spacer()
-        Button("Remove", role: .destructive) { app.removeDownload(kind, id) }
-          .font(.footnote)
-          .buttonStyle(.borderless)
-      }
-    } else {
-      Button { Task { await app.download(kind, id, title: title) } } label: {
-        NavigationRow(title: "Download", symbol: "arrow.down.circle")
-      }
-      .accessibilityIdentifier("download")
+  var server: LibrarySort {
+    switch self {
+    case .recent: .recent
+    case .title: .title
+    case .artist: .artist
+    case .year: .year
     }
   }
 }
 
-/// A list's loading, empty and error rows.
-struct ListLoadState<Value: Decodable & Sendable>: View {
-  let loader: Loader<Value>
-  var emptyTitle = "Nothing here yet"
-  let retry: () async -> Void
+/// The first row of a sortable list: "Sort · Title", which opens the choices.
+private struct SortPicker: View {
+  @Binding var sort: LibraryListSort
+  let options: [LibraryListSort]
 
   var body: some View {
-    Group {
-      if loader.value == nil {
-        if let error = loader.error {
-          EmptyStateView.failed(error) { Task { await retry() } }
-        } else {
-          SkeletonRows(count: 4)
-        }
-      } else if let page = loader.value as? Page<TrackSummary>, page.items.isEmpty {
-        EmptyStateView(title: emptyTitle)
-      }
+    Picker(selection: $sort) {
+      ForEach(options) { option in Text(option.label).tag(option) }
+    } label: {
+      Label("Sort", systemImage: "arrow.up.arrow.down")
     }
-    .listRowBackground(Color.clear)
+    .pickerStyle(.navigationLink)
+    .sensoryFeedback(.selection, trigger: sort)
+    .accessibilityIdentifier("sort")
   }
 }

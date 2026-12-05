@@ -1,40 +1,139 @@
 import SwiftUI
 
-/// An album. A working stub until the designed page replaces it: its songs, play, shuffle, download.
+/**
+ * An album, as Apple's album page on the watch: the cover with Play and the "…", then its
+ * songs (numbers, the playing one moving, gray ones that cannot play), Shuffle, the heart and
+ * Download above them, and under them the details, more by the artist and other versions.
+ */
 struct AlbumView: View {
   let id: String
   @Environment(AppModel.self) private var app
   @State private var album = Loader<AlbumDetail>()
 
   var body: some View {
-    List {
-      if let album = album.value {
-        HStack(spacing: 8) {
-          CoverView(artwork: album.artwork, points: 52, cornerRadius: 8).frame(width: 52, height: 52)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(album.title).font(.headline).lineLimit(2)
-            Text(album.artistCredit).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1)
-          }
-        }
-        .listRowBackground(Color.clear)
-        PlayShuffleRow(tracks: album.tracks, context: .album(album.summary))
-        ForEach(Array(album.tracks.enumerated()), id: \.element.id) { index, track in
-          Button { app.play(album.tracks, from: index, context: .album(album.summary)) } label: {
-            SongRow(track: track, leading: .number(track.position), showsSubtitle: track.artistCredit != album.artistCredit)
-          }
-          .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(albumId: album.id)))
-          .accessibilityIdentifier("track-\(index)")
-        }
-        DownloadRow(kind: .album, id: album.id, title: album.title)
-      }
-      ListLoadState(loader: album) { await album.load(app, .album(id), refresh: true) }
-    }
-    .navigationTitle(album.value?.title ?? "Album")
-    .toolbar {
+    Group {
       if let value = album.value {
-        ToolbarItem(placement: .bottomBar) { HStack { Spacer(); MenuButton(.album(value.summary)) } }
+        let palette = ArtworkPalette.of(value.artwork)
+        DetailPager(palette: palette) {
+          HeroPage(
+            title: value.title, subtitle: value.artistCredit, explicit: value.tracks.contains { $0.explicit == true }, palette: palette,
+            canPlay: value.tracks.contains(where: app.canPlay), play: { app.play(value.tracks, context: .album(value.summary)) },
+            menu: .album(value.summary)
+          ) {
+            CoverView(artwork: value.artwork, points: 140, cornerRadius: 0)
+          }
+        } content: {
+          AlbumSongs(album: value, loader: album)
+        }
+      } else if let error = album.error {
+        ScrollView { EmptyStateView.loadFailed(error) { Task { await album.load(app, .album(id), refresh: true) } } }
+      } else {
+        HeroSkeleton()
       }
     }
     .task { await album.load(app, .album(id)) }
+  }
+}
+
+/// The album's second page: songs by disc, then Shuffle, the heart and Download, details, more by the artist, versions.
+private struct AlbumSongs: View {
+  let album: AlbumDetail
+  let loader: Loader<AlbumDetail>
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let tracks = album.tracks
+    let context = PlaybackContext.album(album.summary)
+    let discs = album.discs.filter { !$0.tracks.isEmpty }
+    List {
+      ForEach(discs, id: \.disc) { disc in
+        Section {
+          ForEach(disc.tracks) { track in
+            let index = tracks.firstIndex(of: track) ?? 0
+            Button { app.play(tracks, from: index, context: context) } label: {
+              SongRow(track: track, leading: .number(track.position), subtitle: track.artistCredit, showsSubtitle: track.artistCredit != album.artistCredit)
+            }
+            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(albumId: album.id)))
+            .accessibilityIdentifier("track-\(index)")
+          }
+        } header: {
+          if discs.count > 1 { BrowseHeader(title: disc.title.map { "Disc \(disc.disc): \($0)" } ?? "Disc \(disc.disc)") }
+        }
+      }
+      AlbumActions(album: album, loader: loader)
+      DownloadStatusRow(kind: .album, id: album.id, title: album.title)
+      DetailsFooter(lines: details)
+      if let more = album.moreBy, !more.albums.isEmpty {
+        Section {
+          ForEach(more.albums.prefix(4)) { other in
+            NavigationLink(value: Route.album(other.id)) {
+              CollectionRow(title: other.title, subtitle: other.kindAndYear, download: app.downloadState(.album, other.id), faded: other.isFaded(app), art: .cover(other.artwork))
+            }
+            .actionMenu(.album(other))
+          }
+          if more.albums.count > 4 {
+            SeeAllLink(route: .artist(more.artist.id), label: "See All", subject: "by \(more.artist.name)").listRowBackground(Color.clear)
+          }
+        } header: {
+          BrowseHeader(title: "More by \(more.artist.name)")
+        }
+      }
+      if !album.versions.isEmpty {
+        Section {
+          ForEach(album.versions) { version in
+            NavigationLink(value: Route.album(version.id)) {
+              CollectionRow(title: version.title, subtitle: version.kindAndYear, faded: version.isFaded(app), art: .cover(version.artwork))
+            }
+            .actionMenu(.album(version))
+          }
+        } header: {
+          BrowseHeader(title: "Other Versions")
+        }
+      }
+    }
+    .refreshable { await loader.load(app, .album(album.id), refresh: true) }
+  }
+
+  private var details: [String] {
+    var lines = ["\(plural(album.tracks.count, "song")), \(formatTotalDuration(album.durationMs > 0 ? album.durationMs : album.tracks.reduce(0) { $0 + $1.durationMs }))"]
+    if let date = album.releaseDate.flatMap(Self.formatDate) ?? album.year.map(String.init) { lines.append(date) }
+    if let label = album.label, !label.isEmpty { lines.append(label) }
+    if !album.genres.isEmpty { lines.append(album.genres.prefix(3).joined(separator: ", ")) }
+    return lines
+  }
+
+  /// "2019-08-02" → "2 August 2019" in the watch's language; a bare year stays as it is.
+  private static func formatDate(_ text: String) -> String? {
+    let parser = DateFormatter()
+    parser.locale = Locale(identifier: "en_US_POSIX")
+    parser.dateFormat = "yyyy-MM-dd"
+    guard let date = parser.date(from: String(text.prefix(10))) else { return text.count == 4 ? text : nil }
+    return date.formatted(date: .long, time: .omitted)
+  }
+}
+
+/// Shuffle, the heart and Download, under an album's songs.
+private struct AlbumActions: View {
+  let album: AlbumDetail
+  let loader: Loader<AlbumDetail>
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    HStack(spacing: 6) {
+      PageActionButton(symbol: "shuffle", label: "Shuffle \(album.title)") {
+        app.play(album.tracks, context: .album(album.summary), shuffle: true)
+      }
+      .disabled(!album.tracks.contains(where: app.canPlay))
+      .accessibilityIdentifier("shuffle")
+      HeartButton(liked: album.liked, title: album.title) { liked in
+        loader.update { $0.liked = liked }
+        let saved = await app.setLiked(.album, album.id, liked)
+        if !saved { loader.update { $0.liked = !liked } }
+        return saved
+      }
+      DownloadButton(kind: .album, id: album.id, title: album.title)
+    }
+    .listRowBackground(Color.clear)
+    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
   }
 }

@@ -67,6 +67,13 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 | `TEST_RUNNER_SQUIRMY_OFFLINE=1` | with the server stopped: play the downloaded album offline |
 | `TEST_RUNNER_SQUIRMY_PAIRED_PHONE=1` | the `PairingUITests`, on a watch simulator paired with an iPhone one (below) |
 
+`UITests/BrowseUITests.swift` needs the same three variables and covers browsing: an album from the Library,
+played; a search, its See All and a song from it; a download from an album's page, listed in Downloads, and a
+swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches for (default "Pale") and
+`TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>` the album it downloads (default the demo library's "Afterglow Drive").
+For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the server, then run it with
+`TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
+
 ### Testing with a paired iPhone
 
 Pair a watch simulator with an iPhone one (`xcrun simctl pair <watch> <iphone>`), boot both, build the iOS app
@@ -99,6 +106,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_TWO_FACTOR_CODE` | answers the two-factor question that sign-in asks |
 | `SQUIRMY_PAIR=1` with `SQUIRMY_SERVER` | shows a pairing code and QR instead |
 | `SQUIRMY_ROUTE=<route>` | opens a screen once signed in |
+| `SQUIRMY_DETAIL_PAGE=1` | album, playlist, mix, Liked Songs and artist pages open on their second page (the songs) |
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
 | `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
 
@@ -117,6 +125,13 @@ nil.
 | `now-playing`, `queue`, `devices`, `lyrics` | the player's pages |
 | `liked` (or `liked-songs`), `playlists`, `artists`, `albums`, `songs` | library lists |
 | `album/<id>`, `artist/<id>`, `playlist/<id>`, `mix/<id>` | detail pages |
+| `search/<text>` | Search with that text searched (the form `SQUIRMY_ROUTE` takes) |
+| `home/<section id>` | a Home section's See All |
+| `search/<songs\|artists\|albums\|playlists>?q=<text>` | every search result of one kind |
+| `artist/<id>/songs`, `artist/<id>/releases/<section>`, `artist/<id>/similar` | an artist's top songs, one kind of release, similar artists |
+| `downloads/songs` | every downloaded song |
+
+The last five are `Route.browse(BrowseRoute)` (`Features/Browse/BrowseRoute.swift`), shown by `BrowseDestination`.
 
 The player's routes open Now Playing over whatever is showing (and `queue`, `devices`, `lyrics` that page over
 it); the root's sections start the stack afresh; the others push onto it.
@@ -127,8 +142,8 @@ there.
 ## Screens and components
 
 `Features/Root` owns navigation; `Design` holds what every screen shares. A new screen is a view in
-`Features/<Area>` reached by a `Route` (add the case to `RouteDestination` in `RootView.swift`). Each area's view
-there today is a working stub to replace.
+`Features/<Area>` reached by a `Route` (add the case to `RouteDestination` in `RootView.swift`). The browsing
+screens share the pieces in `Features/Browse` (below).
 
 ### Navigation
 
@@ -190,6 +205,21 @@ Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu 
 
 Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol: "text.badge.plus")`; the top
 layer shows it as a pill for two seconds and VoiceOver reads it.
+
+### Browsing pieces
+
+`Features/Browse` holds what Home, Radio, Library, Search, the detail pages and Downloads share:
+
+| Piece | Use |
+|---|---|
+| `.browseTitle(_:)` | a screen's large white title, as Apple's "Music" |
+| `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections |
+| `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details |
+| `CollectionRow(title:subtitle:…art:)`, `CollectionArt` | an album, artist (round), playlist (mosaic) or Liked Songs row; gray when it can't play |
+| `PagedLoader { .endpoint(cursor: $0) }`, `LoadMoreRow(loader:)` | a cursor-paged list that loads its next page as the crown nears its end; `reset` re-sorts |
+| `LoadState(isLoading:error:isEmpty:empty:retry:)`, `EmptyStateView.loadFailed(_:retry:)` | a list's skeleton, empty and failed states ("Can't reach your server" when the server does not answer) |
+| `BrowseHeader`, `SeeAllLink(route:subject:)`, `.platter()` | section headers, the See All capsule, a list platter for rows outside a `List` |
+| `PageActionButton`, `HeartButton`, `DownloadButton`, `DownloadStatusRow`, `PlayShuffleButtons` | a page's action row and its download progress (`shuffle`, `heart`, `download`/`downloading`/`downloaded`, `downloadState`, `playAll`) |
 
 ## Architecture for UI
 
@@ -440,7 +470,8 @@ Actions:
 - `app.downloads.removeAll()`, `retryFailed()`, `await sync(force:)`.
 
 Playlists, mixes and Liked Songs stay in sync by themselves: on launch, on the foreground, and when the server says
-they changed. A downloaded song plays from its file, offline or not.
+they changed. A downloaded song plays from its file, offline or not. Removing a download also deletes the covers
+kept for it that no other download shows.
 
 ### Errors and offline
 

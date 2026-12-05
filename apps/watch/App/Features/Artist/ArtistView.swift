@@ -1,51 +1,278 @@
 import SwiftUI
 
-/// An artist. A working stub until the designed page replaces it: radio, top songs, releases.
+/**
+ * An artist, as Apple's artist page on the watch: a first page that is the artist's round
+ * portrait with Play (their top songs) and the "…", then the latest release, top songs,
+ * Shuffle, Radio and the heart, each kind of release, appears on, similar artists and about,
+ * each with See All.
+ */
 struct ArtistView: View {
   let id: String
   @Environment(AppModel.self) private var app
   @State private var artist = Loader<ArtistDetail>()
 
   var body: some View {
-    List {
-      if let artist = artist.value {
-        VStack(spacing: 6) {
-          CoverView(artwork: artist.image, points: 80, circle: true, symbol: "music.mic").frame(width: 80, height: 80)
-          Text(artist.name).font(.headline).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .listRowBackground(Color.clear)
-        if artist.radio {
-          Button { Task { await app.startRadio(.artist(artist.id)) } } label: { NavigationRow(title: "Start radio", symbol: "dot.radiowaves.left.and.right") }
-        }
-        if !artist.topTracks.isEmpty {
-          Section("Top Songs") {
-            ForEach(Array(artist.topTracks.enumerated()), id: \.element.id) { index, track in
-              Button { app.play(artist.topTracks, from: index, context: .artist(artist.summary)) } label: { SongRow(track: track, showsSubtitle: false) }
-                .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: artist.id)))
-            }
-          }
-        }
-        if let latest = artist.latestRelease {
-          Section("Latest Release") {
-            NavigationLink(value: Route.album(latest.id)) {
-              HStack(spacing: 8) {
-                CoverView(artwork: latest.artwork, points: 34, cornerRadius: Theme.thumbRadius).frame(width: 34, height: 34)
-                Text(latest.title).lineLimit(2)
-              }
-            }
-            .actionMenu(.album(latest))
-          }
-        }
-      }
-      ListLoadState(loader: artist) { await artist.load(app, .artist(id), refresh: true) }
-    }
-    .navigationTitle(artist.value?.name ?? "Artist")
-    .toolbar {
+    Group {
       if let value = artist.value {
-        ToolbarItem(placement: .bottomBar) { HStack { Spacer(); MenuButton(.artist(value.summary)) } }
+        let palette = ArtworkPalette.of(value.image)
+        DetailPager(palette: palette) {
+          HeroPage(
+            title: value.name, round: true, palette: palette, canPlay: canPlay(value), play: { play(value, shuffle: false) },
+            menu: .artist(value.summary)
+          ) {
+            CoverView(artwork: value.image, points: 190, circle: true, symbol: "music.mic")
+          }
+        } content: {
+          ArtistSections(artist: value, loader: artist, play: { play(value, shuffle: $0) })
+        }
+      } else if let error = artist.error {
+        ScrollView { EmptyStateView.loadFailed(error) { Task { await artist.load(app, .artist(id), refresh: true) } } }
+      } else {
+        HeroSkeleton(round: true)
       }
     }
     .task { await artist.load(app, .artist(id)) }
+  }
+
+  private func canPlay(_ artist: ArtistDetail) -> Bool {
+    !artist.blocked && (artist.topTracks.contains(where: app.canPlay) || (artist.radio && !app.isOffline))
+  }
+
+  /// The artist's top songs; with none playable, their radio.
+  private func play(_ artist: ArtistDetail, shuffle: Bool) {
+    if artist.topTracks.contains(where: app.canPlay) {
+      app.play(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle)
+    } else if artist.radio {
+      Task { await app.startRadio(.artist(artist.id)) }
+    }
+  }
+}
+
+/// The artist's second page.
+private struct ArtistSections: View {
+  let artist: ArtistDetail
+  let loader: Loader<ArtistDetail>
+  let play: (Bool) -> Void
+  @Environment(AppModel.self) private var app
+  @State private var startingRadio = false
+  @State private var aboutExpanded = false
+
+  private let topSongs = 4
+  private let releases = 3
+
+  var body: some View {
+    let context = PlaybackContext.artist(artist.summary)
+    List {
+      if artist.blocked {
+        Label("You blocked this artist. Their songs won’t play.", systemImage: "nosign")
+          .font(.footnote)
+          .foregroundStyle(Theme.secondary)
+          .listRowBackground(Color.clear)
+      }
+      if let latest = artist.latestRelease {
+        Section {
+          albumRow(latest)
+        } header: { BrowseHeader(title: "Latest Release") }
+      }
+      if !artist.topTracks.isEmpty {
+        Section {
+          ForEach(Array(artist.topTracks.prefix(topSongs).enumerated()), id: \.element.id) { index, track in
+            Button { app.play(artist.topTracks, from: index, context: context) } label: {
+              SongRow(track: track, subtitle: track.album?.title)
+            }
+            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: artist.id)))
+          }
+          if artist.topTracks.count > topSongs {
+            SeeAllLink(route: .browse(.artistSongs(artist.id)), subject: "top songs").listRowBackground(Color.clear)
+          }
+        } header: { BrowseHeader(title: "Top Songs") }
+      }
+      actions
+      ForEach(orderedSections, id: \.key) { section in
+        Section {
+          ForEach(section.items.prefix(releases)) { albumRow($0) }
+          if section.total > releases || section.items.count > releases {
+            SeeAllLink(route: .browse(.artistReleases(artist.id, section.key)), subject: section.title).listRowBackground(Color.clear)
+          }
+        } header: { BrowseHeader(title: section.title) }
+      }
+      if !artist.similar.isEmpty {
+        Section {
+          ForEach(artist.similar.prefix(releases)) { similar in
+            NavigationLink(value: Route.artist(similar.id)) {
+              CollectionRow(title: similar.name, art: .portrait(similar.image))
+            }
+            .actionMenu(.artist(similar))
+          }
+          if artist.similar.count > releases {
+            SeeAllLink(route: .browse(.similarArtists(artist.id)), subject: "similar artists").listRowBackground(Color.clear)
+          }
+        } header: { BrowseHeader(title: "Similar Artists") }
+      }
+      if let bio = artist.bio?.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
+        Section {
+          Button { withAnimation(.snappy) { aboutExpanded.toggle() } } label: {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(bio).font(.footnote).foregroundStyle(Theme.text.opacity(0.9)).lineLimit(aboutExpanded ? nil : 4)
+              if !artist.genres.isEmpty {
+                Text(artist.genres.prefix(3).joined(separator: ", ")).font(.footnote).foregroundStyle(Theme.secondary)
+              }
+              Text(aboutExpanded ? "Less" : "More").font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent)
+            }
+            .padding(.vertical, 4)
+          }
+          .accessibilityHint(aboutExpanded ? "" : "Shows the whole text")
+        } header: { BrowseHeader(title: "About") }
+      }
+      if artist.topTracks.isEmpty && artist.sections.isEmpty {
+        EmptyStateView(title: "Nothing here yet", message: "This artist has no music on your server.", symbol: "music.mic").listRowBackground(Color.clear)
+      }
+    }
+    .refreshable { await loader.load(app, .artist(artist.id), refresh: true) }
+  }
+
+  /// Shuffle, Radio and the heart.
+  private var actions: some View {
+    HStack(spacing: 6) {
+      PageActionButton(symbol: "shuffle", label: "Shuffle \(artist.name)’s top songs") { play(true) }
+        .disabled(artist.blocked || !artist.topTracks.contains(where: app.canPlay))
+        .accessibilityIdentifier("shuffle")
+      if artist.radio {
+        PageActionButton(symbol: "dot.radiowaves.left.and.right", label: "Start a radio for \(artist.name)", busy: startingRadio) {
+          startingRadio = true
+          Task {
+            await app.startRadio(.artist(artist.id))
+            startingRadio = false
+          }
+        }
+        .disabled(artist.blocked || app.isOffline || startingRadio)
+        .accessibilityIdentifier("radio")
+      }
+      HeartButton(liked: artist.liked, title: artist.name) { liked in
+        loader.update { $0.liked = liked }
+        let saved = await app.setLiked(.artist, artist.id, liked)
+        if !saved { loader.update { $0.liked = !liked } }
+        return saved
+      }
+    }
+    .listRowBackground(Color.clear)
+    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
+  }
+
+  /// The artist's own releases first, Appears On last.
+  private var orderedSections: [ArtistSection] {
+    let shown = artist.sections.filter { !$0.items.isEmpty }
+    return shown.filter { $0.key != .appearsOn } + shown.filter { $0.key == .appearsOn }
+  }
+
+  private func albumRow(_ album: AlbumSummary) -> some View {
+    NavigationLink(value: Route.album(album.id)) {
+      CollectionRow(
+        title: album.title, subtitle: album.artists.contains { $0.id == artist.id } ? album.kindAndYear : album.artistCredit,
+        download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork)
+      )
+    }
+    .actionMenu(.album(album))
+  }
+}
+
+/// An artist's top songs, all of them.
+struct ArtistSongsView: View {
+  let id: String
+  @Environment(AppModel.self) private var app
+  @State private var artist = Loader<ArtistDetail>()
+
+  var body: some View {
+    List {
+      if let value = artist.value {
+        let context = PlaybackContext.artist(value.summary)
+        PlayShuffleButtons(tracks: value.topTracks, context: context)
+        ForEach(Array(value.topTracks.enumerated()), id: \.element.id) { index, track in
+          Button { app.play(value.topTracks, from: index, context: context) } label: { SongRow(track: track, subtitle: track.album?.title) }
+            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: value.id)))
+        }
+      }
+      LoadState(isLoading: artist.value == nil, error: artist.error, isEmpty: artist.value?.topTracks.isEmpty == true, empty: EmptyStateView(title: "No songs yet")) {
+        Task { await artist.load(app, .artist(id), refresh: true) }
+      }
+    }
+    .browseTitle("Top Songs")
+    .task { await artist.load(app, .artist(id)) }
+  }
+}
+
+/// One kind of an artist's releases, a page at a time.
+struct ArtistReleasesView: View {
+  let id: String
+  let key: ArtistSectionKey
+  @Environment(AppModel.self) private var app
+  @State private var artist = Loader<ArtistDetail>()
+  @State private var releases: PagedLoader<AlbumSummary>
+
+  init(id: String, key: ArtistSectionKey) {
+    self.id = id
+    self.key = key
+    _releases = State(initialValue: PagedLoader { .artistReleases(id, section: key, limit: 50, cursor: $0) })
+  }
+
+  var body: some View {
+    List {
+      ForEach(releases.items) { album in
+        NavigationLink(value: Route.album(album.id)) {
+          CollectionRow(
+            title: album.title, subtitle: key == .appearsOn ? album.artistCredit : album.kindAndYear,
+            download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork)
+          )
+        }
+        .actionMenu(.album(album))
+        .onAppear { releases.appeared(album, app) }
+      }
+      LoadMoreRow(loader: releases)
+      LoadState(isLoading: releases.isLoading, error: releases.error, isEmpty: releases.isEmpty, empty: EmptyStateView(title: "Nothing here yet")) {
+        Task { await releases.load(app, refresh: true) }
+      }
+    }
+    .browseTitle(artist.value?.sections.first { $0.key == key }?.title ?? key.fallbackTitle)
+    .task { await releases.load(app) }
+    .task { await artist.load(app, .artist(id)) }
+  }
+}
+
+/// Artists like this one.
+struct SimilarArtistsView: View {
+  let id: String
+  @Environment(AppModel.self) private var app
+  @State private var artist = Loader<ArtistDetail>()
+
+  var body: some View {
+    List {
+      ForEach(artist.value?.similar ?? []) { similar in
+        NavigationLink(value: Route.artist(similar.id)) {
+          CollectionRow(title: similar.name, art: .portrait(similar.image))
+        }
+        .actionMenu(.artist(similar))
+      }
+      LoadState(isLoading: artist.value == nil, error: artist.error, isEmpty: artist.value?.similar.isEmpty == true, empty: EmptyStateView(title: "No similar artists yet")) {
+        Task { await artist.load(app, .artist(id), refresh: true) }
+      }
+    }
+    .browseTitle("Similar Artists")
+    .task { await artist.load(app, .artist(id)) }
+  }
+}
+
+extension ArtistSectionKey {
+  var fallbackTitle: String {
+    switch self {
+    case .album: "Albums"
+    case .mixtape: "Mixtapes"
+    case .ep: "EPs"
+    case .single: "Singles"
+    case .live: "Live Albums"
+    case .compilation: "Compilations"
+    case .soundtrack: "Soundtracks"
+    case .other: "Other Releases"
+    case .appearsOn: "Appears On"
+    }
   }
 }

@@ -1,0 +1,320 @@
+import SwiftUI
+
+// MARK: Titles
+
+extension View {
+  /**
+   * A browsing screen's title, large and white as Apple's "Music" is: it sits under the clock
+   * at the top of the list and tucks into the bar as the list scrolls. The app's lavender
+   * accent stays for controls; a title is not one.
+   */
+  func browseTitle(_ title: String) -> some View {
+    navigationTitle(title)
+      .toolbarTitleDisplayMode(.large)
+      .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+  }
+}
+
+// MARK: Rows
+
+/// The gray of the watch's own list platters, for rows drawn outside a `List` (Home, Radio).
+enum Platter {
+  static let fill = Color(hex: 0x22_22_24)
+  static let pressed = Color(hex: 0x30_30_33)
+}
+
+/// A row drawn as a list platter in a `ScrollView`: full width, rounded, darker under the finger.
+struct PlatterButtonStyle: ButtonStyle {
+  var minHeight: CGFloat = 52
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+      .background(configuration.isPressed ? Platter.pressed : Platter.fill, in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+      .scaleEffect(configuration.isPressed ? 0.97 : 1)
+      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+  }
+}
+
+extension View {
+  /// A list platter's look outside a `List`, for a row whose button style is taken (`actionMenu`'s hold).
+  func platter(minHeight: CGFloat = 52) -> some View {
+    padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+      .background(Platter.fill, in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+  }
+}
+
+/**
+ * An album, playlist, mix or artist in a list: its cover (round for an artist), its title with
+ * the explicit badge, a line under it, and whether it is on the watch. Gray when none of it can play.
+ */
+struct CollectionRow: View {
+  let title: String
+  var subtitle: String?
+  var explicit = false
+  var download: DownloadState = .none
+  var faded = false
+  var pinned = false
+  var art: CollectionArt
+
+  var body: some View {
+    HStack(spacing: 9) {
+      art.view(points: 38)
+        .frame(width: 38, height: 38)
+        .opacity(faded ? Theme.fadedOpacity : 1)
+        .saturation(faded ? 0 : 1)
+      VStack(alignment: .leading, spacing: 1) {
+        titleText
+          .font(.body)
+          .foregroundStyle(faded ? Theme.quiet : Theme.text)
+          .lineLimit(2)
+        if let subtitle, !subtitle.isEmpty {
+          Text(subtitle)
+            .font(.footnote)
+            .foregroundStyle(faded ? Theme.quiet.opacity(0.8) : Theme.secondary)
+            .lineLimit(1)
+        }
+      }
+      Spacer(minLength: 2)
+      if pinned {
+        Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Theme.quiet).accessibilityHidden(true)
+      }
+      DownloadGlyph(state: download)
+    }
+    .padding(.vertical, 2)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(accessibilityText)
+    .accessibilityAddTraits(.isButton)
+  }
+
+  private var titleText: Text {
+    guard explicit else { return Text(title) }
+    return Text("\(title) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(Theme.quiet))")
+  }
+
+  private var accessibilityText: String {
+    var parts = [title]
+    if explicit { parts.append("Explicit") }
+    if let subtitle, !subtitle.isEmpty { parts.append(subtitle) }
+    if pinned { parts.append("Pinned") }
+    if let download = download.label { parts.append(download) }
+    if faded { parts.append("Unavailable") }
+    return parts.joined(separator: ", ")
+  }
+}
+
+/// What stands for a collection: a cover, a round portrait, a mosaic of covers, or Liked Songs' heart.
+enum CollectionArt {
+  case cover(Artwork?, symbol: String = "square.stack")
+  case portrait(Artwork?)
+  case mosaic([Artwork], symbol: String = "music.note.list")
+  case liked
+
+  @MainActor @ViewBuilder func view(points: CGFloat, cornerRadius: CGFloat? = nil) -> some View {
+    let radius = cornerRadius ?? max(5, points * 0.12)
+    switch self {
+    case .cover(let artwork, let symbol): CoverView(artwork: artwork, points: points, cornerRadius: radius, symbol: symbol)
+    case .portrait(let artwork): CoverView(artwork: artwork, points: points, circle: true, symbol: "music.mic")
+    case .mosaic(let artworks, let symbol): MosaicCover(artworks: artworks, points: points, cornerRadius: radius, symbol: symbol)
+    case .liked: LikedSongsTile(cornerRadius: radius)
+    }
+  }
+
+  var isRound: Bool { if case .portrait = self { true } else { false } }
+}
+
+/**
+ * A playlist's or mix's cover: four of its covers in a square when it has four, else its first,
+ * as the iPhone app draws them.
+ */
+struct MosaicCover: View {
+  let artworks: [Artwork]
+  var points: CGFloat
+  var cornerRadius: CGFloat = 8
+  var symbol = "music.note.list"
+
+  var body: some View {
+    Group {
+      if artworks.count >= 4 {
+        Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+          GridRow {
+            CoverView(artwork: artworks[0], points: points / 2, cornerRadius: 0)
+            CoverView(artwork: artworks[1], points: points / 2, cornerRadius: 0)
+          }
+          GridRow {
+            CoverView(artwork: artworks[2], points: points / 2, cornerRadius: 0)
+            CoverView(artwork: artworks[3], points: points / 2, cornerRadius: 0)
+          }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+      } else {
+        CoverView(artwork: artworks.first, points: points, cornerRadius: cornerRadius, symbol: symbol)
+      }
+    }
+    .accessibilityHidden(true)
+  }
+}
+
+// MARK: Headers and See All
+
+/// A section's title in a browsing list: white and a little bold, as Apple's "Top Songs".
+struct BrowseHeader: View {
+  let title: String
+  var body: some View {
+    Text(title)
+      .font(.footnote.weight(.semibold))
+      .foregroundStyle(Theme.text)
+      .lineLimit(2)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.leading, 6)
+      .padding(.top, 10)
+      .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// "See All" under a section, pushing the whole list.
+struct SeeAllLink: View {
+  let route: Route
+  var label = "See All"
+  /// For VoiceOver: what it shows all of.
+  var subject: String
+
+  var body: some View {
+    NavigationLink(value: route) {
+      Text(label).font(.body.weight(.semibold)).frame(maxWidth: .infinity)
+    }
+    .buttonStyle(.glass)
+    .accessibilityLabel("\(label) \(subject)")
+  }
+}
+
+// MARK: Page actions
+
+/**
+ * The round glass buttons at the top of a page's list: Shuffle, the heart, Download, Radio.
+ * One line, one thumb; each says what it does to VoiceOver.
+ */
+struct PageActionButton: View {
+  let symbol: String
+  let label: String
+  var active = false
+  var tint: Color = Theme.accent
+  var busy = false
+  var progress: Double?
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      ZStack {
+        if let progress {
+          ProgressRing(progress: max(0.04, progress), lineWidth: 2.5, color: tint, track: .white.opacity(0.18)).padding(5)
+          Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(tint)
+        } else if busy {
+          ProgressView().controlSize(.small)
+        } else {
+          Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(active ? tint : .white)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.bounce, value: active)
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: 40)
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.glass)
+    .accessibilityLabel(label)
+  }
+}
+
+// MARK: Grid
+
+/// A square tile of the Library's grids: a cover, a round portrait or Liked Songs' heart, with nothing written over it.
+struct ArtTile: View {
+  let art: CollectionArt
+  var side: CGFloat
+
+  var body: some View {
+    art.view(points: side, cornerRadius: art.isRound ? nil : 8)
+      .frame(width: side, height: side)
+      .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+  }
+}
+
+// MARK: Screen states
+
+/// A screen's first load, error and empty states, in one place for every list.
+extension EmptyStateView {
+  /// A browse screen that could not load with nothing saved. An unreachable server says so (the
+  /// downloads still play); being offline and other failures read as `failed` says.
+  static func loadFailed(_ error: APIError, retry: @escaping () -> Void) -> EmptyStateView {
+    guard error.isConnectivity, error != .offline, error.code != "offline" else { return .failed(error, retry: retry) }
+    return EmptyStateView(
+      title: "Can’t reach your server", message: "This hasn’t been saved on your watch yet. Downloads still play.", symbol: "wifi.exclamationmark",
+      action: ("Try Again", "arrow.clockwise", retry)
+    )
+  }
+}
+
+struct LoadState: View {
+  /// Nothing is shown yet and the first answer is on its way.
+  var isLoading: Bool
+  var error: APIError?
+  var isEmpty: Bool
+  var empty: EmptyStateView
+  var skeleton = AnyView(SkeletonRows(count: 4))
+  let retry: () -> Void
+
+  var body: some View {
+    Group {
+      if let error {
+        EmptyStateView.loadFailed(error, retry: retry)
+      } else if isEmpty {
+        empty
+      } else if isLoading {
+        skeleton
+      }
+    }
+    .listRowBackground(Color.clear)
+  }
+}
+
+extension AlbumSummary {
+  /// Gray in a list: nothing of it plays for this account.
+  @MainActor func isFaded(_ app: AppModel) -> Bool {
+    switch availability {
+    case .none: true
+    case .onDemand: !(app.user?.isRequester ?? false)
+    case .partial, .full: false
+    }
+  }
+
+  /// "Album · 2019", "EP · 2024", "Single".
+  var kindAndYear: String {
+    let kind = switch type {
+    case .album, .other: "Album"
+    case .ep: "EP"
+    case .single: "Single"
+    case .compilation: "Compilation"
+    case .live: "Live"
+    case .soundtrack: "Soundtrack"
+    }
+    return [kind, year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+  }
+}
+
+extension PlaylistSummary {
+  /// "12 songs · Isaac" for someone else's, "12 songs" for one's own.
+  @MainActor func detail(_ app: AppModel) -> String {
+    let songs = plural(trackCount, "song")
+    guard !ownerName.isEmpty, ownerId != app.account?.userId else { return songs }
+    return "\(songs) · \(ownerName)"
+  }
+}

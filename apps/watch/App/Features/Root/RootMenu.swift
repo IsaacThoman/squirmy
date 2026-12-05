@@ -40,7 +40,7 @@ struct RootMenu: View {
         RootFooter()
       }
     }
-    .navigationTitle("Squirmy")
+    .browseTitle("Squirmy")
     .nowPlayingButton()
   }
 

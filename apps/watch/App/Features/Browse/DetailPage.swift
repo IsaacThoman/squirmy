@@ -1,0 +1,196 @@
+import SwiftUI
+
+/**
+ * An album, playlist, mix, Liked Songs or artist page, as Apple's are on the watch: a first
+ * page that is the cover (or the artist's round portrait) with Play at the bottom left, the
+ * "…" at the bottom right and the name between them; the crown or a swipe pages down to the
+ * songs and the sections under them. The page indicator by the crown says there is more.
+ */
+struct DetailPager<Hero: View, Content: View>: View {
+  /// The cover's colours, for a faint glow behind the first page.
+  var palette: ArtworkPalette?
+  @ViewBuilder var hero: () -> Hero
+  @ViewBuilder var content: () -> Content
+  @State private var page = DetailPagerHooks.initialPage
+
+  var body: some View {
+    TabView(selection: $page) {
+      hero()
+        .tag(0)
+        .containerBackground(for: .tabView) { HeroGlow(palette: palette) }
+      content()
+        .tag(1)
+        .containerBackground(for: .tabView) { HeroGlow(palette: palette, faint: true) }
+    }
+    .tabViewStyle(.verticalPage)
+    .sensoryFeedback(.selection, trigger: page)
+  }
+}
+
+/// DEBUG `SQUIRMY_DETAIL_PAGE=1` opens detail pages on their songs, for screenshots.
+private enum DetailPagerHooks {
+  static var initialPage: Int {
+    #if DEBUG
+      Int(ProcessInfo.processInfo.environment["SQUIRMY_DETAIL_PAGE"] ?? "") ?? 0
+    #else
+      0
+    #endif
+  }
+}
+
+/// Behind a page about a cover: black, with the cover's colour glowing from the top.
+private struct HeroGlow: View {
+  var palette: ArtworkPalette?
+  var faint = false
+
+  var body: some View {
+    ZStack {
+      Color.black
+      if let palette {
+        RadialGradient(colors: [palette.average.opacity(faint ? 0.28 : 0.55), .clear], center: .top, startRadius: 0, endRadius: ScreenSize.height * 0.9)
+      }
+    }
+    .ignoresSafeArea()
+    .animation(.easeInOut(duration: 0.5), value: palette)
+  }
+}
+
+/**
+ * The first page of a detail page. `art` is drawn square (or round with `round`) in the room
+ * left between the clock and the bottom row; Play and the "…" sit in the screen's bottom
+ * corners as Apple's do, the title (scrolling when long) and the subtitle between them.
+ */
+struct HeroPage<Art: View>: View {
+  let title: String
+  var subtitle: String?
+  var explicit = false
+  /// The artist page: a large round portrait that the buttons overlap.
+  var round = false
+  var palette: ArtworkPalette?
+  var playLabel = "Play"
+  var playSymbol = "play.fill"
+  var canPlay = true
+  let play: () -> Void
+  let menu: MenuSubject?
+  @ViewBuilder var art: () -> Art
+
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    GeometryReader { outer in
+      let top = outer.safeAreaInsets.top
+      GeometryReader { proxy in
+        let metrics = Metrics(size: proxy.size, top: top, round: round)
+        ZStack(alignment: .top) {
+          art()
+            .frame(width: metrics.art, height: metrics.art)
+            .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: metrics.art * 0.06, style: .continuous)))
+            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+            .padding(.top, metrics.artTop)
+            .accessibilityHidden(true)
+          bottomRow(metrics)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .frame(width: proxy.size.width, height: proxy.size.height)
+      }
+      .ignoresSafeArea()
+    }
+    .accessibilityElement(children: .contain)
+  }
+
+  private func bottomRow(_ metrics: Metrics) -> some View {
+    HStack(alignment: .center, spacing: 4) {
+      GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: metrics.button, tint: palette?.glass) { play() }
+        .disabled(!canPlay)
+        .opacity(canPlay ? 1 : 0.45)
+        .accessibilityIdentifier("playAlbum")
+      VStack(spacing: 0) {
+        MarqueeText(text: title, explicit: explicit)
+          .font(.system(.footnote, weight: .bold))
+          .foregroundStyle(.white)
+        if let subtitle, !subtitle.isEmpty {
+          Text(subtitle)
+            .font(.caption2)
+            .foregroundStyle(palette?.tint ?? Theme.secondary)
+            .lineLimit(1)
+        }
+      }
+      .frame(maxWidth: .infinity)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      Group {
+        if let menu {
+          MenuButton(menu, size: metrics.button, tint: palette?.glass)
+            .accessibilityIdentifier("pageMore")
+        } else {
+          Color.clear.frame(width: metrics.button, height: metrics.button)
+        }
+      }
+    }
+    .padding(.horizontal, metrics.side)
+    .padding(.bottom, metrics.bottom)
+  }
+
+  /// Where things go on this watch's screen, from Apple's album and artist pages.
+  private struct Metrics {
+    var art: CGFloat
+    var artTop: CGFloat
+    var button: CGFloat
+    var side: CGFloat
+    var bottom: CGFloat
+
+    init(size: CGSize, top: CGFloat, round: Bool) {
+      let compact = size.width < 180
+      button = compact ? 32 : 36
+      // The screen's corners are round: the buttons sit in from them.
+      side = compact ? 8 : 10
+      bottom = compact ? 5 : 7
+      let rowTop = size.height - bottom - button
+      if round {
+        // The portrait fills the screen; the bottom buttons overlap its lower edge.
+        art = min(size.width * 0.9, size.height - top * 0.7 - bottom - button * 0.55)
+        artTop = max(top * 0.7, (rowTop + button * 0.45 - art) / 2 + top * 0.2)
+      } else {
+        art = min(size.width * 0.62, rowTop - top - 8)
+        artTop = top + max(0, (rowTop - top - art) / 2 - 2)
+      }
+    }
+  }
+}
+
+/// A detail page that is loading for the first time: its shape, shimmering.
+struct HeroSkeleton: View {
+  var round = false
+
+  var body: some View {
+    HeroPage(title: " ", round: round, canPlay: false, play: {}, menu: nil) {
+      Group {
+        if round { Circle().fill(Theme.surface) } else { RoundedRectangle(cornerRadius: 8).fill(Theme.surface) }
+      }
+      .shimmering()
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Loading")
+  }
+}
+
+/// The details under an album's or a playlist's songs: "12 songs, 41 minutes", the year, the label.
+struct DetailsFooter: View {
+  let lines: [String]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+        Text(line)
+          .font(index == 0 ? .footnote.weight(.semibold) : .footnote)
+          .foregroundStyle(index == 0 ? Theme.text.opacity(0.85) : Theme.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 6)
+    .listRowBackground(Color.clear)
+    .accessibilityElement(children: .combine)
+  }
+}

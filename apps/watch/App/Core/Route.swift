@@ -26,6 +26,8 @@ enum Route: Hashable, Sendable {
   case playlist(String)
   case mix(String)
   case signIn
+  /// A See All, an artist's songs or releases, every downloaded song (`BrowseRoute`).
+  case browse(BrowseRoute)
 
   /// `squirmy-watch://album/<id>`, or a bare name (`now-playing`) as `SQUIRMY_ROUTE` gives it.
   init?(_ text: String) {
@@ -36,6 +38,10 @@ enum Route: Hashable, Sendable {
         self = .search(query)
         return
       }
+    }
+    if let browse = BrowseRoute(text) {
+      self = .browse(browse)
+      return
     }
     let parts = path.split(separator: "/").map(String.init)
     guard let name = parts.first else { return nil }
@@ -87,6 +93,7 @@ enum Route: Hashable, Sendable {
     case .playlist(let id): "playlist/\(id)"
     case .mix(let id): "mix/\(id)"
     case .signIn: "sign-in"
+    case .browse(let route): route.path
     }
     return URL(string: "squirmy-watch://\(path)")!
   }
