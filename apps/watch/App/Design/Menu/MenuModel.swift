@@ -1,0 +1,280 @@
+import SwiftUI
+
+/**
+ * What a "…" menu is about. Every screen opens one in a line (see `ActionMenu.swift`):
+ * `navigator.showMenu(.track(track))`, `MenuButton(.album(album))`, `.actionMenu(.track(track))`.
+ */
+enum MenuSubject: Hashable {
+  /// The song playing, from Now Playing: its output, queue and lyrics come first.
+  case nowPlaying
+  case track(TrackSummary, shownOn: ShownOn = ShownOn())
+  /// `pinned` where the screen knows it (the Library's items); nil leaves Pin out.
+  case album(AlbumSummary, pinned: Bool? = nil)
+  case playlist(PlaylistSummary, pinned: Bool? = nil)
+  case mix(MixSummary)
+  case artist(ArtistSummary, pinned: Bool? = nil)
+  case liked(pinned: Bool? = nil)
+
+  /// The page a song's row is on, which its menu does not offer to open again.
+  struct ShownOn: Hashable {
+    var albumId: String?
+    var artistId: String?
+    init(albumId: String? = nil, artistId: String? = nil) {
+      self.albumId = albumId
+      self.artistId = artistId
+    }
+  }
+}
+
+/// One entry of a menu: a tall pill with its title, an optional line under it, and a glyph.
+struct MenuItem: Identifiable {
+  enum Action {
+    /// Does something, then closes the menu.
+    case run(@MainActor () async -> Void)
+    /// Closes everything and opens a screen.
+    case open(Route)
+    /// Shows a player page in the menu's place.
+    case page(PlayerPage)
+    /// Pushes a picker.
+    case step(SheetStep)
+  }
+
+  let id: String
+  var title: String
+  var subtitle: String?
+  var symbol: String
+  var destructive = false
+  /// Starts a new group, with space above it.
+  var startsGroup = false
+  var action: Action
+}
+
+/**
+ * The entries of each menu, in the iPhone app's words and glyphs (`trackActionList.ts`,
+ * `albumActions.ts`, `collectionMenu.ts`). Only what can be done now is offered: offline, what
+ * needs the server is left out; gray songs can only be hearted, blocked and opened.
+ */
+@MainActor
+struct MenuBuilder {
+  let app: AppModel
+  /// Where the sound goes now (the menu's first row on Now Playing).
+  var output: (name: String, symbol: String)?
+
+  func items(for subject: MenuSubject) -> [MenuItem] {
+    switch subject {
+    case .nowPlaying: nowPlayingItems()
+    case .track(let track, let shownOn): trackItems(track, shownOn: shownOn, isCurrent: false)
+    case .album(let album, let pinned): albumItems(album, pinned: pinned)
+    case .playlist(let playlist, let pinned): playlistItems(playlist, pinned: pinned)
+    case .mix(let mix): mixItems(mix)
+    case .artist(let artist, let pinned): artistItems(artist, pinned: pinned)
+    case .liked(let pinned): likedItems(pinned: pinned)
+    }
+  }
+
+  private var online: Bool { !app.isOffline }
+
+  // MARK: Now Playing
+
+  private func nowPlayingItems() -> [MenuItem] {
+    var items: [MenuItem] = []
+    let output = output ?? (name: "This Apple Watch", symbol: "applewatch")
+    items.append(MenuItem(id: "output", title: "Playback device", subtitle: output.name, symbol: output.symbol, action: .page(.devices)))
+    items.append(MenuItem(id: "queue", title: "Up next", symbol: "list.bullet", action: .page(.queue)))
+    let current = app.snapshot.session.current.flatMap { app.summary(of: $0) }
+    if let current, current.hasLyrics != false {
+      items.append(MenuItem(id: "lyrics", title: "Lyrics", symbol: "quote.bubble", action: .page(.lyrics)))
+    }
+    guard let current else { return items }
+    var song = trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true)
+    if !song.isEmpty { song[0].startsGroup = true }
+    return items + song
+  }
+
+  // MARK: Songs
+
+  private func trackItems(_ track: TrackSummary, shownOn: MenuSubject.ShownOn, isCurrent: Bool) -> [MenuItem] {
+    let playable = app.canPlay(track)
+    let available = online && playable
+    var items: [MenuItem] = []
+    if playable && !isCurrent {
+      items.append(MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run { app.playNext([track]) }))
+      items.append(MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run { app.addToQueue([track]) }))
+    }
+    items.append(heart(.track, track.id, liked: app.liked(track)))
+    if available {
+      items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.tracks([track])))))
+    }
+    if app.downloads.progress(.track, track.id) != nil {
+      items.append(MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
+        app.removeDownload(.track, track.id)
+        app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
+      }))
+    } else if available && app.downloadState(of: track) == .none {
+      items.append(MenuItem(id: "download", title: "Download", symbol: "arrow.down.circle", action: .run { await app.download(.track, track.id, title: track.title) }))
+    }
+    if available {
+      items.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
+        app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
+        await app.startRadio(.track(track.id))
+      }))
+    }
+    if isCurrent && app.snapshot.canSetSleepTimer {
+      items.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: app.snapshot.session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", action: .step(.sleepTimer)))
+    }
+    if online {
+      let share = ShareRequest(kind: .track, id: track.id, albumId: track.album?.id, title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork)
+      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(share))))
+    }
+    if let album = track.album, album.id != shownOn.albumId {
+      items.append(MenuItem(id: "album", title: "Go to album", subtitle: album.title, symbol: "square.stack", action: .open(.album(album.id))))
+    }
+    let artists = track.artists.filter { $0.id != shownOn.artistId }
+    for artist in artists {
+      let title = track.artists.count > 1 ? "Go to \(artist.name)" : "Go to artist"
+      items.append(MenuItem(id: "artist-\(artist.id)", title: title, subtitle: track.artists.count > 1 ? nil : artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
+    }
+    if online {
+      let blocked = track.blocked
+      items.append(MenuItem(id: "block", title: blocked ? "Unblock song" : "Block song", symbol: "nosign", destructive: !blocked, action: .run {
+        if await app.setBlocked(track, !blocked) {
+          app.notice = Notice(blocked ? "Unblocked" : "Blocked. It won’t play again.", kind: .success, symbol: "nosign")
+          Haptics.success()
+          if !blocked, app.snapshot.session.current?.trackId == track.id { app.next() }
+        }
+      }))
+    }
+    return items
+  }
+
+  /// Save to library / Remove from library: Squirmy's one heart.
+  private func heart(_ type: LikeEntityType, _ id: String, liked: Bool) -> MenuItem {
+    MenuItem(id: "heart", title: liked ? "Remove from library" : "Save to library", symbol: liked ? "heart.slash" : "heart", action: .run {
+      if await app.setLiked(type, id, !liked) {
+        app.notice = liked ? Notice("Removed from library", kind: .success, symbol: "heart.slash") : Notice("Saved to library", kind: .success, symbol: "heart.fill")
+      }
+    })
+  }
+
+  // MARK: Collections
+
+  /// Play, Shuffle, Play next and Add to queue for a list of songs, loading them when chosen.
+  private func playItems(_ load: @escaping @MainActor () async -> (tracks: [TrackSummary], context: PlaybackContext)?, offlineOK: Bool) -> [MenuItem] {
+    guard online || offlineOK else { return [] }
+    return [
+      MenuItem(id: "play", title: "Play", symbol: "play.fill", action: .run {
+        if let list = await load() { app.play(list.tracks, context: list.context) }
+      }),
+      MenuItem(id: "shuffle", title: "Shuffle", symbol: "shuffle", action: .run {
+        if let list = await load() { app.play(list.tracks, context: list.context, shuffle: true) }
+      }),
+      MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run {
+        if let list = await load() { app.playNext(list.tracks) }
+      }),
+      MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run {
+        if let list = await load() { app.addToQueue(list.tracks) }
+      }),
+    ]
+  }
+
+  private func downloadItem(_ kind: DownloadKind, _ id: String, title: String) -> MenuItem? {
+    switch app.downloadState(kind, id) {
+    case .none:
+      guard online else { return nil }
+      return MenuItem(id: "download", title: "Download", symbol: "arrow.down.circle", action: .run { await app.download(kind, id, title: title) })
+    case .done, .failed:
+      return MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
+        app.removeDownload(kind, id)
+        app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
+      })
+    case .waiting, .downloading:
+      return MenuItem(id: "download", title: "Cancel download", symbol: "xmark.circle", action: .run { app.removeDownload(kind, id) })
+    }
+  }
+
+  private func pinItem(_ kind: LibraryPinKind, _ id: String, pinned: Bool?) -> MenuItem? {
+    guard let pinned, online else { return nil }
+    return MenuItem(id: "pin", title: pinned ? "Unpin" : "Pin to top", symbol: pinned ? "pin.slash" : "pin", action: .run {
+      if await app.setPinned(kind, id, !pinned) {
+        app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top of your library", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
+      }
+    })
+  }
+
+  private func albumItems(_ album: AlbumSummary, pinned: Bool?) -> [MenuItem] {
+    let downloaded = app.downloadState(.album, album.id) == .done
+    var items = playItems({
+      guard let detail = await app.fetch(.album(album.id)) else { return nil }
+      return (detail.tracks, .album(detail.summary))
+    }, offlineOK: downloaded)
+    if let liked = album.liked { items.append(heart(.album, album.id, liked: liked)) }
+    if online {
+      items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.album(album.id)))))
+    }
+    if let item = downloadItem(.album, album.id, title: album.title) { items.append(item) }
+    if let item = pinItem(.album, album.id, pinned: pinned) { items.append(item) }
+    if online {
+      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(ShareRequest(kind: .album, id: album.id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork)))))
+    }
+    for artist in album.artists {
+      items.append(MenuItem(id: "artist-\(artist.id)", title: album.artists.count > 1 ? "Go to \(artist.name)" : "Go to artist", subtitle: album.artists.count > 1 ? nil : artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
+    }
+    return items
+  }
+
+  private func playlistItems(_ playlist: PlaylistSummary, pinned: Bool?) -> [MenuItem] {
+    let downloaded = app.downloadState(.playlist, playlist.id) == .done
+    var items = playItems({
+      guard let detail = await app.fetch(.playlist(playlist.id)) else { return nil }
+      return (detail.tracks, .playlist(detail.summary))
+    }, offlineOK: downloaded)
+    if let item = downloadItem(.playlist, playlist.id, title: playlist.name) { items.append(item) }
+    if let item = pinItem(.playlist, playlist.id, pinned: pinned) { items.append(item) }
+    if online && playlist.isPublic {
+      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(ShareRequest(kind: .playlist, id: playlist.id, title: playlist.name, subtitle: playlist.ownerName, artwork: playlist.artworks.first)))))
+    }
+    return items
+  }
+
+  private func mixItems(_ mix: MixSummary) -> [MenuItem] {
+    let downloaded = app.downloadState(.mix, mix.id) == .done
+    var items = playItems({
+      guard let detail = await app.fetch(.mix(mix.id)) else { return nil }
+      return (detail.tracks, .mix(detail.summary))
+    }, offlineOK: downloaded)
+    if let item = downloadItem(.mix, mix.id, title: mix.name) { items.append(item) }
+    return items
+  }
+
+  private func artistItems(_ artist: ArtistSummary, pinned: Bool?) -> [MenuItem] {
+    var items: [MenuItem] = []
+    if online && !artist.blocked {
+      items.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
+        app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
+        await app.startRadio(.artist(artist.id))
+      }))
+    }
+    if let liked = artist.liked { items.append(heart(.artist, artist.id, liked: liked)) }
+    if let item = pinItem(.artist, artist.id, pinned: pinned) { items.append(item) }
+    items.append(MenuItem(id: "open", title: "Go to artist", symbol: "music.mic", action: .open(.artist(artist.id))))
+    return items
+  }
+
+  private func likedItems(pinned: Bool?) -> [MenuItem] {
+    let downloaded = app.downloadState(.liked, likedSongsId) == .done
+    var items = playItems({
+      guard let page = await app.fetch(.likedTracks(limit: 500)) else { return nil }
+      return (page.items, .liked)
+    }, offlineOK: downloaded)
+    if let item = downloadItem(.liked, likedSongsId, title: "Liked Songs") { items.append(item) }
+    if let item = pinItem(.liked, likedSongsId, pinned: pinned) { items.append(item) }
+    return items
+  }
+}
+
+extension AppModel {
+  /// A song's heart as the watch knows it now (the track store has the latest).
+  func liked(_ track: TrackSummary) -> Bool {
+    tracks?.peek(track.id, track.album?.id)?.liked ?? track.liked
+  }
+}
