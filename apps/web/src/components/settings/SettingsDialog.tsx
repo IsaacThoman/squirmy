@@ -280,7 +280,7 @@ export function SettingsDialog({
                       label="Allow explicit content"
                       description={user.explicitRestricted
                         ? 'An admin turned explicit content off for your account. Ask them to turn it back on.'
-                        : 'Turn it off to gray out songs marked explicit and keep them out of search, radio and your queue. A clean version plays instead when there is one.'}
+                        : 'Turn it off to gray out songs marked explicit and keep them out of search, mixes and your queue. A clean version plays instead when there is one.'}
                     >
                       <Switch
                         id="allow-explicit"
@@ -788,7 +788,7 @@ function BlockedArtistsSettings({ artists, onUnblock, onOpenArtist }: {
     <div className="flex flex-col gap-3">
       <div>
         <h3 className="text-sm font-medium">Blocked artists</h3>
-        <p className="text-xs text-muted-foreground">Songs by blocked artists are grayed out and skipped everywhere, and left out of station and mix artwork.</p>
+        <p className="text-xs text-muted-foreground">Songs by blocked artists are grayed out and skipped everywhere, and left out of mix artwork.</p>
       </div>
       {artists === undefined ? (
         <LoadingRows rows={2} />

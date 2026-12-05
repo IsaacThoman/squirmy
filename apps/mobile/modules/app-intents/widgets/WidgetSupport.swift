@@ -64,7 +64,7 @@ extension Image {
   }
 }
 
-/// A cover, or a gradient with a symbol for something with none (Liked Songs, a radio).
+/// A cover, or a gradient with a symbol for something with none (Liked Songs, a mix).
 struct CoverView: View {
   let image: UIImage?
   let color: String?
@@ -94,7 +94,6 @@ func symbol(forKind kind: String) -> String {
   case "liked": return "heart.fill"
   case "artist": return "person.fill"
   case "playlist", "mix": return "music.note.list"
-  case "radio": return "dot.radiowaves.left.and.right"
   default: return "music.note"
   }
 }

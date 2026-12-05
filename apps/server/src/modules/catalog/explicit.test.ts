@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { AlbumDetail, HomeResponse, MixDetail, PlaybackDescriptor, RadioResponse, SearchResponse, User, UserList, UserSettings } from '@squirmy/contracts'
+import { AlbumDetail, HomeResponse, MixDetail, PlaybackDescriptor, SearchResponse, User, UserList, UserSettings } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -188,17 +188,13 @@ describe('explicit content controls', () => {
       expect((await get(kid, `/tracks/${edited.tracks[0]!.recordingId}/playback`)).statusCode).toBe(200)
     })
 
-    it('keeps explicit songs out of radio and autoplay', async () => {
-      expect(errorCode(await app.inject({ method: 'POST', url: `/api/v1/radio/track/${curses.tracks[0]!.recordingId}`, headers: kid.headers }), 409)).toBe('not_playable')
+    it('keeps explicit songs out of autoplay', async () => {
       const explicitIds = new Set([loud.tracks[0]!.recordingId, curses.tracks[0]!.recordingId])
       const forKid = await suggest({ userId: kid.id, seeds: [loud.tracks[1]!.recordingId], exclude: [], limit: 10 }, { random: () => 0.5 })
       expect(forKid.length).toBeGreaterThan(0)
       expect(forKid.filter((seed) => explicitIds.has(seed.trackId))).toEqual([])
       const forAdult = await suggest({ userId: adult.id, seeds: [loud.tracks[1]!.recordingId], exclude: [], limit: 10 }, { random: () => 0.5 })
       expect(forAdult.some((seed) => explicitIds.has(seed.trackId))).toBe(true)
-      // An artist radio starts from a song the user may hear.
-      const radio = body(await app.inject({ method: 'POST', url: `/api/v1/radio/artist/${loud.artist.id}`, headers: kid.headers }), RadioResponse)
-      expect(radio.tracks.filter((seed) => explicitIds.has(seed.trackId))).toEqual([])
     })
   })
 

@@ -332,6 +332,18 @@ export const AcquisitionPolicy = z.object({
    * 0 means unlimited.
    */
   storageQuotaBytes: z.number().int().min(0).default(0),
+  /**
+   * Keep saved (hearted) albums, songs and playlist tracks from being evicted, and fetch
+   * missing tracks when an album or song is saved. When false, saving has no effect on
+   * fetching or cache retention: cached files are kept only while queued, played in the
+   * last day, within their arrival grace period, or explicitly pinned in the cache.
+   */
+  keepSavedMusic: z.boolean().default(true),
+  /**
+   * Allow pinning albums, songs or playlists in the server cache so eviction never deletes
+   * their cached files. Disabled by default.
+   */
+  cachePinsEnabled: z.boolean().default(false),
   /** Fail a job whose provider has not delivered after this long. */
   timeoutSeconds: z.number().int().min(30).max(86_400).default(900),
   /** Managed library root that receives the files. Null means the root imports go to (`importRootId`). */
@@ -345,8 +357,9 @@ export const AcquisitionPolicy = z.object({
 export type AcquisitionPolicy = z.infer<typeof AcquisitionPolicy>
 
 /**
- * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (saved,
- * liked, in a playlist or a stored queue, or played in the last day) are never evicted.
+ * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (in a
+ * stored queue or played in the last day, plus saved/playlist music while `keepSavedMusic`
+ * is on and cache-pinned items while `cachePinsEnabled` is on) are never evicted.
  * `limitBytes` is `storageQuotaBytes`, 0 for unlimited.
  */
 export const AcquisitionUsage = z.object({
@@ -373,7 +386,7 @@ export type ClearAcquisitionCacheScope = z.infer<typeof ClearAcquisitionCacheSco
 export const ClearAcquisitionCacheRequest = z.object({
   /** `'lossy'` deletes only probed non-lossless cached files; `'all'` deletes every cached format. */
   scope: ClearAcquisitionCacheScope.default('lossy'),
-  /** Also delete pinned cached files (saved, liked, in a playlist or queue, or played in the last day). */
+  /** Also delete pinned cached files (in a stored queue, played in the last day, saved/playlist when `keepSavedMusic` is on, or explicitly pinned when `cachePinsEnabled` is on). */
   includePinned: z.boolean().default(false),
 })
 export type ClearAcquisitionCacheRequest = z.infer<typeof ClearAcquisitionCacheRequest>
@@ -392,6 +405,8 @@ export const UpdateAcquisitionPolicy = z.object({
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120),
   maxFileBytes: z.number().int().min(0),
   storageQuotaBytes: z.number().int().min(0),
+  keepSavedMusic: z.boolean(),
+  cachePinsEnabled: z.boolean(),
   timeoutSeconds: z.number().int().min(30).max(86_400),
   targetRootId: Id.nullable(),
   deliveryBaseUrl: z.string().url().nullable(),

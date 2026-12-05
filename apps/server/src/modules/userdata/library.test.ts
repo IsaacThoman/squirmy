@@ -2,25 +2,27 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
-import { AlbumDetail, Ok, queryKeys } from '@squirmy/contracts'
+import { AlbumDetail, CachePinsResponse, Ok, PlaylistSummary, queryKeys } from '@squirmy/contracts'
 import { and, eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, albums, likes } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, albums, cachePins, likes } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
+import { invalidateAcquisitionPolicy, updateAcquisitionPolicy } from '../acquisition/policy.js'
 import { createProvider, invalidateProviders } from '../acquisition/providers.js'
 import { albumDetailRun } from '../enrichment/detail.js'
 import { insertRoot } from '../library/roots.js'
 import { mergeAlbum, mergeRecording } from '../matching/merge.js'
 import { cleanupStubs } from '../search/cleanup.js'
 import { userdataModule } from './index.js'
+import { fetchSaved } from './library.js'
 
 vi.mock('../../realtime/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../realtime/index.js')>(),
@@ -44,6 +46,7 @@ describe('library saves', () => {
   let mira: Awaited<ReturnType<typeof signIn>>
   let fan: Awaited<ReturnType<typeof signIn>>
   let mock: MockProvider
+  let mockUrl = ''
   let rootDir = ''
 
   const call = (who: { headers: Record<string, string> }, options: InjectOptions) =>
@@ -58,6 +61,7 @@ describe('library saves', () => {
     await userdataModule.jobs!(jobs)
     await startJobs({ work: true })
     mock = createMockProvider({ secret: 'library-secret', onError: () => {} })
+    mockUrl = await mock.listen()
     rootDir = await realpath(await mkdtemp(path.join(tmpdir(), 'squirmy-library-saves-')))
     const root = await insertRoot({ name: 'Fetched', path: rootDir, mode: 'managed', watch: false })
     await updateServerSettings({ importRootId: root.id })
@@ -67,8 +71,11 @@ describe('library saves', () => {
     changed.mockClear()
     await db.delete(acquisitionProviders)
     invalidateProviders()
+    await updateAcquisitionPolicy({ keepSavedMusic: true, cachePinsEnabled: false })
+    invalidateAcquisitionPolicy()
   })
   afterAll(async () => {
+    invalidateAcquisitionPolicy()
     await stopJobs()
     await mock.close()
     await app.close()
@@ -151,7 +158,7 @@ describe('library saves', () => {
     const stub = await createAlbum({ title: 'Not here yet' })
     // Nothing is fetched without a provider, or for a member who may not fetch.
     body(await call(fan, { method: 'PUT', url: `/me/likes/album/${stub.albumId}` }), Ok)
-    await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret: 'library-secret', enabled: true, priority: 0 })
+    await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
     body(await call(mira, { method: 'PUT', url: `/me/likes/album/${stub.albumId}` }), Ok)
     await drainJobs()
     expect(await db.select().from(acquisitionJobs)).toEqual([])
@@ -179,5 +186,70 @@ describe('library saves', () => {
     await drainJobs()
     expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, later.albumId))).toEqual([])
     expect(await db.select().from(likes).where(and(eq(likes.userId, fan.id), eq(likes.entityId, later.albumId)))).toHaveLength(1)
+  })
+
+  it('does not fetch on save when keepSavedMusic is off, while keeping the library save', async () => {
+    await db.delete(acquisitionJobs)
+    await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
+    await updateAcquisitionPolicy({ keepSavedMusic: false })
+    const album = await createAlbum({ title: 'On-Demand Save' })
+    const track = album.tracks[0]!
+    vi.mocked(albumDetailRun).mockClear()
+
+    body(await call(fan, { method: 'PUT', url: `/me/likes/album/${album.albumId}` }), Ok)
+    body(await call(fan, { method: 'PUT', url: `/me/likes/track/${track.recordingId}` }), Ok)
+    await drainJobs()
+
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
+    expect(vi.mocked(albumDetailRun)).not.toHaveBeenCalled()
+    expect(body(await call(fan, { url: `/albums/${album.albumId}` }), AlbumDetail).library).toBe('saved')
+    expect((await saved(fan.id)).map((row) => row.entityId)).toEqual(expect.arrayContaining([album.albumId, track.recordingId]))
+
+    // A fetch-saved job already queued before the switch was turned off also fetches nothing.
+    await fetchSaved({ userId: fan.id, type: 'album', id: album.albumId })
+    await fetchSaved({ userId: fan.id, type: 'track', id: track.recordingId })
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
+  })
+
+  it('manages explicit cache pins behind cachePinsEnabled, follows merges, and fetches pinned items', async () => {
+    const album = await createAlbum({ title: 'Pinned Album' })
+    const duplicate = await createAlbum({ title: 'Merged Album' })
+    const playlist = body(await call(fan, { method: 'POST', url: '/playlists', payload: { name: 'Keep Mix' } }), PlaylistSummary, 201)
+    const smart = body(await call(fan, {
+      method: 'POST', url: '/playlists', payload: { name: 'Smart Mix', rules: { source: 'library', match: 'all', conditions: [], sort: 'recentlyAdded', limit: 50 } },
+    }), PlaylistSummary, 201)
+
+    // Off by default: empty read, 404 on write.
+    expect(body(await call(fan, { method: 'GET', url: '/me/cache-pins' }), CachePinsResponse)).toEqual({ albumIds: [], trackIds: [], playlistIds: [] })
+    expect(errorCode(await call(fan, { method: 'PUT', url: `/me/cache-pins/album/${album.albumId}` }), 404)).toBe('cache_pins_disabled')
+
+    // Enable cache pins and connect a provider.
+    await updateAcquisitionPolicy({ keepSavedMusic: false, cachePinsEnabled: true })
+    await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
+
+    body(await call(fan, { method: 'PUT', url: `/me/cache-pins/album/${duplicate.albumId}` }), Ok)
+    body(await call(fan, { method: 'PUT', url: `/me/cache-pins/track/${album.tracks[0]!.recordingId}` }), Ok)
+    body(await call(fan, { method: 'PUT', url: `/me/cache-pins/playlist/${playlist.id}` }), Ok)
+    expect(errorCode(await call(fan, { method: 'PUT', url: `/me/cache-pins/playlist/${smart.id}` }), 400)).toBe('smart_playlist_cannot_cache_pin')
+    await drainJobs()
+
+    // Pinning an album or track asks the provider for missing files for a requester.
+    expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, duplicate.albumId))).not.toEqual([])
+    expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.recordingId, album.tracks[0]!.recordingId))).not.toEqual([])
+
+    // Merges repoint cache pins cleanly.
+    await mergeAlbum(duplicate.albumId, album.albumId)
+    expect(body(await call(fan, { method: 'GET', url: '/me/cache-pins' }), CachePinsResponse)).toEqual({
+      albumIds: [album.albumId],
+      trackIds: [album.tracks[0]!.recordingId],
+      playlistIds: [playlist.id],
+    })
+
+    // Deleting a playlist cleans up its cache pin; unpinning removes album/track pins.
+    body(await call(fan, { method: 'DELETE', url: `/playlists/${playlist.id}` }), Ok)
+    expect(await db.select().from(cachePins).where(eq(cachePins.entityId, playlist.id))).toEqual([])
+    body(await call(fan, { method: 'DELETE', url: `/me/cache-pins/album/${duplicate.albumId}` }), Ok)
+    body(await call(fan, { method: 'DELETE', url: `/me/cache-pins/track/${album.tracks[0]!.recordingId}` }), Ok)
+    expect(body(await call(fan, { method: 'GET', url: '/me/cache-pins' }), CachePinsResponse)).toEqual({ albumIds: [], trackIds: [], playlistIds: [] })
   })
 })

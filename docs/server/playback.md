@@ -62,7 +62,7 @@ Albums are mastered at very different levels. Normalization evens them out so yo
 
 | Mode | Gain used |
 |---|---|
-| **Automatic** (default) | The album's gain when you play an album in order; each song's own gain otherwise (playlists, shuffle, radio). |
+| **Automatic** (default) | The album's gain when you play an album in order; each song's own gain otherwise (playlists, mixes, shuffle). |
 | **Per song** | Each song's own gain. |
 | **Per album** | The album's gain, falling back to the song's. |
 | **Off** | None. |
@@ -85,11 +85,11 @@ A louder target turns more songs up, and a quiet song turned up can have peaks a
 
 ## Listening history
 
-Squirmy records app plays with less than five seconds of listening as early skips when the play closes. They stay out of listening history, Home's rows, Subsonic's recently and frequently played albums, and scrobbles. Radio and Autoplay slightly lower a track's ranking if you skipped it early at least twice in the past 30 days.
+Squirmy records app plays with less than five seconds of listening as early skips when the play closes. They stay out of listening history, Home's rows, Subsonic's recently and frequently played albums, and scrobbles. Autoplay and mixes slightly lower a track's ranking if you skipped it early at least twice in the past 30 days.
 
 Home's **Most played** counts the past 90 days of plays that reached half the song or four minutes, whichever came first; so do mixes, **Your top artists** (30 days) and **Rediscover**, and Subsonic's `frequent` album list (all time). Scrobbles use the same listening threshold. Subsonic's `recent` list counts every play but early skips. **Jump back in** follows where playback was started from, as the Library's **Recently played** does, not each play.
 
-Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 (server time) for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from the same sources as radio (Deezer, and ListenBrainz with a token; see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes go by genres and listening alone and **Because you listened to** is not shown.
+Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 (server time) for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes go by genres and listening alone and **Because you listened to** is not shown.
 
 ## The queue
 

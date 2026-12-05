@@ -4,7 +4,7 @@ import { contextLabel, isOtherContext, nextFromTitle, previousFromTitle, searchC
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
     expect(contextLabel({ type: 'album', id: 'a', title: 'Dummy' })).toEqual({ heading: 'Playing from album', title: 'Dummy' })
-    expect(contextLabel({ type: 'radio', id: 'track:t', title: 'Roads' })).toEqual({ heading: 'Playing from radio', title: 'Roads' })
+    expect(contextLabel({ type: 'mix', id: 'm', title: 'Mix 1 · Trip Hop' })).toEqual({ heading: 'Playing from mix', title: 'Mix 1 · Trip Hop' })
   })
 
   it('quotes the query of a search, and says nothing of a search without one', () => {

@@ -10,6 +10,8 @@ describe('setup status', () => {
   it('reports the wantlist as the server says', () => {
     expect(SetupStatus.parse({ ...status, wantlistEnabled: true }).wantlistEnabled).toBe(true)
     expect(SetupStatus.safeParse({ ...status, wantlistEnabled: 'on' }).success).toBe(false)
+    expect(SetupStatus.parse(status).cachePinsEnabled).toBe(false)
+    expect(SetupStatus.parse({ ...status, cachePinsEnabled: true }).cachePinsEnabled).toBe(true)
   })
 
   it('names who may sign up', () => {

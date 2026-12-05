@@ -1,12 +1,6 @@
 import { formatReleaseDate } from '@squirmy/client-core';
 import type { AlbumDetail } from '@squirmy/contracts';
 
-/** What a station's tile says under its title: starting, a start that failed, or that it is a station. Phone and TV. */
-export function stationSubtitle(playback: { starting: string | null; failures: { has: (id: string) => boolean } }, id: string): string {
-  if (playback.starting === id) return 'Starting…';
-  return playback.failures.has(id) ? 'Couldn’t start' : 'Station';
-}
-
 /** The heading over one disc of an album with several: "Disc 2", or "Disc 2 · Live at Leeds". */
 export function discHeading(disc: Pick<AlbumDetail['discs'][number], 'disc' | 'title'>): string {
   return disc.title ? `Disc ${disc.disc} · ${disc.title}` : `Disc ${disc.disc}`;

@@ -24,7 +24,6 @@ const home: HomeResponse = {
           id: 'p1', name: 'Night Drive', description: null, ownerId: 'me', ownerName: 'Sam', isPublic: false, trackCount: 3, durationMs: 1,
           artworks: [art(4), art(5)], updatedAt: '2026-11-01T00:00:00.000Z', smart: false,
         } },
-        { kind: 'radio', radio: { seed: 'track', id: 't9', title: 'Halo', subtitle: 'Lumen Drift', albumId: 'a9', artwork: null } },
       ],
     },
   ],
@@ -74,7 +73,6 @@ describe('Jump back in for the widget', () => {
       { id: 'album:a1', link: 'album/a1', title: 'Album a1', art: art(1).id },
       { id: 'artist:r1', link: 'artist/r1', title: 'Lumen Drift', art: art(3).id },
       { id: 'playlist:p1', link: 'playlist/p1', title: 'Night Drive', art: art(4).id },
-      { id: 'radio:track:t9', link: 'album/a9', title: 'Halo Radio', art: null },
     ]);
   });
 
