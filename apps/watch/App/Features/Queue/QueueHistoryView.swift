@@ -1,0 +1,76 @@
+import SwiftUI
+
+/**
+ * What already played, newest first: what lies behind the song playing in this list
+ * ("Previous from: <it>"), then the rest of the history. A tap plays a song again; Clear
+ * forgets the history, after asking. Pushed from Playing Next's clock button.
+ */
+struct QueueHistoryView: View {
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var confirmClear = false
+
+  var body: some View {
+    let snapshot = app.snapshot
+    let behind = queueBehind(history: snapshot.queue.history, playedInCycle: snapshot.queue.playedInCycle)
+    let previous = Array(behind.previous.reversed())
+    let history = Array(behind.history.suffix(150).reversed())
+
+    List {
+      if previous.isEmpty && history.isEmpty {
+        EmptyStateView(title: "No history yet", message: "Songs you play show here.", symbol: "clock.arrow.circlepath")
+          .listRowBackground(Color.clear)
+      }
+      if !previous.isEmpty {
+        QueueHeader(title: QueuePart.previous.title(snapshot.session.context))
+          .listRowBackground(Color.clear)
+          .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 0, trailing: 8))
+        rows(previous, part: .previous)
+      }
+      if !history.isEmpty {
+        QueueHeader(title: "History", action: HeaderAction(title: "Clear", spoken: "Clear listening history") { confirmClear = true })
+          .listRowBackground(Color.clear)
+          .listRowInsets(EdgeInsets(top: previous.isEmpty ? 4 : 10, leading: 12, bottom: 0, trailing: 8))
+        rows(history, part: .history)
+      }
+    }
+    .listStyle(.plain)
+    .environment(\.defaultMinListRowHeight, 10)
+    .navigationTitle("History")
+    .animation(Motion.snappy(reduceMotion), value: history.map(\.id))
+    .confirmationDialog("Clear your listening history?", isPresented: $confirmClear, titleVisibility: .visible) {
+      Button("Clear History", role: .destructive) {
+        app.clearHistory()
+        Haptics.success()
+      }
+      Button("Cancel", role: .cancel) {}
+    }
+    .accessibilityIdentifier("queue-history-page")
+  }
+
+  private func rows(_ entries: [QueueEntry], part: QueuePart) -> some View {
+    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+      let summary = app.summary(of: entry)
+      Button {
+        guard summary.map({ app.canPlay($0) }) ?? entry.isPlayable else { return Haptics.failure() }
+        app.jump(to: entry.id)
+        Haptics.start()
+        navigator.dismissSheet()
+      } label: {
+        QueueRow(entry: entry, summary: summary, current: false, playing: false)
+      }
+      .buttonStyle(PlainRowStyle())
+      .listRowBackground(QueueRowBackground(current: false))
+      .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+      .accessibilityHint("Plays it again")
+      .accessibilityIdentifier("queue-\(part.rawValue)-\(index)")
+      .swipeActions(edge: .trailing) {
+        if let summary {
+          Button { navigator.showMenu(.track(summary)) } label: { Label("More", systemImage: "ellipsis") }
+            .tint(Theme.surface)
+        }
+      }
+    }
+  }
+}
