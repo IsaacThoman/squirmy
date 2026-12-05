@@ -44,7 +44,7 @@ struct NowPlayingProvider: TimelineProvider {
     // The app reloads on every change while it runs. If it said nothing by the song's end, the
     // widget stops claiming a position, and looks again a little later.
     var ended = NowPlayingWidgetEntry(date: max(end, .now), nowPlaying: entry.nowPlaying, artwork: entry.artwork)
-    ended.ended = true
+    ended.markEnded()
     completion(Timeline(entries: [entry, ended], policy: .after(end.addingTimeInterval(60))))
   }
 }

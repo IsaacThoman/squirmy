@@ -10,7 +10,7 @@ import WidgetKit
 /// What a Now Playing widget shows at `date`.
 struct NowPlayingWidgetEntry: TimelineEntry, Sendable {
   let date: Date
-  let nowPlaying: SharedNowPlaying?
+  private(set) var nowPlaying: SharedNowPlaying?
   /// The cover's JPEG, when the app saved it.
   let artwork: Data?
   /// The song should have ended by `date` and the app has not said what followed (it may be
@@ -23,8 +23,24 @@ struct NowPlayingWidgetEntry: TimelineEntry, Sendable {
     let nowPlaying = SquirmyShared.readNowPlaying()
     let artwork = nowPlaying?.hasArtwork == true ? SquirmyShared.nowPlayingArtworkURL.flatMap { try? Data(contentsOf: $0) } : nil
     var entry = NowPlayingWidgetEntry(date: date, nowPlaying: nowPlaying, artwork: artwork)
-    entry.ended = nowPlaying?.interval.map { $0.upperBound <= date } ?? false
+    if nowPlaying?.interval.map({ $0.upperBound <= date }) == true { entry.markEnded() }
     return entry
+  }
+
+  /**
+   * The song's end has passed and the app has not said what followed. Playing elsewhere, the
+   * device may have moved on while this app sleeps: the progress is unknown. Playing on this
+   * watch, the app would have said, so it stopped (it was closed or crashed): the song shows
+   * paused, with a play button that resumes it.
+   */
+  mutating func markEnded() {
+    ended = true
+    if let song = nowPlaying, song.playing, song.playsHere {
+      var stopped = song
+      stopped.playing = false
+      stopped.positionMs = Double(song.durationMs)
+      nowPlaying = stopped
+    }
   }
 
   /// The Smart Stack brings it up while music plays, and lets it sink once paused for a while.
@@ -168,7 +184,7 @@ private struct SongProgress: View {
 
   /// Paused here, or the device it waits on (the AirPlay glyph and the play button say the rest).
   private var pausedLine: String {
-    if ended && song.playing { return song.playsHere ? "Squirmy" : song.deviceName ?? "Squirmy" }
+    if ended && song.playing { return song.deviceName ?? "Another device" }
     guard let device = song.deviceName, !song.playsHere else { return "Paused" }
     return device
   }
