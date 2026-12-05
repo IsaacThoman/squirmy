@@ -131,7 +131,9 @@ describe('transcodes', () => {
 
   const expectations: [StreamProfile, string, string, string][] = [
     ['aac_256', 'aac', 'aac', 'audio/aac'],
+    ['opus_192', 'opus', 'ogg', 'audio/ogg'],
     ['opus_128', 'opus', 'ogg', 'audio/ogg'],
+    ['opus_96', 'opus', 'ogg', 'audio/ogg'],
     ['mp3_320', 'mp3', 'mp3', 'audio/mpeg'],
     ['mp3_192', 'mp3', 'mp3', 'audio/mpeg'],
   ]
@@ -150,7 +152,7 @@ describe('transcodes', () => {
     expect(info.format.format_name).toBe(format)
     expect(await decodedSeconds(output)).toBeCloseTo(3, 1)
     const tags = Object.fromEntries(Object.entries(info.format.tags ?? {}).map(([key, value]) => [key.toLowerCase(), value]))
-    if (profile !== 'opus_128') expect(tags).toMatchObject({ title: 'Signal', artist: 'Mira Vale' })
+    if (codec !== 'opus') expect(tags).toMatchObject({ title: 'Signal', artist: 'Mira Vale' })
 
     const cached = await row(file.id, profile)
     expect(cached).toMatchObject({ status: 'ready', bytes: first.rawPayload.length })
@@ -165,8 +167,8 @@ describe('transcodes', () => {
   // Provider "Dolby Atmos" files: E-AC-3 5.1(side) in MP4, which libopus refused without a
   // downmix. The row says two channels, as the probe stored before it read the dec3 box.
   it.each([
-    ['aac_256', 'aac'], ['opus_128', 'opus'], ['mp3_320', 'mp3'],
-    ['flac_mp4', 'flac'], ['opus_mp4_192', 'opus'], ['opus_mp4_96', 'opus'], ['aac_mp4_256', 'aac'], ['aac_mp4_128', 'aac'],
+    ['aac_256', 'aac'], ['opus_192', 'opus'], ['opus_128', 'opus'], ['opus_96', 'opus'], ['mp3_320', 'mp3'],
+    ['flac_mp4', 'flac'], ['opus_mp4_192', 'opus'], ['opus_mp4_96', 'opus'], ['aac_mp4_256', 'aac'], ['aac_mp4_160', 'aac'],
   ] as const)('downmixes a 5.1 E-AC-3 source to stereo for %s', async (profile, codec) => {
     await makeTone(root, { path: 'c/atmos.m4a', durationSec: 2, sampleRate: 48_000, eac3: true, layout: '5.1(side)' })
     const file = await addFile('c/atmos.m4a', { durationMs: 2000 })

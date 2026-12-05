@@ -6,7 +6,7 @@ import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
-  AcquireResponse, AcquisitionProviderList, AcquisitionUsage, ImportList, LibraryRootList, LibraryStats, MatchReviewList, PlaybackDescriptor, TrackSummary, type EntityChange, type QueueEntry, type ServerEvent,
+  AcquireResponse, AcquisitionProviderList, AcquisitionUsage, AlbumDetail, ImportList, LibraryRootList, LibraryStats, MatchReviewList, Ok, PlaybackDescriptor, TrackSummary, type EntityChange, type QueueEntry, type ServerEvent,
 } from '@squirmy/contracts'
 import { deliver } from '@squirmy/provider-kit'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
@@ -15,7 +15,7 @@ import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionMisses, imports, likes, matchReviews, mediaFiles, recordings } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionMisses, imports, likes, matchReviews, mediaFiles, playbackSessions, recordings } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -35,7 +35,7 @@ import { matchingModule } from '../matching/index.js'
 import { sessionsModule } from '../sessions/index.js'
 import { acquireAndWait, requestRecording } from './coverage.js'
 import { acquisitionModule } from './index.js'
-import { deleteCachedFile } from './evict.js'
+import { configureEviction, deleteCachedFile, evictCache } from './evict.js'
 import { configureAcquisition, finishJob, providerFailed, sweepJobs } from './jobs.js'
 import { applyOutcome, recentOutcomes } from './outcomes.js'
 import { updateAcquisitionPolicy } from './policy.js'
@@ -609,6 +609,58 @@ describe('acquisition end to end', () => {
       expect(await db.select().from(likes).where(inArray(likes.entityId, [wanted, album.albumId]))).toEqual([])
     } finally {
       await updateAcquisitionPolicy({ storageQuotaBytes: 0 })
+    }
+  })
+
+  it('evicts a saved on-demand track when keepSavedMusic is off and fetches it back on demand when played again', async () => {
+    await updateAcquisitionPolicy({ keepSavedMusic: false, storageQuotaBytes: 0 })
+    try {
+      const album = await createAlbum({ title: 'Ephemeral Save', tracks: [{ title: 'Come Back', durationMs: 3000 }] })
+      const wanted = album.tracks[0]!.recordingId
+
+      // Saving to the library does not fetch the album while keepSavedMusic is off.
+      body(await app.inject({ method: 'PUT', url: `/api/v1/me/likes/album/${album.albumId}`, headers: fan.headers }), Ok)
+      expect(await jobsFor(wanted)).toEqual([])
+      expect(body(await app.inject({ url: `/api/v1/albums/${album.albumId}`, headers: fan.headers }), AlbumDetail)).toMatchObject({
+        library: 'saved', availability: 'on_demand',
+      })
+
+      // Playing fetches it on demand.
+      const phone = await device(fan)
+      play(phone, [wanted], album.albumId)
+      await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'ready' }))
+      await settle(wanted)
+      expect((await trackAvailability([wanted])).get(wanted)).toBe('server')
+
+      // Once no longer queued or inside arrival grace, eviction clears it despite the library save.
+      for (const dev of devices.splice(0)) {
+        dev.client.dispose()
+        dev.socket.disconnect()
+      }
+      await sessionsModule.stop!()
+      await db.delete(playbackSessions).where(eq(playbackSessions.userId, fan.id))
+      configureEviction({ graceMs: 0 })
+      await updateAcquisitionPolicy({ storageQuotaBytes: 1 })
+      const evicted = await evictCache()
+      expect(evicted.files).toBeGreaterThanOrEqual(1)
+      expect((await trackAvailability([wanted])).get(wanted)).toBe('on_demand')
+      expect(body(await app.inject({ url: `/api/v1/albums/${album.albumId}`, headers: fan.headers }), AlbumDetail)).toMatchObject({
+        library: 'saved', availability: 'on_demand',
+      })
+
+      // Playing it again loads it back in on demand.
+      await updateAcquisitionPolicy({ storageQuotaBytes: 0 })
+      const phone2 = await device(fan)
+      play(phone2, [wanted], album.albumId)
+      await eventually(() => expect(phone2.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'ready' }))
+      await eventually(async () => {
+        expect((await jobsFor(wanted)).filter((job) => job.status === 'completed')).toHaveLength(2)
+      })
+      await drainJobs()
+      expect((await trackAvailability([wanted])).get(wanted)).toBe('server')
+    } finally {
+      configureEviction({ graceMs: 60 * 60_000 })
+      await updateAcquisitionPolicy({ keepSavedMusic: true, storageQuotaBytes: 0 })
     }
   })
 

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import {
-  AcquisitionJobList, AcquisitionPolicy, AcquisitionProvider, AcquisitionProviderList, Ok,
+  AcquisitionJobList, AcquisitionPolicy, AcquisitionProvider, AcquisitionProviderList, ClearAcquisitionCacheResponse, Ok,
 } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -160,9 +160,15 @@ describe('acquisition providers (admin)', () => {
     expect(failed.items).toHaveLength(1)
   })
 
+  it('clears the provider cache and validates options', async () => {
+    const empty = body(await app.inject({ method: 'POST', url: '/api/v1/admin/acquisition/cache/clear', headers: admin.headers, payload: { scope: 'lossy', includePinned: false } }), ClearAcquisitionCacheResponse)
+    expect(empty).toMatchObject({ deletedFiles: 0, deletedBytes: 0, usage: { cachedFiles: 0, lossyFiles: 0 } })
+    expect(errorCode(await app.inject({ method: 'POST', url: '/api/v1/admin/acquisition/cache/clear', headers: admin.headers, payload: { scope: 'invalid' } }), 400)).toBe('invalid_request')
+  })
+
   it('is for admins only', async () => {
     const member = await signIn()
-    for (const [method, url] of [['GET', 'providers'], ['POST', 'providers'], ['GET', 'policy'], ['PATCH', 'policy'], ['GET', 'jobs']] as const) {
+    for (const [method, url] of [['GET', 'providers'], ['POST', 'providers'], ['GET', 'policy'], ['PATCH', 'policy'], ['GET', 'jobs'], ['POST', 'cache/clear']] as const) {
       expect(errorCode(await app.inject({ method, url: `/api/v1/admin/acquisition/${url}`, headers: member.headers, payload: {} }), 403)).toBe('forbidden')
     }
   })

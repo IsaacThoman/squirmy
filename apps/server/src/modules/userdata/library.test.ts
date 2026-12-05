@@ -22,6 +22,7 @@ import { insertRoot } from '../library/roots.js'
 import { mergeAlbum, mergeRecording } from '../matching/merge.js'
 import { cleanupStubs } from '../search/cleanup.js'
 import { userdataModule } from './index.js'
+import { fetchSaved } from './library.js'
 
 vi.mock('../../realtime/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../realtime/index.js')>(),
@@ -71,6 +72,7 @@ describe('library saves', () => {
     await db.delete(acquisitionProviders)
     invalidateProviders()
     await updateAcquisitionPolicy({ keepSavedMusic: true, cachePinsEnabled: false })
+    invalidateAcquisitionPolicy()
   })
   afterAll(async () => {
     invalidateAcquisitionPolicy()
@@ -186,16 +188,27 @@ describe('library saves', () => {
     expect(await db.select().from(likes).where(and(eq(likes.userId, fan.id), eq(likes.entityId, later.albumId)))).toHaveLength(1)
   })
 
-  it('skips fetching on save when keepSavedMusic is off', async () => {
-    await updateAcquisitionPolicy({ keepSavedMusic: false })
+  it('does not fetch on save when keepSavedMusic is off, while keeping the library save', async () => {
+    await db.delete(acquisitionJobs)
     await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
-    const album = await createAlbum({ title: 'On Demand Only' })
+    await updateAcquisitionPolicy({ keepSavedMusic: false })
+    const album = await createAlbum({ title: 'On-Demand Save' })
+    const track = album.tracks[0]!
+    vi.mocked(albumDetailRun).mockClear()
+
     body(await call(fan, { method: 'PUT', url: `/me/likes/album/${album.albumId}` }), Ok)
-    body(await call(fan, { method: 'PUT', url: `/me/likes/track/${album.tracks[0]!.recordingId}` }), Ok)
+    body(await call(fan, { method: 'PUT', url: `/me/likes/track/${track.recordingId}` }), Ok)
     await drainJobs()
-    expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, album.albumId))).toEqual([])
-    expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.recordingId, album.tracks[0]!.recordingId))).toEqual([])
-    expect(await db.select().from(likes).where(and(eq(likes.userId, fan.id), eq(likes.entityId, album.albumId)))).toHaveLength(1)
+
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
+    expect(vi.mocked(albumDetailRun)).not.toHaveBeenCalled()
+    expect(body(await call(fan, { url: `/albums/${album.albumId}` }), AlbumDetail).library).toBe('saved')
+    expect((await saved(fan.id)).map((row) => row.entityId)).toEqual(expect.arrayContaining([album.albumId, track.recordingId]))
+
+    // A fetch-saved job already queued before the switch was turned off also fetches nothing.
+    await fetchSaved({ userId: fan.id, type: 'album', id: album.albumId })
+    await fetchSaved({ userId: fan.id, type: 'track', id: track.recordingId })
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
   })
 
   it('manages explicit cache pins behind cachePinsEnabled, follows merges, and fetches pinned items', async () => {

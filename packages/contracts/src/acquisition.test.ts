@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AcquireQuery, AcquisitionJob, AcquisitionPolicy, AcquisitionUsage, CreateAcquisitionProviderRequest, ProviderOffer, UpdateAcquisitionPolicy,
+  AcquireQuery, AcquisitionJob, AcquisitionPolicy, AcquisitionUsage, ClearAcquisitionCacheRequest, ClearAcquisitionCacheResponse, CreateAcquisitionProviderRequest, ProviderOffer, UpdateAcquisitionPolicy,
   UpdateAcquisitionProviderRequest,
 } from './acquisition.js'
 
@@ -9,6 +9,8 @@ describe('acquisition patches', () => {
     expect(UpdateAcquisitionProviderRequest.parse({ enabled: false })).toEqual({ enabled: false })
     expect(UpdateAcquisitionProviderRequest.parse({})).toEqual({})
     expect(UpdateAcquisitionPolicy.parse({ timeoutSeconds: 60 })).toEqual({ timeoutSeconds: 60 })
+    expect(UpdateAcquisitionPolicy.parse({ keepSavedMusic: false })).toEqual({ keepSavedMusic: false })
+    expect(AcquisitionPolicy.parse({}).keepSavedMusic).toBe(true)
   })
 
   it('can change everything a provider or the policy stores', () => {
@@ -46,10 +48,19 @@ describe('the streaming model fields', () => {
     expect(() => UpdateAcquisitionProviderRequest.parse({ coverage: 'sometimes' })).toThrow()
   })
 
-  it('reads cache usage', () => {
-    const usage = { cachedFiles: 13, cachedBytes: 120_000_000, pinnedBytes: 40_000_000, limitBytes: 0 }
+  it('reads cache usage and clear cache payloads', () => {
+    const usage = {
+      cachedFiles: 13, cachedBytes: 120_000_000, pinnedFiles: 4, pinnedBytes: 40_000_000,
+      lossyFiles: 5, lossyBytes: 30_000_000, lossyPinnedFiles: 2, lossyPinnedBytes: 12_000_000, limitBytes: 0,
+    }
     expect(AcquisitionUsage.parse(usage)).toEqual(usage)
     expect(() => AcquisitionUsage.parse({ ...usage, cachedBytes: -1 })).toThrow()
+    expect(ClearAcquisitionCacheRequest.parse({})).toEqual({ scope: 'lossy', includePinned: false })
+    expect(ClearAcquisitionCacheRequest.parse({ scope: 'all', includePinned: true })).toEqual({ scope: 'all', includePinned: true })
+    expect(() => ClearAcquisitionCacheRequest.parse({ scope: 'flac' })).toThrow()
+    expect(ClearAcquisitionCacheResponse.parse({ deletedFiles: 3, deletedBytes: 18_000_000, usage })).toEqual({
+      deletedFiles: 3, deletedBytes: 18_000_000, usage,
+    })
   })
 
   it('defaults policy retention flags to keeping saved music with explicit cache pins off', () => {

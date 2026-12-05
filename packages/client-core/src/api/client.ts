@@ -53,6 +53,8 @@ import {
   type CachePinEntityType,
   CachePinsResponse,
   CatalogIndexStatus,
+  type ClearAcquisitionCacheRequest,
+  ClearAcquisitionCacheResponse,
   ClearProviderMissesResponse,
   type AddPlaylistItemsRequest,
   type ChangePasswordRequest,
@@ -753,6 +755,9 @@ export function createApiClient(options: ApiClientOptions) {
         send('POST', `/admin/acquisition/providers/${id(providerId)}/clear-misses`, ClearProviderMissesResponse),
       policy: () => get('/admin/acquisition/policy', AcquisitionPolicy),
       updatePolicy: (body: UpdateAcquisitionPolicy) => send('PATCH', '/admin/acquisition/policy', AcquisitionPolicy, body),
+      /** Deletes cached provider deliveries by scope so they free space or re-fetch under the current policy. */
+      clearCache: (body: Input<typeof ClearAcquisitionCacheRequest> = {}) =>
+        send('POST', '/admin/acquisition/cache/clear', ClearAcquisitionCacheResponse, body),
       jobs: (query: Partial<AcquisitionJobListQuery> = {}) => get('/admin/acquisition/jobs', AcquisitionJobList, query),
       /** Fetches a track the server lacks. Playing one does this by itself. */
       acquireTrack: (trackId: string, query: AcquireQuery = {}) => request('POST', `/tracks/${id(trackId)}/acquire`, { schema: AcquireResponse, query }),

@@ -659,7 +659,9 @@ export type SignalPath = z.infer<typeof SignalPath>
  * The shared session's `activeDeviceId` can name a device the list leaves out: it went
  * away, and the server gives it `DEVICE_GRACE_MS` to come back with the session's clock
  * stopped (`stalled`). Clients show that as reconnecting to it, never as a device to pick.
- * When it does not return, the server applies `deviceLost`; when it does, it is listed again.
+ * Starting playback on another connected device takes over immediately rather than leaving
+ * playback on the device that went away. When it does not return, the server applies
+ * `deviceLost`; when it does, it is listed again.
  */
 
 /** How often the server pings each socket. */

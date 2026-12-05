@@ -64,6 +64,8 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
     newPlaylist: vi.fn<LibraryActions['newPlaylist']>(),
     sharingEnabled: false,
     share: vi.fn<LibraryActions['share']>(),
+    canDownloadFiles: false,
+    downloadTrackFile: vi.fn<LibraryActions['downloadTrackFile']>(async () => {}),
     newSmartPlaylist: vi.fn<LibraryActions['newSmartPlaylist']>(),
     showRatings: false,
     setRating: vi.fn<LibraryActions['setRating']>(async () => {}),

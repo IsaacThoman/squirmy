@@ -56,9 +56,9 @@ const fragmentedEncoders = {
     codec: 'aac', bitrate: 256_000, maxSampleRate: 48_000, mime: 'audio/mp4', extension: 'mp4',
     primingFrames: 1024, packetFrames: 1024, args: ['-c:a', 'aac', '-b:a', '256k', ...mp4],
   },
-  aac_mp4_128: {
-    codec: 'aac', bitrate: 128_000, maxSampleRate: 48_000, mime: 'audio/mp4', extension: 'mp4',
-    primingFrames: 1024, packetFrames: 1024, args: ['-c:a', 'aac', '-b:a', '128k', ...mp4],
+  aac_mp4_160: {
+    codec: 'aac', bitrate: 160_000, maxSampleRate: 48_000, mime: 'audio/mp4', extension: 'mp4',
+    primingFrames: 1024, packetFrames: 1024, args: ['-c:a', 'aac', '-b:a', '160k', ...mp4],
   },
 } satisfies Record<string, FragmentedEncoder>
 
@@ -78,9 +78,17 @@ export const profiles = {
     codec: 'aac', bitrate: 256_000, maxSampleRate: 48_000, mime: 'audio/aac', extension: 'aac',
     args: ['-c:a', 'aac', '-b:a', '256k', '-f', 'adts', '-write_id3v2', '1'],
   },
+  opus_192: {
+    codec: 'opus', bitrate: 192_000, maxSampleRate: 48_000, mime: 'audio/ogg', extension: 'opus',
+    args: ['-c:a', 'libopus', '-b:a', '192k', '-f', 'ogg'],
+  },
   opus_128: {
     codec: 'opus', bitrate: 128_000, maxSampleRate: 48_000, mime: 'audio/ogg', extension: 'opus',
     args: ['-c:a', 'libopus', '-b:a', '128k', '-f', 'ogg'],
+  },
+  opus_96: {
+    codec: 'opus', bitrate: 96_000, maxSampleRate: 48_000, mime: 'audio/ogg', extension: 'opus',
+    args: ['-c:a', 'libopus', '-b:a', '96k', '-f', 'ogg'],
   },
   mp3_320: {
     codec: 'mp3', bitrate: 320_000, maxSampleRate: 48_000, mime: 'audio/mpeg', extension: 'mp3',

@@ -1,6 +1,6 @@
 import { creditGroups, trackBlockLabel } from '@squirmy/client-core'
 import type { TrackSummary } from '@squirmy/contracts'
-import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
+import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, FileDown, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import type { JamRights } from '@/player/player-context'
 import { cachePinEntry, librarySaveEntry, wantEntry } from './library-save-entry'
@@ -21,6 +21,10 @@ export type TrackMenuOptions = {
   navigate: (to: string) => void
   /** The server lets members make public links: Share makes one to the song. */
   canShare?: boolean
+  /** The server lets this user download original audio files to disk. */
+  canDownloadFile?: boolean
+  /** Browser is offline, so server-backed file downloads are disabled. */
+  offline?: boolean
   extraMenu?: MenuEntry[]
   /** The row's place in a list the user may reorder. */
   reorder?: { index: number; count: number }
@@ -58,7 +62,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
  * screen its whole title and credit, then play next, queue, playlists, radio, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
-export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
+export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, offline = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
   const unmovable = queued && rights?.reorder === false
   const playNext: MenuEntry[] = unmovable || (queued && queued.index === 0) ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unqueueable }]
@@ -118,6 +122,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cac
     blockSong,
     ...blockEntries,
     ...(credits.length ? [{ kind: 'submenu' as const, label: 'Credits', icon: <Users />, items: credits }] : []),
+    ...(canDownloadFile && track.availability === 'server' && !unavailable ? [{ label: 'Download file', icon: <FileDown />, onSelect: () => act('download-file'), done: 'Download started', disabled: offline }] : []),
     ...(extraMenu ?? []),
     ...(reorder ? [
       { kind: 'separator' as const },

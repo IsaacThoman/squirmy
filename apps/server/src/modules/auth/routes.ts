@@ -154,6 +154,7 @@ export async function authRoutes(app: FastifyInstance) {
       wantlistEnabled: settings.wantlistEnabled,
       sharingEnabled: settings.sharingEnabled,
       cachePinsEnabled: acquisition.cachePinsEnabled,
+      fileDownloads: settings.fileDownloads,
       passkeysAvailable: relyingParty() !== null,
       ssoName: await ssoProvider() ? settings.ssoName : null,
       passwordLoginEnabled: !settings.passwordLoginDisabled,

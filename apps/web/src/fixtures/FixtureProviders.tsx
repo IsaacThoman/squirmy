@@ -151,6 +151,8 @@ function useFixtureLibrary(): LibraryActions {
     newPlaylist: () => {},
     sharingEnabled: true,
     share: () => {},
+    canDownloadFiles: true,
+    downloadTrackFile: async () => {},
     newSmartPlaylist: () => {},
     showRatings: false,
     setRating: async () => {},

@@ -45,6 +45,8 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       void navigate(`/similar/track/${track.id}`)
     } else if (action === 'share') {
       library.share({ kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title })
+    } else if (action === 'download-file') {
+      return library.downloadTrackFile(track)
     } else if (action === 'remove') {
       options.onRemove?.(index)
     } else if (action === 'move-up' || action === 'move-down') {
@@ -95,6 +97,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
     isCachePinned: library.cachePinsEnabled ? (track: TrackSummary) => library.isCachePinned('track', track.id) : undefined,
     playlists: library.playlists,
     canShare: library.sharingEnabled,
+    canDownloadFile: library.canDownloadFiles,
     ratings: library.showRatings,
     onPlay: options.onPlay ?? ((index: number) => controls.playTracks(tracks, index, context)),
     context,
