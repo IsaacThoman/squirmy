@@ -36,11 +36,12 @@ final class PairingUITests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["SQUIRMY_PHONE": "wake", "SQUIRMY_ROUTE": "now-playing"]
     app.launch()
-    let on = app.staticTexts["playingOn"]
-    XCTAssertTrue(on.waitForExistence(timeout: 30))
-    // "On another device" is also what it says while the session has no device at all, so only a named one counts.
-    let unnamed = ["On this watch", "On another device"]
-    XCTAssertTrue(waitUntil(60) { on.label.hasPrefix("On ") && !unnamed.contains(on.label) }, "playback never moved to the iPhone: \(on.label)")
+    // The line under the artist names the other device ("Playing on …") only once playback is there.
+    let status = app.descendants(matching: .any)["playerStatus"]
+    XCTAssertTrue(
+      waitUntil(90) { status.exists && (status.label.hasPrefix("Playing on ") || status.label.hasPrefix("Paused on ")) },
+      "playback never moved to the iPhone: \(status.exists ? status.label : "no status line")"
+    )
   }
 
   private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
