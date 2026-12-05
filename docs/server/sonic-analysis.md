@@ -1,12 +1,12 @@
 # Sonic analysis
 
-Squirmy listens to every song on your server and measures how it sounds: its tempo and beat, its key, how energetic and danceable it is, where it really starts and ends, and a description of its sound. Radio, Autoplay and your daily mixes use these measurements to choose songs that sound alike, and to order them so tempo, key and energy flow from one song to the next; crossfades use them to skip silence and fit the fade to the songs. The analysis runs on your server; no audio and nothing measured from it leaves the server.
+Squirmy listens to every song on your server and measures how it sounds: its tempo and beat, its key, how energetic and danceable it is, where it really starts and ends, and a description of its sound. Autoplay, your daily mixes and **Similar songs** mixes use these measurements to choose songs that sound alike, and to order them so tempo, key and energy flow from one song to the next; crossfades use them to skip silence and fit the fade to the songs. The analysis runs on your server; no audio and nothing measured from it leaves the server.
 
 ## What it measures
 
 | Measurement | What it is |
 |---|---|
-| **Tempo** | Beats per minute, how steady the beat is, and where the first beat falls. A fast song may be measured at half its tempo (87 rather than 174 BPM); radio treats the two as the same tempo. |
+| **Tempo** | Beats per minute, how steady the beat is, and where the first beat falls. A fast song may be measured at half its tempo (87 rather than 174 BPM); mixes and autoplay treat the two as the same tempo. |
 | **Key** | The key and mode ("A minor"), with how clearly the music sits in it, and its Camelot code ("8A"), the wheel DJs mix by. |
 | **Energy** | 0 to 1: how loud, busy and bright the song is. |
 | **Danceability** | 0 to 1: how steady and pronounced the beat is, at a tempo people dance to. |
@@ -39,17 +39,15 @@ On an Apple Silicon Mac a four-minute song takes about 0.6 seconds: 0.4 seconds 
 
 **Admin → Server settings → Library → Sonic analysis** switches it off and on. It is on by default.
 
-- **Off** stops new analysis. Songs already measured keep their measurements, and radio still uses them. Tempo, key and mood tags are still read, and Deezer's tempo is still used for songs nothing else describes (with Deezer on).
+- **Off** stops new analysis. Songs already measured keep their measurements, and mixes and autoplay still use them. Tempo, key and mood tags are still read, and Deezer's tempo is still used for songs nothing else describes (with Deezer on).
 - **On again** carries on where it stopped, starting within a minute.
 
-## How radio uses it
+## How autoplay and Similar songs use it
 
-- **Sounds alike.** Songs are compared by their place in your library: the song nearest the seed scores highest, a typical song much less. The few songs closest to the seed count as related to it, so a radio holds together even when your tags have few genres and Deezer is off.
+- **Sounds alike.** Songs are compared by their place in your library: the song nearest the seed scores highest, a typical song much less. The few songs closest to the seed count as related to it, so autoplay and mixes hold together even when your tags have few genres and Deezer is off.
 - **Flow.** Each next song is chosen with a small penalty for a jump in tempo (more than about 3%, but double or half time is fine), a key that clashes on the Camelot wheel, or a jump in energy. These weights are small: they reorder songs that were close anyway, and never override who the seeds are.
-- **Similar songs.** A song's or an album's menu opens a mix of up to 50 songs: the song (or the album's best-known song), then songs picked by the radio ranking with sound weighing much more than artist and genre, kept to the seed's genres. Like the mixes on Home, it is made once a day and stays the same all day. A song that is not analysed yet gets songs by artist and genre alone, and its analysis is queued at once, so the next day's mix can use it.
-- Songs the server would fetch through a [provider](./acquisition.md) have no file to analyse. In ordinary radio they count as average, so analysis never favours songs you own. In Similar songs they rank below songs known to sound alike.
-
-**Stations** on Home starts radio by mood, decade or listening history. Each available station shows the cover of its opening song when it has one. Mood stations use mood tags, energy, danceability and tempo, with some weight for your taste. Decade stations use album release years from the server collection and favor songs you like or have not heard recently. **Deep cuts** looks for songs you played at most once in the last 30 days and favors saved artists and less popular songs. Presets use the same artist and album variety rules and explicit-content settings as other radios.
+- **Similar songs.** A song's or an album's menu opens a mix of up to 50 songs: the song (or the album's best-known song), then songs picked by the ranking with sound weighing much more than artist and genre, kept to the seed's genres. Like the mixes on Home, it is made once a day and stays the same all day. A song that is not analysed yet gets songs by artist and genre alone, and its analysis is queued at once, so the next day's mix can use it.
+- Songs the server would fetch through a [provider](./acquisition.md) have no file to analyse. In Autoplay they count as average, so analysis never favours songs you own. In Similar songs they rank below songs known to sound alike.
 
 ## How mixes use it
 
@@ -57,7 +55,7 @@ Your daily mixes under **Made for you** ([Home](../use/web.md#home)) use the ana
 
 - **Artists that sound alike go together.** Each artist's sound is the average of its analysed songs. Two artists sound alike when one's songs sit as close to the other's sound as that artist's own songs do, and nothing alike when they sit as far as a typical song of your library. This counts beside shared genres, similar-artist data and what you play in the same sittings, so artists whose files carry no genre tags still form mixes from their sound alone. An artist needs at least three analysed songs.
 - **Suggestions stay on theme.** A suggested song whose genres nothing says, but whose sound is farther from the mix's favourites than half of your library, is left out of that mix.
-- **Songs flow.** Each mix is ordered so tempo, key and energy change gently from one song to the next, with the same penalties radio uses. The shape stays: it opens on the same favourite, favourites keep their places among the suggestions, and no artist plays twice in a row more than before. The order is worked out with the mix, once a day, so it stays the same all day.
+- **Songs flow.** Each mix is ordered so tempo, key and energy change gently from one song to the next, with the same penalties autoplay uses. The shape stays: it opens on the same favourite, favourites keep their places among the suggestions, and no artist plays twice in a row more than before. The order is worked out with the mix, once a day, so it stays the same all day.
 
 ## How crossfades use it
 

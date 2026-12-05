@@ -1,5 +1,5 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
-import type { AlbumSummary, Artwork, StationSummary } from '@squirmy/contracts';
+import type { AlbumSummary, Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -14,10 +14,8 @@ import { specialCovers as gradients, type Collection } from './collections';
 import { Cover, Icon } from '../ui';
 import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
-import type { StationPlayback } from './stationPlayback';
 import { mosaicCovers } from './mosaic';
 import { gutter, largeTextScale } from './gridLayout';
-import { stationSubtitle } from './pageText';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
@@ -54,7 +52,7 @@ export function tapFeedback() {
 }
 
 export {
-  albumCollection, artistCollection, homeItemCollection, likedCollection, likedId, mixCollection, playlistCollection, radioCollection,
+  albumCollection, artistCollection, homeItemCollection, likedCollection, likedId, mixCollection, playlistCollection,
   recentCollection, recentId, type Collection,
 } from './collections';
 
@@ -147,8 +145,7 @@ export function OfflineBadge({ iconOnly, style }: { iconOnly?: boolean; style?: 
   </View>;
 }
 
-type RailItem = Collection | StationSummary;
-const railKey = (item: RailItem) => 'preset' in item ? item.id : item.key;
+const railKey = (item: Collection) => item.key;
 function RailGap() {
   return <View style={{ width: 12 }} />;
 }
@@ -158,8 +155,8 @@ function RailGap() {
  * those near the screen: an artist with thousands of releases mounted them all and froze.
  * A long press on a tile shows its menu.
  */
-export function CollectionRail({ items, size: baseSize = 131, stations, onVisible }: {
-  items: readonly RailItem[]; size?: number; stations?: StationPlayback;
+export function CollectionRail({ items, size: baseSize = 131, onVisible }: {
+  items: readonly Collection[]; size?: number;
   /** Told which tiles are on screen whenever that changes, as the rail is drawn and scrolled. */
   onVisible?: (items: readonly Collection[]) => void;
 }) {
@@ -169,41 +166,22 @@ export function CollectionRail({ items, size: baseSize = 131, stations, onVisibl
   visible.current = onVisible;
   const [viewability] = useState(() => onVisible ? {
     viewabilityConfig: { itemVisiblePercentThreshold: 50 },
-    onViewableItemsChanged: ({ viewableItems }: { viewableItems: { item: RailItem | null }[] }) =>
-      visible.current?.(viewableItems.flatMap(token => token.item && !('preset' in token.item) ? [token.item] : [])),
+    onViewableItemsChanged: ({ viewableItems }: { viewableItems: { item: Collection | null }[] }) =>
+      visible.current?.(viewableItems.flatMap(token => token.item ? [token.item] : [])),
   } : undefined);
   const { width, fontScale } = useWindowDimensions();
   const size = railTileSize(baseSize, width, fontScale);
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
-  const data = useMemo(() => items.map(item => 'preset' in item ? item : collectionDim(item)), [items, collectionDim]);
-  const renderItem = useCallback(({ item }: { item: RailItem }) => {
-    if ('preset' in item) return stations ? <StationTile station={item} size={size} playback={stations} /> : null;
-    return <CollectionTile title={item.title} subtitle={item.subtitle} size={size}
-      dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} preview={item.preview} actions={actionsFor(item)} />;
-  }, [actionsFor, size, stations]);
+  const data = useMemo(() => items.map(collectionDim), [items, collectionDim]);
+  const renderItem = useCallback(({ item }: { item: Collection }) => (
+    <CollectionTile title={item.title} subtitle={item.subtitle} size={size}
+      dim={item.dim} cover={<CollectionCover item={item} size={size} />} href={item.href} preview={item.preview} actions={actionsFor(item)} />
+  ), [actionsFor, size]);
   return <FlatList horizontal data={data} renderItem={renderItem} keyExtractor={railKey} ItemSeparatorComponent={RailGap}
     initialNumToRender={4} maxToRenderPerBatch={4} windowSize={3} showsHorizontalScrollIndicator={false}
     contentContainerStyle={styles.railContent} {...viewability} />;
 }
-
-function StationTile({ station, size, playback }: { station: StationSummary; size: number; playback: StationPlayback }) {
-  const starting = playback.starting === station.id;
-  return <CollectionTile title={station.title} subtitle={stationSubtitle(playback, station.id)} size={size}
-    dim={playback.offline} busy={starting} disabled={playback.offline || playback.starting !== null}
-    onPress={() => { tapFeedback(); void playback.play(station); }}
-    cover={<View>
-      <CollectionCover item={station.artwork ? { artwork: station.artwork } : { special: 'radio' }} size={size} />
-      {station.artwork && <View style={stationStyles.mark}><Icon name="dot.radiowaves.left.and.right" size={14} color="#FFF8FF" /></View>}
-    </View>} />;
-}
-
-const stationStyles = StyleSheet.create({
-  mark: {
-    position: 'absolute', left: 8, top: 8, width: 27, height: 27, borderRadius: 14,
-    backgroundColor: '#0009', alignItems: 'center', justifyContent: 'center',
-  },
-});
 
 /**
  * The heading of a section of a page: a rail, a song list, About. `detail` follows the title

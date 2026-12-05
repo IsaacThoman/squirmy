@@ -13,7 +13,7 @@ import { queueAlbumResolve } from '../acquisition/coverage.js'
 import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
-import { canStartArtistRadio, similarArtists } from '../radio/index.js'
+import { similarArtists } from '../radio/index.js'
 import { editionFreeTitle, labelFreeKey, prefixEnd, printedTitleKey, releaseKey } from '../search/keys.js'
 import { canonicalRelease, collectionCounts, collectionFile } from './availability.js'
 import { cleanTrackList } from './explicit.js'
@@ -396,7 +396,7 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
   const artistId = await resolveOrThrow('artists', id, 'artist')
   const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`)
   const placeholder = Boolean(artist?.mbid && specialPurposeArtists.has(artist.mbid))
-  const [[summary], [profile], { rows, section }, top, similar, radio, composed] = await Promise.all([
+  const [[summary], [profile], { rows, section }, top, similar, composed] = await Promise.all([
     artistSummaries([artistId], userId),
     db.execute<{ sortName: string | null; disambiguation: string | null; bio: string | null; bioUrl: string | null; genres: string[]; liked: boolean }>(sql`
       select a.sort_name as "sortName", a.disambiguation, a.bio, a.bio_url as "bioUrl", a.genres,
@@ -405,7 +405,6 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
     discography(artistId),
     placeholder ? [] : topTrackIds(artistId),
     placeholder ? [] : similarArtists(artistId, { limit: SIMILAR }).then((found) => artistSummaries(found.map((row) => row.artistId), userId)),
-    placeholder ? false : canStartArtistRadio(userId, artistId),
     placeholder ? [] : composedOrProducedIds(artistId),
   ])
   if (!summary || !profile) throw notFound('No such artist', 'artist_not_found')
@@ -434,7 +433,6 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
     releaseCount: led.length,
     ownedReleaseCount: led.filter((row) => row.owned).length,
     similar,
-    radio: summary.blocked ? false : radio,
     ...(settled ? {} : { detailPending: true as const }),
   }
 }

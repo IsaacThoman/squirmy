@@ -485,8 +485,6 @@ type Ranked = Pick<Candidate, 'id' | 'albumId' | 'artistIds' | 'primaryArtistId'
 type PickOptions = {
   /** Recordings the user blocked, or by artists they blocked: kept in the list (grayed out and skipped), never crowding out playable music. */
   blocked?: ReadonlySet<string>
-  /** Require the first pick to be unblocked when any unblocked candidate exists. */
-  requirePlayableFirst?: boolean
 }
 
 function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Profile, 'points' | 'artists'>, limit: number, options: PickOptions = {}): T[] {
@@ -507,7 +505,7 @@ function pick<T extends Ranked>(ranked: T[], history: Placed[], profile: Pick<Pr
     const previous = profile.points.get(sequence.at(-1)?.id ?? '')
     const value = (candidate: T) => candidate.score - transitionCost(previous, profile.points.get(candidate.id), weights)
     const hasPlayableLeft = blocked.size > 0 && left.some((candidate) => !blocked.has(candidate.id))
-    const allowBlocked = !hasPlayableLeft || (!(options.requirePlayableFirst && chosen.length === 0) && blockedChosen < maxBlocked)
+    const allowBlocked = !hasPlayableLeft || blockedChosen < maxBlocked
     let index = -1
     for (const step of steps) {
       if (!step.related && chosen.length >= FILL_UP_TO) continue
@@ -606,14 +604,4 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     state: candidate.owned ? 'ready' : 'preparing',
     ...(blocked.has(candidate.id) ? { blocked: true } : {}),
   }))
-}
-
-/** Every preset candidate is already on theme. Use the same sliding variety window as seed radios. */
-export function pickPresetTracks<T extends Omit<Ranked, 'artistIds' | 'related'>>(
-  ranked: T[],
-  points: Map<string, SonicPoint>,
-  limit: number,
-  options: PickOptions = {},
-): T[] {
-  return pick(ranked.map(track => ({ ...track, artistIds: [], related: true })), [], { points, artists: new Set() }, limit, options)
 }

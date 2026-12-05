@@ -37,8 +37,6 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       return library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
     } else if (action === 'want') {
       return library.setWanted({ type: 'track', track }, !library.isWanted(track.id))
-    } else if (action === 'radio') {
-      controls.startRadio({ type: 'track', id: track.id })
     } else if (action === 'similar-songs') {
       void navigate(`/similar/track/${track.id}`)
     } else if (action === 'share') {

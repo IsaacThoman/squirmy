@@ -1,7 +1,7 @@
 import type { SearchItem } from '@squirmy/client-core'
 import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { Ban, ListMusic, MicVocal, Play, Radio, Share2 } from 'lucide-react'
+import { Ban, ListMusic, MicVocal, Play, Share2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -46,9 +46,8 @@ export function useResultMenus() {
       const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
       const save = artist.liked === undefined ? [] : [librarySaveEntry({ liked: artist.liked }, () => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked))]
       return [
-        { label: 'Start radio', icon: <Radio />, disabled: blocked, onSelect: () => controls.startRadio({ type: 'artist', id: artist.id }) },
         ...save,
-        { kind: 'separator' },
+        ...(save.length ? [{ kind: 'separator' as const }] : []),
         { label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) },
         {
           label: blocked ? 'Unblock artist' : 'Block artist',

@@ -30,7 +30,7 @@ export type TrackAction = {
 
 export type TrackActionId =
   | 'play' | 'resume' | 'next' | 'last' | 'like' | 'unlike' | 'download' | 'retryDownload' | 'removeDownload'
-  | 'playlist' | 'radio' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockTrack' | 'unblockTrack' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
+  | 'playlist' | 'similarSongs' | 'share' | 'want' | 'unwant' | 'album' | 'artist' | 'blockTrack' | 'unblockTrack' | 'blockArtist' | 'unblockArtist' | 'remove' | 'info' | 'rating' | 'rate'
   | 'credits' | 'continue';
 
 export type TrackActionOptions = {
@@ -84,9 +84,6 @@ export type TrackActionState = {
 export function queuedNotice(title: string, placement: 'next' | 'last'): PlaybackNotice {
   return { message: placement === 'next' ? 'Playing next' : 'Added to queue', detail: title };
 }
-
-/** What the status line says while a radio from a menu, which has closed, is on its way, as on the web. */
-export const radioStartingNotice: PlaybackNotice = { message: 'Starting radio…' };
 
 /** A menu entry whose last try the server refused: it says so, and choosing it tries again. */
 const failed = (what: string) => ({ title: `${what}. Try again`, icon: 'exclamationmark.circle' });
@@ -150,9 +147,6 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     downloadAction,
     playable && online && { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus', sheet: true,
       href: { pathname: '/add-to-playlist', params: { trackId: track.id, albumId: track.album?.id ?? '' } } },
-    // The server seeds the radio by the queue's rule, so a song that plays only from the
-    // device (gone from the server, or `on_demand` for someone who may not fetch) has none.
-    available && { id: 'radio', title: 'Start radio', icon: 'dot.radiowaves.left.and.right' },
     // Opening a mix needs a seed available on the server, even if this device cannot start playback.
     available && { id: 'similarSongs', title: 'Similar songs', icon: 'waveform',
       page: { page: 'songs', id: similarSongsId('track', track.id) } },

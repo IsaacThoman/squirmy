@@ -7,7 +7,7 @@ export type MediaContext = {
   api: ApiClient;
   viewer: Viewer | null;
   offline: boolean;
-  actions: Pick<PlaybackActions, 'playHere' | 'playRadioHere' | 'resumeHere'>;
+  actions: Pick<PlaybackActions, 'playHere' | 'resumeHere'>;
   canPlay: (track: TrackSummary) => boolean;
   signal: AbortSignal;
   isCurrent: () => boolean;
@@ -115,10 +115,6 @@ export async function playMedia(intent: MediaIntent, context: MediaContext): Pro
       const id = intent.mediaId ?? (found?.type === 'artist' ? found.artist.id : undefined);
       if (!id) return false;
       const artist = await api.catalog.artist(id);
-      if (artist.radio && valid()) {
-        const radio = await api.radio.artist(artist.id).catch(() => null);
-        if (radio && valid()) return actions.playRadioHere(radio, intent.shuffle);
-      }
       return start(artist.topTracks, { context: { type: 'artist', id: artist.id, title: artist.name } });
     }
     default: return false;
