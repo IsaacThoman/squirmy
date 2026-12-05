@@ -40,7 +40,10 @@ final class AppModel {
   /// A short message for a toast; screens clear it once shown.
   var notice: Notice?
   /// A screen to open (a deep link, `SQUIRMY_ROUTE`, a notification); the root navigates and clears it.
-  var route: Route?
+  var route: Route? {
+    // A screen asked for at launch (a deep link, a complication) wins over opening Now Playing.
+    didSet { if route != nil && route != .nowPlaying { openPlayerUntil = nil } }
+  }
 
   let settings = WatchSettings()
   let network = NetworkMonitor()
@@ -377,7 +380,8 @@ final class AppModel {
     // What plays at launch opens Now Playing, as Apple's does, once the server says it still
     // plays: the saved session may be hours old (`confirmSession`).
     sessionConfirmed = false
-    openPlayerUntil = Date().addingTimeInterval(8)
+    // Soon enough that the wearer has not gone somewhere else yet, and not over a screen asked for.
+    openPlayerUntil = route == nil ? Date().addingTimeInterval(4) : nil
     sendPhoneStatus()
 
     Task { [weak self] in
