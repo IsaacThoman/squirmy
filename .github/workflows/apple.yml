@@ -6,6 +6,7 @@ on:
     # covered by the typecheck and tests in ci.yml; run this workflow by hand when unsure.
     paths:
       - 'apps/mobile/modules/**'
+      - 'apps/watch/**'
       - 'apps/mobile/assets/**'
       - 'apps/mobile/app.config.js'
       - 'apps/mobile/app.json'
@@ -80,6 +81,21 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
+      - name: Check the embedded Apple Watch app
+        if: matrix.tv == '0'
+        working-directory: apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app
+        run: |
+          read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
+          phone=$(read_key CFBundleIdentifier Info.plist)
+          watch=Watch/SquirmyWatch.app
+          test -x "$watch/SquirmyWatch"
+          test "$(read_key CFBundleIdentifier "$watch/Info.plist")" = "$phone.watchkitapp"
+          test "$(read_key WKCompanionAppBundleIdentifier "$watch/Info.plist")" = "$phone"
+          test "$(read_key DTPlatformName "$watch/Info.plist")" = watchsimulator
+          test "$(read_key CFBundleIdentifier "$watch/PlugIns/SquirmyWatchWidgets.appex/Info.plist")" = "$phone.watchkitapp.widgets"
+          test "$(read_key SquirmyWatchApp Info.plist)" = true
+
       # Only now: a new simulator's first boot keeps the runner busy for minutes, which more
       # than doubled the compile's time when it booted alongside.
       - name: Open the app in a simulator and check that it starts
@@ -101,3 +117,18 @@ jobs:
 
       - name: Run swift test
         run: swift test --package-path apps/mobile/modules/audio-engine/core
+
+  watch-kit:
+    # Everything in the watch app that is not UI (models, the API and socket clients, the session
+    # reducer, downloads) is a Swift package whose tests run on macOS.
+    name: Apple Watch SquirmyKit tests
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run swift test
+        run: swift test --package-path apps/watch/SquirmyKit
