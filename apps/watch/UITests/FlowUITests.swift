@@ -213,7 +213,12 @@ final class FlowUITests: XCTestCase {
     let app = launch(route: nil)
     let home = app.buttons["root-home"]
     XCTAssertTrue(home.waitForExistence(timeout: 30))
-    pause(1.5)
+    // With something playing, Now Playing opens over the root at launch: close it to browse.
+    pause(4.5)
+    if app.staticTexts["nowPlayingTitle"].exists {
+      tapClose(app)
+      pause(1.5)
+    }
     home.tap()
     pause(3)
     shot("home")
