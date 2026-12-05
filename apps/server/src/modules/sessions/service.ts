@@ -242,6 +242,12 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   record.version += 1
   if (queue) record.queueVersion += 1
   record.session = next
+  if (previous.activeDeviceId && previous.activeDeviceId !== next.activeDeviceId) {
+    const key = `${record.key}#${previous.activeDeviceId}`
+    if (graceTimers.has(key)) settings.timers.clear(graceTimers.get(key))
+    graceTimers.delete(key)
+    awayClocks.delete(key)
+  }
   emitPlaybackWebhook(record.userId, previous, next, now)
   if (next.current?.state === 'ready') {
     record.failedInARow = 0
@@ -967,7 +973,11 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     const command = await checkCommand(record, device.id, requested)
     if (typeof command === 'string') return ack({ ok: false, error: command })
     const now = settings.now()
-    const next = command.type === 'undo' ? undo(record, command.commandId, now, commandId) : reduceSession(record.session, { command, now, commandId, deviceId: device.canPlay ? device.id : undefined })
+    const active = record.session.activeDeviceId
+    const activeDeviceAway = active !== null && active !== device.id && !connectedDevice(userId, active)
+    const next = command.type === 'undo'
+      ? undo(record, command.commandId, now, commandId)
+      : reduceSession(record.session, { command, now, commandId, deviceId: device.canPlay ? device.id : undefined, activeDeviceAway })
     if (typeof next === 'string') return ack({ ok: false, error: next })
     rememberCommand(record, commandId)
     // A car's unsolicited Play must leave a remote device and its pending work alone.
