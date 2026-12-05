@@ -129,17 +129,22 @@ private struct SyncedLyricsView: View {
       }
       .overlay(alignment: .bottom) {
         if !following {
+          // A small capsule at the screen's foot, under the lines rather than over the middle ones.
           Button {
             follow(proxy)
           } label: {
             Label("Now", systemImage: "arrow.down.to.line")
               .font(.footnote.weight(.semibold))
-              .padding(.horizontal, 4)
+              .foregroundStyle(.white)
+              .padding(.horizontal, 12)
+              .frame(minHeight: 30)
+              .glassEffect(.regular.tint(.black.opacity(0.25)).interactive(), in: Capsule())
+              .contentShape(Capsule())
           }
-          .buttonStyle(.glass)
-          .controlSize(.small)
+          .buttonStyle(PlainRowStyle())
           .fixedSize()
-          .padding(.bottom, 2)
+          .padding(.bottom, 4)
+          .ignoresSafeArea(.container, edges: .bottom)
           .transition(.opacity.combined(with: .scale(scale: 0.9)))
           .accessibilityLabel("Back to the line sung now")
           .accessibilityIdentifier("lyrics-now")
