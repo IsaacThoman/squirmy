@@ -37,7 +37,7 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { incomingFolder } from '../imports/service.js'
 import { deleteLibraryFile } from '../library/delete.js'
-import { isPinned, pinnedFile, queuedRecordings } from '../userdata/pins.js'
+import { isPinned, pinnedFile, queuedRecordings, type PinPolicy } from '../userdata/pins.js'
 import { getAcquisitionPolicy } from './policy.js'
 import { announceAvailability } from './resolve.js'
 
@@ -76,12 +76,13 @@ export async function cachedBytes({ fresh = false } = {}): Promise<number> {
 
 /** `GET /admin/acquisition/usage`. */
 export async function cacheUsage(): Promise<AcquisitionUsage> {
-  const { storageQuotaBytes } = await getAcquisitionPolicy()
+  const { storageQuotaBytes, keepSavedMusic, cachePinsEnabled } = await getAcquisitionPolicy()
+  const pinPolicy: PinPolicy = { keepSavedMusic, cachePinsEnabled }
   const queued = await queuedRecordings()
   const [row] = await db.select({
     files: sql<number>`count(*)::int`,
     bytes: sql<string>`coalesce(sum(${mediaFiles.size}), 0)`,
-    pinned: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${pinnedFile(fileLinks, queued)}), 0)`,
+    pinned: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${pinnedFile(fileLinks, queued, pinPolicy)}), 0)`,
   }).from(mediaFiles).where(and(eq(mediaFiles.cached, true), present))
   return { cachedFiles: row?.files ?? 0, cachedBytes: Number(row?.bytes ?? 0), pinnedBytes: Number(row?.pinned ?? 0), limitBytes: storageQuotaBytes }
 }
@@ -90,7 +91,7 @@ export async function cacheUsage(): Promise<AcquisitionUsage> {
 export async function evictWhenOver() {
   const { storageQuotaBytes } = await getAcquisitionPolicy()
   if (storageQuotaBytes === 0 || await cachedBytes() <= storageQuotaBytes) return
-  await enqueue('acquisition.evict', {}, { singletonKey: 'evict' })
+  await enqueue('acquisition.evict', {}, { singletonKey: 'evict' }).catch(report)
 }
 
 type Candidate = { id: string; size: number }
@@ -106,7 +107,8 @@ const RANK_BATCH = 5_000
  * stays over: the limit is then too small for what users hold on to. Returns what it deleted.
  */
 export async function evictCache(): Promise<{ files: number; bytes: number }> {
-  const { storageQuotaBytes } = await getAcquisitionPolicy()
+  const { storageQuotaBytes, keepSavedMusic, cachePinsEnabled } = await getAcquisitionPolicy()
+  const pinPolicy: PinPolicy = { keepSavedMusic, cachePinsEnabled }
   const evicted = { files: 0, bytes: 0 }
   if (storageQuotaBytes === 0) return evicted
   let usage = await cachedBytes({ fresh: true })
@@ -116,11 +118,11 @@ export async function evictCache(): Promise<{ files: number; bytes: number }> {
   const recordings = new Set<string>()
   const albums = new Set<string>()
   while (usage > target) {
-    const ranked = await candidates(await queuedRecordings(), [...skipped])
+    const ranked = await candidates(await queuedRecordings(), [...skipped], pinPolicy)
     if (ranked.length === 0) break
     for (const candidate of ranked) {
       if (usage <= target) break
-      const deleted = await deleteCachedFile(candidate.id, { unpinned: true }).catch((error: unknown) => {
+      const deleted = await deleteCachedFile(candidate.id, { unpinned: true, pinPolicy }).catch((error: unknown) => {
         report(error)
         return null
       })
@@ -148,14 +150,14 @@ const deletable = sql`exists (select 1 from library_roots r where r.id = ${media
  * Unpinned cached files past their grace, least recently used first, ranked once for many
  * deletions. Files of an import still running are not ready to judge.
  */
-async function candidates(queued: readonly string[], skipped: readonly string[]): Promise<Candidate[]> {
+async function candidates(queued: readonly string[], skipped: readonly string[], pinPolicy: PinPolicy): Promise<Candidate[]> {
   const settled = sql`(${mediaFiles.importId} is null or exists (
     select 1 from imports i where i.id = ${mediaFiles.importId} and i.status in ('completed', 'failed')))`
   const lastUsed = sql`greatest(${mediaFiles.addedAt}, (select max(p.started_at) from plays p where p.recording_id = ${mediaFiles.recordingId} and not p.skipped))`
   return db.select({ id: mediaFiles.id, size: mediaFiles.size }).from(mediaFiles).where(and(
     eq(mediaFiles.cached, true), present, settled, deletable,
     sql`${mediaFiles.addedAt} < ${new Date(Date.now() - timing.graceMs).toISOString()}::timestamptz`,
-    sql`not ${pinnedFile(fileLinks, queued)}`,
+    sql`not ${pinnedFile(fileLinks, queued, pinPolicy)}`,
     skipped.length > 0 ? sql`${mediaFiles.id} <> all(${uuidArray(skipped)})` : undefined,
   )).orderBy(lastUsed, mediaFiles.id).limit(RANK_BATCH)
 }
@@ -170,10 +172,11 @@ type Deleted = { size: number; recordingId: string | null; albumId: string | nul
  * gone, no longer cache, pinned or changed. Throws when the file cannot be deleted from
  * disk; its row is kept.
  */
-export async function deleteCachedFile(fileId: string, check: { unpinned?: boolean; recordingId?: string | null } = {}): Promise<Deleted | null> {
+export async function deleteCachedFile(fileId: string, check: { unpinned?: boolean; recordingId?: string | null; pinPolicy?: PinPolicy } = {}): Promise<Deleted | null> {
   if (check.unpinned) {
     const [links] = await db.select({ recordingId: mediaFiles.recordingId, albumId: mediaFiles.albumId }).from(mediaFiles).where(eq(mediaFiles.id, fileId))
-    if (!links || await isPinned(links)) return null
+    const policy = check.pinPolicy ?? await getAcquisitionPolicy()
+    if (!links || await isPinned(links, { keepSavedMusic: policy.keepSavedMusic, cachePinsEnabled: policy.cachePinsEnabled })) return null
   }
   const removed = await deleteLibraryFile(fileId, {
     where: and(
@@ -263,7 +266,8 @@ async function stillServing(fileId: string, recordingId: string, jobId: string |
     .where(and(eq(mediaFiles.recordingId, recordingId), present, sql`${mediaFiles.id} <> ${fileId}`)).limit(1)
   if (other) return false
   const [file] = await db.select({ albumId: mediaFiles.albumId }).from(mediaFiles).where(eq(mediaFiles.id, fileId))
-  if (await isPinned({ recordingId, albumId: file?.albumId ?? null })) return true
+  const { keepSavedMusic, cachePinsEnabled } = await getAcquisitionPolicy()
+  if (await isPinned({ recordingId, albumId: file?.albumId ?? null }, { keepSavedMusic, cachePinsEnabled })) return true
   const since = new Date(Date.now() - RECENT_JOB_MS).toISOString()
   const [relied] = await db.execute<{ relied: boolean }>(sql`select (
     exists (

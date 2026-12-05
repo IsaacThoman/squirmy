@@ -392,8 +392,12 @@ export function AdminProvidersPage() {
     mutationFn: (patch: UpdateAcquisitionPolicy) => api.acquisition.updatePolicy(patch),
     onSuccess: (updated: AcquisitionPolicy) => {
       queryClient.setQueryData(policyKey, updated)
-      // The usage carries the limit.
-      return queryClient.invalidateQueries({ queryKey: usageKey })
+      // The usage carries the limit and kept share; setupStatus carries cachePinsEnabled.
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: usageKey }),
+        queryClient.invalidateQueries({ queryKey: setupStatusKey }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.cachePins() }),
+      ])
     },
   })
 

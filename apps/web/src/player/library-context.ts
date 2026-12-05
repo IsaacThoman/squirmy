@@ -1,4 +1,4 @@
-import type { AlbumSummary, LikeEntityType, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, CachePinEntityType, LikeEntityType, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { ShareTarget } from '@/components/share/ShareDialog'
 
@@ -6,6 +6,9 @@ export type WantTarget = { type: 'album'; album: AlbumSummary } | { type: 'track
 
 /** What the heart saves to the library: a track, an album or an artist. The title names it to screen readers when a save fails. */
 export type LibraryTarget = { type: LikeEntityType; id: string; title: string }
+
+/** What can be pinned in the server cache so eviction never deletes its files. */
+export type CachePinTarget = { type: CachePinEntityType; id: string; title: string }
 
 /**
  * User data the UI changes from anywhere: the library, wants and playlists. Saves and wants
@@ -16,6 +19,12 @@ export type LibraryActions = {
   wantlistEnabled: boolean
   /** Tracks carry no `wanted` flag, so their state comes from the user's wantlist. */
   isWanted: (id: string, fromServer?: boolean) => boolean
+  /** The server lets users pin items in the provider cache so eviction skips them. */
+  cachePinsEnabled: boolean
+  /** Whether the viewer has pinned this album, track or playlist in the server cache. */
+  isCachePinned: (type: CachePinEntityType, id: string) => boolean
+  /** Pins or unpins an album, track or playlist in the server cache. */
+  setCachePinned: (target: CachePinTarget, pinned: boolean) => Promise<void>
   /**
    * The heart, the one way into the library: saves or removes a track, album or artist. It
    * shows at once and never waits on the music: for a requester the server fetches what is

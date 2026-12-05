@@ -3,7 +3,7 @@ import type { TrackSummary } from '@squirmy/contracts'
 import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import type { JamRights } from '@/player/player-context'
-import { librarySaveEntry, wantEntry } from './library-save-entry'
+import { cachePinEntry, librarySaveEntry, wantEntry } from './library-save-entry'
 import type { PlaylistChoice, TrackAction } from './TrackList'
 import type { BatchAction } from './track-selection'
 
@@ -11,6 +11,8 @@ export type TrackMenuOptions = {
   unavailable: boolean
   /** Undefined while the server has the wantlist off. */
   wanted?: boolean
+  /** Undefined while the server has cache pinning off. */
+  cachePinned?: boolean
   playlists?: PlaylistChoice[]
   /** Offers 1 to 5 stars (the user turned ratings on); the song's own is checked. */
   ratings?: boolean
@@ -56,7 +58,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
  * screen its whole title and credit, then play next, queue, playlists, radio, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
-export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
+export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
   const unmovable = queued && rights?.reorder === false
   const playNext: MenuEntry[] = unmovable || (queued && queued.index === 0) ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unqueueable }]
@@ -106,6 +108,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
     ...(canShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => act('share') }] : []),
     { kind: 'separator' },
     librarySaveEntry(track, () => act('like')),
+    ...(cachePinned === undefined || (unavailable && !cachePinned) ? [] : [cachePinEntry(cachePinned, () => act('cache-pin'))]),
     ...(ratings ? [ratingEntry(track, act)] : []),
     // Undefined `wanted` means the server has the wantlist off. It is for music that does not play.
     ...(!unavailable || songBlocked || wanted === undefined ? [] : [wantEntry(wanted, () => act('want'))]),

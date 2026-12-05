@@ -76,6 +76,8 @@ export const SetupStatus = z.object({
   wantlistEnabled: z.boolean(),
   /** Whether members can make public share links. */
   sharingEnabled: z.boolean(),
+  /** Whether pinning albums, songs or playlists in the server cache is turned on. */
+  cachePinsEnabled: z.boolean().default(false),
   /** Whether the sign-in page can offer passkeys: PUBLIC_URL is an https address (or localhost). */
   passkeysAvailable: z.boolean(),
   /** The single sign-on provider's name for "Sign in with …", or null when it is off. */
