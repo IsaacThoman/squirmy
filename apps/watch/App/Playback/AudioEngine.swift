@@ -45,7 +45,8 @@ final class AudioEngine: PlayerEngine {
   init() {
     player.actionAtItemEnd = .pause
     player.automaticallyWaitsToMinimizeStalling = true
-    observations.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+    // KVO calls these on whatever thread changed the value; they only hop to the main actor.
+    observations.append(player.observe(\.timeControlStatus, options: [.new]) { @Sendable [weak self] _, _ in
       Task { @MainActor [weak self] in self?.followPlayer() }
     })
     let center = NotificationCenter.default
@@ -175,7 +176,7 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func observe(_ item: AVPlayerItem, isCurrent: Bool) {
-    let observation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+    let observation = item.observe(\.status, options: [.new]) { @Sendable [weak self] item, _ in
       let id = ObjectIdentifier(item)
       Task { @MainActor [weak self] in self?.itemStatusChanged(id) }
     }

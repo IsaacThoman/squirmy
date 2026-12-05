@@ -143,26 +143,45 @@ final class PlaybackService {
 
   private func configureRemoteCommands() {
     let center = MPRemoteCommandCenter.shared()
-    center.playCommand.addTarget { [weak self] _ in self?.command(.play()) ?? .commandFailed }
-    center.pauseCommand.addTarget { [weak self] _ in self?.command(.pause) ?? .commandFailed }
-    center.togglePlayPauseCommand.addTarget { [weak self] _ in
-      guard let self, let client = self.client else { return .commandFailed }
-      return self.command(client.snapshot.session.playing ? .pause : .play())
+    handle(center.playCommand) { service, _ in service.command(.play()) }
+    handle(center.pauseCommand) { service, _ in service.command(.pause) }
+    handle(center.togglePlayPauseCommand) { service, _ in
+      guard let client = service.client else { return .commandFailed }
+      return service.command(client.snapshot.session.playing ? .pause : .play())
     }
-    center.nextTrackCommand.addTarget { [weak self] _ in self?.command(.next) ?? .commandFailed }
-    center.previousTrackCommand.addTarget { [weak self] _ in self?.command(.previous()) ?? .commandFailed }
-    center.changePlaybackPositionCommand.addTarget { [weak self] event in
-      guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-      return self?.command(.seek(positionMs: event.positionTime * 1000)) ?? .commandFailed
+    handle(center.nextTrackCommand) { service, _ in service.command(.next) }
+    handle(center.previousTrackCommand) { service, _ in service.command(.previous()) }
+    handle(center.changePlaybackPositionCommand) { service, positionTime in
+      guard let positionTime else { return .commandFailed }
+      return service.command(.seek(positionMs: positionTime * 1000))
     }
     center.likeCommand.localizedTitle = "Favorite"
-    center.likeCommand.addTarget { [weak self] _ in
-      guard let self, let summary = self.currentSummary() else { return .noActionableNowPlayingItem }
-      self.toggleLike?(summary)
+    handle(center.likeCommand) { service, _ in
+      guard let summary = service.currentSummary() else { return .noActionableNowPlayingItem }
+      service.toggleLike?(summary)
       return .success
     }
     center.skipForwardCommand.isEnabled = false
     center.skipBackwardCommand.isEnabled = false
+  }
+
+  /**
+   * Adds a handler that runs on the main actor. The system calls handlers on the main thread; were
+   * one to come from elsewhere, it is answered at once and run on the main actor after, rather than
+   * trapping on the actor check. `positionTime` is a change-position event's target, in seconds.
+   */
+  private func handle(_ command: MPRemoteCommand, _ action: @escaping @MainActor (PlaybackService, Double?) -> MPRemoteCommandHandlerStatus) {
+    command.addTarget { @Sendable [weak self] event in
+      let positionTime = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+      guard Thread.isMainThread else {
+        Task { @MainActor [weak self] in if let self { _ = action(self, positionTime) } }
+        return .success
+      }
+      return MainActor.assumeIsolated {
+        guard let self else { return .commandFailed }
+        return action(self, positionTime)
+      }
+    }
   }
 
   private func command(_ command: SessionCommand) -> MPRemoteCommandHandlerStatus {
@@ -211,9 +230,14 @@ final class PlaybackService {
       guard let image = await ArtworkLoader.shared.image(artwork, pixels: 300, base: baseURL) else { return }
       await MainActor.run {
         guard let self, self.shownArtworkId == artwork.id, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
-        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        info[MPMediaItemPropertyArtwork] = Self.mediaArtwork(image)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
       }
     }
+  }
+
+  /// MediaPlayer asks for the image on its own queue: a closure made on the main actor would trap there.
+  private nonisolated static func mediaArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+    MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
   }
 }
