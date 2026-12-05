@@ -1,6 +1,7 @@
 import {
   AcquisitionJobStatus, CreateAcquisitionProviderRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
-  type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type LibraryRoot,
+  type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
+  type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type ClearAcquisitionCacheScope, type LibraryRoot,
 } from '@squirmy/contracts'
 import { CircleAlert, CircleCheck, CircleSlash, HardDrive, History, MoreHorizontal, Pencil, PlugZap, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -8,10 +9,10 @@ import { Link } from 'react-router'
 import type { z } from 'zod'
 import { errorMessage, useFormSubmit } from '@/api/errors'
 import { Button } from '@/components/ui/button'
-import { ConfirmDialog, Dialog, DialogContent } from '@/components/ui/dialog'
+import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Badge, EmptyState, ProgressBar, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
-import { Field, Input } from '@/components/ui/input'
+import { Field, FormError, Input } from '@/components/ui/input'
 import { DropdownMenu } from '@/components/ui/menu'
 import { Row, Section } from '@/components/ui/section'
 import { Select } from '@/components/ui/select'
@@ -21,7 +22,7 @@ import { cn } from '@/lib/utils'
 import { AdminHeader, DialogForm, Stat } from './AdminLayout'
 import { DraftField, type SavePatch } from './DraftField'
 import { useNote } from './note'
-import { cardClass, InlineNote, Panel, SettingRow } from './Panel'
+import { cardClass, InlineNote, OptionGroup, Panel, SettingRow } from './Panel'
 
 type ProvidersAdminProps = {
   /** Undefined while loading. */
@@ -44,6 +45,8 @@ type ProvidersAdminProps = {
   onTest: (providerId: string) => Promise<AcquisitionProvider>
   /** Asks the provider again for every track it could not supply ("Retry unavailable tracks"). */
   onClearMisses: (providerId: string) => Promise<{ cleared: number; provider: AcquisitionProvider }>
+  /** Deletes cached provider deliveries matching the chosen scope. */
+  onClearCache: (request: ClearAcquisitionCacheRequest) => Promise<ClearAcquisitionCacheResponse>
   onSavePolicy: SavePatch<UpdateAcquisitionPolicy>
   /** Said in place of each part whose first read failed; the parts that loaded stay usable. */
   failures?: Partial<Record<'providers' | 'policy' | 'usage' | 'jobs', ReactNode>>
@@ -56,7 +59,7 @@ type ProviderDialog = { kind: 'add' } | { kind: 'edit' | 'delete'; provider: Acq
 const coverageLabels = { assume_available: 'Offers everything', must_resolve: 'Checks each track' } as const
 
 /** Acquisition providers: the services that can supply missing music, how they are used, and what they were asked for. */
-export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, onClearMisses, onSavePolicy, failures }: ProvidersAdminProps) {
+export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, onClearMisses, onClearCache, onSavePolicy, failures }: ProvidersAdminProps) {
   const [dialog, setDialog] = useState<ProviderDialog | null>(null)
   const close = (open: boolean) => { if (!open) setDialog(null) }
   // A provider added shows in the list; the note says whether it answered.
@@ -104,7 +107,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
           )}
         </section>
 
-        <CacheUsage usage={usage} failure={failures?.usage} />
+        <CacheUsage usage={usage} onClear={onClearCache} failure={failures?.usage} />
         <PolicySettings policy={policy} managedRoots={managedRoots} onSave={onSavePolicy} failure={failures?.policy} />
         <JobsList jobs={jobs} more={moreJobs} status={jobStatus} onStatusChange={onJobStatusChange} failure={failures?.jobs} />
       </div>
@@ -306,18 +309,34 @@ function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: Pro
  * pinned (saved, liked, in a playlist or a queue, or played in the last day) and so never
  * evicted, and the limit eviction works to.
  */
-function CacheUsage({ usage, failure }: { usage: AcquisitionUsage | undefined; failure?: ReactNode }) {
+function CacheUsage({ usage, onClear, failure }: { usage: AcquisitionUsage | undefined; onClear: ProvidersAdminProps['onClearCache']; failure?: ReactNode }) {
+  const [clearing, setClearing] = useState(false)
+  const { note, setNote } = useNote()
   if (!usage) return failure ? <Panel title="Cache">{failure}</Panel> : <Skeleton className="h-32 rounded-xl" />
-  const { cachedFiles, cachedBytes, pinnedBytes, limitBytes } = usage
+  const { cachedFiles, cachedBytes, pinnedBytes, lossyFiles, limitBytes } = usage
   const evictable = Math.max(cachedBytes - pinnedBytes, 0)
+  const clear = async (request: ClearAcquisitionCacheRequest) => {
+    const result = await onClear(request)
+    setNote({
+      tone: 'info',
+      text: result.deletedFiles === 0
+        ? 'Nothing matched to clear.'
+        : `Cleared ${plural(result.deletedFiles, 'file')} (${formatBytes(result.deletedBytes)}). ${result.deletedFiles === 1 ? 'It fetches' : 'They fetch'} again the next time ${result.deletedFiles === 1 ? 'it is' : 'they are'} played.`,
+    })
+  }
   return (
-    <Panel title="Cache" description="Songs fetched for playing are kept so they start at once next time. They are not part of anyone’s library and are not counted under Library.">
+    <Panel
+      title="Cache"
+      description="Songs fetched for playing are kept so they start at once next time. They are not part of anyone’s library and are not counted under Library."
+      action={cachedFiles > 0 && <Button size="sm" variant="outline" onClick={() => setClearing(true)}><Trash2 />Clear cache…</Button>}
+    >
+      <InlineNote note={note} />
       {cachedFiles === 0 ? (
         <EmptyState icon={<HardDrive />} title="Nothing cached yet" description="Songs a provider delivers are counted here." className={cn(cardClass, 'py-8')} />
       ) : (
         <div className="@container flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
-            <Stat label="Cached" value={formatBytes(cachedBytes)} detail={plural(cachedFiles, 'file')} />
+            <Stat label="Cached" value={formatBytes(cachedBytes)} detail={lossyFiles > 0 ? `${plural(cachedFiles, 'file')} · ${lossyFiles} lossy` : plural(cachedFiles, 'file')} />
             <Stat label="Kept" value={formatBytes(pinnedBytes)} detail="Saved, liked, in a playlist or queue, or played in the last day" />
             <Stat label="Can make room" value={formatBytes(evictable)} detail="Least recently played go first" />
             <Stat label="Limit" value={limitBytes ? formatBytes(limitBytes) : 'None'} detail={limitBytes ? `${Math.round((cachedBytes / limitBytes) * 100)}% used` : 'Nothing is ever deleted'} />
@@ -336,7 +355,128 @@ function CacheUsage({ usage, failure }: { usage: AcquisitionUsage | undefined; f
           )}
         </div>
       )}
+      {clearing && <ClearCacheDialog usage={usage} onOpenChange={setClearing} onClear={clear} />}
     </Panel>
+  )
+}
+
+function CacheScopeChoice({
+  checked, onChange, label, description, files, bytes,
+}: { checked: boolean; onChange: () => void; label: string; description: string; files: number; bytes: number }) {
+  return (
+    <div className={cn('rounded-lg border transition-colors', checked ? 'bg-accent/50' : 'hover:bg-accent/30')}>
+      <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5">
+        <input type="radio" name="clear-cache-scope" checked={checked} onChange={onChange} className="mt-0.5 size-4 shrink-0 accent-primary" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <span className="text-sm font-medium">{label}</span>
+            <span className="text-xs tabular text-muted-foreground">{files > 0 ? `${plural(files, 'file')} · ${formatBytes(bytes)}` : 'None'}</span>
+          </span>
+          <span className="text-xs text-muted-foreground">{description}</span>
+        </span>
+      </label>
+    </div>
+  )
+}
+
+function ClearCacheDialog({
+  usage, onOpenChange, onClear,
+}: { usage: AcquisitionUsage; onOpenChange: (open: boolean) => void; onClear: (request: ClearAcquisitionCacheRequest) => Promise<void> }) {
+  const [scope, setScope] = useState<ClearAcquisitionCacheScope>(() => (usage.lossyFiles > 0 ? 'lossy' : 'all'))
+  const [includePinned, setIncludePinned] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const lossyFiles = includePinned ? usage.lossyFiles : Math.max(usage.lossyFiles - usage.lossyPinnedFiles, 0)
+  const lossyBytes = includePinned ? usage.lossyBytes : Math.max(usage.lossyBytes - usage.lossyPinnedBytes, 0)
+  const allFiles = includePinned ? usage.cachedFiles : Math.max(usage.cachedFiles - usage.pinnedFiles, 0)
+  const allBytes = includePinned ? usage.cachedBytes : Math.max(usage.cachedBytes - usage.pinnedBytes, 0)
+  const targetFiles = scope === 'lossy' ? lossyFiles : allFiles
+  const targetBytes = scope === 'lossy' ? lossyBytes : allBytes
+  const scopePinnedFiles = scope === 'lossy' ? usage.lossyPinnedFiles : usage.pinnedFiles
+  const scopePinnedBytes = scope === 'lossy' ? usage.lossyPinnedBytes : usage.pinnedBytes
+
+  const submit = async () => {
+    setPending(true)
+    setError(undefined)
+    try {
+      await onClear({ scope, includePinned })
+      onOpenChange(false)
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent
+        title="Clear provider cache"
+        description="Deleted songs stay in libraries and playlists, and fetch again the next time they are played under your current policy and providers. Songs playing right now are kept."
+      >
+        <div className="flex flex-col gap-4">
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-xs font-medium text-muted-foreground">What to clear</legend>
+            <CacheScopeChoice
+              checked={scope === 'lossy'}
+              onChange={() => setScope('lossy')}
+              label="Lossy files only"
+              description="Non-lossless files such as MP3, AAC and Opus, so they can re-fetch as lossless."
+              files={lossyFiles}
+              bytes={lossyBytes}
+            />
+            <CacheScopeChoice
+              checked={scope === 'all'}
+              onChange={() => setScope('all')}
+              label="Everything in the cache"
+              description="All cached files, including lossless."
+              files={allFiles}
+              bytes={allBytes}
+            />
+          </fieldset>
+
+          <OptionGroup>
+            <label className="flex cursor-pointer items-center justify-between gap-4 px-3 py-2.5">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">Include saved and pinned files</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {scopePinnedFiles > 0
+                    ? `Also clear ${plural(scopePinnedFiles, 'kept file')} (${formatBytes(scopePinnedBytes)}) — saved, liked, in a playlist or queue, or played in the last day.`
+                    : 'Also clear songs that are saved, liked, in a playlist or queue, or played in the last day.'}
+                </span>
+              </span>
+              <Switch aria-label="Include saved and pinned files" checked={includePinned} onCheckedChange={setIncludePinned} />
+            </label>
+          </OptionGroup>
+
+          <p className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
+            {targetFiles > 0 ? (
+              <>
+                Clears {plural(targetFiles, 'file')} ({formatBytes(targetBytes)}).
+                {includePinned && scopePinnedFiles > 0 && ' Saved albums stay in libraries and fetch again when played.'}
+              </>
+            ) : !includePinned && scopePinnedFiles > 0 ? (
+              <>
+                All {plural(scopePinnedFiles, 'matching file')} {scopePinnedFiles === 1 ? 'is' : 'are'} saved or pinned. Turn on “Include saved and pinned files” to clear {scopePinnedFiles === 1 ? 'it' : 'them'}.
+              </>
+            ) : scope === 'lossy' ? (
+              'There are no lossy files in the cache.'
+            ) : (
+              'There are no cached files to clear.'
+            )}
+          </p>
+
+          <FormError message={error} />
+          <DialogFooter>
+            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+            <Button variant="danger" pending={pending} disabled={targetFiles === 0} onClick={() => void submit()}>
+              {targetFiles > 0 ? `Clear ${plural(targetFiles, 'file')}` : 'Clear cache'}
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

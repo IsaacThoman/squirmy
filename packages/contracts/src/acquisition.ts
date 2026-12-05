@@ -352,10 +352,38 @@ export type AcquisitionPolicy = z.infer<typeof AcquisitionPolicy>
 export const AcquisitionUsage = z.object({
   cachedFiles: z.number().int().nonnegative(),
   cachedBytes: z.number().int().nonnegative(),
+  pinnedFiles: z.number().int().nonnegative(),
   pinnedBytes: z.number().int().nonnegative(),
+  lossyFiles: z.number().int().nonnegative(),
+  lossyBytes: z.number().int().nonnegative(),
+  lossyPinnedFiles: z.number().int().nonnegative(),
+  lossyPinnedBytes: z.number().int().nonnegative(),
   limitBytes: z.number().int().nonnegative(),
 })
 export type AcquisitionUsage = z.infer<typeof AcquisitionUsage>
+
+/**
+ * `POST /admin/acquisition/cache/clear`: deletes cached provider deliveries from managed
+ * folders so they free space or re-fetch under the current policy and providers. Active
+ * imports and tracks currently playing in a live session are kept.
+ */
+export const ClearAcquisitionCacheScope = z.enum(['lossy', 'all'])
+export type ClearAcquisitionCacheScope = z.infer<typeof ClearAcquisitionCacheScope>
+
+export const ClearAcquisitionCacheRequest = z.object({
+  /** `'lossy'` deletes only probed non-lossless cached files; `'all'` deletes every cached format. */
+  scope: ClearAcquisitionCacheScope.default('lossy'),
+  /** Also delete pinned cached files (saved, liked, in a playlist or queue, or played in the last day). */
+  includePinned: z.boolean().default(false),
+})
+export type ClearAcquisitionCacheRequest = z.infer<typeof ClearAcquisitionCacheRequest>
+
+export const ClearAcquisitionCacheResponse = z.object({
+  deletedFiles: z.number().int().nonnegative(),
+  deletedBytes: z.number().int().nonnegative(),
+  usage: AcquisitionUsage,
+})
+export type ClearAcquisitionCacheResponse = z.infer<typeof ClearAcquisitionCacheResponse>
 
 /** `PATCH /admin/acquisition/policy`. Keys left out keep their value. */
 export const UpdateAcquisitionPolicy = z.object({

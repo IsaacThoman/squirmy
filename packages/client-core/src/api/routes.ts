@@ -225,6 +225,7 @@ export const apiRoutes = {
   'acquisition.clearProviderMisses': 'POST /admin/acquisition/providers/:id/clear-misses',
   'acquisition.policy': 'GET /admin/acquisition/policy',
   'acquisition.updatePolicy': 'PATCH /admin/acquisition/policy',
+  'acquisition.clearCache': 'POST /admin/acquisition/cache/clear',
   'acquisition.jobs': 'GET /admin/acquisition/jobs',
   'acquisition.acquireTrack': 'POST /tracks/:id/acquire',
   'acquisition.acquireAlbum': 'POST /albums/:id/acquire',
