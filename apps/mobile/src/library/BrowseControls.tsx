@@ -7,7 +7,7 @@ import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { collectionLabel } from './collectionLabel';
-import { gridSizes, libraryViewLabels, type LibraryViewOption } from './gridLayout';
+import { libraryViewLabels, type GridSize, type LibraryViewOption } from './gridLayout';
 import { tileLines } from './tileLines';
 import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink } from './ZoomLink';
@@ -24,7 +24,8 @@ export type SearchFieldProps = {
 
 export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; onPress: () => void };
 export type FilterProps<T extends string> = { options: readonly T[]; value: T; onChange: (option: T) => void };
-export type LibraryViewMenuProps = { value: LibraryViewOption; onChange: (option: LibraryViewOption) => void };
+/** `sizes`: the grid sizes the window offers (`gridSizesFor`). */
+export type LibraryViewMenuProps = { sizes: readonly GridSize[]; value: LibraryViewOption; onChange: (option: LibraryViewOption) => void };
 /** A group of a title menu's options, under its own heading when it has a `title`. */
 export type TitleMenuSection<T extends string> = { title?: string; options: readonly T[] };
 /**
@@ -98,12 +99,12 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   </>;
 }
 
-/** A wide window's grid/list button, a menu of the grid's tile sizes and the list, as on iOS. */
-export function LibraryViewMenu({ value, onChange }: LibraryViewMenuProps) {
+/** The grid/list button, a menu of the grid's tile sizes and the list, as on iOS. */
+export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
   const menu = useMenuSheet();
   return <>
     <BrowseButton label={`View, ${libraryViewLabels[value]}`} icon={value === 'list' ? 'list.bullet' : 'square.grid.2x2'}
-      onPress={() => menu.open('View', ([...gridSizes, 'list'] as const).map(option => ({
+      onPress={() => menu.open('View', ([...sizes, 'list'] as const).map(option => ({
         title: libraryViewLabels[option], icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
       })))} />
     {menu.sheet}

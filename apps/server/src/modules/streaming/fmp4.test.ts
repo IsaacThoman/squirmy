@@ -151,7 +151,7 @@ describe('fragmented MP4 delivery', () => {
     { profile: 'opus_mp4_192', query: 'quality=high&codecs=opus', input: 'm4a', rate: 48000, priming: 312, packet: 960 },
     { profile: 'opus_mp4_96', query: 'quality=data_saver&codecs=opus,flac', input: 'flac', rate: 48000, priming: 312, packet: 960 },
     { profile: 'aac_mp4_256', query: 'quality=high&codecs=aac,flac', input: 'flac', rate: 44100, priming: 1024, packet: 1024 },
-    { profile: 'aac_mp4_128', query: 'quality=data_saver&codecs=aac,flac', input: 'flac', rate: 44100, priming: 1024, packet: 1024 },
+    { profile: 'aac_mp4_160', query: 'quality=data_saver&codecs=aac,flac', input: 'flac', rate: 44100, priming: 1024, packet: 1024 },
     { profile: 'copy_mp4', query: 'codecs=aac,flac', input: 'flac', rate: 44100, priming: 0, packet: 0 },
     { profile: 'copy_mp4', query: 'codecs=aac,flac', input: 'm4a', rate: 44100, priming: 1024, packet: 1024 },
     { profile: 'copy_mp4', query: 'codecs=aac,mp3_mp4', input: 'mp3', rate: 44100, priming: 1105, packet: 1152 },

@@ -20,7 +20,6 @@
         }
       ],
       "expo-sqlite",
-      ["expo-audio", { "microphonePermission": false, "recordAudioAndroid": false }],
       ["expo-secure-store", { "faceIDPermission": false }]
     ],
     "ios": {

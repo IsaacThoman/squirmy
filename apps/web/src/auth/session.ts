@@ -22,6 +22,11 @@ export function useSharingEnabled() {
   return useSetupStatus().data?.sharingEnabled ?? false
 }
 
+/** Who may download original audio files to disk from the web app. Off by default. */
+export function useFileDownloads() {
+  return useSetupStatus().data?.fileDownloads ?? 'off'
+}
+
 // Set while this browser has signed out but the server has not heard: it was out of reach. The
 // session cookie is the server's to end, so until it does this browser counts itself signed out,
 // and asks it again each time it would have asked who is signed in.

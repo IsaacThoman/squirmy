@@ -18,7 +18,6 @@ import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } 
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import { equalizerNote, equalizerOptions, tvEqualizerOptions } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
-import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from '../player/engine/setting';
 import { cacheNote, limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
 import { Focusable } from './Focusable';
@@ -118,7 +117,6 @@ export function TvSettingsScreen() {
   const profiles = useAccountStorage().filter(profile => !profile.account.current);
   const screen = useSettingsScreen();
   const [note, setNote] = useState<string | null>(null);
-  const [engine, setEngine] = useEngineSetting();
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
   const [equalizer] = useEqualizerSetting();
@@ -180,9 +178,6 @@ export function TvSettingsScreen() {
           note={crossfadeNote} onNote={setNote} onPress={() => open('crossfade')} />}
         {smartAvailable && <Row title={smartTransitionsLabel} value={onOff(smartTransitions)} note={smartTransitionsNote} onNote={setNote}
           onPress={() => setSmartTransitions(!smartTransitions)} />}
-        {/* Two values, so selecting the row switches between them, as a switch's row does. */}
-        {showsEngineSetting() && <Row title="Engine" value={optionLabel(engineOptions, engine)} note={engineNote} onNote={setNote}
-          onPress={() => setEngine(engine === 'native' ? 'classic' : 'native')} />}
       </Section>
       <Section title="Library" error={screen.errors.library}>
         <Row title={serverMusicLabel} value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}

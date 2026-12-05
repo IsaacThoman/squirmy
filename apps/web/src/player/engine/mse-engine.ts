@@ -76,7 +76,7 @@ const EPSILON = 0.002
 const FRONTIER_SLACK_SECONDS = 0.1
 
 /** Profiles whose streams start at another position with `start` (fragmented MP4). */
-const SEEKABLE = new Set<StreamProfile>(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_128', 'copy_mp4'])
+const SEEKABLE = new Set<StreamProfile>(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160', 'copy_mp4'])
 
 const UNSUPPORTED_MESSAGE = 'The browser cannot play this stream'
 
