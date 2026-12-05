@@ -13,6 +13,8 @@ import { z } from 'zod'
 export const HISTORY_LIMIT = 50
 /** Most entries kept in `playedInCycle`; matches the largest `playTracks`. */
 export const CYCLE_LIMIT = 5000
+/** Most entries of `playedInCycle` shown above the song playing in a queue view. */
+export const PREVIOUS_DISPLAY_LIMIT = 30
 /** `previous` restarts the current entry when at least this far in. */
 export const PREVIOUS_RESTART_MS = 3000
 /**
@@ -303,6 +305,26 @@ export function upcomingEntries(s: Pick<SessionQueue, 'manual' | 'queue'>): Queu
 }
 
 /**
+ * What a queue view shows above the song playing: `history` without entries already shown in
+ * `previous`, then the tail of `playedInCycle` (capped at `limit`, oldest first), so the rows
+ * right above Now Playing match what `previous` steps back to without duplicating songs heard
+ * in order.
+ */
+export function queueBehind<T extends { id: string }>(
+  history: readonly T[],
+  playedInCycle: readonly T[],
+  limit = PREVIOUS_DISPLAY_LIMIT,
+): { history: T[]; previous: T[] } {
+  const previous = limit > 0 ? playedInCycle.slice(-limit) : []
+  if (!previous.length) return { history: [...history], previous }
+  const shown = new Set(previous.map(entry => entry.id))
+  return {
+    history: history.filter(entry => !shown.has(entry.id)),
+    previous,
+  }
+}
+
+/**
  * Makes `tracks` the context around the current entry without touching playback: the song
  * that plays now, seen in another list, goes on from there ("Continue from here").
  */
@@ -438,10 +460,13 @@ function previous(s: Session, now: number, restart: boolean): Session {
 }
 
 /**
- * Plays an entry of `manual`, `queue` or the autoplay queue now. One of `manual` just leaves
- * it. Past one of the others, the context's entries before it go behind the current one,
- * unplayed, so previous and repeat all still reach them, and suggestions skipped past are
- * dropped. What was queued by hand stays queued either way.
+ * Plays an entry of `manual`, `queue`, `autoplayQueue` or `playedInCycle` now. One of `manual`
+ * just leaves it. Past one of `queue` or `autoplayQueue`, the context's entries before it go
+ * behind the current one, unplayed, so previous and repeat all still reach them, and
+ * suggestions skipped past are dropped. For one of `playedInCycle`, the cycle rewinds to it as
+ * stepping `previous` back to it does: the entries after it and the current entry return to the
+ * front of `queue` (or `manual` when `fromManual`), and leave `history`. What was queued by
+ * hand stays queued either way.
  */
 function jump(s: Session, entryId: string, now: number): Session {
   const inManual = s.manual.findIndex(item => item.id === entryId)
@@ -449,6 +474,36 @@ function jump(s: Session, entryId: string, now: number): Session {
     const entry = s.manual[inManual]!
     if (!isPlayable(entry)) return s
     return { ...startEntry(s, entry, now, true, true), manual: s.manual.filter(item => item !== entry) }
+  }
+  const inPrevious = s.playedInCycle.findIndex(item => item.id === entryId)
+  if (inPrevious >= 0) {
+    const entry = s.playedInCycle[inPrevious]!
+    if (!isPlayable(entry)) return s
+    const back = s.current && isPlayable(s.current) ? s.current : null
+    const toManual = s.fromManual ? back : null
+    const toQueue = [
+      ...s.playedInCycle.slice(inPrevious + 1).filter(isPlayable),
+      ...(s.fromManual || !back ? [] : [back]),
+    ]
+    const returned = new Set([entry.id, ...toQueue.map(item => item.id)])
+    const existingOrder = s.shuffle ? new Set(s.playOrder) : null
+    const missingFromOrder = existingOrder
+      ? toQueue.map(item => item.id).filter(id => !existingOrder.has(id))
+      : []
+    return {
+      ...s,
+      current: entry,
+      fromManual: false,
+      playing: true,
+      positionMs: 0,
+      anchorAt: now,
+      stalled: isPreparing(entry),
+      manual: toManual ? [toManual, ...s.manual] : s.manual,
+      queue: toQueue.length ? [...toQueue, ...s.queue] : s.queue,
+      playOrder: missingFromOrder.length ? [...missingFromOrder, ...s.playOrder] : s.playOrder,
+      playedInCycle: s.playedInCycle.slice(0, inPrevious),
+      history: remove(s.history, item => returned.has(item.id)),
+    }
   }
   const inQueue = s.queue.findIndex(item => item.id === entryId)
   const inAutoplay = inQueue < 0 ? s.autoplayQueue.findIndex(item => item.id === entryId) : -1

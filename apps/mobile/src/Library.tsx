@@ -12,7 +12,7 @@ import {
 import { useLibraryActions, useLikeFailures } from './data/library';
 import { useViewer } from './downloads/DownloadsProvider';
 import {
-  BrowseButton, GenreGrid, LibrarySort, SearchField, TitleMenu,
+  BrowseButton, GenreGrid, LibrarySort, LibraryViewMenu, SearchField, TitleMenu,
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
@@ -34,9 +34,11 @@ import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions'
 import { albumActions, libraryEntry } from './library/albumActions';
 import { useArtistRadio } from './library/useArtistRadio';
 import { similarSongsId } from './library/similarSongs';
+import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from './library/gridLayout';
+import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
-  albumCollection, artistCollection, EmptyState, gridColumns, gutter, largeTextScale, likedCollection, matches,
+  albumCollection, artistCollection, EmptyState, gutter, largeTextScale, likedCollection, matches,
   OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
@@ -232,7 +234,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const [songSortName, setSongSortName] = useState<SortName>(serverDefaultSort);
   const [category, setCategory] = useState<LibraryCategory>('Library');
   const showSongs = category === 'Songs';
-  const [grid, setGrid] = useState(true);
+  const view = useLibraryView();
+  const grid = !view.list;
   const [showSearch, setShowSearch] = useState(false);
   const [query, setQuery] = useState('');
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -240,8 +243,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const folders = usePlaylistFolders(playlistScope);
   const currentFolder = folders.data?.find(folder => folder.id === folderId);
   const sort = sortOptions[sortName];
-  const columns = gridColumns(width, fontScale);
-  const size = Math.floor((width - gutter * 2 - (columns - 1) * 12) / columns);
+  const { columns, tileSize } = gridLayout(width, fontScale, view.size);
   const libraryItems = useLibraryItems(sort, !server);
   const serverAlbums = useServerAlbums(server && sort !== 'played' ? sort : serverSort(serverDefaultSort), server);
   const songSort = sortOptions[songSortName];
@@ -354,7 +356,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
 
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} songs={songList} showSongHeading={!showSongs}
-      columns={columns} tileSize={size} onEndReached={loadMore ? library.loadMore : undefined}
+      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined}
       top={top} contentTop={contentTop} bottomInset={bottomInset} onOpen={onOpen}
       header={<>
         <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} style={styles.libraryHeader} title={server
@@ -386,8 +388,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />)}
           <View style={styles.libraryActions}>
             {!offline && !server && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
-            {!showSongs && <BrowseButton label={grid ? 'Show list view' : 'Show grid view'} icon={grid ? 'list.bullet' : 'square.grid.2x2'}
-              onPress={() => { tapFeedback(); setGrid(!grid); }} />}
+            {!showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
+              onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />}
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}

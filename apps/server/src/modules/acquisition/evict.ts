@@ -25,11 +25,11 @@
  * `discardUnrequested` uses the same deletion for delivered files that are not what the
  * job asked for (docs/provider-protocol.md, "Verification"): they are not kept for review.
  */
-import { queryKeys, type AcquisitionUsage } from '@squirmy/contracts'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { queryKeys, type AcquisitionUsage, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse } from '@squirmy/contracts'
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { imports, mediaFiles } from '../../database/schema.js'
+import { acquisitionOffers, imports, mediaFiles } from '../../database/schema.js'
 import { enqueue } from '../../jobs/index.js'
 import { invalidate } from '../../realtime/index.js'
 import { saversOf } from '../catalog/availability.js'
@@ -37,9 +37,9 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { incomingFolder } from '../imports/service.js'
 import { deleteLibraryFile } from '../library/delete.js'
-import { isPinned, pinnedFile, queuedRecordings } from '../userdata/pins.js'
+import { isPinned, pinnedFile, playingRecordings, queuedRecordings } from '../userdata/pins.js'
 import { getAcquisitionPolicy } from './policy.js'
-import { announceAvailability } from './resolve.js'
+import { announceAvailability, forgetAskedRecordings } from './resolve.js'
 
 /** Eviction stops once the cache is this share of the limit, so it does not run on every delivery. */
 export const EVICT_TO = 0.9
@@ -61,6 +61,8 @@ function report(error: unknown) {
 }
 
 const present = sql`${mediaFiles.missingSince} is null`
+/** A probed non-lossless file; unprobed rows default `lossless` to false so they are excluded. */
+const lossyFile = and(eq(mediaFiles.lossless, false), gt(mediaFiles.probeStage, 0))!
 const fileLinks = { recordingId: sql`${mediaFiles.recordingId}`, albumId: sql`${mediaFiles.albumId}` }
 
 let usageCache: { bytes: number; at: number } | undefined
@@ -78,12 +80,28 @@ export async function cachedBytes({ fresh = false } = {}): Promise<number> {
 export async function cacheUsage(): Promise<AcquisitionUsage> {
   const { storageQuotaBytes } = await getAcquisitionPolicy()
   const queued = await queuedRecordings()
+  const pinned = pinnedFile(fileLinks, queued)
   const [row] = await db.select({
     files: sql<number>`count(*)::int`,
     bytes: sql<string>`coalesce(sum(${mediaFiles.size}), 0)`,
-    pinned: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${pinnedFile(fileLinks, queued)}), 0)`,
+    pinnedFiles: sql<number>`(count(*) filter (where ${pinned}))::int`,
+    pinned: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${pinned}), 0)`,
+    lossyFiles: sql<number>`(count(*) filter (where ${lossyFile}))::int`,
+    lossyBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile}), 0)`,
+    lossyPinnedFiles: sql<number>`(count(*) filter (where ${lossyFile} and ${pinned}))::int`,
+    lossyPinnedBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile} and ${pinned}), 0)`,
   }).from(mediaFiles).where(and(eq(mediaFiles.cached, true), present))
-  return { cachedFiles: row?.files ?? 0, cachedBytes: Number(row?.bytes ?? 0), pinnedBytes: Number(row?.pinned ?? 0), limitBytes: storageQuotaBytes }
+  return {
+    cachedFiles: row?.files ?? 0,
+    cachedBytes: Number(row?.bytes ?? 0),
+    pinnedFiles: row?.pinnedFiles ?? 0,
+    pinnedBytes: Number(row?.pinned ?? 0),
+    lossyFiles: row?.lossyFiles ?? 0,
+    lossyBytes: Number(row?.lossyBytes ?? 0),
+    lossyPinnedFiles: row?.lossyPinnedFiles ?? 0,
+    lossyPinnedBytes: Number(row?.lossyPinnedBytes ?? 0),
+    limitBytes: storageQuotaBytes,
+  }
 }
 
 /** Queues `acquisition.evict` when the cache is over its limit. Cheap enough to call after every delivery. */
@@ -143,14 +161,14 @@ export async function evictCache(): Promise<{ files: number; bytes: number }> {
 
 /** Cached files eviction may delete at all: only in a managed root, which the server files into. */
 const deletable = sql`exists (select 1 from library_roots r where r.id = ${mediaFiles.rootId} and r.mode = 'managed')`
+const settled = sql`(${mediaFiles.importId} is null or exists (
+  select 1 from imports i where i.id = ${mediaFiles.importId} and i.status in ('completed', 'failed')))`
 
 /**
  * Unpinned cached files past their grace, least recently used first, ranked once for many
  * deletions. Files of an import still running are not ready to judge.
  */
 async function candidates(queued: readonly string[], skipped: readonly string[]): Promise<Candidate[]> {
-  const settled = sql`(${mediaFiles.importId} is null or exists (
-    select 1 from imports i where i.id = ${mediaFiles.importId} and i.status in ('completed', 'failed')))`
   const lastUsed = sql`greatest(${mediaFiles.addedAt}, (select max(p.started_at) from plays p where p.recording_id = ${mediaFiles.recordingId} and not p.skipped))`
   return db.select({ id: mediaFiles.id, size: mediaFiles.size }).from(mediaFiles).where(and(
     eq(mediaFiles.cached, true), present, settled, deletable,
@@ -158,6 +176,58 @@ async function candidates(queued: readonly string[], skipped: readonly string[])
     sql`not ${pinnedFile(fileLinks, queued)}`,
     skipped.length > 0 ? sql`${mediaFiles.id} <> all(${uuidArray(skipped)})` : undefined,
   )).orderBy(lastUsed, mediaFiles.id).limit(RANK_BATCH)
+}
+
+/**
+ * `POST /admin/acquisition/cache/clear`: deletes cached files matching the admin's chosen
+ * scope so they free disk space or re-fetch under the current policy and providers. Active
+ * imports, read-only folders and tracks currently playing in a live session are spared.
+ * Cached offers for cleared recordings are dropped so the next fetch asks providers fresh.
+ */
+export async function clearCache(options: ClearAcquisitionCacheRequest): Promise<ClearAcquisitionCacheResponse> {
+  const lossyOnly = options.scope === 'lossy'
+  const skipped = new Set<string>()
+  const recordings = new Set<string>()
+  const albums = new Set<string>()
+  let deletedFiles = 0
+  let deletedBytes = 0
+  for (;;) {
+    const [queued, playing] = await Promise.all([
+      options.includePinned ? Promise.resolve([] as string[]) : queuedRecordings(),
+      playingRecordings(),
+    ])
+    const batch = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
+      eq(mediaFiles.cached, true), present, settled, deletable,
+      lossyOnly ? lossyFile : undefined,
+      options.includePinned ? undefined : sql`not ${pinnedFile(fileLinks, queued)}`,
+      playing.length > 0 ? sql`(${mediaFiles.recordingId} is null or ${mediaFiles.recordingId} <> all(${uuidArray(playing)}))` : undefined,
+      skipped.size > 0 ? sql`${mediaFiles.id} <> all(${uuidArray([...skipped])})` : undefined,
+    )).orderBy(mediaFiles.id).limit(RANK_BATCH)
+    if (batch.length === 0) break
+    for (const candidate of batch) {
+      const deleted = await deleteCachedFile(candidate.id, { unpinned: !options.includePinned, lossyOnly }).catch((error: unknown) => {
+        report(error)
+        return null
+      })
+      if (!deleted) {
+        skipped.add(candidate.id)
+        continue
+      }
+      deletedFiles += 1
+      deletedBytes += deleted.size
+      if (deleted.recordingId) recordings.add(deleted.recordingId)
+      if (deleted.albumId) albums.add(deleted.albumId)
+    }
+    if (batch.length < RANK_BATCH) break
+  }
+  usageCache = undefined
+  if (recordings.size > 0) {
+    const clearedIds = [...recordings]
+    await db.delete(acquisitionOffers).where(sql`${acquisitionOffers.recordingId} = any(${uuidArray(clearedIds)})`)
+    forgetAskedRecordings(clearedIds)
+  }
+  if (deletedFiles > 0) await announceDeleted([...recordings], [...albums])
+  return { deletedFiles, deletedBytes, usage: await cacheUsage() }
 }
 
 type Deleted = { size: number; recordingId: string | null; albumId: string | null }
@@ -170,7 +240,10 @@ type Deleted = { size: number; recordingId: string | null; albumId: string | nul
  * gone, no longer cache, pinned or changed. Throws when the file cannot be deleted from
  * disk; its row is kept.
  */
-export async function deleteCachedFile(fileId: string, check: { unpinned?: boolean; recordingId?: string | null } = {}): Promise<Deleted | null> {
+export async function deleteCachedFile(
+  fileId: string,
+  check: { unpinned?: boolean; lossyOnly?: boolean; recordingId?: string | null } = {},
+): Promise<Deleted | null> {
   if (check.unpinned) {
     const [links] = await db.select({ recordingId: mediaFiles.recordingId, albumId: mediaFiles.albumId }).from(mediaFiles).where(eq(mediaFiles.id, fileId))
     if (!links || await isPinned(links)) return null
@@ -178,6 +251,7 @@ export async function deleteCachedFile(fileId: string, check: { unpinned?: boole
   const removed = await deleteLibraryFile(fileId, {
     where: and(
       eq(mediaFiles.cached, true),
+      check.lossyOnly ? lossyFile : undefined,
       check.recordingId === undefined ? undefined : and(
         eq(mediaFiles.matchLocked, false),
         check.recordingId === null ? isNull(mediaFiles.recordingId) : eq(mediaFiles.recordingId, check.recordingId),

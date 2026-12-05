@@ -1,10 +1,10 @@
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { NativeTabs } from 'expo-router/native-tabs';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MiniPlayer } from '../../src/MiniPlayer';
-import { TabWindowInsets, usesNativeTabs } from '../../src/tabChrome';
+import { miniPlayerMaxWidth, TabWindowInsets, usesNativeTabs } from '../../src/tabChrome';
 import { useColors } from '../../src/theme';
 import { Icon } from '../../src/ui';
 
@@ -47,6 +47,8 @@ export default function TabLayout() {
 function FallbackTabs() {
   const colors = useColors();
   const { bottom } = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const side = Math.max(14, (width - miniPlayerMaxWidth) / 2);
   return (
     <View style={styles.root}>
       <Tabs screenOptions={{
@@ -63,7 +65,7 @@ function FallbackTabs() {
         }} />)}
       </Tabs>
       <BlurView tint="systemMaterial" intensity={50} style={[styles.floating, {
-        bottom: 69 + bottom, borderColor: colors.stroke, backgroundColor: colors.floating,
+        left: side, right: side, bottom: 69 + bottom, borderColor: colors.stroke, backgroundColor: colors.floating,
       }]}>
         <MiniPlayer />
       </BlurView>
@@ -74,5 +76,5 @@ function FallbackTabs() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   label: { fontSize: 11, fontWeight: '600' },
-  floating: { position: 'absolute', left: 14, right: 14, height: 60, borderRadius: 30, overflow: 'hidden', borderWidth: 1 },
+  floating: { position: 'absolute', height: 60, borderRadius: 30, overflow: 'hidden', borderWidth: 1 },
 });

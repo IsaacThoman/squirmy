@@ -15,7 +15,7 @@ function player(overrides: Partial<PlayerState> = {}): Player & { setSleepTimer:
     current: { track: song, entry: { id: 'entry-1', trackId: song.id, albumId: song.album?.id ?? null, durationMs: 200_000, state: 'ready' } },
     playing: true, waiting: false, blocked: false, volume: 1, volumes: {}, shuffle: false, repeat: 'off', autoplay: false,
     context: { type: 'album', id: song.album?.id ?? null, title: 'Blue Hour' },
-    manual: [], queue: [], history: [], autoplayQueue: [], devices, thisDeviceId, activeDeviceId: thisDeviceId, away: null, lyrics: null, detached: false, canDetach: false,
+    manual: [], queue: [], history: [], previous: [], autoplayQueue: [], devices, thisDeviceId, activeDeviceId: thisDeviceId, away: null, lyrics: null, detached: false, canDetach: false,
     canSetSleepTimer: true, serverNow: () => Date.now(),
     ...overrides,
   }

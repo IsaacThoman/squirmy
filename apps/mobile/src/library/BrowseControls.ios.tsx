@@ -1,5 +1,5 @@
 import { useImperativeHandle, useMemo, useState } from 'react';
-import { Button, Divider, Host, HStack, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
+import { Button, Divider, Host, HStack, Image, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
@@ -11,10 +11,11 @@ import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LinkedButtonProps, RowAction, SearchFieldProps,
-  TileActionProps, TitleMenuProps,
+  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
+  SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
+import { libraryViewLabels, type LibraryViewOption } from './gridLayout';
 import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
@@ -71,6 +72,22 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   const entries = useMemo(() => options.map(option => ({ value: option, label: option })), [options]);
   return <Host ignoreSafeArea="container" matchContents>
     {SortMenuView && <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />}
+  </Host>;
+}
+
+/** The grid/list button, a menu of the grid's tile sizes and the list. It looks as `BrowseButton` does. */
+export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
+  const colors = useColors();
+  const checked = (option: LibraryViewOption) => option === value ? 'checkmark' : undefined;
+  return <Host ignoreSafeArea="container" matchContents>
+    <ActionMenu trigger="tap" entries={sizes.map(size => ({ id: size, title: libraryViewLabels[size], icon: checked(size) }))}
+      onSelect={id => onChange(id as LibraryViewOption)}
+      anchor={<Image systemName={value === 'list' ? 'list.bullet' : 'square.grid.2x2'} size={19} color={colors.text}
+        modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
+      modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`View, ${libraryViewLabels[value]}`)]}>
+      <Divider />
+      <Button label={libraryViewLabels.list} systemImage={checked('list')} onPress={() => onChange('list')} />
+    </ActionMenu>
   </Host>;
 }
 

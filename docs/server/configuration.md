@@ -76,6 +76,7 @@ Stored in the `server_settings` table, from `ServerSettings` in `packages/contra
 |---|---|---|---|---|
 | General | Server name | `serverName` | `Squirmy` | Shown on the web app's sign-in page and in the iOS app's connect and sign-in screens. |
 | | Wantlist | `wantlistEnabled` | off | Turns on the [wantlist](../use/wantlist.md), a list of music the server does not have yet. Off, the apps show no trace of it and wants stay stored, so turning it back on brings them back. |
+| | File downloads | `fileDownloads` | Off (`off`) | `off`, `admins` or `all`: who may download original song files to disk from the web app's song menus. Offline downloads in the apps keep working regardless. |
 | Sharing (in **Admin → Sharing**) | Share links | `sharingEnabled` | on | Lets members make public links to albums, playlists and songs. Off, every link stops working but is kept. See [Share links](./sharing.md). |
 | | What a shared page plays | `sharePlayback` | 30-second previews | `previews`, `full` or `off`: what people opening a share link can hear. |
 | Accounts | New accounts | `newAccounts` | Need approval (`approval`) | `approval`, `open` or `off`: whether people can sign up, and whether you approve them first. Single sign-on follows it too. See [New accounts](./users.md#new-accounts). |

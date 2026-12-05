@@ -16,9 +16,9 @@ Each user picks a streaming quality in **Settings → Playback** (web) or **Sett
 
 | Quality | What is sent |
 |---|---|
-| **Original** | The file as it is, when the device can play its format. Otherwise AAC at 256 kbps. |
-| **High** (AAC 256) | AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
-| **Data saver** | Opus at 128 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps (iOS). |
+| **Original** | The file as it is, when the device can play its format. Otherwise Opus at 192 kbps (or AAC at 256 kbps when the device cannot play Opus). |
+| **High** | Opus at 192 kbps where the device plays Opus (current browsers), otherwise AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
+| **Data saver** | Opus at 96 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps. |
 
 Each client says which formats it decodes. The iOS app lists FLAC, ALAC, AAC, MP3, WAV and AIFF, so an Opus, Ogg Vorbis or WMA file is converted to AAC for it even at **Original**. No client lists Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), the format of "Dolby Atmos" downloads, so those are always converted.
 
@@ -34,7 +34,7 @@ Playback engines that can decode fragmented MP4 can add `containers=fmp4` to the
 |---|---|---|
 | **Original** | The original if supported, with a lossless FLAC conversion available for unsupported lossless formats | Compatible FLAC and AAC packets repackaged as fragmented MP4, with a FLAC conversion available for formats such as ALAC |
 | **High** | Opus at 192 kbps or AAC at 256 kbps | AAC at 256 kbps |
-| **Data saver** | Opus at 96 kbps or AAC at 256 kbps | AAC at 128 kbps |
+| **Data saver** | Opus at 96 kbps or AAC at 160 kbps | AAC at 160 kbps |
 
 MSE clients advertise `mp3` for an MPEG byte stream and `mp3_mp4` for MP3 packets in MP4. The server can deliver either form or convert to AAC. A compatible lossy source within the requested bitrate can be delivered directly or repackaged. Lossless FLAC conversions preserve the source sample rate up to 192 kHz and up to 24 bits. DSD converts to 88.2 or 176.4 kHz PCM.
 
@@ -80,9 +80,8 @@ A louder target turns more songs up, and a quiet song turned up can have peaks a
 
 **How clients apply it.** The gain is applied on the device. If the chosen gain is unavailable, clients try the other gain. When neither is available, playback uses the current volume with no normalization adjustment. What happens to a song that needs turning up depends on the device:
 
-- **iOS and Apple TV with the Native engine** turn songs up as far as the target asks. A true-peak limiter at the end of the engine keeps every peak, between samples too, under -1 dBTP: it turns down over 1.5 ms ahead of a peak and comes back over 50 to 150 ms. While nothing goes over it does nothing, and the sound passes untouched. With normalization off the engine plays the file as it is. **Track info** says how far the limiter turns the song's loudest peak down, or that it isn't needed.
+- **iOS, Apple TV and Android** turn songs up as far as the target asks. A true-peak limiter at the end of the engine keeps every peak, between samples too, under -1 dBTP: it turns down over 1.5 ms ahead of a peak and comes back over 50 to 150 ms. While nothing goes over it does nothing, and the sound passes untouched. With normalization off the engine plays the file as it is. **Track info** says how far the limiter turns the song's loudest peak down, or that it isn't needed.
 - **The web app** turns songs up as far as the target asks, with the same true-peak limiter at the end of its audio (an AudioWorklet), and **Track info** says what the limiter does. Browsers run AudioWorklets only over HTTPS (or on `localhost`): over plain HTTP the web app has no limiter, so it turns songs up only as far as the peak of the gain in use allows without clipping, and a song whose gain the server estimated (not yet measured, no tags) not at all, as its peak is unknown.
-- **iOS and Apple TV with the classic engine** only turn songs down: a louder target turns loud songs down less.
 
 ## Listening history
 
@@ -100,6 +99,7 @@ The queue works as in other streaming apps. After the song playing come two list
 - **Add to queue** puts a song at the end of **Next in queue**, and **Play next** at its front. Either way it plays before the rest of the list. Once a song you queued has played it is gone: **Repeat** doesn't play it again, and **Previous** goes back to the list's songs. **Clear** empties **Next in queue** only.
 - **Shuffle** shuffles what is still to come of the list, including songs before the one you started from. Turning it off goes back to the list's order after the song that is playing. **Next in queue** keeps its order.
 - **Clicking a song further down** jumps there: songs of the list above it are skipped, and Previous goes back through them. The songs in **Next in queue** stay there.
+- **Scrolling up** shows **Previous from:** the list you are playing from (up to 30 songs behind the current one, matching what **Previous** steps back to) under **History** (earlier listens not already shown there). Clicking a song in **Previous from** rewinds to it, returning the songs after it to the front of **Next from** while keeping **Next in queue** intact. Clicking a song in **History** plays just that song now without disturbing the queue.
 - **The song playing, in another list.** Click it there (an album, after starting it from Liked Songs) and it starts again, with that list as what plays after it. Its row also has **Continue from here**, which moves playback onto that list without stopping the song: the list's songs after it come next (shuffled, when Shuffle is on), and **Next in queue** stays.
 
 ## Sleep timer
@@ -147,7 +147,7 @@ Browsers may refuse to start audio until you have clicked on the page. When that
 
 ### Gapless playback
 
-The playing device loads the next track before the current one ends. In the web app the measured gap between tracks is a few milliseconds. On iOS the next track starts as the previous one ends, which is close to gapless but not sample-accurate: a continuous live album can have a tiny audible seam.
+The playing device loads the next track before the current one ends. iOS, Apple TV, Android, Squirmy speaker and Chromium browsers join consecutive tracks seamlessly on one timeline; Firefox and Safari hand over between two elements, which can leave a tiny seam on continuous albums.
 
 ## What "preparing" means
 

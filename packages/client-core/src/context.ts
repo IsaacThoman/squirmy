@@ -47,6 +47,16 @@ export function nextFromTitle(context: PlaybackContext | null | undefined): stri
 }
 
 /**
+ * The heading of what lies behind the song playing in the current cycle
+ * (`SessionQueue.playedInCycle`): "Previous from: <the context's name>", or "Previous"
+ * for a context without one.
+ */
+export function previousFromTitle(context: PlaybackContext | null | undefined): string {
+  const label = contextLabel(context)
+  return label ? `Previous from: ${label.title}` : 'Previous'
+}
+
+/**
  * Whether a list a song row is in is another context than the session's, compared by type and
  * id: clicking the song playing there starts that list, and "Continue from here" moves the
  * session onto it, rather than the row pausing what plays. A list without a context (`null`) is
