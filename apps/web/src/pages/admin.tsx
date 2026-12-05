@@ -1,7 +1,7 @@
 export { IntegrationsAdmin as AdminIntegrationsPage } from '@/components/admin/IntegrationsAdmin'
 import {
   AcquisitionJobStatus, MatchReviewStatus, queryKeys,
-  type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ResolveReviewRequest,
+  type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ResolveReviewRequest,
   type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateServerSettings, type User,
   type ApproveUserRequest, type UpdateUserRequest,
 } from '@squirmy/contracts'
@@ -388,6 +388,13 @@ export function AdminProvidersPage() {
   const remove = useMutation({ mutationFn: api.acquisition.deleteProvider, onSuccess: refresh })
   const test = useMutation({ mutationFn: api.acquisition.testProvider, onSuccess: replace })
   const clearMisses = useMutation({ mutationFn: api.acquisition.clearProviderMisses, onSuccess: ({ provider }) => replace(provider) })
+  const clearCache = useMutation({
+    mutationFn: (request: ClearAcquisitionCacheRequest) => api.acquisition.clearCache(request),
+    onSuccess: (result: ClearAcquisitionCacheResponse) => {
+      queryClient.setQueryData(usageKey, result.usage)
+      return queryClient.invalidateQueries({ queryKey: queryKeys.adminRoots() })
+    },
+  })
   const savePolicy = useMutation({
     mutationFn: (patch: UpdateAcquisitionPolicy) => api.acquisition.updatePolicy(patch),
     onSuccess: (updated: AcquisitionPolicy) => {
@@ -412,6 +419,7 @@ export function AdminProvidersPage() {
       onDelete={id => remove.mutateAsync(id)}
       onTest={id => test.mutateAsync(id)}
       onClearMisses={id => clearMisses.mutateAsync(id)}
+      onClearCache={request => clearCache.mutateAsync(request)}
       onSavePolicy={patch => savePolicy.mutateAsync(patch)}
       failures={{
         providers: loadFailure(providers, 'The providers did not load'),
