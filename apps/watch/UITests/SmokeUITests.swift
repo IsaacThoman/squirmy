@@ -105,13 +105,18 @@ final class SmokeUITests: XCTestCase {
     let app = try signedIn(route: "album/\(environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "01a2459a-ff5b-72ac-877e-0c3dc72f0e2e")")
     let download = app.buttons["download"]
     let state = app.staticTexts["downloadState"]
-    // The row is under the songs.
-    for _ in 0..<12 where !(download.exists || state.exists) {
-      app.swipeUp()
+    // The row is under the songs, on the album's second page: turn the crown down to it (a swipe flings past it).
+    XCTAssertTrue(app.buttons["playAlbum"].waitForExistence(timeout: 30))
+    app.swipeUp()
+    for _ in 0..<30 where !(download.exists || state.exists) {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)
       RunLoop.current.run(until: Date().addingTimeInterval(0.5))
     }
     XCTAssertTrue(waitUntil(30) { download.exists || state.exists })
     if download.exists { download.tap() }
+    // Its progress shows under the button.
+    XCTAssertTrue(waitUntil(30) { !download.exists })
+    XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
     XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
   }
 
