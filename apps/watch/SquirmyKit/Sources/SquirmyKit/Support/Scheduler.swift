@@ -29,10 +29,12 @@ public final class SystemScheduler: Scheduler {
 
   @discardableResult
   public func after(_ ms: Double, _ action: @escaping @MainActor () -> Void) -> Cancellable {
+    // The task holds the timer, so a timer whose handle is dropped still fires (a fire-and-forget retry).
     let timer = TaskTimer()
-    timer.task = Task { @MainActor [weak timer] in
+    timer.task = Task { @MainActor in
       try? await Task.sleep(nanoseconds: UInt64(max(0, ms) * 1_000_000))
-      guard let timer, !timer.cancelled, !Task.isCancelled else { return }
+      guard !timer.cancelled, !Task.isCancelled else { return }
+      timer.task = nil
       action()
     }
     return timer
@@ -41,6 +43,7 @@ public final class SystemScheduler: Scheduler {
   @discardableResult
   public func every(_ ms: Double, _ action: @escaping @MainActor () -> Void) -> Cancellable {
     let timer = TaskTimer()
+    // A repeating timer lives as long as its handle: drop the handle and it stops.
     timer.task = Task { @MainActor [weak timer] in
       while true {
         try? await Task.sleep(nanoseconds: UInt64(max(1, ms) * 1_000_000))
