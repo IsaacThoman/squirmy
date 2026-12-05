@@ -1,66 +1,436 @@
 import SwiftUI
 
 /**
- * Playing Next. A working stub until the designed page replaces it: shuffle, repeat and
- * autoplay, what plays, and the queue's parts; tap to jump, swipe to remove. Shown in the
- * sheet over Now Playing (`navigator.openPlayer(.queue)`).
+ * Playing Next, laid out as Apple's: Shuffle, Repeat and Autoplay as three wide pills over the
+ * song playing, then Next in queue (the songs queued by hand, with Clear), Next from <what
+ * plays> and the Autoplay suggestions. What already played is a page of its own, behind the
+ * clock button by the clock (`QueueHistoryView`). A tap plays a row; a swipe
+ * from the leading edge plays it next, from the trailing edge removes it or opens its menu;
+ * holding a row of a list picks it up to move it. Shown in the sheet over Now Playing
+ * (`navigator.openPlayer(.queue)`).
  */
 struct QueueView: View {
   @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// Rows drawn per part; a queue of thousands says how many more follow.
+  private let shown = 150
 
   var body: some View {
     let snapshot = app.snapshot
     let session = snapshot.session
+    let queue = snapshot.queue
+    let nothing = session.current == nil && queue.manual.isEmpty && queue.queue.isEmpty
+
     List {
-      HStack(spacing: 6) {
-        QueueToggle(symbol: "shuffle", label: "Shuffle", on: session.shuffle) { app.setShuffle(!session.shuffle) }
-        QueueToggle(symbol: session.repeat == .one ? "repeat.1" : "repeat", label: "Repeat", on: session.repeat != .off) {
-          app.setRepeat(session.repeat == .off ? .all : session.repeat == .all ? .one : .off)
+      QueueToggles(session: session)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+      if let current = session.current {
+        currentRow(current, playing: session.playing)
+      }
+      if nothing {
+        EmptyStateView(title: "Nothing up next", message: "Play an album, a playlist or a station and its songs line up here.", symbol: "list.bullet")
+          .listRowBackground(Color.clear)
+      } else {
+        if !queue.manual.isEmpty {
+          header(QueueHeadings.manual, detail: QueueHeadings.count(queue.manual.count), action: HeaderAction(title: "Clear", spoken: "Clear queue") {
+            withAnimation(Motion.snappy(reduceMotion)) { app.clearQueue() }
+            app.notice = Notice("Queue cleared", kind: .success, symbol: "xmark.circle")
+            Haptics.success()
+          })
+          rows(queue.manual, part: .manual)
         }
-        QueueToggle(symbol: "infinity", label: "Autoplay", on: session.autoplay) { app.setAutoplay(!session.autoplay) }
+        header(QueuePart.upNext.title(session.context), detail: upNextDetail(queue))
+        rows(queue.queue, part: .upNext)
+        autoplay(session: session, queue: queue)
       }
-      .listRowBackground(Color.clear)
-      if let current = session.current, let summary = app.summary(of: current) {
-        SongRow(track: summary)
+    }
+    .listStyle(.plain)
+    .environment(\.defaultMinListRowHeight, 10)
+    .animation(Motion.snappy(reduceMotion), value: queue.manual.map(\.id))
+    .animation(Motion.snappy(reduceMotion), value: session.current?.id)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        NavigationLink {
+          QueueHistoryView()
+        } label: {
+          Image(systemName: "clock.arrow.circlepath")
+        }
+        .accessibilityLabel("History")
+        .accessibilityIdentifier("queue-history")
       }
-      entries(snapshot.queue.manual, title: "Next in Queue")
-      entries(snapshot.queue.queue, title: session.context?.title.map { "Next from \($0)" } ?? "Next")
-      if session.autoplay { entries(snapshot.queue.autoplayQueue, title: "Autoplay") }
+    }
+    .accessibilityIdentifier("queue")
+  }
+
+  // MARK: Rows
+
+  private func currentRow(_ entry: QueueEntry, playing: Bool) -> some View {
+    Button {
+      // The song playing is Now Playing: back to it.
+      navigator.dismissSheet()
+    } label: {
+      QueueRow(entry: entry, summary: app.summary(of: entry), current: true, playing: playing)
+    }
+    .buttonStyle(PlainRowStyle())
+    .listRowBackground(QueueRowBackground(current: true))
+    .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+    .accessibilityHint("Shows Now Playing")
+    .accessibilityIdentifier("queue-current")
+    .modifier(QueueRowMenu(summary: app.summary(of: entry)))
+  }
+
+  @ViewBuilder
+  private func rows(_ entries: [QueueEntry], part: QueuePart) -> some View {
+    let movable = part.isMovable && entries.count > 1 && !app.snapshot.session.shuffle
+    ForEach(Array(entries.prefix(shown).enumerated()), id: \.element.id) { index, entry in
+      let summary = app.summary(of: entry)
+      Button {
+        play(entry, summary: summary)
+      } label: {
+        QueueRow(entry: entry, summary: summary, current: false, playing: false, faded: part == .history || part == .previous)
+      }
+      .buttonStyle(PlainRowStyle())
+      .listRowBackground(QueueRowBackground(current: false))
+      .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+      .accessibilityIdentifier("queue-\(part.rawValue)-\(index)")
+      .swipeActions(edge: .leading, allowsFullSwipe: true) {
+        if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
+          Button { playNext(entry, summary: summary, part: part) } label: {
+            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+          }
+          .tint(Theme.accent)
+        }
+      }
+      .swipeActions(edge: .trailing, allowsFullSwipe: part.isMovable) {
+        if part.isMovable {
+          Button(role: .destructive) { remove(entry, summary: summary) } label: {
+            Label("Remove", systemImage: "minus.circle")
+          }
+          .tint(Theme.danger)
+        }
+        if let summary {
+          Button { navigator.showMenu(.track(summary)) } label: { Label("More", systemImage: "ellipsis") }
+            .tint(Theme.surface)
+        }
+      }
+      .accessibilityActions {
+        if part.isMovable, let summary, app.canPlay(summary) {
+          Button("Play Next") { playNext(entry, summary: summary, part: part) }
+        }
+        if part.isMovable { Button("Remove from Queue") { remove(entry, summary: summary) } }
+        if movable, index > 0 { Button("Move Up") { app.moveInQueue(entry.id, to: index - 1) } }
+        if movable, index < entries.count - 1 { Button("Move Down") { app.moveInQueue(entry.id, to: index + 1) } }
+        if let summary { Button("More") { navigator.showMenu(.track(summary)) } }
+      }
+    }
+    .onMove(perform: movable ? { (from: IndexSet, to: Int) in move(entries, from: from, to: to) } : nil)
+    if entries.count > shown {
+      Text("\(QueueHeadings.count(entries.count - shown)) more")
+        .font(.footnote)
+        .foregroundStyle(Theme.secondary)
+        .frame(maxWidth: .infinity)
+        .listRowBackground(Color.clear)
     }
   }
 
   @ViewBuilder
-  private func entries(_ list: [QueueEntry], title: String) -> some View {
-    if !list.isEmpty {
-      Section(title) {
-        ForEach(list.prefix(100)) { entry in
-          Button { app.jump(to: entry.id) } label: {
-            if let summary = app.summary(of: entry) { SongRow(track: summary) } else { Text("Loading…").foregroundStyle(Theme.secondary) }
-          }
-          .swipeActions { Button(role: .destructive) { app.removeFromQueue(entry.id) } label: { Label("Remove", systemImage: "minus.circle") } }
-        }
+  private func autoplay(session: SessionState, queue: SessionQueue) -> some View {
+    let on = session.autoplay
+    header("Autoplay", detail: on ? "Similar music will keep playing" : "Turn on Autoplay to keep listening", symbol: "infinity", quiet: !on)
+    if on { rows(queue.autoplayQueue, part: .autoplay) }
+  }
+
+  private func header(_ title: String, detail: String?, symbol: String? = nil, quiet: Bool = false, action: HeaderAction? = nil) -> some View {
+    QueueHeader(title: title, detail: detail, symbol: symbol, quiet: quiet, action: action)
+      .listRowBackground(Color.clear)
+      .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 0, trailing: 8))
+  }
+
+  private func upNextDetail(_ queue: SessionQueue) -> String? {
+    if !queue.queue.isEmpty { return QueueHeadings.count(queue.queue.count) }
+    return queue.manual.isEmpty ? "Songs you queue appear here." : nil
+  }
+
+  // MARK: Actions
+
+  private func play(_ entry: QueueEntry, summary: TrackSummary?) {
+    if let summary, !app.canPlay(summary) {
+      Haptics.failure()
+      app.notice = Notice(summary.blocked ? "You blocked this song." : "This song isn’t available.", kind: .info, symbol: "nosign")
+      return
+    }
+    withAnimation(Motion.snappy(reduceMotion)) { app.jump(to: entry.id) }
+    Haptics.start()
+  }
+
+  /// A song queued by hand moves to the front; one of the list or the suggestions is queued by hand first.
+  private func playNext(_ entry: QueueEntry, summary: TrackSummary, part: QueuePart) {
+    withAnimation(Motion.snappy(reduceMotion)) {
+      if part == .manual {
+        app.moveInQueue(entry.id, to: 0)
+        app.notice = Notice("Playing next", kind: .success, symbol: "text.line.first.and.arrowtriangle.forward")
+        Haptics.success()
+      } else {
+        app.removeFromQueue(entry.id)
+        app.playNext([summary])
       }
     }
+  }
+
+  private func remove(_ entry: QueueEntry, summary: TrackSummary?) {
+    withAnimation(Motion.snappy(reduceMotion)) { app.removeFromQueue(entry.id) }
+    Haptics.tap()
+    app.accessibilityAnnounce(summary.map { "Removed \($0.title)" } ?? "Removed")
+  }
+
+  private func move(_ entries: [QueueEntry], from: IndexSet, to: Int) {
+    guard let source = from.first, entries.indices.contains(source) else { return }
+    // `onMove` counts the destination before the row leaves; the session counts after.
+    let index = to > source ? to - 1 : to
+    guard index != source else { return }
+    app.moveInQueue(entries[source].id, to: index)
+    Haptics.tap()
+  }
+}
+
+/// A heading's button (Clear).
+struct HeaderAction {
+  let title: String
+  let spoken: String
+  let perform: () -> Void
+}
+
+/// The parts of the queue a row can be in.
+enum QueuePart: String {
+  case history, previous, manual, upNext, autoplay
+
+  /// Rows the session can move and remove (what already played stays as it was).
+  var isMovable: Bool { self == .manual || self == .upNext || self == .autoplay }
+
+  func title(_ context: PlaybackContext?) -> String {
+    switch self {
+    case .history: "History"
+    case .previous: QueueHeadings.previousFrom(context)
+    case .manual: QueueHeadings.manual
+    case .upNext: QueueHeadings.nextFrom(context)
+    case .autoplay: "Autoplay"
+    }
+  }
+}
+
+// MARK: Pieces
+
+/// Shuffle, Repeat and Autoplay: three wide pills, filled light when on, as Apple's.
+struct QueueToggles: View {
+  let session: SessionState
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    HStack(spacing: ScreenSize.isCompact ? 5 : 6) {
+      QueueToggle(symbol: "shuffle", label: "Shuffle", on: session.shuffle, identifier: "toggle-shuffle") {
+        app.setShuffle(!session.shuffle)
+      }
+      QueueToggle(
+        symbol: session.repeat == .one ? "repeat.1" : "repeat",
+        label: "Repeat", value: session.repeat == .off ? "Off" : session.repeat == .all ? "All" : "One",
+        on: session.repeat != .off, identifier: "toggle-repeat"
+      ) {
+        app.setRepeat(session.repeat == .off ? .all : session.repeat == .all ? .one : .off)
+      }
+      QueueToggle(symbol: "infinity", label: "Autoplay", on: session.autoplay, identifier: "toggle-autoplay") {
+        app.setAutoplay(!session.autoplay)
+      }
+    }
+    .padding(.horizontal, 2)
   }
 }
 
 private struct QueueToggle: View {
   let symbol: String
   let label: String
+  var value: String?
   let on: Bool
+  let identifier: String
   let action: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     Button(action: action) {
       Image(systemName: symbol)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(on ? .black : .white)
-        .frame(maxWidth: .infinity, minHeight: 30)
-        .glassEffect(on ? .regular.tint(.white.opacity(0.9)).interactive() : .regular.interactive(), in: Capsule())
-        .contentShape(Capsule())
+        .font(.system(size: ScreenSize.isCompact ? 16 : 18, weight: .semibold))
+        .contentTransition(.symbolEffect(.replace))
+        .foregroundStyle(on ? Color.black.opacity(0.82) : .white)
+        .frame(maxWidth: .infinity, minHeight: ScreenSize.isCompact ? 34 : 40)
+        .background {
+          RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .fill(on ? Color.white.opacity(0.86) : .clear)
+        }
+        .glassEffect(.regular.tint(.white.opacity(on ? 0.5 : 0.04)).interactive(), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
-    .buttonStyle(.plain)
+    .buttonStyle(PlainRowStyle())
+    .animation(Motion.snappy(reduceMotion), value: on)
+    .sensoryFeedback(.selection, trigger: on)
     .accessibilityLabel(label)
-    .accessibilityValue(on ? "On" : "Off")
+    .accessibilityValue(value ?? (on ? "On" : "Off"))
+    .accessibilityAddTraits(on ? .isSelected : [])
+    .accessibilityIdentifier(identifier)
+  }
+}
+
+/// A heading over a part of the queue: its name, a line under it, and Clear where it applies.
+struct QueueHeader: View {
+  let title: String
+  var detail: String?
+  var symbol: String?
+  var quiet = false
+  var action: HeaderAction?
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 4) {
+          if let symbol {
+            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(quiet ? Theme.quiet : Theme.accent)
+          }
+          Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .lineLimit(2)
+        }
+        if let detail {
+          Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+        }
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 4)
+      if let action {
+        Button(action.title, action: action.perform)
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(Theme.accent)
+          .buttonStyle(.plain)
+          .accessibilityLabel(action.spoken)
+          .accessibilityIdentifier("queue-clear-\(title)")
+      }
+    }
+  }
+}
+
+/**
+ * A song of the queue: a small cover (moving bars over it when it plays), the title on one
+ * line cut in the middle as Apple's are, the artist, and whether it is on the watch. A row
+ * whose song has not arrived yet holds its place.
+ */
+struct QueueRow: View {
+  let entry: QueueEntry
+  let summary: TrackSummary?
+  let current: Bool
+  let playing: Bool
+  var faded = false
+  @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let playable = summary.map { app.canPlay($0) } ?? entry.isPlayable
+    // At accessibility sizes a title wraps rather than losing its middle.
+    let lines = typeSize.isAccessibilitySize ? 3 : 1
+    let gray = !playable || entry.state == .failed
+    HStack(spacing: 8) {
+      CoverView(artwork: summary?.album?.artwork, points: 32, cornerRadius: Theme.thumbRadius, faded: gray)
+        .frame(width: 32, height: 32)
+        .overlay {
+          if current {
+            RoundedRectangle(cornerRadius: Theme.thumbRadius, style: .continuous).fill(.black.opacity(0.42))
+            EqualizerBars(playing: playing, color: .white).frame(width: 14, height: 12)
+          }
+        }
+        .opacity(faded && !gray ? 0.8 : 1)
+      if let summary {
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(spacing: 3) {
+            Text(summary.title)
+              .font(.system(.body, weight: current ? .semibold : .regular))
+              .lineLimit(lines)
+              .truncationMode(lines == 1 ? .middle : .tail)
+              .layoutPriority(1)
+            if summary.explicit == true { ExplicitBadge(color: .white.opacity(0.6)) }
+          }
+          .foregroundStyle(gray ? Theme.quiet : .white.opacity(faded ? 0.82 : 1))
+          Text(summary.artistCredit)
+            .font(.footnote)
+            .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : .white.opacity(0.62))
+            .lineLimit(lines)
+        }
+      } else {
+        VStack(alignment: .leading, spacing: 5) {
+          Capsule().fill(.white.opacity(0.16)).frame(width: 84, height: 9)
+          Capsule().fill(.white.opacity(0.09)).frame(width: 54, height: 7)
+        }
+        .shimmering()
+      }
+      Spacer(minLength: 2)
+      if let summary {
+        DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
+      }
+    }
+    .padding(.vertical, 7)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(label(gray: gray))
+    .accessibilityAddTraits(.isButton)
+  }
+
+  private func label(gray: Bool) -> String {
+    guard let summary else { return "Loading song" }
+    var parts = [summary.title, summary.artistCredit]
+    if summary.explicit == true { parts.append("Explicit") }
+    if current { parts.append(playing ? "Now playing" : "Paused") }
+    if let download = app.downloadState(of: summary).label { parts.append(download) }
+    if gray { parts.append(summary.blocked ? "Blocked" : "Unavailable") }
+    return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+}
+
+/// A row's platter: Apple's translucent rounded rows, a little brighter for the song playing.
+struct QueueRowBackground: View {
+  let current: Bool
+  @Environment(\.accessibilityReduceTransparency) private var solid
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
+      .fill(solid ? Theme.surface : .white.opacity(current ? 0.2 : 0.11))
+      .padding(.vertical, 2.5)
+  }
+}
+
+/// The song playing's row has its menu on a long press, as the other rows do on a swipe.
+private struct QueueRowMenu: ViewModifier {
+  let summary: TrackSummary?
+  @Environment(Navigator.self) private var navigator
+
+  func body(content: Content) -> some View {
+    if let summary {
+      content
+        .swipeActions(edge: .trailing) {
+          Button { navigator.showMenu(.track(summary)) } label: { Label("More", systemImage: "ellipsis") }
+            .tint(Theme.surface)
+        }
+        .accessibilityAction(named: "More") { navigator.showMenu(.track(summary)) }
+    } else {
+      content
+    }
+  }
+}
+
+extension AppModel {
+  /// Forgets what this account played in the session (the History part of Playing Next).
+  func clearHistory() { session?.dispatch(.clearHistory) }
+
+  /// Says something to VoiceOver now.
+  func accessibilityAnnounce(_ text: String) {
+    AccessibilityNotification.Announcement(text).post()
   }
 }

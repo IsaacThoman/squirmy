@@ -74,6 +74,12 @@ swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches f
 For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the server, then run it with
 `TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
 
+`UITests/PlayerSystemUITests.swift` takes the same server variables and covers Playing Next (shuffle, repeat,
+autoplay, Remove, Play Next, Clear, jumping to a row), lyrics (a line, tapping one, the Now button), settings
+(a switch, signing out) and signing in with a pairing code that the test approves over the API. With
+`TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
+through `SQUIRMY_INTENT` (below), which is also how they exercise the Siri intents.
+
 ### Testing with a paired iPhone
 
 Pair a watch simulator with an iPhone one (`xcrun simctl pair <watch> <iphone>`), boot both, build the iOS app
@@ -95,6 +101,14 @@ What simulators do not do as devices do:
 symbol (the close buttons) take the symbol's name as their identifier on watchOS, so tests find those by label
 ("Close").
 
+`UITests/PlayerSystemTourUITests.swift` does the same for Playing Next, the output page, lyrics, settings,
+onboarding and Now Playing's Always On and volume states. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>`
+draws it at another text size and `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=queue,devices,…` takes only some parts.
+
+On watchOS a `confirmationDialog` button drops its `accessibilityIdentifier`, so tests find those by label, and a
+parent's identifier replaces its children's unless the parent is `.accessibilityElement(children: .contain)`.
+The simulator delivers `rotateDigitalCrown` a few seconds late: swipe where a test needs to scroll now.
+
 ## Test hooks (DEBUG builds only)
 
 Launch environment variables, read by `App/Core/TestHooks.swift`:
@@ -109,6 +123,9 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_DETAIL_PAGE=1` | album, playlist, mix, Liked Songs and artist pages open on their second page (the songs) |
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
 | `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
+| `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says how it went, then `SQUIRMY_ROUTE` comes back on top |
+| `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
+| `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
 
 With `simctl`, prefix them with `SIMCTL_CHILD_`. With XCUITest, set them in `launchEnvironment`.
 
@@ -346,6 +363,9 @@ commands applied.
   preparing or failed).
 - `app.summary(of: entry)`: its `TrackSummary` (title, artists, album and cover, liked). It is nil until fetched;
   reading it observes the arrival.
+- `app.playingNow` for play/pause buttons: `snapshot.session.playing`, but for another device only once the server
+  has confirmed the session this launch (`app.sessionConfirmed`), so a session restored from disk does not show
+  "playing" for a device that stopped long ago.
 - `snapshot.session.playing`, `.stalled` (show "Still loading…"), `.rate`, `.shuffle`, `.repeat`, `.autoplay`,
   `.context` (where it started: show "Playing from …").
 
@@ -411,6 +431,10 @@ Every action reports its own success or failure through `notice` and haptics.
 - `app.transfer(to: device.id)` moves playback there (`app.deviceId` brings it back), keeping play or pause.
 - When the iPhone is not in the list but `app.phone.isReachable`, offer it anyway: `await app.playOnPhone()`
   wakes its session over WatchConnectivity, then transfers to it once it connects.
+- The output page (`Features/Devices`) puts the current output first ("Apple Watch", headphones, or the device
+  with Playing or Paused), then Choose Headphones or, for another device, its volume: − and + at the ends, a tap on
+  the bar sets the level and hands it the crown until the crown rests. Cards for the other devices follow; their
+  identifiers are `device-<name>` (`device-This Apple Watch` for the watch).
 - Headphones for the watch itself: playing on the watch activates the `.longFormAudio` session, and watchOS shows
   its own headphone picker when no route is ready. If the user dismisses it, `notice` says so and the session
   stays paused.
@@ -496,6 +520,34 @@ changes. A widget reads it with:
 - `SquirmyShared.readNowPlaying()`;
 - the cover at `SquirmyShared.nowPlayingArtworkURL` when `hasArtwork`;
 - `interval`, which drives `ProgressView(timerInterval:)` without waking the app.
+
+The extension (`Widgets/`, views in `Shared/NowPlayingWidgetViews.swift`) has two widgets:
+
+| Kind | Families | Shows |
+|---|---|---|
+| `SquirmyNowPlaying` | rectangular, circular, corner, inline | the cover, song and artist, a progress bar or ring that runs by itself, the device it plays on, and a play/pause button (rectangular); Smart Stack relevance is high while it plays |
+| `SquirmyLauncher` | circular, corner | the worm, opening the app |
+
+- The play/pause button is `Button(intent: PlayPauseIntent(play:))` (`Shared/PlayPauseIntent.swift`, in both
+  targets). The system runs it in the app's process, where `AppModel.serveIntents()` sets its handler.
+- A timeline playing has a second entry at the song's end, so the bar does not sit full when nothing reloads it.
+- WidgetKit refuses images larger than the family's size in pixels (about 122 px for circular complications; the
+  log says `imageTooLarge` and the widget draws a placeholder). Covers are downsampled to 100 px with ImageIO.
+- Each view marks its accent parts with `widgetAccentable` and the cover with `widgetAccentedRenderingMode`, so
+  tinted faces draw it desaturated.
+
+### Siri and Shortcuts
+
+`App/Intents` mirrors the iPhone app's intents and phrases ("Play my liked songs on Squirmy", "Resume Squirmy",
+"Play <album, playlist, artist or song> on Squirmy", "Shuffle my library in Squirmy", "Start radio in Squirmy",
+"Pause Squirmy", "Next song in Squirmy") and adds "Heart this song in Squirmy". `MusicEntity` names albums,
+artists, playlists, mixes, songs and Liked Songs (ids such as `album:<id>`); its query searches the server and
+suggests what was played lately. Each intent plays where the session plays.
+
+The system performs an intent in the app's process, launching it without a window if needed: `IntentHost.app` is
+the model (AppIntents' `@Dependency` is not set up when an intent runs that way). An intent waits for the saved
+account (`readyForIntent`), for the server's word on what plays before Pause or Resume decides anything
+(`confirmedForIntent`), and before returning for the server to take its commands (`settleIntent`).
 
 ## Playback
 

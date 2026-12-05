@@ -13,8 +13,16 @@
    * - `SQUIRMY_PHONE=sign-in` signs in through the paired iPhone, if signed out;
    *   `SQUIRMY_PHONE=wake` wakes it and moves playback there.
    * - `SQUIRMY_FOREGROUND_DOWNLOADS=1` runs downloads in-process (see `DownloadService`).
+   * - `SQUIRMY_SHOW_VOLUME=1` keeps Now Playing's crown volume indicator up, and
+   *   `SQUIRMY_ALWAYS_ON=1` draws Now Playing as Always On does (luminance reduced), for screenshots.
+   * - `SQUIRMY_INTENT=<name>` runs a Siri intent once online (see `AppModel.runTestIntent`).
    */
   enum TestHooks {
+    /// Now Playing keeps its volume indicator showing.
+    static var showsVolume: Bool { ProcessInfo.processInfo.environment["SQUIRMY_SHOW_VOLUME"] == "1" }
+    /// Now Playing draws as in Always On.
+    static var alwaysOn: Bool { ProcessInfo.processInfo.environment["SQUIRMY_ALWAYS_ON"] == "1" }
+
     /// Applies the hooks; true when they took care of launching.
     @MainActor
     static func apply(to app: AppModel) async -> Bool {
@@ -22,6 +30,7 @@
       if environment["SQUIRMY_RESET"] == "1" { await app.reset() }
       if let route = environment["SQUIRMY_ROUTE"].flatMap(Route.init) { app.route = route }
       if let action = environment["SQUIRMY_PHONE"] { Task { await phone(action, app) } }
+      if let intent = environment["SQUIRMY_INTENT"] { Task { await app.runTestIntent(intent) } }
       if environment["SQUIRMY_PAIR"] == "1", let server = environment["SQUIRMY_SERVER"] {
         await app.startPairing(server: server)
         return false

@@ -20,6 +20,14 @@ extension AppModel {
   /// This watch plays the audio.
   var playsHere: Bool { snapshot.isActiveDevice }
 
+  /**
+   * The session plays, as far as this watch can tell. This watch's own playing always counts;
+   * another device's only once the server has confirmed the session since launch, so a stale
+   * session restored from disk shows paused (and Play plays) rather than "playing" long after
+   * it stopped.
+   */
+  var playingNow: Bool { snapshot.session.playing && (playsHere || sessionConfirmed) }
+
   /// The device playing, when it is another one.
   var remoteDevice: DeviceInfo? {
     guard let active = snapshot.session.activeDeviceId, active != deviceId else { return nil }
@@ -61,7 +69,7 @@ extension AppModel {
 
   func togglePlay() {
     guard let session else { return }
-    if session.snapshot.session.playing { session.dispatch(.pause) } else { session.dispatch(.play(playHere: shouldPlayHere && session.snapshot.session.activeDeviceId == nil)) }
+    if playingNow { session.dispatch(.pause) } else { session.dispatch(.play(playHere: shouldPlayHere && session.snapshot.session.activeDeviceId == nil)) }
     Haptics.tap()
   }
 

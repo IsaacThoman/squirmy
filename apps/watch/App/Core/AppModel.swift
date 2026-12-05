@@ -32,12 +32,18 @@ final class AppModel {
   private(set) var phase: Phase = .launching
   private(set) var account: Account?
   private(set) var user: User?
+  /// The server has answered this launch's session hello: until then a session restored from
+  /// disk may say "playing" about a device that stopped long ago (see `playingNow`).
+  private(set) var sessionConfirmed = false
   /// The sign-in screen's state.
   var signIn: SignInState = .idle
   /// A short message for a toast; screens clear it once shown.
   var notice: Notice?
   /// A screen to open (a deep link, `SQUIRMY_ROUTE`, a notification); the root navigates and clears it.
-  var route: Route?
+  var route: Route? {
+    // A screen asked for at launch (a deep link, a complication) wins over opening Now Playing.
+    didSet { if route != nil && route != .nowPlaying { openPlayerUntil = nil } }
+  }
 
   let settings = WatchSettings()
   let network = NetworkMonitor()
@@ -61,6 +67,8 @@ final class AppModel {
   /// The phone's commands being carried out, one after another.
   @ObservationIgnored private var commandTask: Task<Void, Never>?
   @ObservationIgnored private let nowPlaying = NowPlayingPublisher()
+  /// Until when the first word from the server may still open Now Playing (launch only).
+  @ObservationIgnored private var openPlayerUntil: Date?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -77,6 +85,7 @@ final class AppModel {
     }
     phone.onCommand = { [weak self] command in self?.receive(command) }
     phone.start()
+    serveIntents()
   }
 
   /// Restores the saved account, or applies the DEBUG launch hooks. The window calls it as it
@@ -355,8 +364,9 @@ final class AppModel {
       self.tracks?.apply(changes)
       Task { await self.cache?.apply(changes) }
     })
-    subscriptions.append(session.subscribe { [weak self] _ in
+    subscriptions.append(session.subscribe { [weak self] snapshot in
       guard let self else { return }
+      if !self.sessionConfirmed, snapshot.connection == .online { self.confirmSession(snapshot) }
       self.scheduleSave()
       self.nowPlaying.update(self)
     })
@@ -367,7 +377,11 @@ final class AppModel {
     socket.start()
     phase = .ready
     nowPlaying.update(self)
-    if settings.autoOpenNowPlaying, session.snapshot.session.current != nil, session.snapshot.session.playing, route == nil { route = .nowPlaying }
+    // What plays at launch opens Now Playing, as Apple's does, once the server says it still
+    // plays: the saved session may be hours old (`confirmSession`).
+    sessionConfirmed = false
+    // Soon enough that the wearer has not gone somewhere else yet, and not over a screen asked for.
+    openPlayerUntil = route == nil ? Date().addingTimeInterval(4) : nil
     sendPhoneStatus()
 
     Task { [weak self] in
@@ -379,6 +393,14 @@ final class AppModel {
       }
       await self.downloads.sync()
     }
+  }
+
+  /// The server has answered: the session shown is live. Opens Now Playing if it plays and the app has only just started.
+  private func confirmSession(_ snapshot: SessionClientSnapshot) {
+    sessionConfirmed = true
+    defer { openPlayerUntil = nil }
+    guard let until = openPlayerUntil, Date() < until, settings.autoOpenNowPlaying, route == nil else { return }
+    if snapshot.session.current != nil, snapshot.session.playing { route = .nowPlaying }
   }
 
   private func tearDown(wipe: Bool) {
@@ -402,6 +424,7 @@ final class AppModel {
     socket = nil
     account = nil
     user = nil
+    sessionConfirmed = false
     Task { await ArtworkLoader.shared.clearMemory() }
   }
 
