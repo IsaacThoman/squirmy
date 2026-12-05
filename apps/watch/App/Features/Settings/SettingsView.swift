@@ -132,7 +132,6 @@ struct SettingsView: View {
       Button("Sign Out", role: .destructive) {
         Task { await app.signOut() }
       }
-      .accessibilityIdentifier("confirmSignOut")
       Button("Cancel", role: .cancel) {}
     } message: {
       Text(signOutMessage)

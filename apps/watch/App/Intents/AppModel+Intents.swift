@@ -139,6 +139,11 @@ enum SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
         default: return
         }
         notice = Notice("Intent \(spec) done", kind: .success)
+        // Playing opened Now Playing; the screen the test asked for goes back on top.
+        if let name = ProcessInfo.processInfo.environment["SQUIRMY_ROUTE"], let wanted = Route(name), wanted != .nowPlaying {
+          try? await Task.sleep(for: .milliseconds(600))
+          route = wanted
+        }
       } catch let error as SquirmyIntentError {
         notice = Notice(String(localized: error.localizedStringResource), kind: .error)
       } catch {

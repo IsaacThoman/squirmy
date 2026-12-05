@@ -139,6 +139,8 @@ final class SmokeUITests: XCTestCase {
     let app = try signedIn(route: "devices")
     let other = app.buttons["device-\(name)"]
     XCTAssertTrue(other.waitForExistence(timeout: 30))
+    // The cards page vertically under the current output.
+    for _ in 0..<4 where !other.isHittable { app.swipeUp() }
     other.tap()
 
     let playing = try signedIn(route: "now-playing")
@@ -150,7 +152,8 @@ final class SmokeUITests: XCTestCase {
     playing.buttons["playPause"].tap()
 
     let back = try signedIn(route: "devices")
-    let watch = back.buttons.matching(NSPredicate(format: "label CONTAINS %@", "This Watch")).firstMatch
+    let watch = back.buttons["device-This Apple Watch"]
+    for _ in 0..<4 where !(watch.waitForExistence(timeout: 5) && watch.isHittable) { back.swipeUp() }
     XCTAssertTrue(watch.waitForExistence(timeout: 30))
     watch.tap()
     // The sheet goes and Now Playing shows the watch playing.
@@ -160,10 +163,15 @@ final class SmokeUITests: XCTestCase {
   @MainActor func testSignsOut() throws {
     let app = try signedIn(route: "settings")
     // The list draws its rows as they scroll into view.
-    let signOut = app.buttons["Sign out"]
-    for _ in 0..<8 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
+    let signOut = app.buttons["signOut"]
+    for _ in 0..<10 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
     signOut.tap()
-    XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 15))
+    // It asks first; the dialog's buttons go by their names on watchOS.
+    XCTAssertTrue(app.staticTexts["Sign out of Squirmy?"].waitForExistence(timeout: 5))
+    let confirm = app.buttons.matching(NSPredicate(format: "label == 'Sign Out' AND identifier != 'signOut'")).firstMatch
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+    confirm.tap()
+    XCTAssertTrue(app.buttons["signInWithCode"].waitForExistence(timeout: 15))
   }
 
   /// Now Playing's output is this watch: its button names the watch's own output, not a device.

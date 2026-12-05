@@ -33,6 +33,8 @@ struct LyricsView: View {
         }
       }
       .task(id: current?.trackId) { await load(current?.trackId, summary: summary) }
+      // A container, so the name does not pass down to the Now button.
+      .accessibilityElement(children: .contain)
       .accessibilityIdentifier("lyrics")
   }
 
@@ -109,6 +111,7 @@ private struct SyncedLyricsView: View {
               follow(proxy)
             }
             .id(offset)
+            .accessibilityIdentifier("lyrics-line-\(offset)")
           }
         }
         // Room for the first and last lines to come to the middle.
