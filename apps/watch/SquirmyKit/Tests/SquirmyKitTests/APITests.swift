@@ -110,3 +110,23 @@ struct QRMatrixTests {
     #expect(lyrics.lineIndex(at: 60_000) == 2)
   }
 }
+
+@Suite("search results")
+struct SearchResultsTests {
+  @Test func readsTheRankedListAndSkipsWhatItCannotRead() throws {
+    let json = #"{"library":{"artists":[],"albums":[],"tracks":[],"playlists":[],"top":{"type":"album","id":"a1"},"ranked":[{"type":"album","id":"a1","score":0.9},{"type":"track"},{"type":"artist","id":"r1","score":0.4}]},"catalogStatus":"pending"}"#
+    let response = try JSONDecoder().decode(SearchResponse.self, from: Data(json.utf8))
+    #expect(response.library.top == SearchTopResult(type: "album", id: "a1"))
+    #expect(response.library.ranked.map(\.id) == ["a1", "r1"])
+    #expect(response.catalogStatus == .pending)
+  }
+
+  @Test func readsTheCatalogsAnswerWhichListsNoPlaylists() throws {
+    let library = #"{"artists":[],"albums":[],"tracks":[],"playlists":[],"provider":null,"top":null,"ranked":[]}"#
+    let catalog = #"{"artists":[{"id":"c1","name":"Far Away"}],"albums":[],"tracks":[],"provider":"local-index","top":null,"ranked":[{"type":"artist","id":"c1","score":0.7}]}"#
+    let json = #"{"library":"# + library + #","catalog":"# + catalog + #","catalogStatus":"ready"}"#
+    let response = try JSONDecoder().decode(SearchResponse.self, from: Data(json.utf8))
+    #expect(response.catalog?.artists.map(\.id) == ["c1"])
+    #expect(response.catalog?.playlists.isEmpty == true)
+  }
+}

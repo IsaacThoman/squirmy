@@ -490,30 +490,45 @@ public struct SearchTopResult: Codable, Sendable, Hashable {
   public var id: String
 }
 
+/// One result's place in the single list a client shows, all kinds mixed (`SearchRanked`); `score` is 0–1.
+public struct SearchRanked: Codable, Sendable, Hashable {
+  public var type: String
+  public var id: String
+  public var score: Double
+}
+
 public struct SearchResults: Codable, Sendable, Hashable {
   @Lossy public var artists: [ArtistSummary]
   @Lossy public var albums: [AlbumSummary]
   @Lossy public var tracks: [TrackSummary]
   @Lossy public var playlists: [PlaylistSummary]
   public var top: SearchTopResult?
+  /// Artists, albums and songs in one list, best first, for Top Results.
+  @Lossy public var ranked: [SearchRanked]
 
-  public init(artists: [ArtistSummary] = [], albums: [AlbumSummary] = [], tracks: [TrackSummary] = [], playlists: [PlaylistSummary] = [], top: SearchTopResult? = nil) {
+  public init(
+    artists: [ArtistSummary] = [], albums: [AlbumSummary] = [], tracks: [TrackSummary] = [], playlists: [PlaylistSummary] = [], top: SearchTopResult? = nil,
+    ranked: [SearchRanked] = []
+  ) {
     self.artists = artists
     self.albums = albums
     self.tracks = tracks
     self.playlists = playlists
     self.top = top
+    self.ranked = ranked
   }
 
-  enum CodingKeys: String, CodingKey { case artists, albums, tracks, playlists, top }
+  enum CodingKeys: String, CodingKey { case artists, albums, tracks, playlists, top, ranked }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     _artists = try c.decode(Lossy<ArtistSummary>.self, forKey: .artists)
     _albums = try c.decode(Lossy<AlbumSummary>.self, forKey: .albums)
     _tracks = try c.decode(Lossy<TrackSummary>.self, forKey: .tracks)
-    _playlists = try c.decode(Lossy<PlaylistSummary>.self, forKey: .playlists)
+    // Only the library's answer lists playlists; the catalog's leaves them out.
+    _playlists = try c.decodeIfPresent(Lossy<PlaylistSummary>.self, forKey: .playlists) ?? Lossy(wrappedValue: [])
     top = try? c.decodeIfPresent(SearchTopResult.self, forKey: .top)
+    _ranked = try c.decode(Lossy<SearchRanked>.self, forKey: .ranked)
   }
 
   public var isEmpty: Bool { artists.isEmpty && albums.isEmpty && tracks.isEmpty && playlists.isEmpty }
