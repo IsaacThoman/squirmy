@@ -1,0 +1,129 @@
+import Foundation
+
+/**
+ * The native API over HTTP: sends an `Endpoint` with the account's token and decodes its
+ * answer, or throws an `APIError` with the server's code. Safe to use from any task.
+ */
+public final class APIClient: Sendable {
+  /// The server root (`https://music.example.com`), without `/api/v1`.
+  public let baseURL: URL
+  private let token: @Sendable () -> String?
+  private let session: URLSession
+  private let onUnauthorized: @Sendable () -> Void
+  private let client: String
+
+  public init(baseURL: URL, token: @escaping @Sendable () -> String?, session: URLSession = APIClient.defaultSession, client: String = "watch", onUnauthorized: @escaping @Sendable () -> Void = {}) {
+    self.baseURL = baseURL
+    self.token = token
+    self.session = session
+    self.client = client
+    self.onUnauthorized = onUnauthorized
+  }
+
+  public static let defaultSession: URLSession = {
+    let configuration = URLSessionConfiguration.default
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForRequest = 30
+    configuration.waitsForConnectivity = false
+    return URLSession(configuration: configuration)
+  }()
+
+  /// Sends the request and decodes the answer.
+  public func call<T>(_ endpoint: Endpoint<T>) async throws -> T {
+    try decode(T.self, from: try await data(endpoint))
+  }
+
+  /// Sends the request and returns the answer's bytes (for the response cache).
+  public func data<T>(_ endpoint: Endpoint<T>) async throws -> Data {
+    let token = self.token()
+    var request = URLRequest(url: url(endpoint))
+    request.httpMethod = endpoint.method
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue("1", forHTTPHeaderField: "X-Squirmy-Request")
+    request.setValue(client, forHTTPHeaderField: "X-Squirmy-Client")
+    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    if let body = endpoint.body {
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = body
+    }
+    let data: Data
+    let response: URLResponse
+    do {
+      (data, response) = try await session.data(for: request)
+    } catch {
+      throw error.asAPIError
+    }
+    guard let http = response as? HTTPURLResponse else { throw APIError.network() }
+    guard (200..<300).contains(http.statusCode) else {
+      let error = Self.error(status: http.statusCode, data: data)
+      if token != nil && error.isUnauthorized { onUnauthorized() }
+      throw error
+    }
+    return data
+  }
+
+  public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+    do {
+      // An empty 2xx body (a 204) reads as `{}`.
+      return try SquirmyJSON.decoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
+    } catch {
+      throw error.asAPIError
+    }
+  }
+
+  public func url<T>(_ endpoint: Endpoint<T>) -> URL {
+    var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+    let root = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+    components.percentEncodedPath = root + "/api/v1" + endpoint.path
+    components.queryItems = endpoint.query.isEmpty ? nil : endpoint.query
+    // `+` is a space to the server's query parser.
+    components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    return components.url!
+  }
+
+  /// `/api/v1/art/:id/:size.jpg` for the smallest rendition at least `pixels` wide. Needs no token.
+  public func artworkURL(_ artwork: Artwork?, pixels: Int) -> URL? {
+    makeArtworkURL(base: baseURL, artwork, pixels: pixels)
+  }
+
+  /// The playable URL of a descriptor.
+  public func streamURL(_ descriptor: PlaybackDescriptor) -> URL? {
+    resolveStreamURL(base: baseURL, descriptor.url)
+  }
+
+  static func error(status: Int, data: Data) -> APIError {
+    struct Body: Decodable {
+      struct Inner: Decodable {
+        var code: String
+        var message: String
+        var details: JSONValue?
+      }
+      var error: Inner
+    }
+    if let body = try? JSONDecoder().decode(Body.self, from: data) {
+      return APIError(status: status, code: body.error.code, message: body.error.message, details: body.error.details)
+    }
+    return APIError(status: status, code: "http_\(status)", message: HTTPURLResponse.localizedString(forStatusCode: status))
+  }
+}
+
+/// The smallest served artwork size at least `pixels` wide.
+/// JPEG renditions: watchOS has no WebP decoder (ImageIO there lists JPEG, HEIC and JPEG XL but
+/// not WebP), so the watch asks for `.jpg`, which the server renders on demand like `.webp`.
+public func makeArtworkURL(base: URL, _ artwork: Artwork?, pixels: Int) -> URL? {
+  guard let artwork else { return nil }
+  let size = artSizes.first { $0 >= pixels } ?? artSizes.last!
+  var root = base.absoluteString
+  if root.hasSuffix("/") { root.removeLast() }
+  return URL(string: "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg")
+}
+
+extension APIError {
+  /// The challenge of a `two_factor_required` login, which `loginTwoFactor` answers.
+  public var twoFactorChallenge: String? {
+    guard code == "two_factor_required" else { return nil }
+    return details?["challenge"]?.string
+  }
+}

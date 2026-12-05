@@ -1,0 +1,301 @@
+import Foundation
+import UIKit
+import WatchKit
+
+/**
+ * What screens do. Every playback action is a session command: it applies at once (the
+ * session client is optimistic) and reaches the server, and so every device, when online.
+ * Library actions (hearts, pins, playlists) call the API and mark the cached pages they change
+ * as stale.
+ */
+extension AppModel {
+  // MARK: Playing
+
+  /// The id of this watch as a session device.
+  var deviceId: String { DeviceIdentity.id }
+
+  /// The session's state for screens: what plays, where, the queue, devices. Empty while signed out.
+  var snapshot: SessionClientSnapshot { session?.snapshot ?? .empty }
+
+  /// This watch plays the audio.
+  var playsHere: Bool { snapshot.isActiveDevice }
+
+  /// The device playing, when it is another one.
+  var remoteDevice: DeviceInfo? {
+    guard let active = snapshot.session.activeDeviceId, active != deviceId else { return nil }
+    return snapshot.devices.first { $0.id == active }
+  }
+
+  /**
+   * Plays `tracks` from `index`, with the list they came from as the context ("Playing from
+   * <album>"). Plays where the session plays now; on this watch when nothing plays elsewhere
+   * or `here` is set.
+   */
+  @discardableResult
+  func play(_ tracks: [TrackSummary], from index: Int = 0, context: PlaybackContext?, shuffle: Bool = false, here: Bool? = nil) -> Bool {
+    let playable = tracks.enumerated().filter { canPlay($0.element) }
+    guard !playable.isEmpty else {
+      notice = Notice("None of these songs can play.", kind: .error)
+      Haptics.failure()
+      return false
+    }
+    self.tracks?.prime(tracks)
+    // The index into the playable songs of the one tapped (or the next playable one after it).
+    let start = playable.firstIndex { $0.offset >= index } ?? 0
+    let seeds = playable.prefix(commandTrackLimit).map { QueueSeed(track: $0.element) }
+    let playHere = here ?? shouldPlayHere
+    let sent = session?.dispatch(.playTracks(
+      tracks: Array(seeds), startIndex: shuffle ? nil : start, shuffle: shuffle ? true : nil, seed: randomSeed(), context: context,
+      startedFrom: tracks.count == 1 ? .song : .collection, playHere: playHere
+    )) != nil
+    if sent { Haptics.start() } else { Haptics.failure() }
+    if sent && settings.autoOpenNowPlaying { route = .nowPlaying }
+    return sent
+  }
+
+  /// Nothing plays on another device the user can see, so a new list plays on the watch.
+  var shouldPlayHere: Bool {
+    guard let active = snapshot.session.activeDeviceId, active != deviceId else { return true }
+    return !snapshot.devices.contains { $0.id == active } || !snapshot.session.playing
+  }
+
+  func togglePlay() {
+    guard let session else { return }
+    if session.snapshot.session.playing { session.dispatch(.pause) } else { session.dispatch(.play(playHere: shouldPlayHere && session.snapshot.session.activeDeviceId == nil)) }
+    Haptics.tap()
+  }
+
+  func next() {
+    session?.dispatch(.next)
+    Haptics.tap()
+  }
+
+  /// Back to the start of the song, or to the one before when near its start (the reducer decides).
+  func previous() {
+    session?.dispatch(.previous())
+    Haptics.tap()
+  }
+
+  func seek(to positionMs: Double) { session?.dispatch(.seek(positionMs: max(0, positionMs))) }
+
+  /// Where the current song is now, from the engine or the session clock. Poll it (a `TimelineView`).
+  func positionMs() -> Double { session?.positionMs() ?? 0 }
+
+  func setShuffle(_ on: Bool) { session?.dispatch(.setShuffle(on, seed: randomSeed())) }
+  func setRepeat(_ mode: RepeatMode) { session?.dispatch(.setRepeat(mode)) }
+  func setAutoplay(_ on: Bool) { session?.dispatch(.setAutoplay(on)) }
+  func setSleepTimer(_ request: SleepTimerRequest?) { session?.dispatch(.setSleepTimer(request)) }
+  func setRate(_ rate: Double) { session?.dispatch(.setRate(rate)) }
+
+  /// The sleep timer's menu: lengths, then the ends that fit what plays. `id` matches `sleepTimerChoiceId`.
+  var sleepTimerMenu: [SleepTimerChoice] { sleepTimerChoices(snapshot.session.context) }
+  /// The id of the choice the running timer came from, to mark it in the menu.
+  var sleepTimerChosen: String? { sleepTimerChoiceId(snapshot.session.sleepTimer) }
+
+  /// The time left ("12:04") or the end it waits for ("End of song") while a sleep timer runs. Poll it (a `TimelineView`).
+  func sleepTimerText() -> String? {
+    guard let session else { return nil }
+    let snapshot = session.snapshot
+    return sleepTimerLabel(Session(state: snapshot.session, queue: snapshot.queue), now: session.serverNow(), positionMs: session.positionMs())
+  }
+
+  // MARK: Queue
+
+  func playNext(_ tracks: [TrackSummary]) { enqueue(tracks, .next, "Playing next") }
+  func addToQueue(_ tracks: [TrackSummary]) { enqueue(tracks, .last, "Added to queue") }
+
+  private func enqueue(_ tracks: [TrackSummary], _ placement: EnqueuePlacement, _ message: String) {
+    let playable = tracks.filter(canPlay)
+    guard !playable.isEmpty else { return }
+    self.tracks?.prime(playable)
+    if session?.dispatch(.enqueue(tracks: playable.prefix(commandTrackLimit).map(QueueSeed.init(track:)), placement: placement)) != nil {
+      notice = Notice(message, kind: .success)
+      Haptics.success()
+    }
+  }
+
+  /// Plays an entry of the queue or its history.
+  func jump(to entryId: String) { session?.dispatch(.playQueueEntry(entryId: entryId)) }
+  func removeFromQueue(_ entryId: String) { session?.dispatch(.removeFromQueue(entryId: entryId)) }
+  func moveInQueue(_ entryId: String, to index: Int) { session?.dispatch(.moveInQueue(entryId: entryId, toIndex: index)) }
+  func clearQueue() { session?.dispatch(.clearQueue) }
+
+  /// The summary of a queue entry (nil until fetched; reading it observes the arrival).
+  func summary(of entry: QueueEntry) -> TrackSummary? { tracks?.summary(of: entry) }
+
+  // MARK: Devices and volume
+
+  /// Moves playback to a device (this watch: `deviceId`). Keeps playing or paused as it was.
+  func transfer(to deviceId: String) {
+    session?.dispatch(.transfer(deviceId: deviceId))
+    Haptics.tap()
+  }
+
+  /// Wakes the paired iPhone's session over WatchConnectivity and moves playback there once it shows up.
+  func playOnPhone() async {
+    do {
+      let phone = try await self.phone.wakePhone()
+      for _ in 0..<40 where !snapshot.devices.contains(where: { $0.id == phone.deviceId }) {
+        try? await Task.sleep(for: .milliseconds(250))
+      }
+      guard snapshot.devices.contains(where: { $0.id == phone.deviceId }) else {
+        notice = Notice("Your iPhone didn’t connect. Open Squirmy on it and try again.", kind: .error)
+        return
+      }
+      transfer(to: phone.deviceId)
+    } catch {
+      notice = Notice((error as? LocalizedError)?.errorDescription ?? "Your iPhone couldn’t be reached.", kind: .error)
+    }
+  }
+
+  /// A device's session volume, 0–1. This watch's own volume is the system's (the crown, `VolumeControl`).
+  func volume(of deviceId: String) -> Double { snapshot.session.volumes[deviceId] ?? 1 }
+
+  /// Sets another device's volume (the crown on Now Playing while it plays remotely).
+  func setVolume(_ value: Double, of deviceId: String) {
+    session?.dispatch(.setVolume(deviceId: deviceId, value: min(1, max(0, value))))
+  }
+
+  // MARK: Library
+
+  /// Hearts or un-hearts a song, album, artist or playlist. Updates kept summaries at once.
+  @discardableResult
+  func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool) async -> Bool {
+    guard let api else { return false }
+    if type == .track { tracks?.setLiked(id, liked) }
+    do {
+      if liked { _ = try await api.call(.like(type, id)) } else { _ = try await api.call(.unlike(type, id)) }
+      await cache?.invalidate(prefixes: ["/me/likes/\(type.rawValue)", "/library/", "/home"] + cachePrefixes(forEntity: type.rawValue, id: id))
+      if liked { Haptics.success() }
+      if type == .track, downloads.isDownloaded(.liked, likedSongsId) { Task { await downloads.sync(force: true) } }
+      return true
+    } catch {
+      if type == .track { tracks?.setLiked(id, !liked) }
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+      return false
+    }
+  }
+
+  func setPinned(_ kind: LibraryPinKind, _ id: String, _ pinned: Bool) async {
+    guard let api else { return }
+    do {
+      _ = try await api.call(pinned ? .pin(kind, id) : .unpin(kind, id))
+      await cache?.invalidate(prefixes: ["/library/items"])
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+    }
+  }
+
+  /// Adds songs to a playlist the user may edit.
+  @discardableResult
+  func addToPlaylist(_ playlistId: String, _ tracks: [TrackSummary]) async -> Bool {
+    guard let api else { return false }
+    do {
+      let playlist = try await api.call(.addToPlaylist(playlistId, tracks: tracks.map { ($0.id, $0.album?.id) }, skipDuplicates: true))
+      await cache?.invalidate(prefixes: ["/playlists", "/library/items"])
+      notice = Notice("Added to \(playlist.summary.name)", kind: .success)
+      Haptics.success()
+      if downloads.isDownloaded(.playlist, playlistId) { Task { await downloads.sync(force: true) } }
+      return true
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+      return false
+    }
+  }
+
+  /// The playlists a song can be added to: the user's own and those they collaborate on.
+  func editablePlaylists() async -> [PlaylistSummary] {
+    guard let cache, let userId = account?.userId else { return [] }
+    let page = try? await cache.fetch(.playlists(limit: 200))
+    return (page?.items ?? []).filter { $0.canAdd(userId: userId) }
+  }
+
+  enum RadioSeed: Equatable {
+    case track(String)
+    case artist(String)
+    case preset(RadioPreset)
+  }
+
+  /// Starts a radio station and plays it.
+  func startRadio(_ seed: RadioSeed) async {
+    guard let api else { return }
+    do {
+      let endpoint: Endpoint<RadioResponse> = switch seed {
+      case .track(let id): .radio(track: id)
+      case .artist(let id): .radio(artist: id)
+      case .preset(let preset): .radio(preset: preset)
+      }
+      let radio = try await api.call(endpoint)
+      guard !radio.tracks.isEmpty else {
+        notice = Notice("There’s nothing to play for this station yet.", kind: .info)
+        return
+      }
+      if session?.dispatch(.playTracks(tracks: radio.tracks, startIndex: 0, seed: randomSeed(), context: radio.context, startedFrom: .collection, playHere: shouldPlayHere)) != nil {
+        Haptics.start()
+        if settings.autoOpenNowPlaying { route = .nowPlaying }
+      }
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+    }
+  }
+
+  /// A public link to a song, album or playlist, for the share sheet.
+  func shareLink(_ kind: ShareKind, _ id: String, albumId: String? = nil) async -> URL? {
+    guard let api, let account else { return nil }
+    do {
+      return try await api.call(.share(CreateShareRequest(kind: kind, id: id, albumId: albumId))).link(base: account.serverURL)
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      return nil
+    }
+  }
+
+  // MARK: Downloads
+
+  func download(_ kind: DownloadKind, _ id: String, title: String? = nil) async {
+    do {
+      try await downloads.add(kind, id, title: title)
+      notice = Notice("Downloading", kind: .success)
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+    }
+  }
+
+  func removeDownload(_ kind: DownloadKind, _ id: String) {
+    downloads.remove(kind, id)
+    session?.forgetPlayback()
+  }
+
+  // MARK: Data
+
+  /// A screen's data: the cached answer at once, then the server's (see `ResponseCache.load`).
+  func load<T>(_ endpoint: Endpoint<T>, maxAge: TimeInterval = 60, refresh: Bool = false) -> AsyncThrowingStream<Cached<T>, Error> {
+    guard let cache else {
+      return AsyncThrowingStream { $0.finish(throwing: APIError.signedOut) }
+    }
+    return cache.load(endpoint, maxAge: maxAge, refresh: refresh)
+  }
+
+  /// A cover image at `points` wide on this watch's screen.
+  func artwork(_ artwork: Artwork?, points: CGFloat) async -> UIImage? {
+    guard let account else { return nil }
+    let pixels = Int(points * WKInterfaceDevice.current().screenScale)
+    return await ArtworkLoader.shared.image(artwork, pixels: pixels, base: account.serverURL)
+  }
+}
+
+extension AppModel {
+  /// A song this account can play: on the server, or fetched on demand for an account that may request music. Blocked songs never play.
+  func canPlay(_ track: TrackSummary) -> Bool {
+    guard !track.blocked else { return false }
+    switch track.availability {
+    case .server: return true
+    case .onDemand: return user?.isRequester ?? false
+    case .none: return false
+    }
+  }
+}
