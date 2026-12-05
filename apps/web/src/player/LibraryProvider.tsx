@@ -8,11 +8,12 @@ import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
 import { playlistQuery, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { useCurrentUser, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
+import { setupStatusKey, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
 import { AlreadyInPlaylistDialog, type RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
 import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
 import { ShareDialog, type ShareTarget } from '@/components/share/ShareDialog'
 import { SmartPlaylistDialog } from '@/components/layout/SmartPlaylistDialog'
+import { downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { LibraryContext, LibraryFailures, LibraryFailuresContext, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
 
@@ -61,6 +62,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const user = useCurrentUser()
   const wantlistEnabled = useWantlistEnabled()
   const sharingEnabled = useSharingEnabled()
+  const fileDownloads = useFileDownloads()
+  const canDownloadFiles = fileDownloads === 'all' || (fileDownloads === 'admins' && user.role === 'admin')
   const [sharing, setSharing] = useState<ShareTarget | null>(null)
   const wants = useWants(wantlistEnabled).data
   const allPlaylists = usePlaylists().data
@@ -250,6 +253,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return true
   }, [api, queryClient, addTo])
 
+  const downloadTrackFile = useCallback(async (track: TrackSummary) => {
+    try {
+      await fetchTrackFile(track)
+    } catch (error) {
+      void queryClient.invalidateQueries({ queryKey: setupStatusKey })
+      throw error
+    }
+  }, [queryClient])
+
   const actions = useMemo<LibraryActions>(() => ({
     wantlistEnabled,
     isWanted: (id, fromServer = false) => fromServer || wantedIds.has(id),
@@ -261,12 +273,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     newPlaylist: (tracks = []) => openDraft(tracks),
     sharingEnabled,
     share: setSharing,
+    canDownloadFiles,
+    downloadTrackFile: track => handled(downloadTrackFile(track)),
     newSmartPlaylist: () => setSmartDraft(true),
     showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked, setTrackBlocked])
+  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, showRatings, setRating, setArtistBlocked, setTrackBlocked])
 
   return (
     <LibraryContext value={actions}>

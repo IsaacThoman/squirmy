@@ -9,9 +9,10 @@ import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { fileMoves, mediaFiles, organizeBatches, releaseLoudness, sonicAnalyses, users } from '../../database/schema.js'
+import { fileMoves, mediaFiles, organizeBatches, recordings, releaseLoudness, sonicAnalyses, users } from '../../database/schema.js'
 import { enqueue, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
+import { updateServerSettings } from '../../lib/settings.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
@@ -26,6 +27,7 @@ describe('streaming originals', () => {
   let admin: { authorization: string }
   let adminToken = ''
   let memberId = ''
+  let member: { authorization: string }
   let flac: { recordingId: string; fileId: string; bytes: Buffer }
   let unowned: string
   let otherAlbum: Awaited<ReturnType<typeof createAlbum>>
@@ -38,8 +40,10 @@ describe('streaming originals', () => {
     const setup = await call({ method: 'POST', url: '/api/v1/setup', payload: { username: 'root', password: 'root password' } })
     adminToken = setup.json().token
     admin = { authorization: `Bearer ${adminToken}` }
-    const member = await call({ method: 'POST', url: '/api/v1/admin/users', headers: admin, payload: { username: 'mira', password: 'mira password' } })
-    memberId = member.json().id
+    const memberRow = await call({ method: 'POST', url: '/api/v1/admin/users', headers: admin, payload: { username: 'mira', password: 'mira password' } })
+    memberId = memberRow.json().id
+    const memberLogin = await call({ method: 'POST', url: '/api/v1/auth/login', payload: { username: 'mira', password: 'mira password' } })
+    member = { authorization: `Bearer ${memberLogin.json().token}` }
 
     root = await mkdtemp(path.join(tmpdir(), 'squirmy-stream-'))
     rootId = (await createLibraryRoot({ path: root })).id
@@ -256,6 +260,53 @@ describe('streaming originals', () => {
     const { url } = await descriptor('?download=1')
     const response = await call({ url })
     expect(response.headers['content-disposition']).toBe(`attachment; filename="Mira Vale - Night Swimming.flac"; filename*=UTF-8''Mira%20V%C3%A4l%C3%A9%20-%20Night%20Swimming.flac`)
+  })
+
+  it('enforces the fileDownloads policy on GET and HEAD /tracks/:id/download without blocking offline downloads', async () => {
+    const url = `/api/v1/tracks/${flac.recordingId}/download`
+    try {
+      // Off by default: neither admins nor members may download files, while playback?download=1 still works for offline caching.
+      expect((await call({ url })).statusCode).toBe(401)
+      for (const headers of [admin, member]) {
+        const denied = await call({ url, headers })
+        expect(denied.statusCode).toBe(403)
+        expect(denied.json().error.code).toBe('file_downloads_disabled')
+        expect((await call({ method: 'HEAD', url, headers })).statusCode).toBe(403)
+      }
+      expect((await call({ url: `/api/v1/tracks/${flac.recordingId}/playback?download=1`, headers: member })).statusCode).toBe(200)
+
+      // Admins only: admins get the original file as an attachment; members stay refused.
+      await updateServerSettings({ fileDownloads: 'admins' })
+      const adminHead = await call({ method: 'HEAD', url, headers: admin })
+      expect(adminHead.statusCode).toBe(200)
+      expect(adminHead.headers['content-length']).toBe(String(flac.bytes.length))
+      expect(adminHead.headers['content-disposition']).toBe(`attachment; filename="Mira Vale - Night Swimming.flac"; filename*=UTF-8''Mira%20V%C3%A4l%C3%A9%20-%20Night%20Swimming.flac`)
+      const adminGet = await call({ url, headers: admin })
+      expect(adminGet.statusCode).toBe(200)
+      expect(adminGet.rawPayload.equals(flac.bytes)).toBe(true)
+      const memberDenied = await call({ url, headers: member })
+      expect(memberDenied.statusCode).toBe(403)
+      expect(memberDenied.json().error.code).toBe('file_downloads_disabled')
+
+      // Everyone: members can download too; missing recordings are 404, and explicit-restricted users stay blocked.
+      await updateServerSettings({ fileDownloads: 'all' })
+      const memberGet = await call({ url, headers: member })
+      expect(memberGet.statusCode).toBe(200)
+      expect(memberGet.rawPayload.equals(flac.bytes)).toBe(true)
+      const missing = await call({ url: `/api/v1/tracks/${unowned}/download`, headers: member })
+      expect(missing.statusCode).toBe(404)
+      expect(missing.json().error.code).toBe('not_available')
+
+      await db.update(recordings).set({ explicit: true }).where(eq(recordings.id, flac.recordingId))
+      await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, memberId))
+      const explicitDenied = await call({ url, headers: member })
+      expect(explicitDenied.statusCode).toBe(403)
+      expect(explicitDenied.json().error.code).toBe('explicit_not_allowed')
+    } finally {
+      await db.update(recordings).set({ explicit: false }).where(eq(recordings.id, flac.recordingId))
+      await db.update(users).set({ explicitRestricted: false }).where(eq(users.id, memberId))
+      await updateServerSettings({ fileDownloads: 'off' })
+    }
   })
 
   it('refuses paths outside the root and marks vanished files missing', async () => {
