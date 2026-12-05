@@ -342,6 +342,7 @@ final class AppModel {
   private func tearDown(wipe: Bool) {
     pairingTask?.cancel()
     saveTask?.cancel()
+    saveTask = nil
     for item in subscriptions { item.cancel() }
     subscriptions = []
     session?.dispose()
@@ -361,8 +362,12 @@ final class AppModel {
     Task { await ArtworkLoader.shared.clearMemory() }
   }
 
-  /// Wipes everything on the watch: account, caches, downloads (the DEBUG `SQUIRMY_RESET`).
+  /// Signs out on the server and wipes everything on the watch: account, caches, downloads (the DEBUG `SQUIRMY_RESET`).
   func reset() async {
+    if let saved = accounts.load() {
+      let token = saved.token
+      _ = try? await APIClient(baseURL: saved.account.serverURL, token: { token }).call(.logout)
+    }
     tearDown(wipe: true)
     accounts.wipe()
     settings.reset()
@@ -397,12 +402,14 @@ final class AppModel {
     }
   }
 
+  /// Saves at most every 2 seconds, and never later: a session that keeps changing is still saved.
   private func scheduleSave() {
-    saveTask?.cancel()
+    guard saveTask == nil else { return }
     saveTask = Task { [weak self] in
       try? await Task.sleep(for: .seconds(2))
-      guard !Task.isCancelled else { return }
-      self?.saveSession()
+      guard !Task.isCancelled, let self else { return }
+      self.saveTask = nil
+      self.saveSession()
     }
   }
 
