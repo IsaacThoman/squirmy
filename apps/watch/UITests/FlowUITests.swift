@@ -164,12 +164,16 @@ final class FlowUITests: XCTestCase {
     scroll(app, 1)
     let row = app.buttons["queue-upNext-2"]
     if row.waitForExistence(timeout: 5) {
+      // A swipe that starts while the list still moves scrolls it instead: try once more.
+      let remove = app.buttons["Remove"]
       row.swipeLeft()
+      if !remove.waitForExistence(timeout: 2) { row.swipeLeft() }
       pause(1.5)
       shot("queue-swipe")
-      app.tap()
+      // A tap on the row closes its actions; one on another row would play that song.
+      if remove.exists { row.tap() }
       pause(1)
-      row.tap()
+      if row.exists { row.tap() }
       pause(3)
     }
   }

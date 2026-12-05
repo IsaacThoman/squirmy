@@ -42,10 +42,13 @@ final class PlayerSystemTourUITests: XCTestCase {
       shot("queue-scrolled")
       let row = app.buttons["queue-upNext-1"]
       if row.waitForExistence(timeout: 5) {
+        let remove = app.buttons["Remove"]
         row.swipeLeft()
+        if !remove.waitForExistence(timeout: 2) { row.swipeLeft() }
         pause(1)
         shot("queue-swipe")
-        app.tap()
+        // A tap on the row closes its actions; one elsewhere could play another song.
+        if remove.exists { row.tap() }
         pause(0.8)
       }
       XCUIDevice.shared.rotateDigitalCrown(delta: -2)

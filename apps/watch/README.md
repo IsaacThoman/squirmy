@@ -134,7 +134,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_DETAIL_PAGE=1` | album, playlist, mix, Liked Songs and artist pages open on their second page (the songs) |
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
 | `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
-| `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says how it went, then `SQUIRMY_ROUTE` comes back on top |
+| `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says if it failed, then `SQUIRMY_ROUTE` comes back on top |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
 | `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
 

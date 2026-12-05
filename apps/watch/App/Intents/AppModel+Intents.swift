@@ -117,7 +117,7 @@ enum SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
     /**
      * `SQUIRMY_INTENT=<name>` runs one intent once signed in, as Siri would, for UI tests:
      * `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>`
-     * (`play:album:<id>`). What it says, or why it failed, shows as a toast.
+     * (`play:album:<id>`). Why it failed, if it did, shows as a toast.
      */
     func runTestIntent(_ spec: String) async {
       for _ in 0..<150 where phase != .ready || connection != .online {
@@ -138,7 +138,6 @@ enum SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
           _ = try await PlayMusicIntent(item: item).perform()
         default: return
         }
-        notice = Notice("Intent \(spec) done", kind: .success)
         // Playing opened Now Playing; the screen the test asked for goes back on top.
         if let name = ProcessInfo.processInfo.environment["SQUIRMY_ROUTE"], let wanted = Route(name), wanted != .nowPlaying {
           try? await Task.sleep(for: .milliseconds(600))
