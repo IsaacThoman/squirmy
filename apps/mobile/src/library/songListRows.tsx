@@ -9,7 +9,7 @@ import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { DownloadMarkIcon } from '../downloads/DownloadMarkIcon';
 import { trackMark, unavailableReason } from '../downloads/model';
-import { useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
+import { useCurrentElsewhere, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
 import { pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type SongListItems, type SongRowHandlers, type SongRowItem } from './rows';
 import { useTrackActionRunner, type TrackAction } from './trackActions';
@@ -34,11 +34,11 @@ export function SongListRows(props: SongListProps) {
 
 /** The rows of a long list, for a virtualized list to render. */
 export function useSongListItems(props: SongListProps): SongListItems {
-  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, onUnavailable } = props;
+  const { tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, onUnavailable } = props;
   const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
   const opens = Boolean(onUnavailable);
-  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, opens }), [album, artist, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
+  const data = useMemo(() => songRows({ tracks, numbered, playlist, album, artist, kind, addedByNames, forceUnavailable, context, opens }), [album, artist, context, forceUnavailable, numbered, playlist, tracks, kind, addedByNames, opens]);
   const renderItem = useCallback(({ item }: { item: SongRowItem }) => <SongRow item={item} handlers={handlers} run={run} />, [handlers, run]);
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
@@ -74,6 +74,7 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
   const liked = useLiked('track', track.id, track.liked);
   const heart = heartButton(liked, track.title, useLikeFailure('track', track.id));
   const playing = useCurrentTrackState(track.id);
+  const elsewhere = useCurrentElsewhere(track.id, item.context);
   const current = playing !== null;
   const canPlayTrack = useCanPlay(track);
   const playable = !item.forceUnavailable && canPlayTrack;
@@ -107,7 +108,7 @@ const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
   >
     <View style={[styles.songRow, typeof number === 'number' && styles.numberedRow]}>
       <Pressable accessibilityRole="button"
-        accessibilityLabel={`${playable ? `${pressVerb(playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
+        accessibilityLabel={`${playable ? `${pressVerb(elsewhere ? null : playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
           spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`}
         style={({ pressed }) => [styles.songInfo, pressed && styles.pressed]}
         onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu} onLongPress={onMenu}
