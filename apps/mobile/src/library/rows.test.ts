@@ -63,8 +63,8 @@ describe('chunk', () => {
 });
 
 describe('pressVerb', () => {
-  it('says the current song pauses or resumes, and any other plays', () => {
-    expect([pressVerb('playing'), pressVerb('paused'), pressVerb(null)]).toEqual(['Pause', 'Resume', 'Play']);
+  it('says the current song restarts, and any other plays', () => {
+    expect([pressVerb('playing'), pressVerb('paused'), pressVerb(null)]).toEqual(['Restart', 'Restart', 'Play']);
   });
 });
 

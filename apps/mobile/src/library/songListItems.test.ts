@@ -54,8 +54,8 @@ describe('songListItem', () => {
     expect(playing.separator).toBe(false);
     expect(playing.leading).toBeUndefined();
     expect(playing.trailing).toEqual(['last']);
-    expect(playing.label.startsWith('Pause Song a')).toBe(true);
-    expect(songListItem(row!, { ...idle, current: 'paused' }).song.label.startsWith('Resume Song a')).toBe(true);
+    expect(playing.label.startsWith('Restart Song a')).toBe(true);
+    expect(songListItem(row!, { ...idle, current: 'paused' }).song.label.startsWith('Restart Song a')).toBe(true);
     const loading = songListItem(row!, { ...idle, current: 'playing', loading: 'slow' }).song;
     expect(loading.state).toBe('loading');
     expect(loading.detail).toBe('Still loading…');
