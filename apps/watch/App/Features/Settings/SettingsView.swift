@@ -148,7 +148,12 @@ struct SettingsView: View {
     } message: {
       Text("They load again from your server when you open them.")
     }
-    .task { server = await app.fetchQuietly(.setupStatus) }
+    .task {
+      // The kept answer at once, then the server's: the version shown follows an update.
+      do {
+        for try await status in app.load(.setupStatus) { server = status.value }
+      } catch {}
+    }
   }
 
   private var qualities: [StreamQuality] { [.high, .dataSaver, .original] }
@@ -300,13 +305,5 @@ extension AppModel {
   func clearCachedPages() async {
     await cache?.store.clear()
     await ArtworkLoader.shared.clear()
-  }
-
-  /// One value from the server or the cache, without a toast when it cannot be had.
-  func fetchQuietly<T>(_ endpoint: Endpoint<T>) async -> T? {
-    do {
-      for try await cached in load(endpoint, maxAge: 3600) { return cached.value }
-    } catch {}
-    return nil
   }
 }

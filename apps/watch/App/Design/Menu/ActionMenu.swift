@@ -276,9 +276,9 @@ struct MenuRow: View {
           Text(item.title)
             .font(.body)
             .foregroundStyle(item.destructive ? Theme.danger : .white)
-            // One line, a touch smaller on the small watches; at accessibility sizes it wraps.
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            .minimumScaleFactor(0.8)
+            // Every label the same size: a long one wraps to a second line on the small watches
+            // (shrinking it to fit made the pills uneven), and as far as it needs at accessibility sizes.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
           if let subtitle = item.subtitle {
             Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.62)).lineLimit(1)
