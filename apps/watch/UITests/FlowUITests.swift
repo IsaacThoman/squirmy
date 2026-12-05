@@ -331,6 +331,9 @@ final class FlowUITests: XCTestCase {
     pause(1.5)
     let download = app.buttons.matching(NSPredicate(format: "identifier IN {'download', 'downloading', 'downloaded'}")).firstMatch
     for _ in 0..<8 where !(download.exists && download.isHittable) { scroll(app, 1) }
+    // Hittable can mean at the bottom edge: the crown brings it to the middle, so the progress
+    // line under it shows too (a drag that short reads as a tap on a song).
+    reveal(app, download)
     pause(1)
     if app.buttons["download"].exists { app.buttons["download"].tap() }
     pause(1.5)
