@@ -208,7 +208,7 @@ final class FlowUITests: XCTestCase {
     pause(4)
   }
 
-  /// Home from the root: cards scrolled, one opened (it zooms), back.
+  /// Home from the root: cards scrolled, one opened (its cover grows into place), back; then Now Playing.
   @MainActor private func homeFlow() throws {
     let app = launch(route: nil)
     let home = app.buttons["root-home"]
@@ -233,7 +233,7 @@ final class FlowUITests: XCTestCase {
       back(app)
       pause(2)
     }
-    // The Now Playing button grows into the player; the X shrinks it back.
+    // The Now Playing button opens the player as a full-screen cover; the X closes it.
     let button = app.buttons["nowPlayingButton"].firstMatch
     if button.waitForExistence(timeout: 5) {
       button.tap()
@@ -281,7 +281,7 @@ final class FlowUITests: XCTestCase {
     }
   }
 
-  /// The Library: Liked Songs, the lists, the recent covers; Liked Songs opened (it zooms).
+  /// The Library: Liked Songs, the lists, the pinned and recent covers; Liked Songs opened (its cover grows into place).
   @MainActor private func libraryFlow() throws {
     let app = launch(route: "library")
     let liked = app.buttons["library-liked"]

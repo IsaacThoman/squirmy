@@ -165,12 +165,23 @@ final class TourUITests: XCTestCase {
     let item = app.buttons["menu-\(id)"].firstMatch
     guard item.waitForExistence(timeout: 5) else { return false }
     let middle = app.frame.midY
+    var turn = 0.0
     for _ in 0..<12 {
+      // The simulator turns the crown late, so a turn can carry the item off the screen (and out
+      // of the accessibility tree): turn back half as far.
+      guard item.exists else {
+        turn = -turn / 2
+        XCUIDevice.shared.rotateDigitalCrown(delta: turn)
+        pause(1)
+        continue
+      }
       let y = item.frame.midY
       if abs(y - middle) < app.frame.height * 0.2 { break }
-      XCUIDevice.shared.rotateDigitalCrown(delta: y > middle ? 0.15 : -0.15)
-      pause(0.5)
+      turn = y > middle ? 0.15 : -0.15
+      XCUIDevice.shared.rotateDigitalCrown(delta: turn)
+      pause(1)
     }
+    guard item.exists else { return false }
     shot("tap-\(id)")
     item.tap()
     return true
