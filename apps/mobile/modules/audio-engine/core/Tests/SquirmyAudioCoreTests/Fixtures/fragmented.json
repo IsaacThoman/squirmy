@@ -55,14 +55,14 @@
       "frames": 74089
     }
   },
-  "aac_mp4_128.a.mp4": {
+  "aac_mp4_160.a.mp4": {
     "gapless": {
       "sampleRate": 44100,
       "primingFrames": 1024,
       "frames": 58211
     }
   },
-  "aac_mp4_128.b.mp4": {
+  "aac_mp4_160.b.mp4": {
     "gapless": {
       "sampleRate": 44100,
       "primingFrames": 1024,

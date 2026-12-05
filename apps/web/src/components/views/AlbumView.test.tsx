@@ -655,4 +655,18 @@ describe('album page', () => {
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Fix match…' })).toBeNull()
   })
+
+  it.each([
+    ['off' as const, users[0], false],
+    ['admins' as const, users[0], true],
+    ['admins' as const, users[1], false],
+    ['all' as const, users[1], true],
+  ])('shows Download file on tracks according to fileDownloads=%s for %s', async (fileDownloads, user, shown) => {
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fakeServices({ user, status: { fileDownloads } }).services)
+    await screen.findByRole('list', { name: 'Blue Hour tracks' })
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Soft Signal' }))
+    expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
+    if (shown) expect(screen.getByRole('menuitem', { name: 'Download file' })).toBeInTheDocument()
+    else expect(screen.queryByRole('menuitem', { name: 'Download file' })).toBeNull()
+  })
 })

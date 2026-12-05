@@ -95,7 +95,6 @@ function useBrowseProps(tab: Tab) {
       pathname: '/track-actions',
       params: { id: track.id, albumId: track.album?.id ?? '', playlistId: playlist?.id ?? '', itemId: playlist?.itemId ?? '' },
     }),
-    onOpenDevices: () => router.push('/devices'),
     onOpenAccount: () => router.push('/account'),
     onOpenDownloads: () => router.push('/downloads'),
   };

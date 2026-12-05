@@ -919,28 +919,8 @@ describe('StreamingCache with the native engine', () => {
     expect(changed).toEqual([2]);
   });
 
-  it('plays the native engine’s fragmented MP4 copies only with that engine, and the classic player replaces them', async () => {
+  it('plays fragmented MP4 copies directly from the cache', async () => {
     const native = (n: number) => row(n, { quality: 'high', file: `native-${n}.mp4`, descriptor: { ...row(n, { quality: 'high' }).descriptor, profile: 'opus_mp4_192', mime: 'audio/mp4', codec: 'opus' } });
     expect((await setup({ native: true, seed: [native(2)] })).cache.playback(id(2), 'high')?.url).toBe('file:///cache/native-2.mp4');
-
-    const { cache, index, files, source, finish, settle } = await setup({ seed: [native(2)], settings: { wifiQuality: 'high' } });
-    expect(cache.playback(id(2), 'high')).toBeNull();
-    expect(cache.has(id(2))).toBe(false);
-    cache.setOutlook(outlook('active', 1, 2));
-    await settle();
-    expect(source.describes).toContain('2:high');
-    await finish();
-    expect(index.row(2, 'high')).toMatchObject({ descriptor: { profile: 'aac_256' } });
-    // Its file goes once the player can no longer be holding it.
-    cache.setOutlook(outlook('active', 5, 6));
-    await settle();
-    expect(files.disk.has('native-2.mp4')).toBe(false);
-  });
-
-  it('with the classic player, keeps a file it may be playing rather than give it to a download', async () => {
-    const { cache } = await setup({ seed: [row(2), row(5)] });
-    cache.setOutlook(outlook('active', 2, 3));
-    expect(cache.take(id(2), { fileId: id(702), profile: 'original' })).toBeNull();
-    expect(cache.take(id(5), { fileId: id(705), profile: 'original' })?.uri).toBe('file:///cache/seed-5-original.flac');
   });
 });

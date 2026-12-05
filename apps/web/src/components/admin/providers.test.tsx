@@ -22,11 +22,18 @@ const job: AcquisitionJob = {
 }
 const managed: LibraryRoot = { ...root, id: id(9), name: 'Managed', mode: 'managed' }
 
+const emptyUsage = {
+  cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0,
+  lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
+}
+
 function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]> = {}) {
   const props = {
-    providers: [provider], policy, usage: { cachedFiles: 0, cachedBytes: 0, pinnedBytes: 0, limitBytes: 0 }, managedRoots: [managed], jobs: [job], jobStatus: null, onJobStatusChange: vi.fn(),
+    providers: [provider], policy, usage: emptyUsage, managedRoots: [managed], jobs: [job], jobStatus: null, onJobStatusChange: vi.fn(),
     onCreate: vi.fn(async () => provider), onUpdate: vi.fn(async () => provider), onDelete: vi.fn(async () => ({ ok: true })),
-    onTest: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })), onSavePolicy: vi.fn(async () => policy),
+    onTest: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })),
+    onClearCache: vi.fn(async () => ({ deletedFiles: 0, deletedBytes: 0, usage: emptyUsage })),
+    onSavePolicy: vi.fn(async () => policy),
     ...overrides,
   }
   renderWithApp(<ProvidersAdmin {...props} />)
@@ -50,7 +57,12 @@ describe('providers admin', () => {
 
   it('shows what the cache holds against its limit, and describes the limit as eviction', () => {
     const GB = 1024 ** 3
-    renderProviders({ usage: { cachedFiles: 110, cachedBytes: 6 * GB, pinnedBytes: 2 * GB, limitBytes: 5 * GB } })
+    renderProviders({
+      usage: {
+        cachedFiles: 110, cachedBytes: 6 * GB, pinnedFiles: 40, pinnedBytes: 2 * GB,
+        lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 5 * GB,
+      },
+    })
     const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
     expect(within(cache).getByText('110 files')).toBeInTheDocument()
     expect(within(cache).getByText('6.0 GB')).toBeInTheDocument()
@@ -65,6 +77,64 @@ describe('providers admin', () => {
   it('says when nothing is cached and there is no limit', () => {
     renderProviders()
     expect(screen.getByText('Nothing cached yet')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear cache…' })).not.toBeInTheDocument()
+  })
+
+  it('clears cached files with lossy vs everything and saved/pinned options', async () => {
+    const MB = 1024 ** 2
+    const usage = {
+      cachedFiles: 100, cachedBytes: 2000 * MB, pinnedFiles: 30, pinnedBytes: 600 * MB,
+      lossyFiles: 25, lossyBytes: 200 * MB, lossyPinnedFiles: 10, lossyPinnedBytes: 80 * MB, limitBytes: 0,
+    }
+    const onClearCache = vi.fn(async () => ({ deletedFiles: 25, deletedBytes: 200 * MB, usage: emptyUsage }))
+    renderProviders({ usage, onClearCache })
+
+    const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
+    expect(within(cache).getByText('100 files · 25 lossy')).toBeInTheDocument()
+    await userEvent.click(within(cache).getByRole('button', { name: 'Clear cache…' }))
+
+    const dialog = await screen.findByRole('dialog')
+    // Defaults to lossy only (unpinned) when lossy files exist.
+    expect(within(dialog).getByRole('radio', { name: /Lossy files only/ })).toBeChecked()
+    expect(within(dialog).getByRole('switch', { name: 'Include saved and pinned files' })).not.toBeChecked()
+    expect(within(dialog).getByText(/Clears 15 files \(120 MB\)\./)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Clear 15 files' })).toBeEnabled()
+
+    // Turning on saved and pinned updates the counts and summary.
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Include saved and pinned files' }))
+    expect(within(dialog).getByText(/Clears 25 files \(200 MB\)\. Saved albums stay in libraries/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Clear 25 files' })).toBeEnabled()
+
+    // Switching to everything reflects the full cache.
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Everything in the cache/ }))
+    expect(within(dialog).getByText(/Clears 100 files \(2\.0 GB\)\./)).toBeInTheDocument()
+
+    // Switch back to lossy + pinned and confirm.
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Lossy files only/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Clear 25 files' }))
+
+    expect(onClearCache).toHaveBeenCalledWith({ scope: 'lossy', includePinned: true })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(await within(cache).findByText('Cleared 25 files (200 MB). They fetch again the next time they are played.')).toBeInTheDocument()
+  })
+
+  it('disables clearing when all matching files are saved or pinned until the switch is turned on, and reports errors in the dialog', async () => {
+    const MB = 1024 ** 2
+    const usage = {
+      cachedFiles: 12, cachedBytes: 120 * MB, pinnedFiles: 12, pinnedBytes: 120 * MB,
+      lossyFiles: 12, lossyBytes: 120 * MB, lossyPinnedFiles: 12, lossyPinnedBytes: 120 * MB, limitBytes: 0,
+    }
+    const onClearCache = vi.fn(async () => { throw new ApiError(500, 'internal_error', 'Disk busy') })
+    renderProviders({ usage, onClearCache })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear cache…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/All 12 matching files are saved or pinned/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Clear cache' })).toBeDisabled()
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Include saved and pinned files' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Clear 12 files' }))
+    expect(await within(dialog).findByText('Disk busy')).toBeInTheDocument()
   })
 
   it('adds a provider, checking the secret first', async () => {
@@ -192,6 +262,14 @@ describe('wantlist setting', () => {
     await userEvent.click(screen.getByRole('switch', { name: 'Wantlist' }))
     expect(await screen.findByText('The settings could not be saved')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Wantlist' })).not.toBeChecked()
+  })
+
+  it('changes the 3-way file downloads setting from General', async () => {
+    const onSave = vi.fn(async () => {})
+    renderWithApp(<ServerSettingsAdmin settings={serverSettings as ServerSettings} managedRoots={[managed]} onSave={onSave} status="idle" onTestSso={vi.fn()} />)
+    await userEvent.click(screen.getByRole('combobox', { name: 'File downloads' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Admins only' }))
+    expect(onSave).toHaveBeenCalledWith({ fileDownloads: 'admins' })
   })
 })
 
