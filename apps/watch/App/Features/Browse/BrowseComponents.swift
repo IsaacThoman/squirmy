@@ -74,23 +74,33 @@ struct CollectionRow: View {
           .font(.body)
           .foregroundStyle(faded ? Theme.quiet : Theme.text)
           .lineLimit(2)
+          .frame(maxWidth: .infinity, alignment: .leading)
         if let subtitle, !subtitle.isEmpty {
-          Text(subtitle)
-            .font(.footnote)
-            .foregroundStyle(faded ? Theme.quiet.opacity(0.8) : Theme.secondary)
-            .lineLimit(1)
+          // The pin and download glyphs end the subtitle's line, so the title has the row's whole
+          // width (a long word no longer breaks with a hyphen on the small watches).
+          HStack(spacing: 4) {
+            Text(subtitle)
+              .font(.footnote)
+              .foregroundStyle(faded ? Theme.quiet.opacity(0.8) : Theme.secondary)
+              .lineLimit(1)
+            Spacer(minLength: 0)
+            glyphs
+          }
         }
       }
-      Spacer(minLength: 2)
-      if pinned {
-        Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Theme.quiet).accessibilityHidden(true)
-      }
-      DownloadGlyph(state: download)
+      if subtitle?.isEmpty ?? true { glyphs }
     }
     .padding(.vertical, 2)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText)
     .accessibilityAddTraits(.isButton)
+  }
+
+  @ViewBuilder private var glyphs: some View {
+    if pinned {
+      Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Theme.quiet).accessibilityHidden(true)
+    }
+    DownloadGlyph(state: download)
   }
 
   private var titleText: Text {
@@ -192,6 +202,14 @@ struct SeeAllLink: View {
     }
     .buttonStyle(.glass)
     .accessibilityLabel("\(label) \(subject)")
+  }
+}
+
+extension View {
+  /// A See All in a `List`, where the glass button style does not apply: an inset capsule on
+  /// the row, as the one on a scrolling page looks (and as Apple's lists draw theirs).
+  func seeAllRow() -> some View {
+    listRowBackground(Capsule().fill(Theme.surface).padding(.horizontal, 10))
   }
 }
 

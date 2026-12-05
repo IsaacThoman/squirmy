@@ -94,11 +94,15 @@ final class BrowseUITests: XCTestCase {
     let state = app.staticTexts["downloadState"]
     _ = find(app, state)
     XCTAssertTrue(waitUntil(180) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
+    // The downloads index is written a moment after a change (an album already on the watch is
+    // done at once): let it land before the relaunch below.
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
 
     let downloads = try signedIn(route: "downloads")
     XCTAssertTrue(downloads.descendants(matching: .any)["storage"].firstMatch.waitForExistence(timeout: 15))
+    // Below the storage and Play/Shuffle: off the screen of the small watches.
     let songs = downloads.buttons["downloadedSongs"]
-    XCTAssertTrue(songs.waitForExistence(timeout: 10))
+    XCTAssertTrue(find(downloads, songs, turns: 10), "no All Songs")
     songs.tap()
     XCTAssertTrue(downloads.buttons["track-0"].waitForExistence(timeout: 10), "no downloaded songs listed")
   }
@@ -113,6 +117,8 @@ final class BrowseUITests: XCTestCase {
     if download.exists { download.tap() }
     // The download is listed once its songs are read.
     XCTAssertTrue(waitUntil(30) { app.buttons["downloading"].exists || app.buttons["downloaded"].exists })
+    // The index is written a moment after a change: let it land before the relaunch.
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
 
     let downloads = try signedIn(route: "downloads")
     XCTAssertTrue(downloads.descendants(matching: .any)["storage"].firstMatch.waitForExistence(timeout: 30))

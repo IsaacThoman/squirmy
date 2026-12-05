@@ -123,6 +123,8 @@ final class SmokeUITests: XCTestCase {
     XCTAssertTrue(waitUntil(30) { !download.exists })
     XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
     XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
+    // The downloads index is written a moment after a change: let it land before the next launch.
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
   }
 
   /// With `TEST_RUNNER_SQUIRMY_OFFLINE=1`, after `testDownloadsAnAlbum` and with the server stopped:

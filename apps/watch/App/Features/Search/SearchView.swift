@@ -133,6 +133,7 @@ private struct SearchResultsList: View {
             if rows.count > kind.preview {
               SeeAllLink(route: .browse(.searchResults(query: query, kind: kind)), subject: kind.title)
                 .accessibilityIdentifier("seeAll-\(kind.rawValue)")
+                .seeAllRow()
             }
           } header: { BrowseHeader(title: kind.title) }
         }

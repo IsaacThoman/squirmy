@@ -28,20 +28,27 @@ struct SongRow: View {
     let playing = isCurrent && app.snapshot.session.playing
     HStack(spacing: 8) {
       leadingView(isCurrent: isCurrent, playing: playing, faded: !playable)
+      let line = showsSubtitle ? subtitle ?? (track.artistCredit.isEmpty ? nil : track.artistCredit) : nil
       VStack(alignment: .leading, spacing: 1) {
         title
           .font(.body)
           .foregroundStyle(playable ? (isCurrent ? Theme.accent : Theme.text) : Theme.quiet)
           .lineLimit(2)
-        if showsSubtitle, let line = subtitle ?? (track.artistCredit.isEmpty ? nil : track.artistCredit) {
-          Text(line)
-            .font(.footnote)
-            .foregroundStyle(playable ? Theme.secondary : Theme.quiet.opacity(0.8))
-            .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        if let line {
+          // The download glyph ends this line, so the title has the row's whole width and a long
+          // word is not split on the small watches.
+          HStack(spacing: 4) {
+            Text(line)
+              .font(.footnote)
+              .foregroundStyle(playable ? Theme.secondary : Theme.quiet.opacity(0.8))
+              .lineLimit(1)
+            Spacer(minLength: 0)
+            DownloadGlyph(state: app.downloadState(of: track))
+          }
         }
       }
-      Spacer(minLength: 2)
-      DownloadGlyph(state: app.downloadState(of: track))
+      if line == nil { DownloadGlyph(state: app.downloadState(of: track)) }
     }
     .padding(.vertical, 2)
     .accessibilityElement(children: .ignore)

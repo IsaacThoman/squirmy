@@ -41,7 +41,12 @@ final class PlayerSystemUITests: XCTestCase {
     }
     XCTAssertTrue(app.buttons["queue-upNext-0"].waitForExistence(timeout: 20) || row(app, "upNext", 0).exists, "the album's songs never came")
 
-    // Shuffle and Autoplay switch on and back off; Repeat goes all, one, off.
+    // Shuffle and Autoplay switch on and back off; Repeat goes all, one, off. They head the
+    // list, which finding a row may have scrolled away from (on the small watches).
+    for _ in 0..<3 where !(app.buttons["toggle-shuffle"].exists && app.buttons["toggle-shuffle"].isHittable) {
+      app.swipeDown()
+      RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+    }
     for id in ["toggle-shuffle", "toggle-autoplay"] {
       let toggle = app.buttons[id]
       let before = toggle.value as? String
