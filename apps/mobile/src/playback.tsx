@@ -139,7 +139,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     let cancelled = false;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
-    void Promise.all([clientDevice(), startEngine()]).then(([device, kind]) => {
+    void Promise.all([clientDevice(), startEngine()]).then(([device]) => {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
@@ -149,8 +149,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           const { session, isActiveDevice } = client.getSnapshot();
           if (isActiveDevice && !session.playing && session.current?.id === entryId) send({ type: 'play' });
         },
-      }, kind);
-      const stopAudioSession = connectAudioSession(engine);
+      });
+      const stopAudioSession = connectAudioSession();
       const stopOutput = followOutputSettings(engine);
       const saved = loadSession(account);
       if (saved) tracks.prime(saved.tracks);

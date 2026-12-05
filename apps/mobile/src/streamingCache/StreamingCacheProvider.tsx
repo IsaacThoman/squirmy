@@ -7,8 +7,7 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { downloadNetwork } from '../downloads/files';
-import { playbackRequest, runningEngine, startEngine } from '../player/engine';
-import type { PlaybackEngineKind } from '../player/engine/setting';
+import { playbackRequest } from '../player/engine';
 import { StreamingCacheContext } from './context';
 import { cacheIndex } from './database';
 import { cacheFiles } from './files';
@@ -69,40 +68,24 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       },
       artworkUrl: artwork => artworkUrl(live.current.serverUrl, artwork, keptArtSize),
     };
-    const open = (engine: PlaybackEngineKind) => {
-      const network = downloadNetwork();
-      const next = new StreamingCache({
-        index: cacheIndex(account), files: cacheFiles(), network, source,
-        streams: (engine === 'native' && engineStreams()) || undefined,
-        settings: {
-          limitBytes: storedLimit(),
-          wifiQuality: live.current.settings?.qualityWifi ?? 'original',
-          cellularQuality: live.current.settings?.qualityCellular ?? 'high',
-        },
-        downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
-      });
-      // The index is read off the JavaScript thread; until it is, the cache holds nothing and
-      // playback waits for it (`ready`).
-      next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
-      setCache(next);
-      return () => {
-        next.dispose();
-        network.dispose();
-      };
-    };
-    // The engine starts off the JavaScript thread meanwhile; should the native one fail to, the
-    // cache is made again for the classic one, which does not keep what it streams.
-    const engine = runningEngine();
-    let close = open(engine);
-    let cancelled = false;
-    void startEngine().then(started => {
-      if (cancelled || started === engine) return;
-      close();
-      close = open(started);
+    const network = downloadNetwork();
+    const next = new StreamingCache({
+      index: cacheIndex(account), files: cacheFiles(), network, source,
+      streams: engineStreams() ?? undefined,
+      settings: {
+        limitBytes: storedLimit(),
+        wifiQuality: live.current.settings?.qualityWifi ?? 'original',
+        cellularQuality: live.current.settings?.qualityCellular ?? 'high',
+      },
+      downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
     });
+    // The index is read off the JavaScript thread; until it is, the cache holds nothing and
+    // playback waits for it (`ready`).
+    next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
+    setCache(next);
     return () => {
-      cancelled = true;
-      close();
+      next.dispose();
+      network.dispose();
       setCache(null);
     };
   }, [account]);
