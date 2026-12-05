@@ -5,8 +5,24 @@ struct NowPlayingScreen: View {
   var body: some View {
     NavigationStack {
       NowPlayingView()
+        .modifier(DebugAlwaysOn())
     }
     .presentationLayer()
+  }
+}
+
+/// The DEBUG `SQUIRMY_ALWAYS_ON=1`: draws Now Playing as with the wrist down, which the Simulator cannot.
+private struct DebugAlwaysOn: ViewModifier {
+  func body(content: Content) -> some View {
+    #if DEBUG
+      if TestHooks.alwaysOn {
+        content.environment(\.isLuminanceReduced, true)
+      } else {
+        content
+      }
+    #else
+      content
+    #endif
   }
 }
 
@@ -91,7 +107,7 @@ struct NowPlayingView: View {
     .modifier(RemoteVolume(enabled: !app.playsHere && app.remoteDevice != nil, value: $remoteVolume))
     .toolbar {
       if !resting {
-        transport(current: current, playing: session.playing, palette: palette, small: ScreenSize.isCompact)
+        transport(current: current, playing: app.playingNow, palette: palette, small: ScreenSize.isCompact)
       }
       ToolbarItem(placement: .topBarLeading) {
         // The toolbar names this button "xmark" whatever identifier it is given; UI tests find it by its label.
@@ -107,12 +123,12 @@ struct NowPlayingView: View {
     }
     .toolbarVisibility(resting ? .hidden : .automatic, for: .navigationBar)
     .containerBackground(for: .navigation) {
-      ArtworkBackdrop(palette: palette, animated: session.playing)
+      ArtworkBackdrop(palette: palette, animated: app.playingNow)
     }
     .contentShape(Rectangle())
     .simultaneousGesture(TapGesture().onEnded { wake() })
     .task(id: touches) { await countDownToIdle() }
-    .onChange(of: session.playing) { _, playing in if !playing { wake() } }
+    .onChange(of: app.playingNow) { _, playing in if !playing { wake() } }
     .onChange(of: output.volume) { _, _ in if app.playsHere { showVolume() } }
     .onChange(of: remoteVolume) { _, value in
       guard remoteVolumeReady, let device = app.remoteDevice else { return }
@@ -125,6 +141,16 @@ struct NowPlayingView: View {
       Task { remoteVolumeReady = true }
     }
     .sensoryFeedback(.selection, trigger: scrub?.direction)
+    .onAppear { if Self.keepsVolumeShown { volumeShown = true } }
+  }
+
+  /// The DEBUG `SQUIRMY_SHOW_VOLUME=1`, for screenshots of the indicator.
+  private static var keepsVolumeShown: Bool {
+    #if DEBUG
+      TestHooks.showsVolume
+    #else
+      false
+    #endif
   }
 
   // MARK: Parts
@@ -161,13 +187,29 @@ struct NowPlayingView: View {
           }
           .font(.footnote.weight(.medium))
           .foregroundStyle(palette.tint)
+        } else if sharesArtistLine && !resting {
+          // On the small watches the status takes turns with the artist rather than taking a
+          // line of its own, which would cost the cover a third of its size; trouble stays put.
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let status = status(current)
+            let turn = Int(context.date.timeIntervalSinceReferenceDate / 4) % 2 == 1
+            let showsStatus = status.map { !$0.takesTurns || turn } ?? false
+            ZStack {
+              artistLine(summary, palette: palette).opacity(0)
+              if showsStatus, let status {
+                StatusLine(status: status, palette: palette, inline: true)
+                  .transition(.blurReplace)
+              } else {
+                artistLine(summary, palette: palette)
+                  .transition(.blurReplace)
+              }
+            }
+            .animation(reduceMotion ? Motion.fade : .easeInOut(duration: 0.45), value: showsStatus)
+          }
         } else {
-          Text(summary.artistCredit)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(palette.tint.opacity(dimmed ? 0.7 : 1))
-            .lineLimit(1)
+          artistLine(summary, palette: palette)
         }
-        if !resting {
+        if !resting && !sharesArtistLine {
           TimelineView(.periodic(from: .now, by: 1)) { _ in
             StatusLine(status: status(current), palette: palette)
           }
@@ -188,6 +230,16 @@ struct NowPlayingView: View {
     }
     .padding(.horizontal, 6)
   }
+
+  private func artistLine(_ summary: TrackSummary, palette: ArtworkPalette) -> some View {
+    Text(summary.artistCredit)
+      .font(.footnote.weight(.medium))
+      .foregroundStyle(palette.tint.opacity(dimmed ? 0.7 : 1))
+      .lineLimit(1)
+  }
+
+  /// 40 and 41 mm: the status line shares the artist's (not with VoiceOver, which reads both).
+  private var sharesArtistLine: Bool { ScreenSize.isCompact && !voiceOver }
 
   /// The transport in the bottom bar's corners and centre, as Apple's; with nothing to play,
   /// ways to start something.
@@ -290,7 +342,9 @@ struct NowPlayingView: View {
     if current.state == .preparing { return PlayerStatus(symbol: nil, text: "Getting this song…", tone: .busy) }
     if snapshot.session.stalled { return PlayerStatus(symbol: nil, text: "Still loading…", tone: .busy) }
     if let remote = app.remoteDevice {
-      return PlayerStatus(symbol: deviceKindSymbol(remote.kind), text: remote.name, tone: .device, spoken: "\(snapshot.session.playing ? "Playing" : "Paused") on \(remote.name)")
+      // A session restored at launch is not trusted about another device until the server answers.
+      if !app.sessionConfirmed { return PlayerStatus(symbol: nil, text: "Connecting…", tone: .busy) }
+      return PlayerStatus(symbol: deviceKindSymbol(remote.kind), text: remote.name, tone: .device, spoken: "\(app.playingNow ? "Playing" : "Paused") on \(remote.name)")
     }
     if app.isOffline && !app.playsHere { return PlayerStatus(symbol: "wifi.slash", text: "Offline", tone: .quiet) }
     if let sleep = app.sleepTimerText() {
@@ -311,7 +365,7 @@ struct NowPlayingView: View {
 
   private func countDownToIdle() async {
     try? await Task.sleep(for: .seconds(8))
-    guard !Task.isCancelled, app.snapshot.session.playing, !voiceOver, navigator.sheet == nil, scrub == nil else { return }
+    guard !Task.isCancelled, app.playingNow, !voiceOver, navigator.sheet == nil, scrub == nil else { return }
     withAnimation(Motion.spring(reduceMotion)) { idle = true }
   }
 
@@ -321,7 +375,7 @@ struct NowPlayingView: View {
     volumeHide?.cancel()
     volumeHide = Task {
       try? await Task.sleep(for: .seconds(1.6))
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, !Self.keepsVolumeShown else { return }
       volumeShown = false
     }
   }
@@ -386,11 +440,16 @@ struct PlayerStatus: Equatable {
   var text: String
   var tone: Tone
   var spoken: String?
+
+  /// Where it plays, the sleep timer and the format can take turns with the artist; trouble and waiting cannot.
+  var takesTurns: Bool { tone == .device || tone == .format || tone == .quiet }
 }
 
 private struct StatusLine: View {
   let status: PlayerStatus?
   let palette: ArtworkPalette
+  /// In the artist's line: its size, no capsule.
+  var inline = false
 
   var body: some View {
     Group {
@@ -403,12 +462,14 @@ private struct StatusLine: View {
           }
           Text(status.text).lineLimit(1)
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(color(status.tone))
-        .padding(.horizontal, status.tone == .device || status.tone == .format ? 7 : 0)
-        .padding(.vertical, status.tone == .device || status.tone == .format ? 2 : 0)
+        .font(inline ? .footnote.weight(.medium) : .caption2.weight(.semibold))
+        .foregroundStyle(inline && status.tone == .device ? palette.tint : color(status.tone))
+        .padding(.horizontal, !inline && (status.tone == .device || status.tone == .format) ? 7 : 0)
+        .padding(.vertical, !inline && (status.tone == .device || status.tone == .format) ? 2 : 0)
         .background {
-          if status.tone == .device {
+          if inline {
+            EmptyView()
+          } else if status.tone == .device {
             Capsule().fill(palette.tint.opacity(0.3))
           } else if status.tone == .format {
             Capsule().fill(.white.opacity(0.14))
@@ -420,7 +481,7 @@ private struct StatusLine: View {
         .transition(.opacity)
       }
     }
-    .padding(.top, 2)
+    .padding(.top, inline ? 0 : 2)
     .animation(Motion.fade, value: status)
   }
 
