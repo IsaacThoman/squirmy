@@ -187,9 +187,6 @@ export const apiRoutes = {
   'scrobble.startLastFm': 'POST /me/scrobbling/lastfm/start',
   'scrobble.disconnectLastFm': 'DELETE /me/scrobbling/lastfm',
 
-  'radio.preset': 'POST /radio/preset',
-  'radio.track': 'POST /radio/track/:id',
-  'radio.artist': 'POST /radio/artist/:id',
   'radio.mix': 'GET /mixes/:id',
   'radio.trackMix': 'GET /mixes/track/:id',
   'radio.albumMix': 'GET /mixes/album/:id',

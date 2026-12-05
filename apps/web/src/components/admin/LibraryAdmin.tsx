@@ -196,8 +196,8 @@ function LibraryStatistics({ stats, cache, openReviews, failure }: { stats: Libr
 }
 
 /**
- * How far the sonic analysis radio ranks with has got. It runs one song at a time at the
- * lowest priority, so a large library takes a day or more; the bar shows it moving.
+ * How far the sonic analysis mixes and autoplay rank with has got. It runs one song at a time at
+ * the lowest priority, so a large library takes a day or more; the bar shows it moving.
  */
 function SonicAnalysis({ progress }: { progress: SonicProgress }) {
   const done = progress.analyzed + progress.failed >= progress.files
@@ -211,7 +211,7 @@ function SonicAnalysis({ progress }: { progress: SonicProgress }) {
       <p className="mt-3 text-xs text-muted-foreground">
         {!progress.enabled
           ? <>Off. Turn it on in <Link to="/admin/settings" className="text-primary underline-offset-4 hover:underline">Server settings</Link>; tempo, key and mood tags are read either way.</>
-          : done ? 'Every song is analysed; new ones are as they arrive.' : 'Tempo, key, energy and sound of each song, for radio. It runs in the background, one song at a time.'}
+          : done ? 'Every song is analysed; new ones are as they arrive.' : 'Tempo, key, energy and sound of each song, for mixes and autoplay. It runs in the background, one song at a time.'}
         {progress.failed > 0 && <> {plural(progress.failed, 'file')} could not be decoded.</>}
       </p>
     </div>

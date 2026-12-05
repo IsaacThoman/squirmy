@@ -1,5 +1,5 @@
 import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
-import { Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal, Radio } from 'lucide-react'
+import { Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
@@ -22,7 +22,6 @@ import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
-import { usePlayerControls, useRadioStarting } from '@/player/player-context'
 import { useAlbumWants, useTrackActions } from '@/player/use-track-actions'
 
 /** Prominent notice shown at the top of a blocked artist's profile and release pages. */
@@ -57,8 +56,6 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
 export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPlayAlbum: (album: AlbumSummary) => void }) {
   const library = useLibrary()
   const viewer = useViewer()
-  const controls = usePlayerControls()
-  const radioStarting = useRadioStarting({ type: 'artist', id: artist.id })
   const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   const context = { type: 'artist' as const, id: artist.id, title: artist.name }
   const actions = useTrackActions(artist.topTracks, context)
@@ -85,10 +82,6 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
             liked={artist.liked}
             onLike={() => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked)}
           >
-            {/* The server says whether a radio starts for this viewer. */}
-            {!blocked && artist.radio && (
-              <IconButton label={`Start ${artist.name} radio`} size="lg" aria-busy={radioStarting || undefined} onClick={() => controls.startRadio({ type: 'artist', id: artist.id })}>{radioStarting ? <Spinner label={null} className="text-current" /> : <Radio />}</IconButton>
-            )}
             <DropdownMenu
               align="start"
               entries={[

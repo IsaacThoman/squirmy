@@ -88,15 +88,14 @@ export type QueueSeed = z.infer<typeof QueueSeed>
 
 /**
  * Where playback was started from. A `playTracks` whose context is an `album`, `playlist`,
- * `artist` or `mix` (with its id), `liked`, or a `radio` (`track:<id>`, `artist:<id>` or a
- * station's `preset:<id>`) is a play of that place: the server records it for the Library's
- * "Recently played" (`LibraryItem.playedAt`, the collections) and Home's Jump back in (every
- * kind). So a page sends its own context for Play, Shuffle and its song rows, and a song
- * started anywhere else (Search, a song row on Home, the history) names that place instead,
- * not the song's album. A `mix` is a mix made for the user, with its id.
+ * `artist` or `mix` (with its id) or `liked` is a play of that place: the server records it
+ * for the Library's "Recently played" (`LibraryItem.playedAt`, the collections) and Home's
+ * Jump back in (every kind). So a page sends its own context for Play, Shuffle and its song
+ * rows, and a song started anywhere else (Search, a song row on Home, the history) names that
+ * place instead, not the song's album. A `mix` is a mix made for the user, with its id.
  */
 export const PlaybackContext = z.object({
-  type: z.enum(['album', 'playlist', 'artist', 'liked', 'search', 'radio', 'mix', 'history', 'other']),
+  type: z.enum(['album', 'playlist', 'artist', 'liked', 'search', 'mix', 'history', 'other']),
   id: z.string().nullable(),
   title: z.string().nullable(),
 })

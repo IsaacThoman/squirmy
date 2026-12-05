@@ -263,7 +263,7 @@ describe('artist downloads', () => {
     ] }] };
     const detail: ArtistDetail = {
       ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: true,
-      topTracks: [], similar: [], releaseCount: 2, ownedReleaseCount: 2, radio: true, sections: [
+      topTracks: [], similar: [], releaseCount: 2, ownedReleaseCount: 2, sections: [
         { key: 'album', title: 'Albums', total: 2, items: [preview] },
         { key: 'appears_on', title: 'Appears On', total: 1, items: [appearance] },
       ],

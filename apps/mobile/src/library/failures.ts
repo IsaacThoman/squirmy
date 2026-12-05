@@ -27,8 +27,5 @@ export function playlistAddFailure(name: string): string {
   return `Couldn’t add to “${name}”. Try again.`;
 }
 
-/** A radio that didn't start: on the button that started it, or, from a menu that has closed, in the player. */
-export const radioFailure = 'Couldn’t start radio. Try again';
-
 /** Play or Shuffle could not load the rest of a long list; it played what was loaded. */
 export const playAllFailure = 'Couldn’t load the whole list. Playing the songs loaded so far.';

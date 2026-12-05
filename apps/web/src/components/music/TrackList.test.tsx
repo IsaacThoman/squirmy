@@ -61,7 +61,7 @@ describe('TrackRow', () => {
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(trigger).toHaveFocus())
     fireEvent.contextMenu(row, { clientX: 100, clientY: 120 })
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
 

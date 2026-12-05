@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
-import { StationSummary } from './radio.js'
 
 /** One live listener who has opted in to sharing with signed-in users on the server. */
 export const FriendActivity = z.object({
@@ -397,22 +396,6 @@ export type MixSummary = z.infer<typeof MixSummary>
 export const MixDetail = MixSummary.extend({ tracks: z.array(TrackSummary) })
 export type MixDetail = z.infer<typeof MixDetail>
 
-/**
- * A radio the user played, for Jump back in: started from a track or an artist (the radio's
- * context id is `track:<id>` or `artist:<id>`). Started again with `POST /radio/track/:id`
- * or `/radio/artist/:id`. `title` is the track's or artist's name, `subtitle` the track's
- * artist; `albumId` the track's album, the page a track radio's card opens.
- */
-export const RadioSummary = z.object({
-  seed: z.enum(['track', 'artist']),
-  id: Id,
-  title: z.string(),
-  subtitle: z.string().nullable(),
-  albumId: Id.nullable(),
-  artwork: Artwork.nullable(),
-})
-export type RadioSummary = z.infer<typeof RadioSummary>
-
 /** One card of a Home rail that holds several kinds of things (Jump back in, Made for you). */
 export const HomeItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('album'), album: AlbumSummary }),
@@ -420,8 +403,6 @@ export const HomeItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('playlist'), playlist: PlaylistSummary }),
   z.object({ kind: z.literal('liked') }),
   z.object({ kind: z.literal('mix'), mix: MixSummary }),
-  z.object({ kind: z.literal('radio'), radio: RadioSummary }),
-  z.object({ kind: z.literal('station'), station: StationSummary }),
 ])
 export type HomeItem = z.infer<typeof HomeItem>
 
@@ -435,7 +416,6 @@ export const HomeSection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('artists'), id: z.string(), title: z.string(), artists: z.array(ArtistSummary) }),
   z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary) }),
   z.object({ kind: z.literal('playlists'), id: z.string(), title: z.string(), playlists: z.array(PlaylistSummary) }),
-  z.object({ kind: z.literal('stations'), id: z.string(), title: z.string(), stations: z.array(StationSummary) }),
   z.object({ kind: z.literal('items'), id: z.string(), title: z.string(), items: z.array(HomeItem) }),
 ])
 export type HomeSection = z.infer<typeof HomeSection>

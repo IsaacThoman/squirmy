@@ -44,20 +44,19 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('home performance', () => {
     user = await signIn()
     const started = performance.now()
     await seedLargeLibrary({ albums: 10_000, tracksPerAlbum: 15, artists: 2_000, unownedEvery: 10, userId: user.id, plays: PLAYS, likes: 2_000 })
-    // Half the plays from an album page, a tenth from a radio, a few skipped.
+    // Half the plays from an album page, a tenth from a mix, a few skipped.
     await db.execute(sql`
       update plays set
-        context_type = case when id::text < '8' then 'album' when id::text < '9' then 'radio' else null end,
-        context_id = case when id::text < '8' then album_id::text when id::text < '9' then 'artist:' || gen_random_uuid() else null end,
+        context_type = case when id::text < '8' then 'album' when id::text < '9' then 'mix' else null end,
+        context_id = case when id::text < '8' then album_id::text when id::text < '9' then gen_random_uuid()::text else null end,
         skipped = id::text > 'fa', completed = completed and id::text <= 'fa'
       where user_id = ${user.id}`)
-    // Every album, artist and radio started from once, as Jump back in reads them.
+    // Every album and artist started from once, as Jump back in reads them.
     await db.execute(sql`
       insert into collection_plays (user_id, entity_type, entity_id, played_at)
       select ${user.id}::uuid, kind, id, now() - random() * interval '3 years' from (
         select 'album' as kind, a.id from albums a
         union all select 'artist', ar.id from artists ar
-        union all select 'artist-radio', ar.id from artists ar
       ) places
       on conflict do nothing`)
     await db.execute(sql`vacuum (analyze) plays`)

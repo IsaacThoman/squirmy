@@ -349,7 +349,6 @@ export function artistDetail(id: string): ArtistDetail | null {
     releaseCount: releases.length,
     ownedReleaseCount: releases.filter(item => item.availability === 'full' || item.availability === 'partial').length,
     similar: artists.filter(artist => artist.id !== id && artist.inLibrary).slice(index % 4, (index % 4) + 6),
-    radio: own.length > 0,
   }
 }
 
@@ -441,7 +440,6 @@ export const personalHome: HomeResponse = {
       { kind: 'album', album: summary(album('blue-hour')) },
       { kind: 'mix', mix: mixSummaries[1]! },
       { kind: 'playlist', playlist: playlistSummaries[0]! },
-      { kind: 'radio', radio: { seed: 'artist', id: artists[0]!.id, title: artists[0]!.name, subtitle: null, albumId: null, artwork: artists[0]!.image } },
       { kind: 'liked' },
     ] },
     { kind: 'items', id: 'made-for-you', title: 'Made for you', items: mixSummaries.map(item => ({ kind: 'mix' as const, mix: item })) },

@@ -14,7 +14,6 @@ const specials = {
   recent: { color: '#3A5752', icon: 'clock.arrow.circlepath' },
   playlist: { color: '#4F416B', icon: 'music.note.list' },
   mix: { color: '#3D3A56', icon: 'waveform' },
-  radio: { color: '#563A3D', icon: 'dot.radiowaves.left.and.right' },
 } as const;
 
 type Props = {

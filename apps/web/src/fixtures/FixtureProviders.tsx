@@ -84,7 +84,6 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
         queue: state.queue.filter(item => item.entry.id !== entryId),
       }) }),
       moveEntry: (entryId, toIndex) => dispatch({ type: 'move', entryId, toIndex }),
-      startRadio: () => tell({ message: 'Radio needs the server', tone: 'error' }),
       clearQueue: () => dispatch({ type: 'patch', patch: () => ({ manual: [] }) }),
       clearHistory: () => {
         dispatch({ type: 'patch', patch: () => ({ history: [] }) })

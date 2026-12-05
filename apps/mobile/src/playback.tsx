@@ -5,7 +5,7 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, RadioResponse, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import {
@@ -587,9 +587,6 @@ function createActions(
       startedFrom: byName ? 'song' : 'collection',
     } satisfies SessionCommand;
   };
-  const radioCommand = ({ tracks, context }: RadioResponse, shuffle?: boolean): StartHereCommand => ({
-    type: 'playTracks', tracks, context, startIndex: shuffle ? undefined : 0, shuffle, seed: randomSeed(), startedFrom: 'collection',
-  });
   return {
     playPause: () => send({ type: session().playing ? 'pause' : 'play' }),
     play: () => send({ type: 'play' }),
@@ -624,13 +621,11 @@ function createActions(
     },
     /** Starts, joins, leaves, ends or changes a jam (listening together). Resolves once the server has answered. */
     jam: (request: JamRequest): Promise<JamResult> => runtime?.client.jam(request) ?? Promise.resolve({ ok: false, error: 'offline' }),
-    playRadio: (radio: RadioResponse) => send(radioCommand(radio)),
     /** Explicit selections in the car or through Siri belong on this phone. */
     playHere: (tracks: readonly TrackSummary[], options: PlayOptions = {}) => {
       const command = tracksCommand(tracks, options);
       return Boolean(command && startHere(command));
     },
-    playRadioHere: (radio: RadioResponse, shuffle?: boolean) => startHere(radioCommand(radio, shuffle)),
     playQueueEntryHere: (entryId: string, track: TrackSummary) => {
       if (!runtime) return false;
       const { queue, session: current } = runtime.client.getSnapshot();

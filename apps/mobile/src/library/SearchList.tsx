@@ -25,7 +25,7 @@ type ResultContext = Pick<SearchListProps, 'link' | 'collectionDim' | 'menuFor' 
 };
 
 /** A result's own row: a song, with what in it matched, or an artist, album or playlist. */
-const ResultContent = memo(function ResultContent({ row, radioFailed, context }: { row: ResultRow; radioFailed: boolean; context: ResultContext }) {
+const ResultContent = memo(function ResultContent({ row, context }: { row: ResultRow; context: ResultContext }) {
   const { styles } = context;
   if (row.kind === 'song') {
     return <View style={styles.songs}>
@@ -37,8 +37,8 @@ const ResultContent = memo(function ResultContent({ row, radioFailed, context }:
   // The size of a song row's cover, so titles line up down the mixed list.
   return <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href} preview={item.preview}
     cover={<CollectionCover item={item} size={resultCover} radius={item.round ? resultCover / 2 : 8} />}
-    onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item, radioFailed)} />;
-}, (a, b) => a.radioFailed === b.radioFailed && a.context === b.context && sameResult(a.row, b.row));
+    onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item)} />;
+}, (a, b) => a.context === b.context && sameResult(a.row, b.row));
 
 function sameResult(a: ResultRow, b: ResultRow) {
   if (a === b) return true;
@@ -52,7 +52,7 @@ function sameResult(a: ResultRow, b: ResultRow) {
  * The row is always this one view, whose props change with `stale`, so a row that stays from
  * one search to the next is kept rather than drawn again from nothing.
  */
-const SearchResult = memo(function SearchResult({ stale, ...content }: { row: ResultRow; stale: boolean; radioFailed: boolean; context: ResultContext }) {
+const SearchResult = memo(function SearchResult({ stale, ...content }: { row: ResultRow; stale: boolean; context: ResultContext }) {
   return <View collapsable={false} pointerEvents={stale ? 'none' : 'auto'} accessibilityElementsHidden={stale}
     importantForAccessibility={stale ? 'no-hide-descendants' : 'auto'}>
     <ResultContent {...content} />
@@ -60,7 +60,7 @@ const SearchResult = memo(function SearchResult({ stale, ...content }: { row: Re
 });
 
 /** Search's results, every kind mixed as the server ranks them, in a React Native list; on iOS a native list draws them (`SearchList.ios.tsx`). */
-export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, radioFailed, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset }: SearchListProps) {
+export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset }: SearchListProps) {
   const styles = useStyles();
   const songs = useSongListItems(songProps);
   const rows = useMemo((): SearchRow[] => {
@@ -74,13 +74,10 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
   const renderSong = songs.renderItem;
   const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, styles }),
     [collectionDim, link, menuFor, onSelect, renderSong, styles]);
-  // The artists shown whose radio just failed, as a string, so the rows change only when it does.
-  const failedRadios = shown.flatMap(item => item.type === 'artist' && radioFailed(item.artist.id) ? [item.artist.id] : []).join('\n');
   const renderRow = useCallback(({ item: row }: { item: SearchRow }) => row.kind === 'heading'
     ? <RecentHeading stacked={stackHeading} onClear={onClearRecents} />
-    : <SearchResult row={row} stale={stale} context={context}
-      radioFailed={row.kind === 'row' && row.item.type === 'artist' && failedRadios.split('\n').includes(row.item.artist.id)} />,
-  [context, failedRadios, onClearRecents, stackHeading, stale]);
+    : <SearchResult row={row} stale={stale} context={context} />,
+  [context, onClearRecents, stackHeading, stale]);
 
   return <View style={styles.flex}><ScrollEdge solid={0} fade={underSearchField} />
     <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey} strictMode
