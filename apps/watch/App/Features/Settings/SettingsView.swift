@@ -223,16 +223,20 @@ private struct SettingLabel: View {
   let title: String
   let symbol: String
   var detail: String?
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: ScreenSize.isCompact ? 6 : 8) {
       Image(systemName: symbol)
         .font(.system(size: 15, weight: .semibold))
         .foregroundStyle(Theme.accent)
-        .frame(width: 22)
+        .frame(width: ScreenSize.isCompact ? 18 : 22)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 0) {
+        // Beside a switch on a 40 mm watch, two lines at most, a little smaller if need be.
         Text(title)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+          .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.8)
         if let detail {
           Text(detail).font(.footnote).foregroundStyle(Theme.secondary)
         }

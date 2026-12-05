@@ -188,12 +188,18 @@ struct PairingCodeView: View {
         .fixedSize(horizontal: false, vertical: true)
       TimelineView(.periodic(from: .now, by: 1)) { context in
         let left = max(0, info.expiresAt.timeIntervalSince(context.date))
-        HStack(spacing: 4) {
-          ProgressView().controlSize(.mini)
-          Text(left > 0 ? "Waiting · expires in \(formatDuration(left * 1000))" : "Expired")
-            .monospacedDigit()
+        // Two short centred lines: a spinner beside long words wraps them into a column on a watch.
+        VStack(spacing: 1) {
+          Label(left > 0 ? "Waiting for approval" : "Expired", systemImage: left > 0 ? "hourglass" : "clock.badge.xmark")
+            .symbolEffect(.pulse, options: .repeating, isActive: left > 0)
+            .font(.caption.weight(.semibold))
+          if left > 0 {
+            Text("Expires in \(formatDuration(left * 1000))")
+              .font(.caption2)
+              .monospacedDigit()
+          }
         }
-        .font(.caption2)
+        .multilineTextAlignment(.center)
         .foregroundStyle(left < 30 ? Theme.danger : Theme.quiet)
         .accessibilityElement(children: .combine)
       }
