@@ -1,4 +1,5 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
+import { useOffline } from '@/offline/context'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { MemberAvatar } from '@/components/player/ListenTogether'
 import type { AlbumDisc, PlaybackContext, TrackSummary } from '@squirmy/contracts'
@@ -32,7 +33,7 @@ import { useEndReached } from './use-end-reached'
  * `like` is the heart, which saves the track to the library or takes it out. `add-to:<playlist id>`
  * adds the track to a playlist; `add-to:new` starts one with it.
  */
-export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
+export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'download-file' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
 
 export type PlaylistChoice = { id: string; name: string }
 
@@ -60,6 +61,8 @@ type SharedProps = {
   albumCredit?: string
   /** The server lets members make public links, so the menu offers Share. */
   canShare?: boolean
+  /** The server lets this user download original audio files to disk. */
+  canDownloadFile?: boolean
   /** What can be done to the rows picked with a click, ⌘/Ctrl-click, Shift-click or Shift+arrows. */
   batch?: TrackBatch
   /** Forces every row to appear grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
@@ -202,7 +205,7 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'onMove' | 'batch
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
-export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
+export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
   const navigate = useNavigate()
   const { rowProps, trigger, renderMenu, present } = useTrackRowMenu()
   useLayoutEffect(() => {
@@ -219,6 +222,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Only this row's part of the session: it renders again when it becomes or stops being the current track, or that track plays, pauses or waits.
   const playback = useTrackPlayback(track.id)
   const { liked } = track
+  const offline = useOffline()
   const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
   const unavailable = Boolean(forceUnavailable) || playback === 'failed' || !isPlayable(track, viewer)
   // A song that failed to play says so; one gray for being explicit or blocked says that.
@@ -247,7 +251,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Album rows are on that album's page already. One of several picked rows opens their menu.
   const menu = () => (selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
+    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
 
   const onDragOver = (event: DragEvent) => {
     const drag = draggedTracks(event)
