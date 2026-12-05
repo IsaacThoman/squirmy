@@ -18,6 +18,14 @@ export type StreamIntent = z.infer<typeof StreamIntent>
 export const StreamQuality = z.enum(['original', 'high', 'data_saver'])
 export type StreamQuality = z.infer<typeof StreamQuality>
 
+/**
+ * Who may download original audio files to disk from the web app (`GET /tracks/:id/download`):
+ * `off` hides file downloads (offline caching in the apps keeps working), `admins` limits them
+ * to administrators, and `all` lets any signed-in user download.
+ */
+export const FileDownloads = z.enum(['off', 'admins', 'all'])
+export type FileDownloads = z.infer<typeof FileDownloads>
+
 export const PlaybackQuery = z.object({
   /** Album context; prefers the file that belongs to this album (after the user's pick for the song). */
   albumId: Id.optional(),
