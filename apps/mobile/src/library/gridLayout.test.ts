@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { chooseLibraryView, gridLayout, gridSizes, libraryViewOption, savedLibraryView } from './gridLayout';
+import { chooseLibraryView, gridLayout, gridSizes, gridSizesFor, libraryViewOption, savedLibraryView } from './gridLayout';
 
+/** The widths of iPhones' screens, in points. */
+const iPhones = { mini: 375, e: 390, standard: 402, air: 420, proMax: 440 };
 /** The widths of iPads' windows at full screen, in points. */
 const iPads = { miniPortrait: 744, elevenPortrait: 834, thirteenPortrait: 1032, elevenLandscape: 1210, thirteenLandscape: 1376 };
 const layouts = (width: number, fontScale = 1) => gridSizes.map(size => gridLayout(width, fontScale, size));
 
 describe('grid layout', () => {
-  it('gives a phone three columns whatever the size', () => {
-    for (const layout of layouts(402)) expect(layout).toEqual({ columns: 3, tileSize: 111 });
+  it('gives a phone three medium tiles to a row, or two large ones', () => {
+    expect(Object.fromEntries(Object.entries(iPhones).map(([name, width]) =>
+      [name, layouts(width).map(({ columns, tileSize }) => `${columns} × ${tileSize}`)]))).toEqual({
+      mini: ['2 × 159', '3 × 102', '3 × 102'],
+      e: ['2 × 167', '3 × 107', '3 × 107'],
+      standard: ['2 × 173', '3 × 111', '3 × 111'],
+      air: ['2 × 182', '3 × 117', '3 × 117'],
+      proMax: ['2 × 192', '3 × 124', '3 × 124'],
+    });
   });
 
   it('gives a phone two columns at accessibility text sizes, and one at the largest', () => {
@@ -61,7 +70,17 @@ describe('library view', () => {
   it('keeps the grid’s size while it is a list', () => {
     const list = chooseLibraryView({ list: false, size: 'large' }, 'list');
     expect(list).toEqual({ list: true, size: 'large' });
-    expect(libraryViewOption(list)).toBe('list');
-    expect(libraryViewOption(chooseLibraryView(list, 'small'))).toBe('small');
+    expect(libraryViewOption(list, iPads.elevenPortrait)).toBe('list');
+    expect(libraryViewOption(chooseLibraryView(list, 'small'), iPads.elevenPortrait)).toBe('small');
+  });
+
+  it('offers a phone large and medium only', () => {
+    expect(gridSizesFor(iPhones.proMax)).toEqual(['large', 'medium']);
+    expect(gridSizesFor(iPads.miniPortrait)).toEqual(gridSizes);
+  });
+
+  it('reads small as medium in a narrow window', () => {
+    expect(libraryViewOption({ list: false, size: 'small' }, iPhones.standard)).toBe('medium');
+    expect(libraryViewOption({ list: false, size: 'large' }, iPhones.standard)).toBe('large');
   });
 });
