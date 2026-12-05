@@ -83,7 +83,7 @@ public final class APIClient: Sendable {
     return components.url!
   }
 
-  /// `/api/v1/art/:id/:size.webp` for the smallest rendition at least `points × scale` pixels wide. Needs no token.
+  /// `/api/v1/art/:id/:size.jpg` for the smallest rendition at least `pixels` wide. Needs no token.
   public func artworkURL(_ artwork: Artwork?, pixels: Int) -> URL? {
     makeArtworkURL(base: baseURL, artwork, pixels: pixels)
   }
@@ -110,12 +110,14 @@ public final class APIClient: Sendable {
 }
 
 /// The smallest served artwork size at least `pixels` wide.
+/// JPEG renditions: watchOS has no WebP decoder (ImageIO there lists JPEG, HEIC and JPEG XL but
+/// not WebP), so the watch asks for `.jpg`, which the server renders on demand like `.webp`.
 public func makeArtworkURL(base: URL, _ artwork: Artwork?, pixels: Int) -> URL? {
   guard let artwork else { return nil }
   let size = artSizes.first { $0 >= pixels } ?? artSizes.last!
   var root = base.absoluteString
   if root.hasSuffix("/") { root.removeLast() }
-  return URL(string: "\(root)/api/v1/art/\(segment(artwork.id))/\(size).webp")
+  return URL(string: "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg")
 }
 
 extension APIError {

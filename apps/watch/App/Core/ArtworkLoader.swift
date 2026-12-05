@@ -35,7 +35,7 @@ actor ArtworkLoader {
   /// The cover at the smallest served size of at least `pixels`; nil offline with nothing kept.
   func image(_ artwork: Artwork?, pixels: Int, base: URL) async -> UIImage? {
     guard let artwork, let url = makeArtworkURL(base: base, artwork, pixels: pixels) else { return nil }
-    let name = url.deletingPathExtension().pathComponents.suffix(2).joined(separator: "-") + ".webp"
+    let name = url.deletingPathExtension().pathComponents.suffix(2).joined(separator: "-") + ".jpg"
     if let image = memory.object(forKey: name as NSString) { return image }
     if let running = loading[name] { return await running.value }
     let task = Task<UIImage?, Never> { [cacheDirectory, keptDirectory, session] in
@@ -43,6 +43,8 @@ actor ArtworkLoader {
         if let data = try? Data(contentsOf: directory.appendingPathComponent(name)), let image = UIImage(data: data) { return image }
       }
       guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data: data) else { return nil }
+      // The folder may have gone with the rest of Caches (the system purging it, a reset).
+      try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
       try? data.write(to: cacheDirectory.appendingPathComponent(name), options: .atomic)
       return image
     }
@@ -56,7 +58,7 @@ actor ArtworkLoader {
   /// Saves a cover into the kept folder (a download's), fetching it when it is not cached.
   func keep(_ artwork: Artwork?, pixels: Int, base: URL) async {
     guard let keptDirectory, let artwork, let url = makeArtworkURL(base: base, artwork, pixels: pixels) else { return }
-    let name = url.deletingPathExtension().pathComponents.suffix(2).joined(separator: "-") + ".webp"
+    let name = url.deletingPathExtension().pathComponents.suffix(2).joined(separator: "-") + ".jpg"
     let kept = keptDirectory.appendingPathComponent(name)
     guard !FileManager.default.fileExists(atPath: kept.path) else { return }
     if let data = try? Data(contentsOf: cacheDirectory.appendingPathComponent(name)) {

@@ -66,8 +66,8 @@ struct EndpointTests {
 
   @Test func buildsArtworkAndStreamURLs() {
     let artwork = Artwork(id: "art1")
-    #expect(api.artworkURL(artwork, pixels: 161)?.absoluteString == "https://music.test/root/api/v1/art/art1/300.webp")
-    #expect(api.artworkURL(artwork, pixels: 5000)?.absoluteString == "https://music.test/root/api/v1/art/art1/1200.webp")
+    #expect(api.artworkURL(artwork, pixels: 161)?.absoluteString == "https://music.test/root/api/v1/art/art1/300.jpg")
+    #expect(api.artworkURL(artwork, pixels: 5000)?.absoluteString == "https://music.test/root/api/v1/art/art1/1200.jpg")
     #expect(resolveStreamURL(base: URL(string: "https://music.test/root/")!, "/stream/x?sig=1")?.absoluteString == "https://music.test/root/stream/x?sig=1")
     #expect(resolveStreamURL(base: URL(string: "https://music.test")!, "file:///a.flac")?.absoluteString == "file:///a.flac")
   }
