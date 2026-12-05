@@ -29,24 +29,6 @@ final class TourUITests: XCTestCase {
     prefix = environment["SQUIRMY_SHOTS_PREFIX"].map { "\($0)-" } ?? ""
   }
 
-  @MainActor func testProbe() throws {
-    guard wants("probe") else { throw XCTSkip("probe") }
-    let app = launch("now-playing")
-    let play = app.buttons["playPause"]
-    _ = play.waitForExistence(timeout: 30)
-    pause(2)
-    shot("probe-1")
-    print("TOUR label \(play.label)")
-    play.tap()
-    pause(2)
-    shot("probe-2-play")
-    print("TOUR label \(play.label)")
-    app.buttons["next"].tap()
-    pause(2)
-    shot("probe-3-next")
-    print("TOUR label \(play.exists ? play.label : "gone")")
-  }
-
   @MainActor func testTour() {
     if wants("root") {
       let app = launch("")
