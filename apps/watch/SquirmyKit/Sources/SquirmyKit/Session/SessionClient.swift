@@ -167,13 +167,18 @@ private final class Pending {
   }
 }
 
+/// A `detach` or `attach` the server has not answered yet.
 private final class Move {
+  /// Whether the device is detached once it succeeds.
   let detached: Bool
-  let before: Set<ObjectIdentifier>
+  /// Commands made before the request: they were for the session being left. Held, not named
+  /// by `ObjectIdentifier`, so a command made later can never take one's place.
+  let before: [Pending]
+  /// The server did not answer in time; a fresh hello is finding out whether it happened.
   var timedOut = false
   let resolve: (SessionMoveResult) -> Void
 
-  init(detached: Bool, before: Set<ObjectIdentifier>, resolve: @escaping (SessionMoveResult) -> Void) {
+  init(detached: Bool, before: [Pending], resolve: @escaping (SessionMoveResult) -> Void) {
     self.detached = detached
     self.before = before
     self.resolve = resolve
@@ -211,7 +216,8 @@ public final class SessionClient {
   @ObservationIgnored private var outOfSync = false
   @ObservationIgnored private var syncing = false
   @ObservationIgnored private var pending: [Pending] = []
-  @ObservationIgnored private var restored: (commands: Set<ObjectIdentifier>, version: Int, savedAt: Double)?
+  /// The pause and seek `restore` adds for a session this device was playing, with the saved state's version and the save's time.
+  @ObservationIgnored private var restored: (commands: [Pending], version: Int, savedAt: Double)?
   @ObservationIgnored private var local = Session.initial
   @ObservationIgnored private var devices: [DeviceInfo] = []
   @ObservationIgnored private var seen: [(id: String, device: DeviceInfo)] = []
@@ -422,10 +428,11 @@ public final class SessionClient {
   public func prepareTakeover() {
     guard let player, !isActive(), let current = local.current, current.state == .ready, takeover != current.id else { return }
     takeover = current.id
+    let resolving = describe(current)
     Task { @MainActor [weak self] in
       guard let self else { return }
       do {
-        let descriptor = try await self.describe(current)
+        let descriptor = try await resolving()
         guard !self.isActive(), self.local.current?.id == current.id, self.takeover == current.id, let url = self.streamURL(descriptor) else { return }
         player.engine.preload(EnginePreload(entryId: current.id, url: url, gain: self.gainOf(current, descriptor, self.local), media: EngineMedia(descriptor), continuesAlbum: false))
       } catch {
@@ -465,7 +472,7 @@ public final class SessionClient {
         Pending(commandId: newCommandId(), command: .seek(positionMs: positionAt(session, saved.savedAt)), at: saved.savedAt),
       ]
       pending.append(contentsOf: commands)
-      restored = (Set(commands.map(ObjectIdentifier.init)), saved.version, saved.savedAt)
+      restored = (commands, saved.version, saved.savedAt)
     }
     local = rebase()
   }
@@ -500,10 +507,11 @@ public final class SessionClient {
     // The server says which session this device is in. When it is not the one held here,
     // what waits to be sent was made for the other one.
     let moved = detached != wasDetached
-    if let asked = move {
+    let asked = move
+    if let asked {
       // The answer to a detach or attach was lost with the connection; this is it.
       move = nil
-      if moved { pending.removeAll { asked.before.contains(ObjectIdentifier($0)) } }
+      if moved { pending.removeAll { item in asked.before.contains { $0 === item } } }
       asked.resolve(moved ? .ok : .failed(asked.timedOut ? "timeout" : "disconnected"))
     } else if moved {
       pending = []
@@ -514,7 +522,7 @@ public final class SessionClient {
     // A server that changed the session after the save holds a later position: seeking back to the save would rewind every device.
     if let restored {
       let later = reply.snapshot.version > restored.version && reply.snapshot.state.anchorAt > restored.savedAt
-      if moved || later { pending.removeAll { restored.commands.contains(ObjectIdentifier($0)) } }
+      if moved || later { pending.removeAll { item in restored.commands.contains { $0 === item } } }
     }
     let active = reply.snapshot.state.activeDeviceId
     if let active, active != device.id {
@@ -530,7 +538,7 @@ public final class SessionClient {
     recompute()
     flush()
     syncClock(attempt: attempt, remaining: clockSamples - 1)
-    if moved && wasDetached && !(self.move != nil) { onDetachedEnded?(reply.detachedEnded ?? .missing) }
+    if moved && wasDetached && asked == nil { onDetachedEnded?(reply.detachedEnded ?? .missing) }
   }
 
   /// Makes a hello's answer (or a move's) the server state held here.
@@ -582,7 +590,7 @@ public final class SessionClient {
     if !canDetach() { return .failed("unsupported") }
     return await withCheckedContinuation { continuation in
       var resumed = false
-      let move = Move(detached: target, before: Set(pending.map(ObjectIdentifier.init))) { result in
+      let move = Move(detached: target, before: pending) { result in
         guard !resumed else { return }
         resumed = true
         continuation.resume(returning: result)
@@ -972,11 +980,12 @@ public final class SessionClient {
     refusedEntryId = nil
     let asked = local
     let startMs = startPosition(asked)
+    let resolving = describe(entry)
     Task { @MainActor [weak self] in
       guard let self else { return }
       let descriptor: PlaybackDescriptor
       do {
-        descriptor = try await self.describe(entry)
+        descriptor = try await resolving()
       } catch {
         guard token == self.loadToken else { return }
         self.loadingEntryId = nil
@@ -1038,10 +1047,11 @@ public final class SessionClient {
     preloadToken += 1
     let token = preloadToken
     guard let next else { return player.engine.preload(nil) }
+    let resolving = describe(next)
     Task { @MainActor [weak self] in
       guard let self else { return }
       do {
-        let descriptor = try await self.describe(next)
+        let descriptor = try await resolving()
         guard token == self.preloadToken, self.preloadTarget == next.id, self.isActive(), let url = self.streamURL(descriptor) else { return }
         self.hold(next.id, descriptor)
         player.engine.preload(EnginePreload(
@@ -1068,20 +1078,32 @@ public final class SessionClient {
     return endCommand!.commandId
   }
 
-  private func describe(_ entry: QueueEntry) async throws -> PlaybackDescriptor {
-    let key = "\(entry.trackId):\(entry.albumId ?? "")"
+  /**
+   * Starts resolving `entry`; await the function it returns for the descriptor. The cache is
+   * read and the forget count noted when it is called, as client-core does before its first
+   * `await`, not when the task awaiting it first runs: a `forgetPlayback` in between must
+   * keep the answer out of the cache.
+   */
+  private func describe(_ entry: QueueEntry) -> @MainActor () async throws -> PlaybackDescriptor {
+    let key = descriptorKey(entry)
     if let cached = descriptors.last(where: { $0.key == key })?.descriptor, cached.expiresAtMs - descriptorMarginMs > serverNow() {
-      return cached
+      return { cached }
     }
     let begun = forgotten
-    guard let player else { throw APIError.cancelled }
-    let descriptor = try await player.resolvePlayback(entry)
-    // Where it plays from may have changed while it was asked: good for this load, not for the next.
-    if allForgottenAt > begun || (forgottenAt.last { $0.trackId == entry.trackId }?.at ?? 0) > begun { return descriptor }
-    descriptors.removeAll { $0.key == key }
-    descriptors.append((key, descriptor))
-    if descriptors.count > descriptorCacheSize { descriptors.removeFirst() }
-    return descriptor
+    return { [weak self] in
+      guard let self, let player = self.player else { throw APIError.cancelled }
+      let descriptor = try await player.resolvePlayback(entry)
+      // Where it plays from may have changed while it was asked: good for this load, not for the next.
+      if self.allForgottenAt > begun || (self.forgottenAt.last { $0.trackId == entry.trackId }?.at ?? 0) > begun { return descriptor }
+      self.descriptors.removeAll { $0.key == key }
+      self.descriptors.append((key, descriptor))
+      if self.descriptors.count > descriptorCacheSize { self.descriptors.removeFirst() }
+      return descriptor
+    }
+  }
+
+  private func descriptorKey(_ entry: QueueEntry) -> String {
+    "\(entry.trackId):\(entry.albumId ?? "")"
   }
 
   private func streamURL(_ descriptor: PlaybackDescriptor) -> URL? {
@@ -1133,7 +1155,8 @@ public final class SessionClient {
 
   private func applyGain(_ entry: QueueEntry) {
     applyFade()
-    let descriptor = inEngine[entry.id] ?? descriptors.last { $0.key == "\(entry.trackId):\(entry.albumId ?? "")" }?.descriptor
+    let key = descriptorKey(entry)
+    let descriptor = inEngine[entry.id] ?? descriptors.last { $0.key == key }?.descriptor
     let gain = gainOf(entry, descriptor, local)
     guard gain != self.gain else { return }
     self.gain = gain
@@ -1166,7 +1189,8 @@ public final class SessionClient {
     case .error(let entryId, _):
       // A stale signed URL is the likeliest cause; resolve afresh on the next load.
       if let current = local.current, current.id == entryId {
-        descriptors.removeAll { $0.key == "\(current.trackId):\(current.albumId ?? "")" }
+        let key = descriptorKey(current)
+        descriptors.removeAll { $0.key == key }
       }
     case .status(let status):
       if status.airPlay != airPlay {

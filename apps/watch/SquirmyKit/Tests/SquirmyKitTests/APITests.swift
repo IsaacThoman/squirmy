@@ -80,3 +80,18 @@ struct EndpointTests {
     #expect(!APIError(status: 429, code: "too_many_requests", message: "").isRefusal)
   }
 }
+
+@Suite("QR matrix")
+struct QRMatrixTests {
+  @Test func readsTheServersPairingSVG() throws {
+    let svg = ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50"><rect fill="#fff" width="50" height="50"/><path fill="black" d="M10,10h10v10h-10zM30,20h10v10h-10z"/></svg>"##
+    let url = "data:image/svg+xml;base64," + Data(svg.utf8).base64EncodedString()
+    let matrix = try #require(QRMatrix(svgDataURL: url))
+    #expect(matrix.size == 5)
+    #expect(matrix.isDark(row: 1, column: 1))
+    #expect(matrix.isDark(row: 2, column: 3))
+    #expect(!matrix.isDark(row: 0, column: 0))
+    #expect(matrix.modules.filter { $0 }.count == 2)
+    #expect(QRMatrix(svgDataURL: "data:image/svg+xml;base64,AAAA") == nil)
+  }
+}
