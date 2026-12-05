@@ -1,7 +1,8 @@
 /*
  * How a grid of collections fits its window, and the view chosen for the Library. A phone's grid
- * has a set number of columns. A wide window (an iPad) has as many as fit tiles of about the
- * chosen size, so a larger screen shows more of them rather than larger ones.
+ * has a set number of columns for each of its two sizes. A wide window (an iPad) has as many as
+ * fit tiles of about the chosen size, so a larger screen shows more of them rather than larger
+ * ones.
  */
 
 /** A page's side margins. */
@@ -13,10 +14,15 @@ export const largeTextScale = 1.6;
 /** From this one (the third accessibility size) a phone's grid has one column: in two, a one-word credit no longer fits. */
 const largestTextScale = 2.5;
 /** From this width, an iPad's or a large window of one, a grid follows the width and the chosen size. */
-export const wideGridWidth = 650;
+const wideGridWidth = 650;
 
 export const gridSizes = ['large', 'medium', 'small'] as const;
 export type GridSize = typeof gridSizes[number];
+/** A phone's: its grid has no room for tiles smaller than medium ones. */
+const narrowGridSizes: readonly GridSize[] = ['large', 'medium'];
+
+/** The sizes a window of this width offers. */
+export const gridSizesFor = (width: number): readonly GridSize[] => width >= wideGridWidth ? gridSizes : narrowGridSizes;
 
 /** About how wide a wide window's tiles are at each size. */
 const wideTileWidth: Record<GridSize, number> = { large: 240, medium: 180, small: 135 };
@@ -33,10 +39,10 @@ function gridColumns(width: number, fontScale: number, size: GridSize): number {
   // At accessibility text sizes a phone shows two, wider, so a title keeps more than its first
   // few letters, and at the largest sizes one.
   if (fontScale >= largestTextScale) return 1;
-  return fontScale >= largeTextScale ? 2 : 3;
+  return size === 'large' || fontScale >= largeTextScale ? 2 : 3;
 }
 
-/** A grid's columns, and the width of tiles that fill the window between its gutters. `size` counts only in a wide window. */
+/** A grid's columns, and the width of tiles that fill the window between its gutters. A phone shows small as medium. */
 export function gridLayout(width: number, fontScale: number, size: GridSize): { columns: number; tileSize: number } {
   const columns = gridColumns(width, fontScale, size);
   return { columns, tileSize: Math.floor((width - gutter * 2 - (columns - 1) * gridGap) / columns) };
@@ -44,12 +50,20 @@ export function gridLayout(width: number, fontScale: number, size: GridSize): { 
 
 /** How the Library shows its collections. `size` is kept while it is a list, for the grid it goes back to. */
 export type LibraryView = { list: boolean; size: GridSize };
-/** An entry of a wide window's view menu: the grid at one of its sizes, or the list. */
+/** An entry of the view menu: the grid at one of its sizes, or the list. */
 export type LibraryViewOption = GridSize | 'list';
 
 export const libraryViewLabels: Record<LibraryViewOption, string> = { large: 'Large', medium: 'Medium', small: 'Small', list: 'List' };
 
-export const libraryViewOption = (view: LibraryView): LibraryViewOption => view.list ? 'list' : view.size;
+/**
+ * The menu's entry for `view` in a window of this width. A size the window doesn't offer (small,
+ * chosen on an iPad whose window is now narrow) reads as medium, which is how it is drawn, and
+ * stays kept for a wider window.
+ */
+export function libraryViewOption(view: LibraryView, width: number): LibraryViewOption {
+  if (view.list) return 'list';
+  return gridSizesFor(width).includes(view.size) ? view.size : 'medium';
+}
 
 export function chooseLibraryView(view: LibraryView, option: LibraryViewOption): LibraryView {
   return option === 'list' ? { ...view, list: true } : { list: false, size: option };
