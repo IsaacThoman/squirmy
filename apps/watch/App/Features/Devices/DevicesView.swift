@@ -140,7 +140,9 @@ struct DevicesView: View {
       try? await Task.sleep(for: .milliseconds(450))
       moving = nil
       Haptics.success()
-      app.notice = Notice(id == app.deviceId ? "Playing on this watch" : "Playing on \(name)", kind: .success, symbol: symbol)
+      // A move keeps play or pause: a paused song "moved", it is not playing there.
+      let verb = app.snapshot.session.playing ? "Playing on" : "Moved to"
+      app.notice = Notice("\(verb) \(name)", kind: .success, symbol: symbol)
       navigator.dismissSheet()
     }
   }
@@ -160,7 +162,8 @@ struct DeviceTarget: Identifiable, Hashable {
 
 // MARK: The current output
 
-/// The output now, as Apple's first row: its glyph, its name and a checkmark.
+/// The output now, as Apple's first row: its glyph, its name and a checkmark; a device playing
+/// elsewhere also says whether it plays.
 private struct CurrentOutputRow: View {
   let output: AudioOutput
   @Environment(AppModel.self) private var app
@@ -169,35 +172,38 @@ private struct CurrentOutputRow: View {
   var body: some View {
     let remote = app.remoteDevice
     let session = app.snapshot.session
-    let name = remote?.name ?? (output.hasHeadphones ? output.name : "This Apple Watch")
+    // "Apple Watch", not "This Apple Watch": the row is this watch's own, and the shorter name fits a 40 mm screen.
+    let name = remote?.name ?? output.name
     let symbol = remote.map { deviceKindSymbol($0.kind) } ?? output.symbol
     let detail: String? = remote != nil
       ? (session.current == nil ? nil : session.playing ? "Playing" : "Paused")
-      : output.hasHeadphones ? "This Apple Watch" : nil
-    HStack(spacing: 9) {
+      : output.hasHeadphones ? "Apple Watch" : nil
+    let compact = ScreenSize.isCompact
+    HStack(spacing: compact ? 6 : 8) {
       Image(systemName: symbol)
-        .font(.system(size: 17, weight: .medium))
-        .frame(width: 24)
+        .font(.system(size: compact ? 14 : 16, weight: .medium))
+        .frame(width: compact ? 18 : 22)
       VStack(alignment: .leading, spacing: 0) {
         Text(name)
-          .font(.body.weight(.medium))
+          .font(compact ? .callout.weight(.medium) : .body.weight(.medium))
           .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-          .minimumScaleFactor(0.85)
+          .minimumScaleFactor(0.75)
         if let detail {
           Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.62)).lineLimit(1)
         }
       }
-      Spacer(minLength: 4)
+      .frame(maxWidth: .infinity, alignment: .leading)
       Image(systemName: "checkmark")
-        .font(.system(size: 14, weight: .semibold))
+        .font(.system(size: compact ? 12 : 14, weight: .semibold))
         .foregroundStyle(Theme.accent)
     }
     .foregroundStyle(.white)
-    .padding(.horizontal, 12)
-    .frame(maxWidth: .infinity, minHeight: 50)
+    .padding(.horizontal, compact ? 9 : 11)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, minHeight: detail == nil ? 42 : 50)
     .glassEffect(.regular.tint(.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("Playing on \(name)")
+    .accessibilityLabel(remote == nil && !output.hasHeadphones ? "Playing on this Apple Watch" : "Playing on \(name)")
     .accessibilityAddTraits(.isSelected)
     .accessibilityIdentifier("devices-current")
   }
@@ -216,16 +222,18 @@ private struct ChooseHeadphonesButton: View {
     Button {
       Task { await choose() }
     } label: {
+      // A capsule sized to its words, as Apple's "Connect a Device".
       HStack(spacing: 6) {
         if working { ProgressView().controlSize(.mini) }
         Text(output.hasHeadphones ? "Other Headphones" : "Choose Headphones")
       }
-      .font(.body.weight(.semibold))
+      .font(.footnote.weight(.semibold))
       .multilineTextAlignment(.center)
-      .frame(maxWidth: .infinity, minHeight: 40)
+      .padding(.horizontal, 10)
+      .frame(minHeight: 34)
     }
     .buttonStyle(.glass)
-    .padding(.horizontal, 10)
+    .buttonBorderShape(.capsule)
     .disabled(working)
     .accessibilityIdentifier("devices-headphones")
   }
@@ -244,27 +252,57 @@ private struct ChooseHeadphonesButton: View {
   }
 }
 
-/// The volume of the device playing elsewhere: a bar with − and +, and the crown once it is tapped.
+/**
+ * The volume of the device playing elsewhere: a glass capsule with a speaker at each end that
+ * steps it down or up, and a bar between that takes a tap where the level should be. A tap also
+ * hands it the crown, which turns the volume until the crown rests a moment and scrolls again.
+ */
 private struct DeviceVolume: View {
   let device: DeviceInfo
   @Environment(AppModel.self) private var app
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var level = 1.0
   @State private var ready = false
+  @State private var release: Task<Void, Never>?
+  @FocusState private var crown: Bool
 
   var body: some View {
-    HStack(spacing: 6) {
-      Image(systemName: "speaker.fill").font(.footnote).foregroundStyle(.white.opacity(0.7))
-      Slider(value: $level, in: 0...1, step: 0.05) {
-        Text("Volume")
-      } minimumValueLabel: {
-        EmptyView()
-      } maximumValueLabel: {
-        EmptyView()
+    HStack(spacing: 2) {
+      step(by: -0.1, symbol: "speaker.fill")
+      GeometryReader { geometry in
+        let width = geometry.size.width
+        ZStack(alignment: .leading) {
+          Capsule().fill(.white.opacity(0.22))
+          Capsule().fill(crown ? Theme.accent : .white).frame(width: max(7, width * level))
+        }
+        .frame(height: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { location in
+          set(min(1, max(0, location.x / max(width, 1))))
+          hold()
+        }
       }
-      .tint(Theme.accent)
-      Image(systemName: "speaker.wave.3.fill").font(.footnote).foregroundStyle(.white.opacity(0.7))
+      step(by: 0.1, symbol: "speaker.wave.3.fill")
     }
-    .accessibilityElement(children: .contain)
+    .padding(.horizontal, 4)
+    .frame(maxWidth: .infinity, minHeight: 40)
+    .glassEffect(.regular.tint(.white.opacity(crown ? 0.14 : 0.06)), in: Capsule())
+    .overlay { Capsule().strokeBorder(Theme.accent.opacity(crown ? 0.9 : 0), lineWidth: 1.5) }
+    .animation(Motion.fade, value: crown)
+    .focusable()
+    .focused($crown)
+    .digitalCrownRotation($level, from: 0, through: 1, by: 0.02, sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Volume of \(device.name)")
+    .accessibilityValue("\(Int((level * 100).rounded())) percent")
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment: set(level + 0.1)
+      case .decrement: set(level - 0.1)
+      @unknown default: break
+      }
+    }
     .accessibilityIdentifier("devices-volume")
     .onChange(of: device.id, initial: true) { _, id in
       ready = false
@@ -278,6 +316,38 @@ private struct DeviceVolume: View {
     .onChange(of: level) { _, value in
       guard ready else { return }
       app.setVolume(value, of: device.id)
+      if crown { hold() }
+    }
+    .onDisappear { release?.cancel() }
+  }
+
+  private func step(by delta: Double, symbol: String) -> some View {
+    Button {
+      set(level + delta)
+      Haptics.tap()
+    } label: {
+      Image(systemName: symbol)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.white.opacity(0.8))
+        .frame(width: 30, height: 36)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(PlainRowStyle())
+    .accessibilityHidden(true)
+  }
+
+  private func set(_ value: Double) {
+    withAnimation(Motion.snappy(reduceMotion)) { level = min(1, max(0, (value * 50).rounded() / 50)) }
+  }
+
+  /// The crown turns the volume, then gives the page its scrolling back once it rests.
+  private func hold() {
+    crown = true
+    release?.cancel()
+    release = Task {
+      try? await Task.sleep(for: .seconds(2.5))
+      guard !Task.isCancelled else { return }
+      crown = false
     }
   }
 }
