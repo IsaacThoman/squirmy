@@ -7,9 +7,9 @@ import { codecFamily, outputBitDepth, outputSampleRate, parseCodecs, profiles, t
 
 /** Transcode profiles in order of preference for each quality; the first the client decodes wins. */
 const preference: Record<StreamQuality, LegacyProfile[]> = {
-  original: ['aac_256', 'mp3_320', 'opus_128', 'mp3_192'],
-  high: ['aac_256', 'mp3_320', 'opus_128', 'mp3_192'],
-  data_saver: ['opus_128', 'mp3_192', 'aac_256', 'mp3_320'],
+  original: ['opus_192', 'aac_256', 'mp3_320', 'opus_128', 'mp3_192'],
+  high: ['opus_192', 'aac_256', 'mp3_320', 'opus_128', 'mp3_192'],
+  data_saver: ['opus_96', 'opus_128', 'mp3_192', 'aac_256', 'mp3_320'],
 }
 
 /**
@@ -17,7 +17,8 @@ const preference: Record<StreamQuality, LegacyProfile[]> = {
  *
  * - `original` serves the file when the client decodes its codec.
  * - Otherwise the target is the first profile in the quality's preference list the client
- *   decodes: AAC 256k for `original` and `high`, Opus 128k or else MP3 192k for `data_saver`.
+ *   decodes: Opus 192k (or else AAC 256k) for `original` and `high`, Opus 96k (or else MP3 192k)
+ *   for `data_saver`.
  * - A lossy file the client decodes at or below the target bitrate is served as is.
  * - A lossy file below the target that still needs a transcode gets the smallest playable
  *   profile at or above its own bitrate, so no bits are spent that the source never had.
@@ -56,7 +57,7 @@ function chooseFragmentedProfile(file: Source, quality: StreamQuality, codecs: R
     if (file.lossless && codecs.has('flac')) return 'flac_mp4'
   }
   const target = mse || !opus
-    ? (mse && quality === 'data_saver' ? 'aac_mp4_128' : 'aac_mp4_256')
+    ? (quality === 'data_saver' ? 'aac_mp4_160' : 'aac_mp4_256')
     : (quality === 'data_saver' ? 'opus_mp4_96' : 'opus_mp4_192')
   if (direct && !file.lossless && file.bitrate && file.bitrate <= profiles[target].bitrate) return direct
   // Some MSE clients only advertise FLAC and an MPEG byte stream.

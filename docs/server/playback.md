@@ -16,9 +16,9 @@ Each user picks a streaming quality in **Settings → Playback** (web) or **Sett
 
 | Quality | What is sent |
 |---|---|
-| **Original** | The file as it is, when the device can play its format. Otherwise AAC at 256 kbps. |
-| **High** (AAC 256) | AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
-| **Data saver** | Opus at 128 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps (iOS). |
+| **Original** | The file as it is, when the device can play its format. Otherwise Opus at 192 kbps (or AAC at 256 kbps when the device cannot play Opus). |
+| **High** | Opus at 192 kbps where the device plays Opus (current browsers), otherwise AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
+| **Data saver** | Opus at 96 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps. |
 
 Each client says which formats it decodes. The iOS app lists FLAC, ALAC, AAC, MP3, WAV and AIFF, so an Opus, Ogg Vorbis or WMA file is converted to AAC for it even at **Original**. No client lists Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), the format of "Dolby Atmos" downloads, so those are always converted.
 
@@ -34,7 +34,7 @@ Playback engines that can decode fragmented MP4 can add `containers=fmp4` to the
 |---|---|---|
 | **Original** | The original if supported, with a lossless FLAC conversion available for unsupported lossless formats | Compatible FLAC and AAC packets repackaged as fragmented MP4, with a FLAC conversion available for formats such as ALAC |
 | **High** | Opus at 192 kbps or AAC at 256 kbps | AAC at 256 kbps |
-| **Data saver** | Opus at 96 kbps or AAC at 256 kbps | AAC at 128 kbps |
+| **Data saver** | Opus at 96 kbps or AAC at 160 kbps | AAC at 160 kbps |
 
 MSE clients advertise `mp3` for an MPEG byte stream and `mp3_mp4` for MP3 packets in MP4. The server can deliver either form or convert to AAC. A compatible lossy source within the requested bitrate can be delivered directly or repackaged. Lossless FLAC conversions preserve the source sample rate up to 192 kHz and up to 24 bits. DSD converts to 88.2 or 176.4 kHz PCM.
 
