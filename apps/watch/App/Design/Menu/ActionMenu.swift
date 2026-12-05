@@ -1,0 +1,450 @@
+import SwiftUI
+
+// MARK: One-line API
+
+/// The round "…" button that opens a menu: on cards, on a page's first screen.
+struct MenuButton: View {
+  let subject: MenuSubject
+  var size: CGFloat = 30
+  var tint: Color?
+  @Environment(Navigator.self) private var navigator
+
+  init(_ subject: MenuSubject, size: CGFloat = 30, tint: Color? = nil) {
+    self.subject = subject
+    self.size = size
+    self.tint = tint
+  }
+
+  var body: some View {
+    GlassCircleButton(symbol: "ellipsis", label: "More", size: size, tint: tint) { navigator.showMenu(subject) }
+  }
+}
+
+extension View {
+  /**
+   * Gives a row or card its "…" menu: a long press opens it (the row's own tap still plays or
+   * opens), as does a swipe from the trailing edge in a `List`, and VoiceOver's actions list
+   * it as "More".
+   */
+  func actionMenu(_ subject: MenuSubject) -> some View {
+    modifier(ActionMenuModifier(subject: subject))
+  }
+}
+
+private struct ActionMenuModifier: ViewModifier {
+  let subject: MenuSubject
+  @Environment(Navigator.self) private var navigator
+
+  func body(content: Content) -> some View {
+    content
+      .buttonStyle(HoldableButtonStyle(onHold: { navigator.showMenu(subject) }))
+      .swipeActions(edge: .trailing) {
+        Button { navigator.showMenu(subject) } label: { Label("More", systemImage: "ellipsis") }
+          .tint(Theme.surface)
+      }
+      .accessibilityAction(named: "More") { navigator.showMenu(subject) }
+  }
+}
+
+// MARK: The sheet
+
+/**
+ * The full-screen layer over Now Playing or the root: a "…" menu or a player page, over the
+ * blurred colours of what it is about, with a close button. Pickers push inside it.
+ */
+struct SheetContainer: View {
+  @Environment(Navigator.self) private var navigator
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    @Bindable var navigator = navigator
+    NavigationStack(path: $navigator.sheetPath) {
+      Group {
+        switch navigator.sheetRoot {
+        case .menu(let subject)?: ActionMenuView(subject: subject).id(subject)
+        case .page(let page)?: PlayerPageView(page: page)
+        case nil: Color.clear
+        }
+      }
+      .transition(.blurReplace)
+      .animation(.easeInOut(duration: 0.3), value: navigator.sheetRoot)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          // The toolbar names this button "xmark" whatever identifier it is given; UI tests find it by its label.
+          Button { navigator.dismissSheet() } label: { Image(systemName: "xmark") }
+            .accessibilityLabel("Close")
+        }
+      }
+      .sheetBackdrop(artwork)
+      .navigationDestination(for: SheetStep.self) { step in
+        SheetStepView(step: step).sheetBackdrop(artwork)
+      }
+    }
+    .presentationLayer(isSheet: true)
+  }
+
+  /// The cover whose colours the sheet takes: the subject's, else what plays.
+  private var artwork: Artwork? {
+    switch navigator.sheetRoot {
+    case .menu(let subject)?: subject.artwork(app) ?? app.currentArtwork
+    default: app.currentArtwork
+    }
+  }
+}
+
+/// A pushed step of the sheet.
+struct SheetStepView: View {
+  let step: SheetStep
+
+  var body: some View {
+    switch step {
+    case .menu(let subject): ActionMenuView(subject: subject)
+    case .page(let page): PlayerPageView(page: page)
+    case .addToPlaylist(let source): AddToPlaylistView(source: source)
+    case .sleepTimer: SleepTimerView()
+    case .share(let request): ShareView(request: request)
+    }
+  }
+}
+
+/// A player page (Playing Next, the devices, lyrics) as the sheet shows it.
+struct PlayerPageView: View {
+  let page: PlayerPage
+
+  var body: some View {
+    switch page {
+    case .queue: QueueView()
+    case .devices: DevicesView()
+    case .lyrics: LyricsView()
+    }
+  }
+}
+
+extension View {
+  /// The sheet's background: the blurred colours of `artwork`, darkened for the pills over it.
+  func sheetBackdrop(_ artwork: Artwork?) -> some View {
+    modifier(SheetBackdrop(artwork: artwork))
+  }
+}
+
+private struct SheetBackdrop: ViewModifier {
+  let artwork: Artwork?
+
+  func body(content: Content) -> some View {
+    content.containerBackground(for: .navigation) {
+      ZStack {
+        ArtworkBackdrop(palette: ArtworkPalette.of(artwork))
+        Color.black.opacity(0.32)
+      }
+      .ignoresSafeArea()
+    }
+  }
+}
+
+extension MenuSubject {
+  @MainActor func artwork(_ app: AppModel) -> Artwork? {
+    switch self {
+    case .nowPlaying: app.currentArtwork
+    case .track(let track, _): track.album?.artwork
+    case .album(let album, _): album.artwork
+    case .playlist(let playlist, _): playlist.artworks.first
+    case .mix(let mix): mix.artworks.first
+    case .artist(let artist, _): artist.image
+    case .liked: nil
+    }
+  }
+
+  /// The header of a menu about something not on screen: what it is.
+  @MainActor func header(_ app: AppModel) -> (title: String, subtitle: String?, circle: Bool, symbol: String)? {
+    switch self {
+    case .nowPlaying: nil
+    case .track(let track, _): (track.title, track.artistCredit, false, "music.note")
+    case .album(let album, _): (album.title, album.artistCredit, false, "square.stack")
+    case .playlist(let playlist, _): (playlist.name, playlist.ownerName, false, "music.note.list")
+    case .mix(let mix): (mix.name, mix.description.isEmpty ? "Mix" : mix.description, false, "sparkles")
+    case .artist(let artist, _): (artist.name, "Artist", true, "music.mic")
+    case .liked: ("Liked Songs", "Playlist", false, "heart.fill")
+    }
+  }
+}
+
+extension AppModel {
+  /// The cover of what plays, if anything.
+  var currentArtwork: Artwork? {
+    snapshot.session.current.flatMap { summary(of: $0) }?.album?.artwork
+  }
+}
+
+// MARK: The menu
+
+/**
+ * A "…" menu: tall glass pills, label left and glyph right, as Apple's player menu is. A
+ * menu about something not on screen starts with what it is. Choosing an entry does it and
+ * closes the sheet, opens a page in its place, or pushes a picker.
+ */
+struct ActionMenuView: View {
+  let subject: MenuSubject
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+  @State private var output = AudioOutput.shared
+
+  var body: some View {
+    let builder = MenuBuilder(app: app, output: outputDescription)
+    let items = builder.items(for: subject)
+    ScrollView {
+      VStack(spacing: 8) {
+        if let header = subject.header(app) {
+          MenuHeader(artwork: subject.artwork(app), title: header.title, subtitle: header.subtitle, circle: header.circle, symbol: header.symbol)
+            .padding(.bottom, 4)
+        }
+        ForEach(items) { item in
+          MenuRow(item: item) { choose(item) }
+            .padding(.top, item.startsGroup ? 10 : 0)
+        }
+      }
+      .padding(.horizontal, 2)
+      .padding(.bottom, 8)
+    }
+    .scrollIndicators(.hidden)
+    .accessibilityIdentifier("actionMenu")
+  }
+
+  /// "AirPods Pro" on this watch, the device's name when another one plays.
+  private var outputDescription: (name: String, symbol: String) {
+    if let remote = app.remoteDevice { return (remote.name, deviceKindSymbol(remote.kind)) }
+    return (output.name, output.symbol)
+  }
+
+  private func choose(_ item: MenuItem) {
+    switch item.action {
+    case .run(let work):
+      // The menu goes at once, as Apple's does; what the action says (a toast) shows on the layer under it.
+      Haptics.tap()
+      navigator.dismissSheet()
+      Task { await work() }
+    case .open(let route):
+      navigator.open(route)
+    case .page(let page):
+      navigator.replaceSheetRoot(.page(page))
+    case .step(let step):
+      navigator.push(step)
+    }
+  }
+}
+
+/// What a menu is about: a small cover and its name.
+struct MenuHeader: View {
+  let artwork: Artwork?
+  let title: String
+  var subtitle: String?
+  var circle = false
+  var symbol = "music.note"
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Group {
+        if artwork == nil && symbol == "heart.fill" {
+          LikedSongsTile()
+        } else {
+          CoverView(artwork: artwork, points: 36, cornerRadius: 6, circle: circle, symbol: symbol)
+        }
+      }
+      .frame(width: 36, height: 36)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(title).font(.headline).lineLimit(2)
+        if let subtitle, !subtitle.isEmpty {
+          Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// One pill of a menu.
+struct MenuRow: View {
+  let item: MenuItem
+  let action: () -> Void
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text(item.title)
+            .font(.body)
+            .foregroundStyle(item.destructive ? Theme.danger : .white)
+            // One line, a touch smaller on the small watches; at accessibility sizes it wraps.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
+          if let subtitle = item.subtitle {
+            Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.62)).lineLimit(1)
+          }
+        }
+        Spacer(minLength: 4)
+        Group {
+          if !item.symbol.isEmpty {
+            Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
+          }
+        }
+        .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
+        .frame(width: 22)
+      }
+      .padding(.leading, 14)
+      .padding(.trailing, 12)
+      .frame(minHeight: 52)
+      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
+    }
+    .buttonStyle(MenuPillStyle())
+    .accessibilityIdentifier("menu-\(item.id)")
+  }
+}
+
+private struct MenuPillStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .glassEffect(.regular.tint(.white.opacity(0.06)).interactive(), in: RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
+      .scaleEffect(configuration.isPressed ? 0.97 : 1)
+      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+  }
+}
+
+// MARK: Pickers
+
+/// "Add to playlist": the user's playlists, and a new one.
+struct AddToPlaylistView: View {
+  let source: PlaylistSource
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+  @State private var playlists: [PlaylistSummary]?
+  @State private var adding: String?
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 8) {
+        TextFieldLink(prompt: Text("Playlist name")) {
+          Label("New playlist", systemImage: "plus")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+        } onSubmit: { name in
+          Task { await add { await app.createPlaylist(named: name, adding: $0) } }
+        }
+        .buttonStyle(MenuPillStyle())
+        if let playlists {
+          ForEach(playlists) { playlist in
+            Button {
+              adding = playlist.id
+              Task { await add { await app.addToPlaylist(playlist.id, $0) } }
+            } label: {
+              HStack(spacing: 8) {
+                CoverView(artwork: playlist.artworks.first, points: 32, cornerRadius: 5, symbol: "music.note.list").frame(width: 32, height: 32)
+                Text(playlist.name).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                if adding == playlist.id { ProgressView().controlSize(.mini) }
+              }
+              .padding(.horizontal, 10)
+              .frame(minHeight: 50)
+            }
+            .buttonStyle(MenuPillStyle())
+          }
+          if playlists.isEmpty {
+            Text("You have no playlists yet.").font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+          }
+        } else {
+          SkeletonRows(count: 3)
+        }
+      }
+    }
+    .navigationTitle("Add to Playlist")
+    .task { playlists = await app.editablePlaylists() }
+  }
+
+  private func add(_ perform: ([TrackSummary]) async -> Bool) async {
+    let tracks: [TrackSummary]
+    switch source {
+    case .tracks(let list): tracks = list
+    case .album(let id): tracks = await app.fetch(.album(id))?.tracks ?? []
+    }
+    guard !tracks.isEmpty else { adding = nil; return }
+    if await perform(tracks) { navigator.dismissSheet() } else { adding = nil }
+  }
+}
+
+/// The sleep timer: lengths and ends, the running one checked.
+struct SleepTimerView: View {
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 8) {
+        if app.snapshot.session.sleepTimer != nil {
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let left = app.sleepTimerText() {
+              Label(left, systemImage: "moon.zzz.fill").font(.headline).foregroundStyle(Theme.accent).monospacedDigit()
+            }
+          }
+          MenuRow(item: MenuItem(id: "off", title: "Turn off", symbol: "moon.zzz", action: .run {})) {
+            app.setSleepTimer(nil)
+            app.notice = Notice("Sleep timer off", kind: .success, symbol: "moon.zzz")
+            Haptics.success()
+            navigator.dismissSheet()
+          }
+        }
+        ForEach(app.sleepTimerMenu) { choice in
+          let chosen = app.sleepTimerChosen == choice.id
+          MenuRow(item: MenuItem(id: "sleep-\(choice.id)", title: choice.label, symbol: chosen ? "checkmark" : "", action: .run {})) {
+            app.setSleepTimer(choice.request)
+            app.notice = Notice("Sleep timer: \(choice.label.lowercased())", kind: .success, symbol: "moon.zzz.fill")
+            Haptics.success()
+            navigator.dismissSheet()
+          }
+        }
+      }
+    }
+    .navigationTitle("Sleep Timer")
+  }
+}
+
+/// Share: makes a public link, then offers the system share sheet.
+struct ShareView: View {
+  let request: ShareRequest
+  @Environment(AppModel.self) private var app
+  @State private var link: URL?
+  @State private var failed = false
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 10) {
+        let side: CGFloat = ScreenSize.isCompact ? 54 : 72
+        CoverView(artwork: request.artwork, points: 72, cornerRadius: 10).frame(width: side, height: side)
+        VStack(spacing: 1) {
+          Text(request.title).font(.headline).multilineTextAlignment(.center).lineLimit(2)
+          if let subtitle = request.subtitle { Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+        }
+        if let link {
+          SwiftUI.ShareLink(item: link, subject: Text(request.title), message: Text(request.subtitle.map { "\(request.title) by \($0)" } ?? request.title)) {
+            Label("Share", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.glassProminent)
+          .tint(Theme.accent)
+          .foregroundStyle(Theme.onAccent)
+          Text("Anyone with the link can listen for a week.").font(.footnote).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
+        } else if failed {
+          Text("Couldn’t make a link. Try again.").font(.footnote).foregroundStyle(Theme.danger)
+        } else {
+          ProgressView()
+        }
+      }
+      .padding(.horizontal, 4)
+    }
+    .navigationTitle("Share")
+    .task {
+      link = await app.shareLink(request.kind, request.id, albumId: request.albumId)
+      failed = link == nil
+    }
+  }
+}

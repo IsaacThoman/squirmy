@@ -7,8 +7,7 @@ struct SquirmyWatchApp: App {
 
   var body: some Scene {
     WindowGroup {
-      // The designed root replaces the placeholder here.
-      DebugRootView()
+      RootView()
         .environment(app)
         .task { await app.launch() }
         .onOpenURL { app.open($0) }

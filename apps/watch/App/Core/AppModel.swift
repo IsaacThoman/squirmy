@@ -538,9 +538,12 @@ struct Notice: Equatable, Identifiable {
   let id = UUID()
   var message: String
   var kind: Kind
+  /// The SF Symbol the toast leads with; by default one for the kind.
+  var symbol: String?
 
-  init(_ message: String, kind: Kind = .info) {
+  init(_ message: String, kind: Kind = .info, symbol: String? = nil) {
     self.message = message
     self.kind = kind
+    self.symbol = symbol
   }
 }

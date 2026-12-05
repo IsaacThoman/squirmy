@@ -15,8 +15,9 @@ apps/watch
 │   ├── Playback/      AVFoundation engine and the audio session / Now Playing / remote commands
 │   ├── Downloads/     background URLSession downloads and offline files
 │   ├── Connectivity/  the WatchConnectivity link to the iPhone app
-│   ├── Design/        theme and components (the UI's)
-│   └── Features/      screens; Features/Debug is a placeholder UI over AppModel, not meant to ship
+│   ├── Design/        theme and the shared components (see "Screens and components"), Menu/ the "…" menu
+│   └── Features/      screens, one folder per area: Root (navigation), NowPlaying, Home, Radio, Library,
+│                      Search, Album, Artist, Playlist, Mix, Downloads, Queue, Devices, Lyrics, Onboarding, Settings
 ├── Shared/            compiled into the app and the widgets (App Group, SharedNowPlaying)
 ├── Widgets/           complications and Smart Stack widgets
 ├── UITests/           XCUITest smoke tests
@@ -59,7 +60,8 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 
 | Variable | What it enables |
 |---|---|
-| `TEST_RUNNER_SQUIRMY_SERVER`, `_USERNAME`, `_PASSWORD` | sign in and play an album, download one, sign out |
+| `TEST_RUNNER_SQUIRMY_SERVER`, `_USERNAME`, `_PASSWORD` | sign in and play an album; Now Playing (play, scrub, the menu, a toast, Up next); download an album; sign out |
+| `TEST_RUNNER_SQUIRMY_ALBUM=<title>` | the album to play (default "Afterglow Drive", the first by title in the demo library) |
 | `TEST_RUNNER_SQUIRMY_DEVICE=<name>` | hand playback to that Connect device, control it, take it back |
 | `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>` | the album to download (Discovery in the demo library) |
 | `TEST_RUNNER_SQUIRMY_OFFLINE=1` | with the server stopped: play the downloaded album offline |
@@ -80,6 +82,11 @@ What simulators do not do as devices do:
   the Simulator does not suspend an app with background audio, so WatchConnectivity reconnects in an app the
   system believes suspended, and `filecoordinationd` kills it (`launchd_sim` logs who sent the signal). The next
   message from the watch launches it again in the background. To keep it running there, have it playing.
+
+`UITests/TourUITests.swift` screenshots every screen and state for design review, only when
+`TEST_RUNNER_SQUIRMY_SHOTS=<folder>` is set (see the file for its other variables). Toolbar buttons with a lone
+symbol (the close buttons) take the symbol's name as their identifier on watchOS, so tests find those by label
+("Close").
 
 ## Test hooks (DEBUG builds only)
 
@@ -111,8 +118,78 @@ nil.
 | `liked` (or `liked-songs`), `playlists`, `artists`, `albums`, `songs` | library lists |
 | `album/<id>`, `artist/<id>`, `playlist/<id>`, `mix/<id>` | detail pages |
 
+The player's routes open Now Playing over whatever is showing (and `queue`, `devices`, `lyrics` that page over
+it); the root's sections start the stack afresh; the others push onto it.
+
 `xcrun simctl openurl` cannot open a custom scheme on the watch simulator (error 115), so use `SQUIRMY_ROUTE`
 there.
+
+## Screens and components
+
+`Features/Root` owns navigation; `Design` holds what every screen shares. A new screen is a view in
+`Features/<Area>` reached by a `Route` (add the case to `RouteDestination` in `RootView.swift`). Each area's view
+there today is a working stub to replace.
+
+### Navigation
+
+`Navigator` (in the environment: `@Environment(Navigator.self) private var navigator`):
+
+| Call | Does |
+|---|---|
+| `navigator.open(route)` | goes to a route: pushes it, starts a section afresh, or opens the player (closing a menu or the player first when one covers the stack) |
+| `NavigationLink(value: Route.album(id))` | the usual push; every destination gets the Now Playing button |
+| `navigator.openPlayer()`, `openPlayer(.queue)` | Now Playing, optionally with Up next, devices or lyrics over it |
+| `navigator.showMenu(subject)` | the "…" menu, over the top layer (inside a sheet it pushes) |
+| `navigator.show(.devices)` | a player page over the top layer |
+| `navigator.dismissSheet()`, `closePlayer()` | close them |
+
+Deep links, widgets and `SQUIRMY_ROUTE` set `app.route`; `MainView` follows it. Now Playing opens by itself at
+launch when something plays and when the watch starts playing (`settings.autoOpenNowPlaying`).
+
+Layers: the root stack, Now Playing (a full-screen cover), and one sheet over either (the menu or a player page,
+with an X at the top left). Each is a `presentationLayer()`; a toast shows on the top one. Don't present sheets of
+your own for these; use the navigator.
+
+### The "…" menu
+
+`MenuSubject` says what the menu is about: `.nowPlaying`, `.track(track, shownOn:)`, `.album(album, pinned:)`,
+`.playlist(playlist, pinned:)`, `.mix(mix)`, `.artist(artist, pinned:)`, `.liked(pinned:)`. Pass `pinned` when the
+screen knows it (Library items do), so the menu offers Pin or Unpin; pass `shownOn` on an album or artist page so the
+menu leaves out "Go to" that page.
+
+- `MenuButton(subject)`: the round "…" button (cards, bottom bars, page headers).
+- `.actionMenu(subject)` on a row or card: long press opens it, a trailing swipe offers More, VoiceOver gets a More
+  action.
+- `navigator.showMenu(subject)` from anywhere else.
+
+`MenuBuilder` (in `Design/Menu/MenuModel.swift`) decides the items, with the iPhone's wording and symbols: Play,
+Shuffle, Play next, Add to queue, Save to / Remove from library (the one heart), Add to playlist (a picker with
+New playlist), Download / Remove download / Cancel download, Start radio, Sleep timer, Share (makes a share link),
+Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu at once and answer with a toast.
+
+### Components
+
+| Component | Use |
+|---|---|
+| `Theme` | colours (`accent` #CBC1FF, `surface`, `secondary`, `danger`…) and radii; `ScreenSize.isCompact` for 40–42 mm |
+| `CoverView(artwork:points:cornerRadius:circle:symbol:)` | a cover from `app.artwork`, with its ThumbHash or colour while it loads and a glyph tile when there is none |
+| `ArtworkPalette.of(artwork)` | a cover's colours: `mesh`, `tint` (artist lines, small labels), `glass` (controls over it) |
+| `ArtworkBackdrop(palette:animated:)` | the drifting cover mesh behind a page: `.containerBackground(for: .navigation) { ArtworkBackdrop(…) }` |
+| `.nowPlayingButton()` | the Now Playing toolbar button (bars in a progress ring); pushed screens already have it |
+| `TintedCard(artwork:title:subtitle:…menu:)` | Home's big card tinted from its cover, with its "…" |
+| `SongRow(track:leading:subtitle:)` | a song: cover or number (bars on the one playing), explicit badge, download glyph, gray when it can't play |
+| `NavigationRow(title:symbol:detail:)`, `SectionHeader`, `SeeAllButton` | list rows and headers |
+| `EqualizerBars(playing:)`, `ProgressRing(progress:)`, `ExplicitBadge()`, `DownloadGlyph(state:)` | indicators; `app.downloadState(of: track)` or `app.downloadState(kind, id)` gives the glyph's state |
+| `MarqueeText(text:explicit:)` | one line that scrolls when it does not fit (still with Reduce Motion and in Always On) |
+| `GlassCircleButton(symbol:label:action:)`, `GlassCircleStyle(tint:prominent:)` | round glass buttons |
+| `EmptyStateView(title:message:symbol:action:)`, `.failed(error, retry:)` | empty and error states with the worm |
+| `SkeletonRows(count:)`, `SkeletonCard()`, `.shimmering()` | first-load placeholders |
+| `OfflineNote()` | the quiet "Offline · showing downloads" line |
+| `WormMark(size:bobbing:)` | the mascot |
+| `Motion.snappy/spring/arrive(reduceMotion)`, `.edgeScaling()` | animations that respect Reduce Motion; the scale-and-fade cards do at the list's edges |
+
+Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol: "text.badge.plus")`; the top
+layer shows it as a pill for two seconds and VoiceOver reads it.
 
 ## Architecture for UI
 
@@ -134,7 +211,7 @@ never make clients of their own.
 | `account`, `user` | who is signed in: server, username, display name, role; `user` once `/auth/me` answers |
 | `connection`, `isOffline` | `.online`, `.connecting`, `.offline`; offline still browses the cache and plays downloads |
 | `signIn` | the sign-in screen's state (below) |
-| `notice` | a toast to show (`message`, `kind` info/success/error); set it back to nil once shown |
+| `notice` | a toast to show (`message`, `kind` info/success/error, optional SF Symbol); the top layer shows it and sets it back to nil |
 | `route` | a screen to open (above) |
 | `settings` | `WatchSettings`: `streamQuality`, `cellularQuality`, `downloadQuality`, `streamOnCellular`, `downloadOnCellular`, `autoOpenNowPlaying`, `normalization`, `recentSearches`; changes save themselves |
 | `network` | `NetworkMonitor`: `isOnline`, `isCellular`, `path` |
@@ -279,9 +356,14 @@ Per song:
 - Heart: `await app.setLiked(.track, id, liked)`.
 - Add to Playlist: list `await app.editablePlaylists()`, then `await app.addToPlaylist(playlistId, [track])`.
 - Start Radio: `await app.startRadio(.track(id))`.
-- Go to Album or Artist: `app.route = .album(id)`, or push the route.
+- Go to Album or Artist: `navigator.open(.album(id))`.
 - Download: `await app.download(.track, id)`.
 - Share: `await app.shareLink(.track, id, albumId:)` gives the URL for a `ShareLink`.
+- Block or unblock: `await app.setBlocked(track, true)`; it stops playing and leaves the lists.
+- New playlist with songs: `await app.createPlaylist(named:adding:)`.
+
+`await app.fetch(endpoint)` loads one value outside a screen's `Loader` (a menu playing an album's songs), with a
+toast on failure. The "…" menu (above) already offers all of these.
 
 Albums, playlists and artists:
 - Heart (`.album`, `.playlist`, `.artist`).
@@ -305,10 +387,11 @@ Every action reports its own success or failure through `notice` and haptics.
 
 ### Volume
 
-- While the watch plays (`app.playsHere`), the crown is the system volume: put a `VolumeControl` (WatchKit) on Now
-  Playing.
-- While another device plays, bind the crown to `app.volume(of: id)` and `app.setVolume(value, of: id)` (0–1),
-  with `.digitalCrownRotation`.
+Now Playing does both (`Features/NowPlaying`):
+- While the watch plays (`app.playsHere`), the crown is the system volume through WatchKit's
+  `WKInterfaceVolumeControl` (SwiftUI has none on watchOS), shown by the crown as the level changes.
+- While another device plays, the crown is bound to `app.volume(of: id)` / `app.setVolume(value, of: id)` (0–1)
+  with `.digitalCrownRotation`, and a speaker and bar show by the crown.
 
 ### Queue (Playing Next)
 

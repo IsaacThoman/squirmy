@@ -177,14 +177,61 @@ extension AppModel {
     }
   }
 
-  func setPinned(_ kind: LibraryPinKind, _ id: String, _ pinned: Bool) async {
-    guard let api else { return }
+  @discardableResult
+  func setPinned(_ kind: LibraryPinKind, _ id: String, _ pinned: Bool) async -> Bool {
+    guard let api else { return false }
     do {
       _ = try await api.call(pinned ? .pin(kind, id) : .unpin(kind, id))
       await cache?.invalidate(prefixes: ["/library/items"])
+      return true
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+      return false
+    }
+  }
+
+  /// Blocks or unblocks a song: blocked, it grays everywhere and the session skips it.
+  @discardableResult
+  func setBlocked(_ track: TrackSummary, _ blocked: Bool) async -> Bool {
+    guard let api else { return false }
+    do {
+      _ = try await api.call(blocked ? .blockTrack(track.id) : .unblockTrack(track.id))
+      tracks?.refreshInvalidated([[.string("track"), .string(track.id)]])
+      await cache?.invalidate(prefixes: ["/library/", "/home", "/me/likes/track"] + cachePrefixes(forEntity: "track", id: track.id))
+      return true
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+      return false
+    }
+  }
+
+  /// Makes a playlist and adds the songs to it.
+  @discardableResult
+  func createPlaylist(named name: String, adding tracks: [TrackSummary]) async -> Bool {
+    guard let api else { return false }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    do {
+      let playlist = try await api.call(.createPlaylist(name: trimmed))
+      await cache?.invalidate(prefixes: ["/playlists", "/library/items"])
+      return tracks.isEmpty ? true : await addToPlaylist(playlist.id, tracks)
+    } catch {
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      Haptics.failure()
+      return false
+    }
+  }
+
+  /// A screen's data once: the cached answer when there is one (offline too), else the server's.
+  func fetch<T>(_ endpoint: Endpoint<T>) async -> T? {
+    do {
+      for try await cached in load(endpoint) { return cached.value }
     } catch {
       notice = Notice(error.asAPIError.userMessage, kind: .error)
     }
+    return nil
   }
 
   /// Adds songs to a playlist the user may edit.
