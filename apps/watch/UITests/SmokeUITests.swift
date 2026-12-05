@@ -134,8 +134,13 @@ final class SmokeUITests: XCTestCase {
     // The server is away: the album is found in Downloads, by its title.
     let app = try signedIn(route: "downloads")
     let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'download-album-' AND label BEGINSWITH %@", downloadAlbum)).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30), "\(downloadAlbum) is not in Downloads")
-    for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+    XCTAssertTrue(app.descendants(matching: .any)["storage"].firstMatch.waitForExistence(timeout: 30), "Downloads did not open")
+    // A list leaves rows below the screen out of the accessibility tree: turn the crown down to it.
+    for _ in 0..<30 where !(row.exists && row.isHittable) {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+    }
+    XCTAssertTrue(row.exists, "\(downloadAlbum) is not in Downloads")
     row.tap()
     let play = app.buttons["playAlbum"]
     XCTAssertTrue(play.waitForExistence(timeout: 30))

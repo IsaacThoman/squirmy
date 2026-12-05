@@ -349,7 +349,12 @@ final class FlowUITests: XCTestCase {
     _ = app.buttons["root-home"].waitForExistence(timeout: 30)
     pause(5)
     shot("offline-root")
-    app.buttons["root-downloads"].tap()
+    // The offline line pushes Downloads below the screen, out of the accessibility tree.
+    let downloads = app.buttons["root-downloads"]
+    for _ in 0..<4 where !(downloads.exists && downloads.isHittable) { scroll(app, 1) }
+    pause(1)
+    shot("offline-root-scrolled")
+    downloads.tap()
     pause(2.5)
     shot("offline-downloads")
     let songs = app.buttons["downloadedSongs"]
