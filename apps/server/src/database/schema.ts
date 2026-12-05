@@ -1210,6 +1210,23 @@ export const libraryPins = pgTable('library_pins', {
 ])
 
 /**
+ * Explicit cache pins (`userdata/cache-pins.ts`, read by `userdata/pins.ts`): albums,
+ * recordings or playlists a user marked to keep in the provider cache so eviction never
+ * deletes their cached files while `cachePinsEnabled` is on. Album and recording rows
+ * follow merges.
+ */
+export const cachePins = pgTable('cache_pins', {
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  entityType: text('entity_type').$type<'album' | 'recording' | 'playlist'>().notNull(),
+  entityId: uuid('entity_id').notNull(),
+  createdAt: at('created_at').notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
+  // Eviction and merges look up by entity.
+  index('cache_pins_entity').on(t.entityType, t.entityId),
+])
+
+/**
  * The version (an edition held as files, in one quality tier) that plays by default for a
  * user: of an album, or of one song. See docs/architecture.md, "Editions and versions".
  * A pick goes with its release; one whose files left stays and applies when they return.

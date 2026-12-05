@@ -62,4 +62,14 @@ describe('the streaming model fields', () => {
       deletedFiles: 3, deletedBytes: 18_000_000, usage,
     })
   })
+
+  it('defaults policy retention flags to keeping saved music with explicit cache pins off', () => {
+    const parsed = AcquisitionPolicy.parse({})
+    expect(parsed.keepSavedMusic).toBe(true)
+    expect(parsed.cachePinsEnabled).toBe(false)
+    expect(UpdateAcquisitionPolicy.parse({ keepSavedMusic: false, cachePinsEnabled: true })).toEqual({
+      keepSavedMusic: false,
+      cachePinsEnabled: true,
+    })
+  })
 })

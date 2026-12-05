@@ -35,6 +35,7 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
     return then(loaded.discs.flatMap(disc => disc.tracks))
   }
   const wanted = library.isWanted(album.id, detail?.wanted)
+  const cachePinned = library.isCachePinned('album', album.id)
 
   const download = useDownloadMenu({ kind: 'album', summary: album }, () => withTracks(tracks => tracks), album.availability === 'full' || album.availability === 'partial')
   const entries = [...albumMenuEntries({
@@ -52,6 +53,9 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
     }),
     liked: detail?.liked,
     onToggleSaved: () => (detail ? library.setSaved({ type: 'album', id: album.id, title: album.title }, !detail.liked) : undefined),
+    cachePin: library.cachePinsEnabled && (!dimmed || cachePinned)
+      ? { pinned: cachePinned, onToggle: () => library.setCachePinned({ type: 'album', id: album.id, title: album.title }, !cachePinned) }
+      : undefined,
     want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: () => library.setWanted({ type: 'album', album }, !wanted) } : undefined,
     onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
     blockedArtistIds: viewer?.blockedArtistIds,

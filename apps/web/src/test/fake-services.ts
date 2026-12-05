@@ -212,7 +212,7 @@ export const uploadFiles: UploadFile[] = libraryTracks.slice(0, 2).map((track, i
   codec: 'flac', bytes: 10 * 1024 ** 2, durationMs: track.durationMs, uploadedAt: uploadAlbum.uploadedAt,
 }))
 
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 5e8, storageQuotaBytes: 0, keepSavedMusic: true, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 5e8, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 
 const stats: LibraryStats = { artists: 9, albums: 12, tracks: 118, files: 120, bytes: 4e8, durationMs: 3e7, matched: 100, unmatched: 8, inReview: 12, pending: 0, missing: 0 }
 
@@ -233,7 +233,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
@@ -371,6 +371,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       wants: vi.fn(async () => list(wants)),
       want: vi.fn(async () => ok),
       unwant: vi.fn(async () => ok),
+      cachePins: vi.fn(async () => ({ albumIds: [] as string[], trackIds: [] as string[], playlistIds: [] as string[] })),
+      pinCache: vi.fn(async () => ok),
+      unpinCache: vi.fn(async () => ok),
       pin: vi.fn(async () => ok),
       unpin: vi.fn(async () => ok),
       blockedArtists: vi.fn(async () => list([])),

@@ -6,6 +6,7 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
 import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
+import { cachePinEntry } from '@/components/music/library-save-entry'
 import { mixSlot } from '@/components/music/mix-menu'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
@@ -64,6 +65,10 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   const target = { kind: 'playlist', summary: playlist } as const
   const download = useDownloadMenu(target, () => playlist.items.map(item => item.track), playlist.items.length > 0)
   const smart = Boolean(playlist.rules)
+  const cachePinned = library.isCachePinned('playlist', playlist.id)
+  const cachePin: MenuEntry[] = library.cachePinsEnabled && !smart
+    ? [cachePinEntry(cachePinned, () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned))]
+    : []
   const canAdd = owned || Boolean(playlist.collaboratorRole)
   const changesItems = (owned || playlist.collaboratorRole === 'edit') && !smart
   // Songs are dragged only in the playlist's own order, all of them showing.
@@ -99,11 +104,12 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
           ? { label: 'Make private', icon: <Lock />, onSelect: onTogglePublic }
           : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic },
         ...share,
+        ...cachePin,
         ...download,
         ...(extraMenu ?? []),
         { kind: 'separator' },
         { label: 'Delete playlist', icon: <Trash2 />, danger: true, onSelect: onDelete },
-      ] : [...share, ...download, ...(extraMenu ?? [])]}
+      ] : [...share, ...cachePin, ...download, ...(extraMenu ?? [])]}
       empty={playlist.items.length ? (
         <EmptyState icon={<SearchX />} title="No songs match" description={`Nothing in this playlist matches “${query.trim()}”.`} action={<Button variant="outline" onClick={() => setQuery('')}>Show every song</Button>} />
       ) : smart ? (
