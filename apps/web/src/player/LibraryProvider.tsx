@@ -1,20 +1,20 @@
 import { cachedInLibrary, heartFields, heartRollback } from '@squirmy/client-core'
-import { queryKeys, type ArtistDetail, type CreatePlaylistRequest, type EntityFields, type Page, type PlaylistSummary, type TrackSummary, type User, type WantItem } from '@squirmy/contracts'
+import { queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type CreatePlaylistRequest, type EntityFields, type Page, type PlaylistSummary, type TrackSummary, type User, type WantItem } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { applyChanges } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
-import { playlistQuery, usePlaylists, useUserSettings, useWants } from '@/api/queries'
+import { playlistQuery, useCachePins, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { useCurrentUser, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
+import { useCachePinsEnabled, useCurrentUser, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
 import { AlreadyInPlaylistDialog, type RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
 import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
 import { ShareDialog, type ShareTarget } from '@/components/share/ShareDialog'
 import { SmartPlaylistDialog } from '@/components/layout/SmartPlaylistDialog'
 import { plural } from '@/lib/format'
-import { LibraryContext, LibraryFailures, LibraryFailuresContext, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
+import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
 
 /** Sets fields of one entity in every cached answer that shows it. */
 function patchCache(client: QueryClient, id: string, patch: Record<string, unknown>) {
@@ -61,8 +61,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const user = useCurrentUser()
   const wantlistEnabled = useWantlistEnabled()
   const sharingEnabled = useSharingEnabled()
+  const cachePinsEnabled = useCachePinsEnabled()
   const [sharing, setSharing] = useState<ShareTarget | null>(null)
   const wants = useWants(wantlistEnabled).data
+  const cachePins = useCachePins(cachePinsEnabled).data
   const allPlaylists = usePlaylists().data
   const showRatings = useUserSettings().data?.showRatings ?? false
   const [draft, setDraft] = useState<{ tracks: TrackSummary[] } | null>(null)
@@ -224,6 +226,32 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setDraft({ tracks })
   }, [])
 
+  const cachePin = useMutation({
+    mutationFn: ({ target, pinned }: { target: CachePinTarget; pinned: boolean }) =>
+      (pinned ? api.userdata.pinCache(target.type, target.id) : api.userdata.unpinCache(target.type, target.id)),
+    onMutate: ({ target, pinned }) => {
+      const previous = queryClient.getQueryData<CachePinsResponse>(queryKeys.cachePins())
+      const field = target.type === 'album' ? 'albumIds' : target.type === 'track' ? 'trackIds' : 'playlistIds'
+      queryClient.setQueryData<CachePinsResponse>(queryKeys.cachePins(), current => {
+        const base: CachePinsResponse = current ?? { albumIds: [], trackIds: [], playlistIds: [] }
+        const without = base[field].filter(id => id !== target.id)
+        return { ...base, [field]: pinned ? [target.id, ...without] : without }
+      })
+      return { previous }
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previous) queryClient.setQueryData(queryKeys.cachePins(), context.previous)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.cachePins() }),
+  })
+  const { mutateAsync: setCachePinned } = cachePin
+  const cachePinnedSets = useMemo(() => ({
+    album: new Set(cachePins?.albumIds ?? []),
+    track: new Set(cachePins?.trackIds ?? []),
+    playlist: new Set(cachePins?.playlistIds ?? []),
+  }), [cachePins])
+  const isCachePinned = useCallback((type: CachePinEntityType, id: string) => cachePinnedSets[type].has(id), [cachePinnedSets])
+
   const wantedIds = useMemo(() => new Set(wants?.items.map(item => (item.type === 'album' ? item.album.id : item.track.id))), [wants])
   const ownPlaylists = useMemo(() => allPlaylists?.items.filter(playlist => playlist.ownerId === user.id) ?? [], [allPlaylists, user.id])
   const playlists = useMemo(() => allPlaylists?.items.filter(playlist => !playlist.smart && (playlist.ownerId === user.id || playlist.collaboratorRole)) ?? [], [allPlaylists, user.id])
@@ -253,6 +281,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const actions = useMemo<LibraryActions>(() => ({
     wantlistEnabled,
     isWanted: (id, fromServer = false) => fromServer || wantedIds.has(id),
+    cachePinsEnabled,
+    isCachePinned,
+    setCachePinned: (target, pinned) => handled(setCachePinned({ target, pinned }).then(() => {})),
     setSaved: (target, saved) => handled(setSaved({ target, saved }).then(() => {})),
     setWanted: (target, wanted) => handled(setWanted({ target, wanted }).then(() => {})),
     playlists,
@@ -266,7 +297,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked, setTrackBlocked])
+  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, showRatings, setRating, setArtistBlocked, setTrackBlocked])
 
   return (
     <LibraryContext value={actions}>

@@ -22,6 +22,11 @@ export function useSharingEnabled() {
   return useSetupStatus().data?.sharingEnabled ?? false
 }
 
+/** Whether the server lets users pin items in the provider cache so eviction skips them. */
+export function useCachePinsEnabled() {
+  return useSetupStatus().data?.cachePinsEnabled ?? false
+}
+
 // Set while this browser has signed out but the server has not heard: it was out of reach. The
 // session cookie is the server's to end, so until it does this browser counts itself signed out,
 // and asks it again each time it would have asked who is signed in.

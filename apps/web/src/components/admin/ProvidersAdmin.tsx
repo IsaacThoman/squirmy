@@ -104,7 +104,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
           )}
         </section>
 
-        <CacheUsage usage={usage} failure={failures?.usage} />
+        <CacheUsage usage={usage} policy={policy} failure={failures?.usage} />
         <PolicySettings policy={policy} managedRoots={managedRoots} onSave={onSavePolicy} failure={failures?.policy} />
         <JobsList jobs={jobs} more={moreJobs} status={jobStatus} onStatusChange={onJobStatusChange} failure={failures?.jobs} />
       </div>
@@ -301,12 +301,20 @@ function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: Pro
   )
 }
 
+function keptDetail(policy: AcquisitionPolicy | undefined): string {
+  const keepSaved = policy?.keepSavedMusic ?? true
+  const cachePins = policy?.cachePinsEnabled ?? false
+  if (keepSaved && cachePins) return 'Saved, liked, in a playlist, pinned in cache, queued, or played in the last day'
+  if (keepSaved) return 'Saved, liked, in a playlist or queue, or played in the last day'
+  if (cachePins) return 'Pinned in cache, in a queue, or played in the last day'
+  return 'In a queue, or played in the last day'
+}
+
 /**
  * The cache (product decisions 16 to 20): every file a provider delivered, what of it is
- * pinned (saved, liked, in a playlist or a queue, or played in the last day) and so never
- * evicted, and the limit eviction works to.
+ * pinned and so never evicted, and the limit eviction works to.
  */
-function CacheUsage({ usage, failure }: { usage: AcquisitionUsage | undefined; failure?: ReactNode }) {
+function CacheUsage({ usage, policy, failure }: { usage: AcquisitionUsage | undefined; policy: AcquisitionPolicy | undefined; failure?: ReactNode }) {
   if (!usage) return failure ? <Panel title="Cache">{failure}</Panel> : <Skeleton className="h-32 rounded-xl" />
   const { cachedFiles, cachedBytes, pinnedBytes, limitBytes } = usage
   const evictable = Math.max(cachedBytes - pinnedBytes, 0)
@@ -318,7 +326,7 @@ function CacheUsage({ usage, failure }: { usage: AcquisitionUsage | undefined; f
         <div className="@container flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
             <Stat label="Cached" value={formatBytes(cachedBytes)} detail={plural(cachedFiles, 'file')} />
-            <Stat label="Kept" value={formatBytes(pinnedBytes)} detail="Saved, liked, in a playlist or queue, or played in the last day" />
+            <Stat label="Kept" value={formatBytes(pinnedBytes)} detail={keptDetail(policy)} />
             <Stat label="Can make room" value={formatBytes(evictable)} detail="Least recently played go first" />
             <Stat label="Limit" value={limitBytes ? formatBytes(limitBytes) : 'None'} detail={limitBytes ? `${Math.round((cachedBytes / limitBytes) * 100)}% used` : 'Nothing is ever deleted'} />
           </div>
@@ -370,6 +378,18 @@ function PolicySettings({ policy, managedRoots, onSave, failure }: { policy: Acq
       <Row htmlFor="policy-quota" label="Cache limit" description="Once fetched music takes more, the least recently played songs nobody holds on to are deleted until it is under 90% of this. Playing is never refused. 0 means no limit.">
         <DraftField id="policy-quota" field="storageQuotaBytes" value={policy.storageQuotaBytes} {...draft} type="number" inputMode="decimal" step="any" className="w-24 text-right" unit="GB" {...inGigabytes} />
       </Row>
+      <SettingRow
+        label="Keep saved music in cache"
+        description="Fetch missing songs when saved to a library and protect saved music and playlists from eviction. Off lets unused library songs be cleared and fetched again when played."
+      >
+        {save => <Switch aria-label="Keep saved music in cache" checked={policy.keepSavedMusic} onCheckedChange={keepSavedMusic => void save(() => onSave({ keepSavedMusic }))} />}
+      </SettingRow>
+      <SettingRow
+        label="Allow pinning music in cache"
+        description="Lets people pin specific albums, songs or playlists so the server keeps their files and never clears them from the cache."
+      >
+        {save => <Switch aria-label="Allow pinning music in cache" checked={policy.cachePinsEnabled} onCheckedChange={cachePinsEnabled => void save(() => onSave({ cachePinsEnabled }))} />}
+      </SettingRow>
       <Row htmlFor="policy-timeout" label="Give up after" description="A provider that has not delivered by then fails the request.">
         <DraftField
           id="policy-timeout" field="timeoutSeconds" value={policy.timeoutSeconds} {...draft} type="number" inputMode="decimal" step="any" className="w-24 text-right" unit="min"

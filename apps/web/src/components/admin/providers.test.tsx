@@ -15,7 +15,7 @@ const provider: AcquisitionProvider = {
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0,
 }
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
   status: 'failed', error: 'The provider failed: gone', importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
@@ -60,6 +60,26 @@ describe('providers admin', () => {
     expect(within(cache).getByText(/Songs nobody holds on to are deleted within the hour/)).toBeInTheDocument()
     expect(screen.getByText(/Playing is never refused/)).toBeInTheDocument()
     expect(screen.queryByText(/filed into the library|Fetching stops/)).not.toBeInTheDocument()
+  })
+
+  it('toggles saved-music retention and cache pinning, and updates the kept description', async () => {
+    const GB = 1024 ** 3
+    const props = renderProviders({
+      policy: { ...policy, keepSavedMusic: false, cachePinsEnabled: true },
+      usage: { cachedFiles: 10, cachedBytes: 2 * GB, pinnedBytes: GB, limitBytes: 5 * GB },
+    })
+    const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
+    expect(within(cache).getByText('Pinned in cache, in a queue, or played in the last day')).toBeInTheDocument()
+
+    const keepSaved = screen.getByRole('switch', { name: 'Keep saved music in cache' })
+    const allowPins = screen.getByRole('switch', { name: 'Allow pinning music in cache' })
+    expect(keepSaved).not.toBeChecked()
+    expect(allowPins).toBeChecked()
+
+    await userEvent.click(keepSaved)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ keepSavedMusic: true })
+    await userEvent.click(allowPins)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ cachePinsEnabled: false })
   })
 
   it('says when nothing is cached and there is no limit', () => {

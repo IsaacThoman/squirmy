@@ -134,9 +134,13 @@ const onDemand: OnDemand = { viewer: { role: 'admin', canAcquire: true } }
 
 function useFixtureLibrary(): LibraryActions {
   const [wanted, setWanted] = useState(() => new Map<string, boolean>())
+  const [cachePinned, setCachePinned] = useState(() => new Map<string, boolean>())
   return useMemo(() => ({
     wantlistEnabled: true,
     isWanted: (id, fromServer = false) => wanted.get(id) ?? fromServer,
+    cachePinsEnabled: false,
+    isCachePinned: (type, id) => cachePinned.get(`${type}:${id}`) ?? false,
+    setCachePinned: async (target, value) => setCachePinned(map => new Map(map).set(`${target.type}:${target.id}`, value)),
     // Nothing is kept: the heart's state comes from the fixture data.
     setSaved: async () => {},
     setWanted: async (target, value) => setWanted(map => new Map(map).set(target.type === 'album' ? target.album.id : target.track.id, value)),
@@ -152,7 +156,7 @@ function useFixtureLibrary(): LibraryActions {
     setRating: async () => {},
     setArtistBlocked: async () => {},
     setTrackBlocked: async () => {},
-  }), [wanted])
+  }), [wanted, cachePinned])
 }
 
 type Clock = { session: PlayerState; position: number }
