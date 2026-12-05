@@ -1,16 +1,17 @@
 import XCTest
 
 /**
- * Smoke tests for the placeholder UI. `testLaunches` runs anywhere. The others need a test
- * server with the demo library and run only when it is given, through xcodebuild's
- * `TEST_RUNNER_` prefix:
+ * Smoke tests. `testLaunches` runs anywhere. The others need a test server with the demo
+ * library and run only when it is given, through xcodebuild's `TEST_RUNNER_` prefix:
  *
  * ```sh
  * TEST_RUNNER_SQUIRMY_SERVER=http://127.0.0.1:4710 TEST_RUNNER_SQUIRMY_USERNAME=watch \
  * TEST_RUNNER_SQUIRMY_PASSWORD=… xcodebuild test -scheme SquirmyWatch -destination …
  * ```
  *
- * `TEST_RUNNER_SQUIRMY_DEVICE=<name>` also hands playback to that Squirmy Connect device and back.
+ * `TEST_RUNNER_SQUIRMY_ALBUM=<title>` names the album to play (default "Afterglow Drive", the
+ * first by title in the demo library). `TEST_RUNNER_SQUIRMY_DEVICE=<name>` also hands playback to
+ * that Squirmy Connect device and back.
  */
 final class SmokeUITests: XCTestCase {
   private let environment = ProcessInfo.processInfo.environment
@@ -27,7 +28,7 @@ final class SmokeUITests: XCTestCase {
 
   @MainActor func testSignsInAndPlaysAnAlbum() throws {
     let app = try signedIn(route: "albums", reset: true)
-    let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Abbey Road")).firstMatch
+    let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", environment["SQUIRMY_ALBUM"] ?? "Afterglow Drive")).firstMatch
     XCTAssertTrue(album.waitForExistence(timeout: 30))
     album.tap()
     let play = app.buttons["playAlbum"]
@@ -38,11 +39,65 @@ final class SmokeUITests: XCTestCase {
     let playing = try signedIn(route: "now-playing")
     let title = playing.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not playing" })
-    XCTAssertEqual(playing.staticTexts["playingOn"].label, "On this watch")
+    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(playsHere(playing))
     let first = title.label
-    XCTAssertTrue(waitUntil(20) { title.label != first }, "the next song never started")
-    playing.buttons["playPause"].tap()
+    // The demo library's songs run 30–90 seconds.
+    XCTAssertTrue(waitUntil(100) { title.label != first }, "the next song never started")
+    pause(playing)
+  }
+
+  /// Now Playing's controls and its "…" menu: play and pause, holding a skip button to scrub,
+  /// a library change that answers with a toast, and closing.
+  @MainActor func testNowPlayingAndMenu() throws {
+    let app = try signedIn(route: "now-playing")
+    let play = app.buttons["playPause"]
+    if !play.waitForExistence(timeout: 30) {
+      // Nothing in the session: shuffle Liked Songs.
+      let shuffle = app.buttons["shuffleLiked"]
+      XCTAssertTrue(shuffle.waitForExistence(timeout: 10))
+      shuffle.tap()
+      XCTAssertTrue(play.waitForExistence(timeout: 30))
+    }
+    if play.label == "Play" { play.tap() }
+    XCTAssertTrue(waitUntil { play.label == "Pause" }, "never played")
+
+    // Holding Next scrubs forward; letting go seeks there.
+    let before = seconds(play.value as? String)
+    app.buttons["next"].press(forDuration: 2.5)
+    XCTAssertTrue(waitUntil(5) { self.seconds(play.value as? String) >= before + 10 }, "scrub did not move: \(play.value ?? "")")
+
+    // The menu: the output, Up next, and the song's actions. The heart answers with a toast.
+    tapMore(app)
+    XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["menu-queue"].exists)
+    let heart = app.buttons["menu-heart"].firstMatch
+    XCTAssertTrue(heart.waitForExistence(timeout: 5))
+    let saving = heart.label.hasPrefix("Save")
+    heart.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 5), "no toast")
+    XCTAssertFalse(app.buttons["menu-output"].exists, "the menu stayed up")
+    // Back as it was.
+    tapMore(app)
+    let again = app.buttons["menu-heart"].firstMatch
+    XCTAssertTrue(again.waitForExistence(timeout: 10))
+    XCTAssertEqual(again.label.hasPrefix("Save"), !saving)
+    again.tap()
+
+    // Up next replaces the menu in place; the close button takes the sheet away.
+    tapMore(app)
+    let queue = app.buttons["menu-queue"]
+    XCTAssertTrue(queue.waitForExistence(timeout: 10))
+    queue.tap()
+    // The sheet's close button sits over the player's; a tap there closes the sheet.
+    let close = app.buttons["Close"].firstMatch
+    XCTAssertTrue(close.waitForExistence(timeout: 10))
+    close.tap()
+    XCTAssertTrue(waitUntil { !app.buttons["menu-output"].exists && play.exists })
+
+    play.tap()
+    app.buttons["Close"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["root-home"].waitForExistence(timeout: 10))
   }
 
   @MainActor func testDownloadsAnAlbum() throws {
@@ -50,9 +105,14 @@ final class SmokeUITests: XCTestCase {
     let app = try signedIn(route: "album/\(environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "01a2459a-ff5b-72ac-877e-0c3dc72f0e2e")")
     let download = app.buttons["download"]
     let state = app.staticTexts["downloadState"]
+    // The row is under the songs.
+    for _ in 0..<12 where !(download.exists || state.exists) {
+      app.swipeUp()
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
     XCTAssertTrue(waitUntil(30) { download.exists || state.exists })
     if download.exists { download.tap() }
-    XCTAssertTrue(waitUntil(120) { state.exists && state.label.hasPrefix("done") }, "download stuck at \(state.exists ? state.label : "nothing")")
+    XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
   }
 
   /// With `TEST_RUNNER_SQUIRMY_OFFLINE=1`, after `testDownloadsAnAlbum` and with the server stopped:
@@ -66,11 +126,12 @@ final class SmokeUITests: XCTestCase {
     // Playing opens Now Playing.
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not playing" })
-    XCTAssertEqual(app.staticTexts["playingOn"].label, "On this watch")
+    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(playsHere(app))
     let first = title.label
-    XCTAssertTrue(waitUntil(20) { title.label != first }, "the next song never started")
-    app.buttons["playPause"].tap()
+    // The demo library's songs run 30–90 seconds.
+    XCTAssertTrue(waitUntil(100) { title.label != first }, "the next song never started")
+    pause(app)
   }
 
   @MainActor func testHandsPlaybackToAnotherDevice() throws {
@@ -81,9 +142,9 @@ final class SmokeUITests: XCTestCase {
     other.tap()
 
     let playing = try signedIn(route: "now-playing")
-    let on = playing.staticTexts["playingOn"]
-    XCTAssertTrue(on.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { on.label == "On \(name)" }, "still \(on.label)")
+    let output = playing.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(output.waitForExistence(timeout: 30))
+    XCTAssertTrue(waitUntil { output.value as? String == name }, "still \(output.value ?? "")")
     // The watch is a remote now: its controls drive the other device.
     playing.buttons["next"].tap()
     playing.buttons["playPause"].tap()
@@ -92,18 +153,50 @@ final class SmokeUITests: XCTestCase {
     let watch = back.buttons.matching(NSPredicate(format: "label CONTAINS %@", "This Watch")).firstMatch
     XCTAssertTrue(watch.waitForExistence(timeout: 30))
     watch.tap()
-    let here = try signedIn(route: "now-playing")
-    XCTAssertTrue(waitUntil { here.staticTexts["playingOn"].label == "On this watch" })
+    // The sheet goes and Now Playing shows the watch playing.
+    XCTAssertTrue(playsHere(back))
   }
 
   @MainActor func testSignsOut() throws {
-    let app = try signedIn(route: "")
-    XCTAssertTrue(app.staticTexts["Squirmy"].waitForExistence(timeout: 30))
+    let app = try signedIn(route: "settings")
     // The list draws its rows as they scroll into view.
     let signOut = app.buttons["Sign out"]
     for _ in 0..<8 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
     signOut.tap()
     XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 15))
+  }
+
+  /// Now Playing's output is this watch: its button names the watch's own output, not a device.
+  @MainActor private func playsHere(_ app: XCUIApplication) -> Bool {
+    let here = app.buttons.matching(NSPredicate(format: "identifier == 'nowPlayingMore' AND (value == 'Apple Watch' OR value CONTAINS 'AirPods')")).firstMatch
+    for _ in 0..<3 {
+      if here.waitForExistence(timeout: 5) { return true }
+      // At rest the player hides its toolbar; a tap brings it back.
+      app.tap()
+    }
+    return false
+  }
+
+  /// Pauses from Now Playing, waking it first if it is at rest.
+  @MainActor private func pause(_ app: XCUIApplication) {
+    let play = app.buttons["playPause"]
+    if !play.waitForExistence(timeout: 2) { app.tap() }
+    XCTAssertTrue(play.waitForExistence(timeout: 5))
+    play.tap()
+  }
+
+  /// Opens Now Playing's menu, waking the player first if it is at rest.
+  @MainActor private func tapMore(_ app: XCUIApplication) {
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    if !more.waitForExistence(timeout: 2) { app.tap() }
+    XCTAssertTrue(more.waitForExistence(timeout: 5))
+    more.tap()
+  }
+
+  /// "1:05 of 3:20" → 65.
+  private func seconds(_ text: String?) -> Int {
+    guard let time = text?.components(separatedBy: " of ").first else { return 0 }
+    return time.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
   }
 
   /// Launches signed in through the DEBUG hooks, on `route`.
