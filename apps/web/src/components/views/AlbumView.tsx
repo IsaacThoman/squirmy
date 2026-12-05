@@ -93,6 +93,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   // The header's buttons show the change; the menu's entries wait for the server and say it worked.
   const want = () => library.setWanted({ type: 'album', album }, !wanted)
   const toggleSaved = () => library.setSaved({ type: 'album', id: album.id, title: album.title }, !album.liked)
+  const cachePinned = library.isCachePinned('album', album.id)
+  const toggleCachePin = () => library.setCachePinned({ type: 'album', id: album.id, title: album.title }, !cachePinned)
   const enqueue = (placement: 'next' | 'last') => controls.enqueue(playable, placement)
   const note = albumNote(album, viewer)
 
@@ -129,6 +131,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   songsKnown: tracks.length > 0,
                   liked: album.liked,
                   onToggleSaved: toggleSaved,
+                  cachePin: library.cachePinsEnabled && (!dimmed || cachePinned) ? { pinned: cachePinned, onToggle: toggleCachePin } : undefined,
                   want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
                   onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
                   blockedArtistIds: viewer?.blockedArtistIds,

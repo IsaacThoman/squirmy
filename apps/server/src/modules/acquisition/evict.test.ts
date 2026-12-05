@@ -4,7 +4,7 @@ import path from 'node:path'
 import { eq, inArray } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { acquisitionOffers, acquisitionProviders, albums, imports, likes, mediaFiles, playbackSessions, playlistItems, playlists, recordings } from '../../database/schema.js'
+import { acquisitionOffers, acquisitionProviders, albums, cachePins, imports, likes, mediaFiles, playbackSessions, playlistItems, playlists, recordings } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -28,7 +28,7 @@ describe('the provider cache', () => {
   })
   beforeEach(async () => {
     configureEviction({ graceMs: 60 * 60_000 })
-    await updateAcquisitionPolicy({ storageQuotaBytes: 0, keepSavedMusic: true })
+    await updateAcquisitionPolicy({ storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false })
   })
   afterAll(async () => {
     invalidateAcquisitionPolicy()
@@ -205,51 +205,65 @@ describe('the provider cache', () => {
     expect(await present([owned.tracks[0]!.fileId!])).toHaveLength(1)
   })
 
-  it('evicts saved albums and tracks like any other cached file when keepSavedMusic is off, while still pinning playlists, queues and recent plays', async () => {
+  it('evicts saved and playlist music when keepSavedMusic is off, and respects explicit cache pins when enabled', async () => {
     await db.delete(mediaFiles)
     await db.delete(likes)
     await db.delete(playlistItems)
     await db.delete(playbackSessions)
+    await db.delete(cachePins)
     const fan = await createUser()
-
-    const savedTrack = await cached('Saved Track')
-    await db.insert(likes).values({ userId: fan.id, entityType: 'recording', entityId: savedTrack.recordingId })
-    const savedAlbum = await cached('Saved Album')
+    const likedTrack = await cached('Saved Track Off')
+    await db.insert(likes).values({ userId: fan.id, entityType: 'recording', entityId: likedTrack.recordingId })
+    const savedAlbum = await cached('Saved Album Off')
     await db.insert(likes).values({ userId: fan.id, entityType: 'album', entityId: savedAlbum.albumId })
-    // Track on a saved album's track list whose file sits on a single.
-    const heldAlbum = await createAlbum({ title: 'Held Album', mbid: crypto.randomUUID(), tracks: [{ title: 'Held Single' }] })
-    await db.insert(likes).values({ userId: fan.id, entityType: 'album', entityId: heldAlbum.albumId })
-    const savedSingle = await cached('Held Single')
-    await db.update(mediaFiles).set({ recordingId: heldAlbum.tracks[0]!.recordingId }).where(eq(mediaFiles.id, savedSingle.fileId))
+    const playlistTrack = await cached('Playlist Track Off')
+    const [unpinnedList] = await db.insert(playlists).values({ id: newId(), ownerId: fan.id, name: 'Unpinned Mix' }).returning()
+    await db.insert(playlistItems).values({ id: newId(), playlistId: unpinnedList!.id, position: 0, recordingId: playlistTrack.recordingId })
 
-    const listed = await cached('Playlist Track')
-    const [playlist] = await db.insert(playlists).values({ id: newId(), ownerId: fan.id, name: 'Keep' }).returning()
-    await db.insert(playlistItems).values({ id: newId(), playlistId: playlist!.id, position: 0, recordingId: listed.recordingId })
-    const queued = await cached('Queued Track')
+    const pinnedTrack = await cached('Cache Pinned Track')
+    const pinnedAlbum = await cached('Cache Pinned Album')
+    const pinnedAlbumViaTrackList = await createAlbum({ title: 'Pinned Compilation', mbid: crypto.randomUUID(), tracks: [{ title: 'On Single' }] })
+    const singleForPinnedAlbum = await cached('Single For Pinned Album')
+    await db.update(mediaFiles).set({ recordingId: pinnedAlbumViaTrackList.tracks[0]!.recordingId }).where(eq(mediaFiles.id, singleForPinnedAlbum.fileId))
+    const pinnedPlaylistTrack = await cached('Cache Pinned Playlist Track')
+    const [pinnedList] = await db.insert(playlists).values({ id: newId(), ownerId: fan.id, name: 'Pinned Mix' }).returning()
+    await db.insert(playlistItems).values({ id: newId(), playlistId: pinnedList!.id, position: 0, recordingId: pinnedPlaylistTrack.recordingId })
+
+    await db.insert(cachePins).values([
+      { userId: fan.id, entityType: 'recording', entityId: pinnedTrack.recordingId },
+      { userId: fan.id, entityType: 'album', entityId: pinnedAlbum.albumId },
+      { userId: fan.id, entityType: 'album', entityId: pinnedAlbumViaTrackList.albumId },
+      { userId: fan.id, entityType: 'playlist', entityId: pinnedList!.id },
+    ])
+
+    const recent = await cached('Recent Play Off')
+    await createPlay({ userId: fan.id, recordingId: recent.recordingId, minutesAgo: 30 })
+    const queued = await cached('Queued Off')
+    const entry = (trackId: string) => ({ id: newId(), trackId, albumId: null, durationMs: 1000, state: 'ready' })
     await db.insert(playbackSessions).values({
       userId: fan.id,
-      state: { state: { current: null }, queue: { queue: [{ id: newId(), trackId: queued.recordingId, albumId: null, durationMs: 1000, state: 'ready' }], autoplayQueue: [] } },
+      state: { state: { current: null }, queue: { manual: [entry(queued.recordingId)], queue: [], autoplayQueue: [], history: [], playOrder: [], playedInCycle: [] } },
     })
-    const recent = await cached('Played Recently')
-    await createPlay({ userId: fan.id, recordingId: recent.recordingId, minutesAgo: 60 })
-    const collection = await cached('Collection Copy', 30 * day, 'scan')
 
-    // With keepSavedMusic on (default), all 6 cached files are pinned.
-    expect(await cacheUsage()).toMatchObject({ cachedFiles: 6, pinnedFiles: 6, pinnedBytes: 6 * MB })
-
-    // With keepSavedMusic off, only playlist, queue, and recent play stay pinned; saved items become evictable.
-    await updateAcquisitionPolicy({ keepSavedMusic: false, storageQuotaBytes: 1 })
-    expect(await cacheUsage()).toMatchObject({ cachedFiles: 6, pinnedFiles: 3, pinnedBytes: 3 * MB, limitBytes: 1 })
-
+    // With keepSavedMusic off and cachePinsEnabled on: only explicit cache pins, queued and recent plays stay.
+    await updateAcquisitionPolicy({ keepSavedMusic: false, cachePinsEnabled: true, storageQuotaBytes: 1 })
+    expect(await cacheUsage()).toMatchObject({ cachedFiles: 9, cachedBytes: 9 * MB, pinnedFiles: 6, pinnedBytes: 6 * MB, limitBytes: 1 })
     expect(await evictCache()).toEqual({ files: 3, bytes: 3 * MB })
-    expect(await present([savedTrack.fileId, savedAlbum.fileId, savedSingle.fileId])).toEqual([])
-    expect((await present([listed.fileId, queued.fileId, recent.fileId, collection.fileId])).sort())
-      .toEqual([listed.fileId, queued.fileId, recent.fileId, collection.fileId].sort())
+    expect(await present([likedTrack.fileId, savedAlbum.fileId, playlistTrack.fileId])).toEqual([])
+    const kept = [pinnedTrack.fileId, pinnedAlbum.fileId, singleForPinnedAlbum.fileId, pinnedPlaylistTrack.fileId, recent.fileId, queued.fileId]
+    expect((await present(kept)).sort()).toEqual(kept.sort())
 
     // Library saves themselves stay intact, and evicted tracks are no longer 'server'.
-    expect(await db.select().from(likes).where(eq(likes.userId, fan.id))).toHaveLength(3)
-    expect((await trackAvailability([savedTrack.recordingId, savedAlbum.recordingId, heldAlbum.tracks[0]!.recordingId])).values())
+    expect(await db.select().from(likes).where(eq(likes.userId, fan.id))).toHaveLength(2)
+    expect([...(await trackAvailability([likedTrack.recordingId, savedAlbum.recordingId, playlistTrack.recordingId])).values()])
       .not.toContain('server')
+
+    // Turning cachePinsEnabled off releases the explicit cache pins without deleting their rows.
+    await updateAcquisitionPolicy({ keepSavedMusic: false, cachePinsEnabled: false, storageQuotaBytes: 1 })
+    expect(await cacheUsage()).toMatchObject({ cachedFiles: 6, cachedBytes: 6 * MB, pinnedFiles: 2, pinnedBytes: 2 * MB })
+    expect(await evictCache()).toEqual({ files: 4, bytes: 4 * MB })
+    expect((await present(kept)).sort()).toEqual([recent.fileId, queued.fileId].sort())
+    expect(await db.select().from(cachePins)).toHaveLength(4)
 
     // An unrequested extra whose only tie is a save is also discarded when keepSavedMusic is off.
     const asked = await cached('Asked', 0)
@@ -381,12 +395,13 @@ describe('clearing the provider cache', () => {
     })
   })
 
-  it('clears saved cached files without includePinned when keepSavedMusic is off', async () => {
+  it('clears saved and unpinned playlist cached files without includePinned when keepSavedMusic is off, while sparing explicit cache pins', async () => {
     await db.delete(mediaFiles)
     await db.delete(likes)
     await db.delete(playlistItems)
     await db.delete(playbackSessions)
-    await updateAcquisitionPolicy({ keepSavedMusic: false })
+    await db.delete(cachePins)
+    await updateAcquisitionPolicy({ keepSavedMusic: false, cachePinsEnabled: true })
     try {
       const fan = await createUser()
       const savedLossy = await cached('Saved Mp3', 'provider:test', { lossless: false })
@@ -396,17 +411,21 @@ describe('clearing the provider cache', () => {
       const inPlaylist = await cached('Playlist Mp3', 'provider:test', { lossless: false })
       const [playlist] = await db.insert(playlists).values({ id: newId(), ownerId: fan.id, name: 'List' }).returning()
       await db.insert(playlistItems).values({ id: newId(), playlistId: playlist!.id, position: 0, recordingId: inPlaylist.recordingId })
+      const pinnedInPlaylist = await cached('Pinned Playlist Mp3', 'provider:test', { lossless: false })
+      const [pinnedPlaylist] = await db.insert(playlists).values({ id: newId(), ownerId: fan.id, name: 'Pinned List' }).returning()
+      await db.insert(playlistItems).values({ id: newId(), playlistId: pinnedPlaylist!.id, position: 0, recordingId: pinnedInPlaylist.recordingId })
+      await db.insert(cachePins).values({ userId: fan.id, entityType: 'playlist', entityId: pinnedPlaylist!.id })
 
       expect(await cacheUsage()).toMatchObject({
-        cachedFiles: 3, pinnedFiles: 1, lossyFiles: 2, lossyPinnedFiles: 1,
+        cachedFiles: 4, pinnedFiles: 1, lossyFiles: 3, lossyPinnedFiles: 1,
       })
 
       const cleared = await clearCache({ scope: 'all', includePinned: false })
-      expect(cleared.deletedFiles).toBe(2)
-      expect(await present([savedLossy.fileId, savedFlac.fileId, inPlaylist.fileId])).toEqual([inPlaylist.fileId])
+      expect(cleared.deletedFiles).toBe(3)
+      expect(await present([savedLossy.fileId, savedFlac.fileId, inPlaylist.fileId, pinnedInPlaylist.fileId])).toEqual([pinnedInPlaylist.fileId])
       expect(await db.select().from(likes).where(eq(likes.userId, fan.id))).toHaveLength(2)
     } finally {
-      await updateAcquisitionPolicy({ keepSavedMusic: true })
+      await updateAcquisitionPolicy({ keepSavedMusic: true, cachePinsEnabled: false })
     }
   })
 })

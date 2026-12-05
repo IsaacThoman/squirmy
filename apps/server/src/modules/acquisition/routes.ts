@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import {
-  AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
+  AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
   type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
   type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
@@ -13,6 +13,7 @@ import { requireAdmin, requireUser } from '../../lib/auth.js'
 import { hashToken } from '../../lib/crypto.js'
 import { AppError, badRequest, conflict, unauthorized } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { invalidate } from '../../realtime/index.js'
 import { addImportFile } from '../imports/index.js'
 import {
   completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
@@ -168,7 +169,20 @@ export async function acquisitionRoutes(app: FastifyInstance) {
 
   app.patch('/admin/acquisition/policy', async (request): Promise<AcquisitionPolicy> => {
     requireAdmin(request)
-    return updateAcquisitionPolicy(UpdateAcquisitionPolicy.parse(request.body))
+    const before = await getAcquisitionPolicy()
+    const updated = await updateAcquisitionPolicy(UpdateAcquisitionPolicy.parse(request.body))
+    if (before.cachePinsEnabled !== updated.cachePinsEnabled) {
+      await invalidate('all', [queryKeys.setupStatus(), queryKeys.cachePins()])
+    }
+    if (
+      before.keepSavedMusic !== updated.keepSavedMusic
+      || before.cachePinsEnabled !== updated.cachePinsEnabled
+      || before.storageQuotaBytes !== updated.storageQuotaBytes
+    ) {
+      await invalidate('admins', [queryKeys.admin()])
+      await evictWhenOver()
+    }
+    return updated
   })
 
   app.get('/admin/acquisition/jobs', async (request): Promise<AcquisitionJobList> => {
