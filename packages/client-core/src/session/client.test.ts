@@ -162,6 +162,7 @@ class FakeServer implements Held {
       const hello = payload as SessionHello
       this.hellos.push(hello)
       transport.deviceId = hello.device.id
+      transport.canPlay = hello.canPlay
       const lost = hello.detached && !this.own.has(hello.device.id)
       send({ ...this.greeting(hello.device.id), ...(lost ? { detachedEnded: this.ended } : {}) })
     } else if (event === 'time:sync') {
@@ -199,7 +200,15 @@ class FakeServer implements Held {
       }
       this.seen.add(envelope.commandId)
       const before = held.session
-      const next = reduceSession(before, { command: envelope.command, now: this.now(), commandId: envelope.commandId, deviceId: transport.deviceId })
+      const active = before.activeDeviceId
+      const activeDeviceAway = active !== null && active !== transport.deviceId && !this.devices().some(device => device.id === active)
+      const next = reduceSession(before, {
+        command: envelope.command,
+        now: this.now(),
+        commandId: envelope.commandId,
+        deviceId: transport.canPlay ? transport.deviceId : undefined,
+        activeDeviceAway,
+      })
       // The protocol acks before it broadcasts.
       send({ ok: true, version: next === before ? held.version : held.version + 1 })
       this.replace(held, next)
@@ -211,6 +220,7 @@ class FakeServer implements Held {
 class FakeTransport implements SessionTransport {
   connected = false
   deviceId: string | undefined
+  canPlay = true
   private epoch = 0
   private toServer: (() => void)[] = []
   private toClient: (() => void)[] = []
@@ -1570,6 +1580,26 @@ describe('SessionClient signal path', () => {
     context.client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
     await context.settle()
     expect(context.client.getSnapshot().signal?.delivery.local).toBe(true)
+  })
+
+  it('takes over and sends signal when starting playback while the previous active device is away', async () => {
+    const first = await playingHere()
+    first.transport.disconnect()
+
+    const second = setup({ server: first.server, id: WEB })
+    await second.settle()
+    expect(second.client.getSnapshot().away?.id).toBe(PHONE)
+
+    second.client.dispatch({ type: 'playTracks', tracks: seeds(3, 4), seed: 2 })
+    // Optimistically active right away while the server confirms.
+    expect(second.client.getSnapshot().isActiveDevice).toBe(true)
+    await second.settle()
+
+    const snapshot = second.client.getSnapshot()
+    expect(snapshot.isActiveDevice).toBe(true)
+    expect(snapshot.away).toBeNull()
+    expect(snapshot.signal).toMatchObject({ deviceId: WEB, entryId: snapshot.session.current!.id })
+    expect(first.server.signals.at(-1)!.entryId).toBe(snapshot.session.current!.id)
   })
 })
 
