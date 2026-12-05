@@ -253,6 +253,10 @@ extension Endpoint where Response == Ok {
   public static func unpin(_ kind: LibraryPinKind, _ entityId: String) -> Self {
     Endpoint("DELETE", "/me/pins/\(kind.rawValue)/\(segment(entityId))")
   }
+
+  /// Blocks a song for this user: it grays everywhere and never plays.
+  public static func blockTrack(_ trackId: String) -> Self { Endpoint("PUT", "/me/blocked-tracks/\(segment(trackId))") }
+  public static func unblockTrack(_ trackId: String) -> Self { Endpoint("DELETE", "/me/blocked-tracks/\(segment(trackId))") }
 }
 
 extension Endpoint where Response == UnlikeResponse {

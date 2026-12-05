@@ -62,6 +62,9 @@ struct EndpointTests {
   @Test func namesCacheEntriesWithoutTheToken() {
     #expect(Endpoint<Page<TrackSummary>>.likedTracks(limit: 50).cacheKey == "/me/likes/track?limit=50")
     #expect(Endpoint<Ok>.like(.track, "x").isCacheable == false)
+    #expect(Endpoint<Ok>.blockTrack("a b").method == "PUT")
+    #expect(Endpoint<Ok>.blockTrack("a b").path == "/me/blocked-tracks/a%20b")
+    #expect(Endpoint<Ok>.unblockTrack("x").method == "DELETE")
   }
 
   @Test func buildsArtworkAndStreamURLs() {
