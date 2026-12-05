@@ -59,7 +59,7 @@ const targetOptions: SelectOption<`${NormalizationTarget}`>[] = [
 
 const qualityOptions: SelectOption<StreamQuality>[] = [
   { value: 'original', label: 'Original' },
-  { value: 'high', label: 'High (AAC 256)' },
+  { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data saver' },
 ]
 

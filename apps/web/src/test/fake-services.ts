@@ -233,7 +233,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
@@ -294,6 +294,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jobs: vi.fn(async () => jobs),
       directories: vi.fn(async ({ path }: { path?: string } = {}) => ({
         path: path ?? '/home/alex', parent: '/home', directories: [{ name: 'Music', path: `${path ?? '/home/alex'}/Music` }],
+      })),
+      acquisitionUsage: vi.fn(async () => ({
+        cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
       })),
     },
     library: {
@@ -437,6 +440,10 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     acquisition: {
       providers: vi.fn(async () => list([])),
       policy: vi.fn(async () => policy),
+      clearCache: vi.fn(async () => ({
+        deletedFiles: 0, deletedBytes: 0,
+        usage: { cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 },
+      })),
       jobs: vi.fn(async () => list([])),
       acquireAlbum: vi.fn(async () => list([])),
     },

@@ -5,15 +5,19 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
 import { requireUser } from '../../lib/auth.js'
-import { assertFileAllowed } from '../catalog/explicit.js'
 import { forbidden, notFound, unauthorized } from '../../lib/errors.js'
+import { getServerSettings } from '../../lib/settings.js'
+import { assertFileAllowed } from '../catalog/explicit.js'
+import { resolveOne } from '../catalog/redirects.js'
 import { measureOnPlay } from '../loudness/index.js'
 import { streamSignal } from './files.js'
 import { buildPlaybackDescriptor, verifyStreamSignature } from './playback.js'
 import { isFragmented } from './profiles.js'
+import { selectFile } from './select.js'
 import { openStream } from './stream.js'
 
 const TrackParams = z.object({ id: Id })
+const DownloadQuery = z.object({ albumId: Id.optional() })
 const StreamParams = z.object({ fileId: Id, profile: StreamProfile.default('original') })
 const StreamQuery = z.object({
   exp: z.string().optional(),
@@ -58,6 +62,32 @@ async function stream(request: FastifyRequest, reply: FastifyReply) {
   return reply.send(response.body ?? undefined)
 }
 
+async function downloadTrack(request: FastifyRequest, reply: FastifyReply) {
+  const user = requireUser(request)
+  const { fileDownloads } = await getServerSettings()
+  if (fileDownloads === 'off') throw forbidden('File downloads are turned off on this server', 'file_downloads_disabled')
+  if (fileDownloads === 'admins' && user.role !== 'admin') throw forbidden('Only admins can download files on this server', 'file_downloads_disabled')
+  const { id } = TrackParams.parse(request.params)
+  const query = DownloadQuery.parse(request.query)
+  const [target, albumId] = await Promise.all([
+    resolveOne('recordings', id).then((resolved) => resolved ?? id),
+    query.albumId ? resolveOne('albums', query.albumId).then((resolved) => resolved ?? query.albumId) : undefined,
+  ])
+  const selection = await selectFile(target, { albumId, quality: 'original', originalOnly: true, userId: user.id })
+  if (!selection) throw notFound('No file of this track is available', 'not_available')
+  await assertFileAllowed(user.id, selection.file)
+  const response = await openStream(selection.file, 'original', {
+    range: request.headers.range,
+    ifRange: [request.headers['if-range']].flat()[0],
+    head: request.method === 'HEAD',
+    download: true,
+    intent: 'download',
+    userId: user.id,
+  })
+  reply.code(response.status).headers(response.headers)
+  return reply.send(response.body ?? undefined)
+}
+
 export async function streamingRoutes(app: FastifyInstance) {
   app.get('/tracks/:id/playback', async (request): Promise<PlaybackDescriptor> => {
     const user = requireUser(request)
@@ -65,6 +95,7 @@ export async function streamingRoutes(app: FastifyInstance) {
     return buildPlaybackDescriptor(user.id, id, PlaybackQuery.parse(request.query))
   })
 
+  app.route({ method: ['GET', 'HEAD'], url: '/tracks/:id/download', handler: downloadTrack })
   app.route({ method: ['GET', 'HEAD'], url: '/stream/:fileId', handler: stream })
   app.route({ method: ['GET', 'HEAD'], url: '/stream/:fileId/:profile', handler: stream })
 }

@@ -999,7 +999,13 @@ export class SessionClient {
   private rebase(): Session {
     let session = this.server?.session ?? createInitialSession()
     for (const pending of this.pending) {
-      session = reduceParsedSession(session, { command: pending.command, now: pending.at, commandId: pending.commandId, deviceId: this.playDeviceId() })
+      session = reduceParsedSession(session, {
+        command: pending.command,
+        now: pending.at,
+        commandId: pending.commandId,
+        deviceId: this.playDeviceId(),
+        activeDeviceAway: this.isAway(session.activeDeviceId),
+      })
     }
     return session
   }
@@ -1104,13 +1110,19 @@ export class SessionClient {
     }
   }
 
+  /** Whether `deviceId` is another device missing from the live list while this client is online. */
+  private isAway(deviceId: string | null): boolean {
+    return this.connection === 'online' && deviceId !== null && deviceId !== this.device.id
+      && !this.devices.some(device => device.id === deviceId)
+  }
+
   /**
    * The active device, when the session names one the live list leaves out. Only an online
    * client's list is current, so only it can tell. `previous` is kept while it says the same.
    */
   private away(previous: AwayDevice | null): AwayDevice | null {
     const id = this.local.activeDeviceId
-    if (this.connection !== 'online' || id === null || id === this.device.id || this.devices.some(device => device.id === id)) return null
+    if (!this.isAway(id) || id === null) return null
     const device = this.seen.get(id) ?? null
     return previous?.id === id && previous.device === device ? previous : { id, device }
   }

@@ -50,6 +50,10 @@ export type LibraryActions = {
   sharingEnabled: boolean
   /** Opens the dialog that makes a public link to an album, playlist or song. */
   share: (target: ShareTarget) => void
+  /** Whether this signed-in user may download original audio files to disk from the web app. */
+  canDownloadFiles: boolean
+  /** Downloads the original audio file of `track` to disk. */
+  downloadTrackFile: (track: TrackSummary) => Promise<void>
   /** Opens the new smart playlist dialog; the playlist opens once made. */
   newSmartPlaylist: () => void
   /** The user turned on star ratings (`showRatings`): songs' menus offer them, and smart playlists can use them. */

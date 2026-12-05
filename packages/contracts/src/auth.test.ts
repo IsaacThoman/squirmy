@@ -19,6 +19,13 @@ describe('setup status', () => {
     expect(SetupStatus.safeParse({ ...status, newAccounts: 'invite' }).success).toBe(false)
   })
 
+  it('defaults file downloads to off and validates the three modes', () => {
+    expect(SetupStatus.parse(status).fileDownloads).toBe('off')
+    expect(SetupStatus.parse({ ...status, fileDownloads: 'admins' }).fileDownloads).toBe('admins')
+    expect(SetupStatus.parse({ ...status, fileDownloads: 'all' }).fileDownloads).toBe('all')
+    expect(SetupStatus.safeParse({ ...status, fileDownloads: 'members' }).success).toBe(false)
+  })
+
   it('needs every field', () => {
     const { wantlistEnabled: _, ...partial } = status
     expect(SetupStatus.safeParse(partial).success).toBe(false)

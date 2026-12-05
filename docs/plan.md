@@ -176,7 +176,7 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 
 - Connect and login screens, with the token in SecureStore.
 - TanStack Query with a persisted cache; artwork is a URL plus color and placeholder.
-- A player engine wraps `expo-audio`, follows the session, and drives lock-screen controls.
+- A native audio engine (`modules/audio-engine`, Core Audio on iOS/tvOS and Media3 on Android) follows the session, plays gaplessly with EQ, crossfade and a true-peak limiter, and drives lock-screen controls.
 - A real devices sheet.
 - Offline downloads: files through `expo-file-system`, an index in `expo-sqlite`, and a Wi-Fi-only option.
 - Android keeps compiling through the existing fallbacks but is not a focus. Subsonic clients cover it.
