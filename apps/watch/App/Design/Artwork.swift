@@ -128,11 +128,24 @@ struct CoverView: View {
     .task(id: key) {
       guard let key, CoverMemory.images.object(forKey: key as NSString) == nil else { return }
       loaded = nil
-      guard let fetched = await app.artwork(artwork, points: points) else { return }
+      guard let fetched = await fetch() else { return }
       CoverMemory.images.setObject(fetched, forKey: key as NSString)
       withAnimation(.easeOut(duration: 0.2)) { loaded = fetched }
     }
     .accessibilityHidden(true)
+  }
+
+  /// The cover at the size drawn; failing that (offline), the nearest size a download keeps.
+  private func fetch() async -> UIImage? {
+    if let image = await app.artwork(artwork, points: points) { return image }
+    let scale = WKInterfaceDevice.current().screenScale
+    let asked = points * scale
+    let kept: [CGFloat] = [160, 300]
+    for pixels in kept.filter({ $0 > asked }) + kept.filter({ $0 <= asked }).reversed() {
+      if Task.isCancelled { return nil }
+      if let image = await app.artwork(artwork, points: pixels / scale) { return image }
+    }
+    return nil
   }
 
   private var shape: AnyShape {
