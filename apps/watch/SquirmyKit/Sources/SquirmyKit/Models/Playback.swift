@@ -190,13 +190,26 @@ public struct PlaybackQuery: Sendable, Hashable {
   public var codecs: [String]
   public var download: Bool
   public var intent: StreamIntent?
+  /**
+   * Asks for the server's fragmented MP4 transcodes (`containers=fmp4`): AAC in MP4 with exact
+   * gapless numbers. Only for downloads: the server sends a transcode it is still making without
+   * byte ranges, which AVPlayer refuses for MP4 (-11850) but plays for ADTS and MP3, so streams
+   * keep the classic profiles. A file on disk plays either way.
+   */
+  public var fragmented: Bool
 
-  public init(albumId: String? = nil, quality: StreamQuality = .original, codecs: [String] = PlaybackQuery.watchCodecs, download: Bool = false, intent: StreamIntent? = nil) {
+  public init(albumId: String? = nil, quality: StreamQuality = .original, codecs: [String] = PlaybackQuery.watchCodecs, download: Bool = false, intent: StreamIntent? = nil, fragmented: Bool = false) {
     self.albumId = albumId
     self.quality = quality
     self.codecs = codecs
     self.download = download
     self.intent = intent
+    self.fragmented = fragmented
+  }
+
+  /// A download: `quality`, fragmented MP4 for gapless numbers.
+  public static func download(albumId: String?, quality: StreamQuality) -> PlaybackQuery {
+    PlaybackQuery(albumId: albumId, quality: quality, download: true, intent: .download, fragmented: true)
   }
 
   /**

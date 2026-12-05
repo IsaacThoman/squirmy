@@ -55,6 +55,8 @@ struct EndpointTests {
     #expect(api.url(.search("rock + roll", limit: 5)).absoluteString == "https://music.test/root/api/v1/search?limit=5&q=rock%20%2B%20roll")
     let playback = api.url(.playback("t1", PlaybackQuery(albumId: "a1", quality: .high)))
     #expect(playback.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?albumId=a1&codecs=flac,alac,aac,mp3,wav,aiff&engine=native&quality=high")
+    let download = api.url(.playback("t1", .download(albumId: nil, quality: .high)))
+    #expect(download.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?codecs=flac,alac,aac,mp3,wav,aiff&containers=fmp4&download=true&engine=native&intent=download&quality=high")
   }
 
   @Test func namesCacheEntriesWithoutTheToken() {

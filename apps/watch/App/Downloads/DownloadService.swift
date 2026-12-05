@@ -255,7 +255,7 @@ final class DownloadService {
   private func start(_ ref: TrackRef, cache: ResponseCache, renewals: Int = 0) {
     resolving.insert(ref.key)
     index.started(ref)
-    let query = PlaybackQuery(albumId: ref.albumId, quality: settings.downloadQuality, download: true, intent: .download)
+    let query = PlaybackQuery.download(albumId: ref.albumId, quality: settings.downloadQuality)
     Task { [weak self] in
       do {
         let descriptor = try await cache.api.call(.playback(ref.trackId, query))

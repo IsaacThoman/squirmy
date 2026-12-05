@@ -223,6 +223,7 @@ extension Endpoint where Response == PlaybackDescriptor {
       "albumId": query.albumId,
       "quality": query.quality.rawValue,
       "codecs": query.codecs.joined(separator: ","),
+      "containers": query.fragmented ? "fmp4" : nil,
       "engine": "native",
       "download": query.download ? "true" : nil,
       "intent": query.intent?.rawValue,
