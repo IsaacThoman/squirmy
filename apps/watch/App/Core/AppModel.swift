@@ -57,6 +57,9 @@ final class AppModel {
   @ObservationIgnored private var pairingTask: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var statusTask: Task<Void, Never>?
+  @ObservationIgnored private var launchTask: Task<Void, Never>?
+  /// The phone's commands being carried out, one after another.
+  @ObservationIgnored private var commandTask: Task<Void, Never>?
   @ObservationIgnored private let nowPlaying = NowPlayingPublisher()
 
   init() {
@@ -72,24 +75,19 @@ final class AppModel {
       guard let self else { return }
       if path != .offline { self.socket?.reconnectNow() }
     }
-    phone.onDownloadAdd = { [weak self] kind, id, title, key in
-      guard let self, self.account?.key == key else { return }
-      Task { try? await self.downloads.add(kind, id, title: title) }
-    }
-    phone.onDownloadRemove = { [weak self] kind, id, key in
-      guard let self, self.account?.key == key else { return }
-      self.downloads.remove(kind, id)
-    }
-    phone.onSignOut = { [weak self] key in
-      // A watch the phone signed in follows the phone signing out.
-      guard let self, let account = self.account, account.key == key, account.method == .phone else { return }
-      Task { await self.signOut() }
-    }
+    phone.onCommand = { [weak self] command in self?.receive(command) }
     phone.start()
   }
 
-  /// Restores the saved account, or applies the DEBUG launch hooks. Call once at launch.
+  /// Restores the saved account, or applies the DEBUG launch hooks. The window calls it as it
+  /// appears, and so does anything the system woke the app for without one; it runs once.
   func launch() async {
+    let task = launchTask ?? Task { await restore() }
+    launchTask = task
+    await task.value
+  }
+
+  private func restore() async {
     #if DEBUG
       if await TestHooks.apply(to: self) { return }
     #endif
@@ -97,7 +95,42 @@ final class AppModel {
       start(saved.account, token: saved.token)
     } else {
       phase = .signedOut
+      sendPhoneStatus()
     }
+  }
+
+  // MARK: The iPhone
+
+  private func receive(_ command: PhoneCommand) {
+    let previous = commandTask
+    commandTask = Task { [weak self] in
+      await previous?.value
+      await self?.carryOut(command)
+    }
+  }
+
+  private func carryOut(_ command: PhoneCommand) async {
+    // The command may be what launched the app: the account comes first.
+    await launch()
+    guard let account else { return phone.hold(command) }
+    // Another account's requests are not for this watch.
+    guard account.key == command.accountKey else { return }
+    switch command.action {
+    case .download(let kind, let id, let title): downloads.request(kind, id, title: title)
+    case .removeDownload(let kind, let id): downloads.remove(kind, id)
+    // A watch the phone signed in follows the phone signing out.
+    case .signOut: if account.method == .phone { await signOut() }
+    }
+  }
+
+  /// Woken in the background for what the iPhone queued: returns once it is taken and acted on.
+  func receiveFromPhone() async {
+    await launch()
+    await phone.delivered()
+    await commandTask?.value
+    await downloads.listsRead(within: .seconds(10))
+    // A moment for the status to reach the phone and the downloads' index the disk.
+    try? await Task.sleep(for: .seconds(2))
   }
 
   // MARK: Connection
@@ -244,6 +277,9 @@ final class AppModel {
     user = auth.user
     signIn = .idle
     start(account, token: auth.token)
+    for command in phone.takeWaiting(accountKey: account.key) {
+      if case .download(let kind, let id, let title) = command.action { downloads.request(kind, id, title: title) }
+    }
     Haptics.success()
   }
 
@@ -378,6 +414,7 @@ final class AppModel {
     tearDown(wipe: true)
     accounts.wipe()
     settings.reset()
+    phone.reset()
     await ArtworkLoader.shared.clear()
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     try? FileManager.default.removeItem(at: support.appendingPathComponent("Downloads"))

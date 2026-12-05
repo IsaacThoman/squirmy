@@ -10,6 +10,8 @@
    * - `SQUIRMY_TWO_FACTOR_CODE` answers the two-factor question that sign-in asks.
    * - `SQUIRMY_PAIR=1` with `SQUIRMY_SERVER` alone starts a pairing code instead.
    * - `SQUIRMY_ROUTE=<name>` opens a screen once signed in (names in `Route` and the README).
+   * - `SQUIRMY_PHONE=sign-in` signs in through the paired iPhone, if signed out;
+   *   `SQUIRMY_PHONE=wake` wakes it and moves playback there.
    * - `SQUIRMY_FOREGROUND_DOWNLOADS=1` runs downloads in-process (see `DownloadService`).
    */
   enum TestHooks {
@@ -19,6 +21,7 @@
       let environment = ProcessInfo.processInfo.environment
       if environment["SQUIRMY_RESET"] == "1" { await app.reset() }
       if let route = environment["SQUIRMY_ROUTE"].flatMap(Route.init) { app.route = route }
+      if let action = environment["SQUIRMY_PHONE"] { Task { await phone(action, app) } }
       if environment["SQUIRMY_PAIR"] == "1", let server = environment["SQUIRMY_SERVER"] {
         await app.startPairing(server: server)
         return false
@@ -27,7 +30,7 @@
         return false
       }
       let saved = AccountStore().load()
-      if let saved, Account.origin(saved.account.serverURL) == AppModel.serverURL(server).map(Account.origin), saved.account.username == username {
+      if let saved, serverRoot(saved.account.serverURL) == AppModel.serverURL(server).map(serverRoot), saved.account.username == username {
         return false
       }
       await app.signIn(server: server, username: username, password: password)
@@ -36,6 +39,20 @@
       }
       if case .failed(let message) = app.signIn { print("SQUIRMY_SERVER sign-in failed: \(message)") }
       return app.phase == .ready
+    }
+
+    @MainActor
+    private static func phone(_ action: String, _ app: AppModel) async {
+      await app.launch()
+      switch action {
+      case "sign-in":
+        if app.phase == .signedOut { await app.signInWithPhone() }
+      case "wake":
+        for _ in 0..<100 where app.phase != .ready || app.connection != .online { try? await Task.sleep(for: .milliseconds(200)) }
+        await app.playOnPhone()
+      default:
+        print("SQUIRMY_PHONE: unknown action \(action)")
+      }
     }
   }
 #endif

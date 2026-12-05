@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Observation
 import WatchConnectivity
 
@@ -28,11 +29,15 @@ final class PhoneLink: NSObject {
   private(set) var isCompanionInstalled = false
   private(set) var context: PhoneContext?
 
-  @ObservationIgnored var onDownloadAdd: ((DownloadKind, String, String, String) -> Void)?
-  @ObservationIgnored var onDownloadRemove: ((DownloadKind, String, String) -> Void)?
-  /// The phone signed out of this account key.
-  @ObservationIgnored var onSignOut: ((String) -> Void)?
+  /// A download request or sign-out from the phone, each once and never an older one after a newer.
+  @ObservationIgnored var onCommand: ((PhoneCommand) -> Void)?
   @ObservationIgnored private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
+  @ObservationIgnored private var inbox = PhoneLink.savedInbox()
+  /// The latest `watch.status`: sent again when the session activates, in case it was not yet.
+  @ObservationIgnored private var status: [String: Any]?
+
+  private static let inboxKey = "phoneInbox"
+  fileprivate static let logger = Logger(subsystem: "squirmy", category: "phone")
 
   enum LinkError: Error, LocalizedError {
     case unreachable
@@ -85,51 +90,115 @@ final class PhoneLink: NSObject {
 
   /// `watch.status`, as the latest application context.
   func sendStatus(signedIn: Bool, account: Account?, deviceId: String, downloads: [[String: Any]], storageBytes: Int64) {
-    guard let session, session.activationState == .activated else { return }
     var status: [String: Any] = ["t": "watch.status", "signedIn": signedIn, "deviceId": deviceId, "downloads": downloads, "storageBytes": storageBytes]
     if let account {
       status["accountKey"] = account.key
       status["serverUrl"] = account.serverURL.absoluteString
       status["username"] = account.username
     }
-    try? session.updateApplicationContext(status)
+    self.status = status
+    publishStatus()
+  }
+
+  private func publishStatus() {
+    guard let session, session.activationState == .activated, let status else { return }
+    do {
+      try session.updateApplicationContext(status)
+    } catch {
+      Self.logger.error("couldn’t send watch.status: \(error.localizedDescription, privacy: .public)")
+    }
   }
 
   private func send(_ message: [String: Any]) async throws -> [String: Any] {
-    guard let session, session.activationState == .activated, session.isReachable else { throw LinkError.unreachable }
+    guard let session else { throw LinkError.unreachable }
+    // Just launched, the session may still be activating or not have found the phone yet.
+    await wait(upTo: .seconds(3)) { session.activationState == .activated && session.isReachable }
+    guard session.activationState == .activated, session.isReachable else { throw LinkError.unreachable }
+    let type = message["t"] as? String ?? ""
+    Self.logger.log("asking the phone: \(type, privacy: .public)")
+    // WatchConnectivity answers on its own queue: the handlers must not be bound to the main actor.
     let answer: SendableDictionary = try await withCheckedThrowingContinuation { continuation in
-      session.sendMessage(message, replyHandler: { reply in
+      session.sendMessage(message, replyHandler: { @Sendable reply in
         continuation.resume(returning: SendableDictionary(reply))
-      }, errorHandler: { _ in
+      }, errorHandler: { @Sendable error in
+        PhoneLink.logger.error("\(type, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         continuation.resume(throwing: LinkError.unreachable)
       })
     }
     let reply = answer.value
-    if reply["ok"] as? Bool == false { throw LinkError.refused(reply["error"] as? String ?? "unavailable") }
+    if reply["ok"] as? Bool == false {
+      let reason = reply["error"] as? String ?? "unavailable"
+      Self.logger.log("\(type, privacy: .public) refused: \(reason, privacy: .public)")
+      throw LinkError.refused(reason)
+    }
+    Self.logger.log("\(type, privacy: .public) answered")
     return reply
+  }
+
+  /// Waits until everything the phone sent has been handed over: a background launch for it ends after this.
+  func delivered(within limit: Duration = .seconds(15)) async {
+    guard let session else { return }
+    await wait(upTo: limit) { session.activationState == .activated && !session.hasContentPending }
+  }
+
+  private func wait(upTo limit: Duration, until condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + limit
+    while !condition(), ContinuousClock.now < deadline, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+  }
+
+  // MARK: Commands waiting for a sign-in
+
+  /// Keeps a command that arrived while the watch was signed out (see `PhoneInbox.hold`).
+  func hold(_ command: PhoneCommand) {
+    inbox.hold(command)
+    saveInbox()
+  }
+
+  /// The downloads asked for while signed out, now that `accountKey` signed in.
+  func takeWaiting(accountKey: String) -> [PhoneCommand] {
+    let commands = inbox.release(accountKey: accountKey)
+    saveInbox()
+    return commands
+  }
+
+  private static func savedInbox() -> PhoneInbox {
+    UserDefaults.standard.data(forKey: inboxKey).flatMap { try? JSONDecoder().decode(PhoneInbox.self, from: $0) } ?? PhoneInbox()
+  }
+
+  private func saveInbox() {
+    if let data = try? JSONEncoder().encode(inbox) { UserDefaults.standard.set(data, forKey: Self.inboxKey) }
+  }
+
+  /// Forgets what waited and what was taken (the DEBUG `SQUIRMY_RESET`).
+  func reset() {
+    inbox = PhoneInbox()
+    UserDefaults.standard.removeObject(forKey: Self.inboxKey)
   }
 
   // MARK: Phone → watch
 
   fileprivate func received(_ message: [String: Any]) {
-    switch message["t"] as? String {
-    case "phone.context":
+    let type = message["t"] as? String ?? ""
+    if type == "phone.context" {
       context = PhoneContext(
         signedIn: message["signedIn"] as? Bool ?? false, accountKey: message["accountKey"] as? String,
         serverURL: (message["serverUrl"] as? String).flatMap(URL.init(string:)), userId: message["userId"] as? String,
         username: message["username"] as? String, deviceId: message["deviceId"] as? String, deviceName: message["deviceName"] as? String
       )
-      if context?.signedIn == false, let key = message["accountKey"] as? String { onSignOut?(key) }
-    case "download.add":
-      guard let kind = (message["kind"] as? String).flatMap(DownloadKind.init(rawValue:)), let id = message["id"] as? String, let key = message["accountKey"] as? String else { return }
-      onDownloadAdd?(kind, id, message["title"] as? String ?? "", key)
-    case "download.remove":
-      guard let kind = (message["kind"] as? String).flatMap(DownloadKind.init(rawValue:)), let id = message["id"] as? String, let key = message["accountKey"] as? String else { return }
-      onDownloadRemove?(kind, id, key)
-    case "signOut":
-      if let key = message["accountKey"] as? String { onSignOut?(key) }
-    default: break
+      Self.logger.log("phone.context: signed in \(self.context?.signedIn == true, privacy: .public)")
+      return
     }
+    guard let command = PhoneCommand(message: message) else {
+      Self.logger.error("ignored a message from the phone: \(type, privacy: .public)")
+      return
+    }
+    guard inbox.accept(command) else {
+      Self.logger.log("\(type, privacy: .public) already taken")
+      return
+    }
+    saveInbox()
+    Self.logger.log("\(type, privacy: .public) received")
+    onCommand?(command)
   }
 
   fileprivate func refresh() {
@@ -145,6 +214,7 @@ extension PhoneLink: WCSessionDelegate {
     let sendable = SendableDictionary(context)
     Task { @MainActor [weak self] in
       self?.refresh()
+      self?.publishStatus()
       if !sendable.value.isEmpty { self?.received(sendable.value) }
     }
   }

@@ -44,6 +44,11 @@ public struct DownloadCollection: Codable, Sendable, Hashable, Identifiable {
   public var syncedAt: Date?
   /// Cache keys of the pages pinned for it (its album or playlist page).
   public var pinnedKeys: [String]
+  /// Why the server would not give its song list, for one asked for and not read yet.
+  public var listError: String?
+
+  /// Asked for (by the iPhone), its song list not read yet: the watch reads it when it can.
+  public var isAwaitingList: Bool { syncedAt == nil && tracks.isEmpty }
 
   public var id: String { Self.id(kind, entityId) }
   public static func id(_ kind: DownloadKind, _ entityId: String) -> String { "\(kind.rawValue):\(entityId)" }
@@ -167,8 +172,16 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   /// Bytes of every saved song.
   public var totalBytes: Int64 { files.values.reduce(0) { $0 + $1.bytes } }
 
+  /// The collections whose song lists are still to be read.
+  public var awaitingList: [DownloadCollection] {
+    orderedCollections.reversed().filter { $0.isAwaitingList && $0.listError == nil }
+  }
+
   public func progress(of collectionId: String) -> CollectionProgress? {
     guard let collection = collections[collectionId] else { return nil }
+    if collection.isAwaitingList {
+      return CollectionProgress(done: 0, total: 0, bytes: 0, state: collection.listError == nil ? .queued : .failed, unavailable: 0, fraction: 0)
+    }
     var done = 0
     var bytes: Int64 = 0
     var unavailable = 0
@@ -232,6 +245,27 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     return collectGarbage()
   }
 
+  /**
+   * Keeps a collection asked for before its song list can be read (a request from the iPhone that
+   * arrived offline, say), so it is not lost: it shows as waiting until `put` brings the list.
+   * One already held is left as it is.
+   */
+  public mutating func request(_ kind: DownloadKind, _ entityId: String, title: String) {
+    let id = DownloadCollection.id(kind, entityId)
+    if collections[id] != nil {
+      collections[id]?.listError = nil
+      return
+    }
+    collections[id] = DownloadCollection(kind: kind, entityId: entityId, title: title)
+    order.insert(id, at: 0)
+  }
+
+  /// The server will not give a requested collection's songs (gone, or not the user's to see).
+  public mutating func refusedList(_ collectionId: String, message: String) {
+    guard collections[collectionId]?.isAwaitingList == true else { return }
+    collections[collectionId]?.listError = message
+  }
+
   /// Removes a collection; returns the file names to delete.
   @discardableResult
   public mutating func remove(_ kind: DownloadKind, _ entityId: String) -> [String] {
@@ -275,7 +309,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
 
   /// Whether anything is left to fetch now or later.
   public var hasWork: Bool {
-    pending.values.contains { if case .unavailable = $0 { false } else { true } }
+    !awaitingList.isEmpty || pending.values.contains { if case .unavailable = $0 { false } else { true } }
   }
 
   // MARK: Progress
@@ -331,8 +365,9 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     for (key, state) in pending { if case .downloading = state { pending[key] = .queued } }
   }
 
-  /// Retries every failed or refused song now.
+  /// Retries every failed or refused song (and song list) now.
   public mutating func retryFailed() {
+    for id in collections.keys { collections[id]?.listError = nil }
     for (key, state) in pending {
       switch state {
       case .failed, .unavailable: pending[key] = .queued

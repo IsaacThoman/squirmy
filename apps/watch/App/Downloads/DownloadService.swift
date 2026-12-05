@@ -36,6 +36,9 @@ final class DownloadService {
   @ObservationIgnored private let network: NetworkMonitor
   @ObservationIgnored private var transfers: [String: Transfer] = [:]
   @ObservationIgnored private var resolving = Set<String>()
+  /// Requested collections whose song lists are being read, and when a failed read is due again.
+  @ObservationIgnored private var reading = Set<String>()
+  @ObservationIgnored private var listRetries: [String: (attempts: Int, at: Date)] = [:]
   @ObservationIgnored private var retryTimer: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private lazy var session: URLSession = makeSession()
@@ -77,13 +80,17 @@ final class DownloadService {
       return index.summary(TrackRef(trackId: trackId, albumId: albumId)) ?? index.file(trackId: trackId, albumId: albumId).flatMap { index.summary($0.ref) }
     }
     Task { await ArtworkLoader.shared.setKeptDirectory(artworkDirectory) }
+    // Known before the session exists: one relaunched for finished downloads delivers them at once.
+    transfers = saved
     // Transfers the system still runs carry on; the rest start again.
     session.getAllTasks { [weak self] tasks in
       let running = Set(tasks.map(\.taskIdentifier))
       Task { @MainActor [weak self] in
         guard let self else { return }
-        self.transfers = saved.filter { running.contains($0.value.taskId) }
-        for (key, _) in saved where self.transfers[key] == nil { self.index.requeue(self.ref(key)) }
+        for (key, transfer) in saved where !running.contains(transfer.taskId) && self.transfers[key]?.taskId == transfer.taskId {
+          self.transfers[key] = nil
+          self.index.requeue(self.ref(key))
+        }
         for task in tasks where !self.transfers.values.contains(where: { $0.taskId == task.taskIdentifier }) { task.cancel() }
         self.measure()
         self.pump()
@@ -97,6 +104,8 @@ final class DownloadService {
     session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
     transfers = [:]
     resolving = []
+    reading = []
+    listRetries = [:]
     retryTimer?.cancel()
     if wipe, let folder = accountFolder { try? FileManager.default.removeItem(at: folder) }
     account = nil
@@ -133,6 +142,25 @@ final class DownloadService {
     Haptics.success()
   }
 
+  /**
+   * Downloads a collection the iPhone asked for. Unlike `add` it cannot fail: the request is kept
+   * (and shows as waiting) until the watch can read the songs, offline now or woken briefly in
+   * the background.
+   */
+  func request(_ kind: DownloadKind, _ id: String, title: String) {
+    guard account != nil else { return }
+    index.request(kind, id, title: title)
+    listRetries[DownloadCollection.id(kind, id)] = nil
+    changed()
+    pump()
+  }
+
+  /// Waits until the song lists being read now are in, for at most `limit`.
+  func listsRead(within limit: Duration) async {
+    let deadline = ContinuousClock.now + limit
+    while !reading.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(200)) }
+  }
+
   func remove(_ kind: DownloadKind, _ id: String) {
     let pinned = index.collection(kind, id)?.pinnedKeys ?? []
     let deleted = index.remove(kind, id)
@@ -162,9 +190,39 @@ final class DownloadService {
   }
 
   func retryFailed() {
+    listRetries = [:]
     index.retryFailed()
     changed()
     pump()
+  }
+
+  private func readRequested() {
+    let now = Date()
+    for waiting in index.awaitingList where !reading.contains(waiting.id) && (listRetries[waiting.id]?.at ?? .distantPast) <= now {
+      reading.insert(waiting.id)
+      Task { [weak self] in await self?.readRequested(waiting) }
+    }
+  }
+
+  private func readRequested(_ waiting: DownloadCollection) async {
+    defer { reading.remove(waiting.id) }
+    do {
+      let read = try await readCollection(waiting.kind, waiting.entityId, title: waiting.title)
+      // Removed, or the account left, while it was read.
+      guard index.collections[waiting.id] != nil else { return }
+      listRetries[waiting.id] = nil
+      apply(read.0, summaries: read.1)
+    } catch {
+      let apiError = error.asAPIError
+      if apiError.isRefusal && !apiError.isUnauthorized {
+        index.refusedList(waiting.id, message: apiError.userMessage)
+        changed()
+      } else {
+        let attempts = (listRetries[waiting.id]?.attempts ?? 0) + 1
+        listRetries[waiting.id] = (attempts, Date().addingTimeInterval(min(30 * 60, 30 * pow(2, Double(attempts - 1)))))
+        scheduleRetry()
+      }
+    }
   }
 
   // MARK: Reading collections
@@ -236,6 +294,8 @@ final class DownloadService {
   /// Starts as many songs as the policy and the concurrency allow.
   func pump() {
     guard account != nil, let cache else { return }
+    // A song list is small: it is read on any connection, and the songs follow the download policy.
+    if network.isOnline { readRequested() }
     let waiting = index.hasWork
     if !network.isOnline {
       pausedReason = waiting ? .offline : nil
@@ -352,7 +412,8 @@ final class DownloadService {
 
   private func scheduleRetry() {
     retryTimer?.cancel()
-    guard let at = index.nextRetry else { return }
+    let lists = index.awaitingList.compactMap { listRetries[$0.id]?.at }
+    guard let at = (lists + [index.nextRetry].compactMap { $0 }).min() else { return }
     let delay = max(1, at.timeIntervalSinceNow)
     retryTimer = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))

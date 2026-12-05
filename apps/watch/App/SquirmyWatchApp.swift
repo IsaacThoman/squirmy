@@ -20,9 +20,13 @@ struct SquirmyWatchApp: App {
       default: break
       }
     }
-    .backgroundTask(.urlSession(DownloadService.sessionIdentifier)) { _ in
-      // The system relaunched the app for finished downloads: the service's session picks them up.
-      await MainActor.run { app.downloads.pump() }
+    .backgroundTask(.urlSession(DownloadService.sessionIdentifier)) { @MainActor _ in
+      // The system relaunched the app for finished downloads: the account's session picks them up.
+      await app.launch()
+      app.downloads.pump()
+    }
+    .backgroundTask(.watchConnectivity) { @MainActor in
+      await app.receiveFromPhone()
     }
   }
 }

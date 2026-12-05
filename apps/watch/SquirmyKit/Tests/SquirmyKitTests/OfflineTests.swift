@@ -118,6 +118,38 @@ struct OfflineIndexTests {
     #expect(index.nextToDownload(limit: 5) == [ref(1)])
   }
 
+  @Test func keepsARequestUntilItsSongListIsRead() throws {
+    var index = OfflineIndex()
+    index.request(.album, "a", title: "A")
+    #expect(index.isDownloaded(.album, "a"))
+    #expect(index.progress(of: "album:a")?.state == .queued)
+    #expect(index.progress(of: "album:a")?.fraction == 0)
+    #expect(index.awaitingList.map(\.id) == ["album:a"])
+    #expect(index.hasWork)
+    let restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    #expect(restored.awaitingList.map(\.id) == ["album:a"])
+    index.put(DownloadCollection(kind: .album, entityId: "a", title: "A", tracks: [ref(1)], syncedAt: Date()))
+    #expect(index.awaitingList.isEmpty)
+    #expect(index.nextToDownload(limit: 5) == [ref(1)])
+    // Asking again for one already held leaves it as it is.
+    index.request(.album, "a", title: "Other")
+    #expect(index.collection(.album, "a")?.title == "A")
+    #expect(index.collection(.album, "a")?.tracks == [ref(1)])
+  }
+
+  @Test func showsARequestTheServerRefusedAsFailedUntilRetried() {
+    var index = OfflineIndex()
+    index.request(.mix, "m", title: "Mix")
+    index.refusedList("mix:m", message: "Gone")
+    #expect(index.progress(of: "mix:m")?.state == .failed)
+    #expect(index.awaitingList.isEmpty)
+    #expect(!index.hasWork)
+    index.retryFailed()
+    #expect(index.awaitingList.map(\.id) == ["mix:m"])
+    index.remove(.mix, "m")
+    #expect(index.orderedCollections.isEmpty)
+  }
+
   @Test func playsAFileWithoutItsSignedURL() throws {
     let saved = file(1)
     #expect(saved.source.url == "")

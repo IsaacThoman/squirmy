@@ -11,18 +11,12 @@ struct Account: Codable, Sendable, Hashable {
   /// How it signed in: through the phone, a pairing code, or a password.
   var method: SignInMethod
 
-  /// `accountKey` of the WatchConnectivity protocol: server origin + "|" + user id.
-  var key: String { "\(Account.origin(serverURL))|\(userId)" }
+  /// `accountKey` of the WatchConnectivity protocol, as the iPhone app writes it: server address + "|" + user id.
+  var key: String { accountKey(serverURL: serverURL, userId: userId) }
 
   /// A folder name for the account's caches and downloads.
   var folderName: String {
     key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? userId
-  }
-
-  static func origin(_ url: URL) -> String {
-    var origin = "\(url.scheme ?? "https")://\(url.host ?? "")"
-    if let port = url.port { origin += ":\(port)" }
-    return origin
   }
 }
 
