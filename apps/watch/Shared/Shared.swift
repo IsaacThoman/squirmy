@@ -4,7 +4,8 @@ import Foundation
 enum SquirmyShared {
   static let launchURL = "squirmy-watch://"
   /// The App Group the app and the widgets share (`App/SquirmyWatch.entitlements`, `Widgets/SquirmyWatchWidgets.entitlements`).
-  static let appGroup = "group.com.isaacthoman.squirmy.watch"
+  /// Read from each target's Info.plist, which the iPhone app's config plugin renames along with the entitlements.
+  static let appGroup = Bundle.main.object(forInfoDictionaryKey: "SquirmyAppGroup") as? String ?? "group.com.isaacthoman.squirmy.watch"
 
   /// The shared folder; nil when the build has no App Group (then widgets show their placeholder).
   static var container: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) }
