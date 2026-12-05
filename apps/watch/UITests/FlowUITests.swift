@@ -270,7 +270,8 @@ final class FlowUITests: XCTestCase {
   /// Search: typing into the field, the results, a song played from them.
   @MainActor private func searchFlow() throws {
     let app = launch(route: "search")
-    let field = app.searchFields.firstMatch
+    // `.searchable` on watchOS is a text field labelled with its prompt.
+    let field = app.textFields["Search"]
     XCTAssertTrue(field.waitForExistence(timeout: 30))
     pause(1.5)
     field.tap()

@@ -68,7 +68,8 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 | `TEST_RUNNER_SQUIRMY_PAIRED_PHONE=1` | the `PairingUITests`, on a watch simulator paired with an iPhone one (below) |
 
 `UITests/BrowseUITests.swift` needs the same three variables and covers browsing: an album from the Library,
-played; a search, its See All and a song from it; a download from an album's page, listed in Downloads, and a
+played; a search typed into the field (the system keyboard: `.searchable` is a text field labelled "Search"),
+its See All and a song from it; a download from an album's page, listed in Downloads, and a
 swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches for (default "Pale") and
 `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` the album it downloads (default the demo library's "Afterglow Drive").
 Tests name albums, artists and songs by title and look their ids up over the API (`UITests/TestServer.swift`), so
@@ -106,6 +107,13 @@ symbol (the close buttons) take the symbol's name as their identifier on watchOS
 `UITests/PlayerSystemTourUITests.swift` does the same for Playing Next, the output page, lyrics, settings,
 onboarding and Now Playing's Always On and volume states. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>`
 draws it at another text size and `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=queue,devices,…` takes only some parts.
+
+`UITests/FlowUITests.swift` walks whole flows as a person would, for screen recordings: only when
+`TEST_RUNNER_SQUIRMY_FLOW=launch,player,menu,queue,devices,home,album,artist,library,search,downloads,offline,signin`
+(any of them) is set. `TEST_RUNNER_SQUIRMY_FLOW_MARKS=<file>` gets each flow's start and end time, to cut a
+recording (`xcrun simctl io <watch> recordVideo`) into one clip per flow; with `TEST_RUNNER_SQUIRMY_SHOTS` it also
+takes screenshots. `offline` needs the server stopped after `downloads`; `devices` needs
+`TEST_RUNNER_SQUIRMY_DEVICE`.
 
 On watchOS a `confirmationDialog` button drops its `accessibilityIdentifier`, so tests find those by label, and a
 parent's identifier replaces its children's unless the parent is `.accessibilityElement(children: .contain)`.

@@ -83,7 +83,7 @@ private struct ArtistSections: View {
             .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: artist.id)))
           }
           if artist.topTracks.count > topSongs {
-            SeeAllLink(route: .browse(.artistSongs(artist.id)), subject: "top songs").listRowBackground(Color.clear)
+            SeeAllLink(route: .browse(.artistSongs(artist.id)), subject: "top songs")
           }
         } header: { BrowseHeader(title: "Top Songs") }
       }
@@ -92,7 +92,7 @@ private struct ArtistSections: View {
         Section {
           ForEach(section.items.prefix(releases)) { albumRow($0) }
           if section.total > releases || section.items.count > releases {
-            SeeAllLink(route: .browse(.artistReleases(artist.id, section.key)), subject: section.title).listRowBackground(Color.clear)
+            SeeAllLink(route: .browse(.artistReleases(artist.id, section.key)), subject: section.title)
           }
         } header: { BrowseHeader(title: section.title) }
       }
@@ -105,7 +105,7 @@ private struct ArtistSections: View {
             .actionMenu(.artist(similar))
           }
           if artist.similar.count > releases {
-            SeeAllLink(route: .browse(.similarArtists(artist.id)), subject: "similar artists").listRowBackground(Color.clear)
+            SeeAllLink(route: .browse(.similarArtists(artist.id)), subject: "similar artists")
           }
         } header: { BrowseHeader(title: "Similar Artists") }
       }

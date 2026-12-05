@@ -133,7 +133,12 @@ struct CoverView: View {
     .saturation(faded ? 0 : 1)
     // Again when the connection comes back: a cover that failed offline loads by itself.
     .task(id: TaskKey(cover: key, offline: app.isOffline)) {
-      guard let key, CoverMemory.images.object(forKey: key as NSString) == nil, loadedKey != key || loaded == nil else { return }
+      guard let key, loadedKey != key || loaded == nil else { return }
+      // Another row with the same cover may have loaded it after this one was drawn: show it.
+      if let kept = CoverMemory.images.object(forKey: key as NSString) {
+        if loadedKey != key { loaded = kept; loadedKey = key }
+        return
+      }
       // A request can fail while the server is busy or the watch changes network: try a few
       // times rather than leave the blur up until the row is scrolled away and back.
       for wait in [1.5, 4.0, 10.0] {

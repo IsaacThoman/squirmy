@@ -72,7 +72,7 @@ private struct AlbumSongs: View {
             .actionMenu(.album(other))
           }
           if more.albums.count > 4 {
-            SeeAllLink(route: .artist(more.artist.id), label: "See All", subject: "by \(more.artist.name)").listRowBackground(Color.clear)
+            SeeAllLink(route: .artist(more.artist.id), label: "See All", subject: "by \(more.artist.name)")
           }
         } header: {
           BrowseHeader(title: "More by \(more.artist.name)")

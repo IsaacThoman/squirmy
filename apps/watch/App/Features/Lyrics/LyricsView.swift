@@ -260,7 +260,7 @@ private struct LyricLineView: View {
       let end = Double(max(word.endMs, word.startMs + 1))
       let progress = min(1, max(0, (position - start) / (end - start)))
       let opacity = 0.38 + 0.62 * progress
-      return text + Text(word.text).foregroundStyle(.white.opacity(opacity))
+      return Text("\(text)\(Text(word.text).foregroundStyle(.white.opacity(opacity)))")
     }
   }
 }

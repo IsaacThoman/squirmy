@@ -37,7 +37,7 @@ final class PhoneLink: NSObject {
   @ObservationIgnored private var status: [String: Any]?
 
   private static let inboxKey = "phoneInbox"
-  fileprivate static let logger = Logger(subsystem: "squirmy", category: "phone")
+  fileprivate nonisolated static let logger = Logger(subsystem: "squirmy", category: "phone")
 
   enum LinkError: Error, LocalizedError {
     case unreachable

@@ -31,7 +31,6 @@ final class NowPlayingPublisher {
       }
       return
     }
-    let session = snapshot.session
     let value = SharedNowPlaying(
       title: summary.title, artist: summary.artistCredit, album: summary.album?.title, playing: app.playingNow,
       playsHere: app.playsHere, deviceName: app.playsHere ? nil : app.remoteDevice?.name, durationMs: current.durationMs,

@@ -51,10 +51,19 @@ final class BrowseUITests: XCTestCase {
     pause(app)
   }
 
-  /// A search shows Top Results and each kind; See All lists every song; a song plays from there.
+  /// A search typed into the field shows Top Results and each kind; See All lists every song; a song plays from there.
   @MainActor func testSearchesAndPlaysASong() throws {
     let query = environment["SQUIRMY_SEARCH"] ?? "Pale"
-    let app = try signedIn(route: "search/\(query)")
+    let app = try signedIn(route: "search")
+    // Typed, as a person does: `.searchable` on watchOS is a text field labelled with its
+    // prompt, and opens the system's text input with a Search button.
+    let field = app.textFields["Search"]
+    XCTAssertTrue(field.waitForExistence(timeout: 30), "no search field")
+    field.tap()
+    app.typeText(query)
+    let submit = app.buttons.matching(NSPredicate(format: "label IN {'Search', 'Done'}")).firstMatch
+    XCTAssertTrue(submit.waitForExistence(timeout: 5), "no Search button on the keyboard")
+    submit.tap()
     XCTAssertTrue(app.buttons["topResult-0"].waitForExistence(timeout: 30), "no Top Results")
     let song = app.buttons["songs-0"]
     XCTAssertTrue(find(app, song), "no songs")
