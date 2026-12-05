@@ -11,7 +11,6 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { isAccessibilitySize } from '../fontScale';
-import { runningEngine } from '../player/engine';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
@@ -19,7 +18,6 @@ import {
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
-import { engineNote, engineOptions, showsEngineSetting, useEngineSetting } from '../player/engine/setting';
 import { queueHeaderNote, queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { SheetFormHeader, SheetPickerRow } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
@@ -27,7 +25,7 @@ import { useColors } from '../theme';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, nativeQualityNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
   shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
@@ -42,8 +40,6 @@ export function SettingsScreen() {
   const screen = useSettingsScreen();
   const { settings, update } = screen;
   const lastFm = screen.lastFm;
-  const [engine, setEngine] = useEngineSetting();
-  const engineChoice = showsEngineSetting();
   const equalizerAvailable = useEqualizerAvailable();
   const [equalizer, setEqualizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
@@ -54,7 +50,7 @@ export function SettingsScreen() {
   const queueHeaders = useQueueHeaderMode();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,
-    smartAvailable ? smartTransitionsNote : null, engineChoice ? engineNote : null,
+    smartAvailable ? smartTransitionsNote : null,
   ].filter(Boolean).join('\n\n');
 
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
@@ -78,14 +74,13 @@ export function SettingsScreen() {
             {smartAvailable && <Toggle isOn={smartTransitions} onIsOnChange={setSmartTransitions} modifiers={[tint(colors.accent)]}>
               <Text modifiers={[font({ textStyle: 'body' })]}>{smartTransitionsLabel}</Text>
             </Toggle>}
-            {engineChoice && <SheetPickerRow label="Engine" value={engine} options={engineOptions} onChange={setEngine} />}
           </Section>
           {equalizerAvailable && equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
           {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
           <Section footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{queueHeaderNote}</Text>}>
             <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
           </Section>
-          <Section title="Streaming Quality" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{runningEngine() === 'native' ? nativeQualityNote : qualityNote}{' '}{adaptiveQualityNote}</Text>}>
+          <Section title="Streaming Quality" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{qualityNote}{' '}{adaptiveQualityNote}</Text>}>
             <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
             <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
               onChange={qualityCellular => update({ qualityCellular })} />

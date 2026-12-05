@@ -215,9 +215,9 @@ export async function adminRoutes(app: FastifyInstance) {
     // Owned by the sonic module: analysis switched on starts now.
     await queueSonicSweep(before, settings)
     await invalidate('admins', [queryKeys.admin()])
-    // Sign-in screens, and the waiting screens of accounts still to be approved, read these from the setup status.
-    const signIn = ['ssoEnabled', 'ssoName', 'passwordLoginDisabled', 'newAccounts', 'pendingMessage'] as const
-    if (signIn.some((key) => before[key] !== settings[key])) {
+    // Sign-in screens, waiting screens and web file-download menus read these from the setup status.
+    const statusFields = ['ssoEnabled', 'ssoName', 'passwordLoginDisabled', 'newAccounts', 'pendingMessage', 'fileDownloads'] as const
+    if (statusFields.some((key) => before[key] !== settings[key])) {
       await invalidate('all', [queryKeys.setupStatus()])
     }
     // Clients read the switch from the setup status, and Home and the wantlist answer

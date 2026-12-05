@@ -20,13 +20,11 @@ const fake = vi.hoisted(() => {
     setNowPlayingFavorite: vi.fn(async () => {}),
     clearNowPlaying: vi.fn(async () => {}),
   };
-  return { platform, native, listeners, defaultStatus, current: { native: native as typeof native | null }, setAudioModeAsync: vi.fn(async () => {}) };
+  return { platform, native, listeners, defaultStatus, current: { native: native as typeof native | null } };
 });
 
 vi.mock('react-native', () => ({ Platform: fake.platform }));
-vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn(), setAudioModeAsync: fake.setAudioModeAsync }));
 vi.mock('../../../modules/now-playing', () => ({ default: null }));
-vi.mock('../../data/accountStorage', () => ({ accountItem: () => ({ read: () => 'classic' }) }));
 
 beforeEach(() => {
   vi.resetModules();
@@ -39,40 +37,22 @@ beforeEach(() => {
 });
 
 describe('Android playback', () => {
-  it('selects Media3 and negotiates native delivery without activating expo-audio', async () => {
-    const { connectAudioSession, createPlayerEngine, NativeEngine, playbackRequest, runningEngine } = await import('./index');
-    expect(runningEngine()).toBe('native');
+  it('selects Media3 and negotiates native delivery', async () => {
+    const { connectAudioSession, createPlayerEngine, NativeEngine, playbackRequest, startEngine } = await import('./index');
+    await expect(startEngine()).resolves.toBe(true);
     expect(playbackRequest()).toEqual({ codecs: 'flac,aac,mp3,opus', containers: 'fmp4', engine: 'native' });
     const onInterrupted = vi.fn();
     const onResumed = vi.fn();
     const engine = createPlayerEngine({ onInterrupted, onResumed });
     expect(engine).toBeInstanceOf(NativeEngine);
-    const disconnect = connectAudioSession(engine);
+    const disconnect = connectAudioSession();
     for (const event of ['interrupted', 'resumed']) {
       fake.listeners.get(event)?.forEach(callback => callback({ entryId: 'entry' }));
     }
     expect(onInterrupted).toHaveBeenCalledWith('entry');
     expect(onResumed).toHaveBeenCalledWith('entry');
-    expect(fake.setAudioModeAsync).not.toHaveBeenCalled();
     disconnect();
     engine.dispose?.();
-  });
-
-  it('uses the classic Android player without the native module (Expo Go)', async () => {
-    fake.current.native = null;
-    const { createPlayerEngine, ExpoAudioEngine, playbackRequest, runningEngine } = await import('./index');
-    expect(runningEngine()).toBe('classic');
-    expect(createPlayerEngine()).toBeInstanceOf(ExpoAudioEngine);
-    expect(playbackRequest()).toEqual({ codecs: 'flac,aac,mp3,opus,vorbis,wav' });
-    expect(fake.setAudioModeAsync).toHaveBeenCalledOnce();
-  });
-
-  it('keeps the Apple engine preference', async () => {
-    fake.platform.OS = 'ios';
-    const { runningEngine } = await import('./index');
-    expect(runningEngine()).toBe('classic');
-    expect(fake.native.getStatus).not.toHaveBeenCalled();
-    expect(fake.native.start).not.toHaveBeenCalled();
   });
 
   it('mirrors entry metadata and sends MediaSession controls through the shared callbacks', async () => {

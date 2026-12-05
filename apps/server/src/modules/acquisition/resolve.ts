@@ -154,6 +154,19 @@ export function forgetAsked(providerId: string) {
   for (const key of asked.keys()) if (key.startsWith(`${providerId}:`)) asked.delete(key)
 }
 
+/**
+ * Forgets recent resolve asks for specific recordings across all providers (in this
+ * process), so cleared cache entries are resolved again right away.
+ */
+export function forgetAskedRecordings(recordingIds: readonly string[]) {
+  if (recordingIds.length === 0) return
+  const targets = new Set(recordingIds)
+  for (const key of asked.keys()) {
+    const sep = key.indexOf(':')
+    if (sep !== -1 && targets.has(key.slice(sep + 1))) asked.delete(key)
+  }
+}
+
 /** Forgets queued and remembered resolves. Called on shutdown and between tests. */
 export function resetResolveQueue() {
   if (flushTimer) clearTimeout(flushTimer)
