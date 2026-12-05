@@ -82,6 +82,7 @@ final class AppModel {
     }
     phone.onCommand = { [weak self] command in self?.receive(command) }
     phone.start()
+    serveIntents()
   }
 
   /// Restores the saved account, or applies the DEBUG launch hooks. The window calls it as it

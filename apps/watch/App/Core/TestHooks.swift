@@ -15,6 +15,7 @@
    * - `SQUIRMY_FOREGROUND_DOWNLOADS=1` runs downloads in-process (see `DownloadService`).
    * - `SQUIRMY_SHOW_VOLUME=1` keeps Now Playing's crown volume indicator up, and
    *   `SQUIRMY_ALWAYS_ON=1` draws Now Playing as Always On does (luminance reduced), for screenshots.
+   * - `SQUIRMY_INTENT=<name>` runs a Siri intent once online (see `AppModel.runTestIntent`).
    */
   enum TestHooks {
     /// Now Playing keeps its volume indicator showing.
@@ -29,6 +30,7 @@
       if environment["SQUIRMY_RESET"] == "1" { await app.reset() }
       if let route = environment["SQUIRMY_ROUTE"].flatMap(Route.init) { app.route = route }
       if let action = environment["SQUIRMY_PHONE"] { Task { await phone(action, app) } }
+      if let intent = environment["SQUIRMY_INTENT"] { Task { await app.runTestIntent(intent) } }
       if environment["SQUIRMY_PAIR"] == "1", let server = environment["SQUIRMY_SERVER"] {
         await app.startPairing(server: server)
         return false
