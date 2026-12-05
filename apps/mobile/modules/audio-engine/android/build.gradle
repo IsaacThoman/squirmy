@@ -11,7 +11,6 @@ android {
 }
 
 dependencies {
-  // Keep this aligned with expo-audio, which is also linked into the app.
   def media3 = '1.9.1'
   implementation "androidx.media3:media3-exoplayer:$media3"
   implementation "androidx.media3:media3-session:$media3"

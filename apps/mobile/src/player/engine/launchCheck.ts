@@ -15,8 +15,9 @@ export const launchCheckFile = 'launch-check.json';
 export function runLaunchCheck(): void {
   const native = NativeAudio;
   if (!native?.launchCheck) return;
-  void startEngine().then(engine => {
-    const state = engine === 'native' ? native.getStatus().state : null;
+  void startEngine().then(started => {
+    const engine = started ? 'native' : 'failed';
+    const state = started ? native.getStatus().state : null;
     new File(Paths.document, launchCheckFile).writeSync(JSON.stringify({ engine, state }));
   });
 }

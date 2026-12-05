@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import {
-  AcquireQuery, AcquisitionJobListQuery, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
+  AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
   type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
-  type AcquisitionProviderList, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
+  type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
 import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -17,7 +17,7 @@ import { addImportFile } from '../imports/index.js'
 import {
   completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
 } from './jobs.js'
-import { cacheUsage, evictWhenOver } from './evict.js'
+import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
 import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
 
@@ -179,6 +179,11 @@ export async function acquisitionRoutes(app: FastifyInstance) {
   app.get('/admin/acquisition/usage', async (request): Promise<AcquisitionUsage> => {
     requireAdmin(request)
     return cacheUsage()
+  })
+
+  app.post('/admin/acquisition/cache/clear', async (request): Promise<ClearAcquisitionCacheResponse> => {
+    requireAdmin(request)
+    return clearCache(ClearAcquisitionCacheRequest.parse(request.body ?? {}))
   })
 
   app.post('/tracks/:id/acquire', { preHandler: limitAcquires }, async (request, reply): Promise<AcquireResponse> => {

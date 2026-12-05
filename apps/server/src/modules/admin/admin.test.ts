@@ -179,6 +179,27 @@ describe('admin', () => {
     expect(invalidated).toHaveBeenCalledWith('all', clientKeys)
   })
 
+  it('keeps file downloads off by default, updates setup status and tells open clients', async () => {
+    const status = async () => SetupStatus.parse((await call({ url: '/api/v1/setup/status' })).json()).fileDownloads
+    expect((await call({ url: '/api/v1/admin/settings', headers: admin })).json().fileDownloads).toBe('off')
+    expect(await status()).toBe('off')
+
+    invalidated.mockClear()
+    const adminsOnly = await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { fileDownloads: 'admins' } })
+    expect(adminsOnly.json().fileDownloads).toBe('admins')
+    expect(await status()).toBe('admins')
+    expect(invalidated).toHaveBeenCalledWith('all', [queryKeys.setupStatus()])
+
+    invalidated.mockClear()
+    const everyone = await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { fileDownloads: 'all' } })
+    expect(everyone.json().fileDownloads).toBe('all')
+    expect(await status()).toBe('all')
+    expect(invalidated).toHaveBeenCalledWith('all', [queryKeys.setupStatus()])
+
+    await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { fileDownloads: 'off' } })
+    expect(await status()).toBe('off')
+  })
+
   it('reports queue stats', async () => {
     await enqueue('admin.test', { value: 1 })
     const response = await call({ url: '/api/v1/admin/jobs', headers: admin })

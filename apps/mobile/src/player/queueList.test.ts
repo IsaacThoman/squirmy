@@ -15,9 +15,15 @@ const entry = (id: string, extra: Partial<QueueEntry> = {}): QueueEntry => ({ id
 const nowPlaying = { kind: 'nowPlaying' as const, title: 'Playing', detail: 'Artist' };
 
 function input(overrides: Partial<QueueListInput> = {}): QueueListInput {
-  const tracks = new Map(['h1', 'h2', 'm1', 'm2', 'q1', 'q2', 'q3', 'a1'].map(id => [id, track(id)]));
+  const tracks = new Map(['h1', 'h2', 'p1', 'p2', 'm1', 'm2', 'q1', 'q2', 'q3', 'a1'].map(id => [id, track(id)]));
   return {
-    queue: { history: [entry('h1'), entry('h2')], manual: [entry('m1'), entry('m2')], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] },
+    queue: {
+      history: [entry('h1'), entry('h2')],
+      playedInCycle: [],
+      manual: [entry('m1'), entry('m2')],
+      queue: [entry('q1'), entry('q2'), entry('q3')],
+      autoplayQueue: [entry('a1')],
+    },
     modes: { shuffle: false, repeat: 'off', autoplay: true, context: { type: 'album', id: 'album', title: 'Bench Album' } as QueueListInput['modes']['context'] },
     nowPlaying,
     track: candidate => tracks.get(candidate.trackId),
@@ -148,6 +154,44 @@ describe('queueListSnapshot', () => {
     queueListSnapshot(input({ track: (candidate, part, index) => { asked.push(`${part}:${index}:${candidate.id}`); return undefined; } }));
     expect(asked).toEqual(['history:0:h1', 'history:1:h2', 'manual:0:m1', 'manual:1:m2', 'upNext:0:q1', 'upNext:1:q2', 'upNext:2:q3', 'autoplay:0:a1']);
   });
+
+  it('places Previous from between History and Now Playing, deduplicates against History, and caps at 30', () => {
+    const { snapshot, items } = queueListSnapshot(input({
+      queue: {
+        history: [entry('h1'), entry('p1'), entry('p2')],
+        playedInCycle: [entry('p1'), entry('p2')],
+        manual: [],
+        queue: [entry('q1')],
+        autoplayQueue: [],
+      },
+    }));
+    expect(snapshot.sections.map(section => [section.id, section.header ?? null, section.items])).toEqual([
+      ['history', 'heading:history', ['h:h1']],
+      ['previous', 'heading:previous', ['p:p1', 'p:p2']],
+      ['now', null, ['now']],
+      ['controls', 'toggles', []],
+      ['upNext', 'heading:upNext', ['q:q1']],
+      ['autoplay', 'heading:autoplay', []],
+    ]);
+    expect(items['heading:previous']).toEqual({ kind: 'heading', title: 'Previous from: Bench Album' });
+    expect(items['p:p1']).not.toHaveProperty('actions');
+    const sections = Object.fromEntries(snapshot.sections.map(section => [section.id, section]));
+    expect(sections.previous).toMatchObject({ pin: { limit: 'section' }, clip: true });
+    expect(sections.previous!.reorder).toBeUndefined();
+
+    // Snaps to home even when History is empty and only Previous has entries, and caps at 30.
+    const longCycle = Array.from({ length: 40 }, (_, index) => entry(`c${index}`));
+    const capped = queueListSnapshot(input({
+      queue: { history: [], playedInCycle: longCycle, manual: [], queue: [entry('q1')], autoplayQueue: [] },
+      modes: { shuffle: false, repeat: 'off', autoplay: false, context: null },
+    }));
+    expect(capped.snapshot).toMatchObject({ home: 'now', snapsToHome: true });
+    expect(capped.items['heading:previous']).toEqual({ kind: 'heading', title: 'Previous' });
+    const previousItems = capped.snapshot.sections.find(section => section.id === 'previous')!.items;
+    expect(previousItems).toHaveLength(30);
+    expect(previousItems[0]).toBe('p:c10');
+    expect(previousItems.at(-1)).toBe('p:c39');
+  });
 });
 
 describe('queue row ids', () => {
@@ -155,6 +199,7 @@ describe('queue row ids', () => {
     expect(queueItemId('upNext', 'cmd.1')).toBe('q:cmd.1');
     expect(queueItemEntry('q:cmd.1')).toEqual({ part: 'upNext', entryId: 'cmd.1' });
     expect(queueItemEntry('h:x')).toEqual({ part: 'history', entryId: 'x' });
+    expect(queueItemEntry('p:x')).toEqual({ part: 'previous', entryId: 'x' });
     expect(queueItemEntry('a:x')).toEqual({ part: 'autoplay', entryId: 'x' });
     expect(queueItemEntry('m:x')).toEqual({ part: 'manual', entryId: 'x' });
     expect(queueItemEntry('now')).toBeNull();
@@ -162,11 +207,14 @@ describe('queue row ids', () => {
   });
 
   it('finds where a queued entry sits now, for its menu and VoiceOver’s moves', () => {
-    const { queue } = input();
+    const { queue } = input({
+      queue: { history: [entry('h1')], playedInCycle: [entry('p1')], manual: [entry('m1'), entry('m2')], queue: [entry('q1'), entry('q2'), entry('q3')], autoplayQueue: [entry('a1')] },
+    });
     expect(queuePosition({ queue }, 'manual', 'm2')).toEqual({ index: 1, total: 2, list: 'manual' });
     expect(queuePosition({ queue }, 'upNext', 'q2')).toEqual({ index: 1, total: 3, list: 'context' });
     expect(queuePosition({ queue }, 'autoplay', 'a1')).toEqual({ index: 0, total: 1, list: 'autoplay' });
     expect(queuePosition({ queue }, 'history', 'h1')).toBeUndefined();
+    expect(queuePosition({ queue }, 'previous', 'p1')).toBeUndefined();
     expect(queuePosition({ queue }, 'upNext', 'gone')).toBeUndefined();
   });
 });

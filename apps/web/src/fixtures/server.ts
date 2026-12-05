@@ -116,6 +116,7 @@ export const serverSettings: ServerSettings = {
   ssoCallbackUrl: 'https://music.example.com/api/v1/auth/sso/callback',
   sharingEnabled: true,
   sharePlayback: 'previews',
+  fileDownloads: 'off',
 }
 
 export const jobs: JobQueueStats[] = [

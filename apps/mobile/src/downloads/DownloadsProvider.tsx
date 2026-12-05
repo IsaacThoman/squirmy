@@ -9,7 +9,7 @@ import { accountItem } from '../data/accountStorage';
 import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
-import { codecsFor } from '../player/session';
+import { playbackRequest } from '../player/engine';
 import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { artistDownload } from './artist';
@@ -51,10 +51,10 @@ const capItem = accountItem<number | null>('downloadCap', 'device');
 /** `current` gives the latest client, so a replaced one does not rebuild the manager. */
 function source(current: () => Api, serverUrl: string): DownloadSource {
   return {
-    // In today's profiles whichever engine plays, since a download outlives a change of engine;
-    // with the native engine a cached original still becomes a download without a second fetch.
+    // Ask for the same profiles playback uses so downloads are gapless and cached streams are
+    // adopted into downloads without a second fetch.
     describe: (trackId, albumId, quality) => current().streaming.playback(trackId, {
-      albumId: albumId ?? undefined, quality, codecs: codecsFor(Platform.OS), download: true, intent: 'download',
+      albumId: albumId ?? undefined, quality, ...playbackRequest(), download: true, intent: 'download',
     }),
     url: descriptor => streamUrl(serverUrl, descriptor),
     artworkUrl: artwork => artworkUrl(serverUrl, artwork, keptArtSize),

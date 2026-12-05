@@ -4,6 +4,7 @@ import { Lists } from '../../../modules/lists';
 import { pageHref } from '../../library/links';
 import { likedId, recentId } from '../../library/collections';
 import { releasesId, songsId } from '../../library/pageIds';
+import { setLibraryView } from '../../library/libraryView';
 import { wait, type Ctx } from './context';
 import { median } from './stats';
 
@@ -208,8 +209,14 @@ export const scenarios: Record<string, Scenario> = {
   'library.albums.fling': ctx => libraryCategory(ctx, 'Albums', 5),
   'library.albums-list.fling': async ctx => {
     await libraryCategory(ctx, 'Albums', 0);
-    await ctx.measure('list', () => ctx.find.press('Show list view'));
+    // The Library's view is kept on the device, so the grid is put back for the runs after this
+    // one. Set rather than pressed: on an iPad the button is a menu.
+    const grid = { list: false, size: 'medium' } as const;
+    setLibraryView(grid);
+    await ctx.idle();
+    await ctx.measure('list', () => setLibraryView({ ...grid, list: true }));
     await ctx.fling('fling-list', { count: 5 });
+    setLibraryView(grid);
   },
   'library.artists.fling': ctx => libraryCategory(ctx, 'Artists', 5),
   'library.songs.fling': ctx => libraryCategory(ctx, 'Songs', 5),

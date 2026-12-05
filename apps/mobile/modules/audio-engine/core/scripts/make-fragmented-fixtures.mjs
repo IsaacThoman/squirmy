@@ -23,7 +23,7 @@ const rate = 44_100
 const total = 132_300
 const split = 58_211
 // The native engine's profiles; `copy_mp4` is for the web's Media Source Extensions only.
-const encoded = ['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_128']
+const encoded = ['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160']
 // Live seeks: one resampled (44.1 kHz into Opus's 48 kHz), one at the source's rate.
 const seeks = [{ profile: 'opus_mp4_96', startMs: 2000 }, { profile: 'aac_mp4_256', startMs: 1500 }]
 

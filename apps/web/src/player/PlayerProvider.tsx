@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, PlaybackNoticeWatcher, planChanges, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
@@ -498,7 +498,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playEntry: entryId => {
         if (hostChooses()) return
         const { queue: lists } = latest()
-        const past = lists.history.find(entry => entry.id === entryId)
+        const { previous } = queueBehind(lists.history, lists.playedInCycle)
+        const inPrevious = previous.some(entry => entry.id === entryId)
+        const past = inPrevious ? undefined : lists.history.find(entry => entry.id === entryId)
         if (!past) dispatch({ type: 'playQueueEntry', entryId })
         else {
           // History is not playable in place: queue the track again and play that entry.
@@ -556,6 +558,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // Rebuilt on every render: summaries arriving re-render this provider, and nothing else does much.
   const thisDeviceId = tab.device.id
+  const behind = queueBehind(queue.history, queue.playedInCycle)
   const state: PlayerState = {
     current: current && track ? { entry: current, track } : null,
     playing: session.playing && audible !== 'blocked',
@@ -569,7 +572,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     context: session.context,
     manual: hydrate(store, queue.manual),
     queue: hydrate(store, queue.queue),
-    history: hydrate(store, queue.history),
+    history: hydrate(store, behind.history),
+    previous: hydrate(store, behind.previous),
     autoplayQueue: hydrate(store, queue.autoplayQueue),
     devices: [...snapshot.devices],
     thisDeviceId,

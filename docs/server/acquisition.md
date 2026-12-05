@@ -20,7 +20,7 @@ In **Admin → Providers**:
 2. **Tell the provider where to deliver**, under **Policy → Delivery address**, when it reaches the server at another address than `PUBLIC_URL` or `http://localhost:4747` (see below).
 3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users**.
 
-The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files), **Kept** (files that are never deleted because someone saved, liked, queued or put them in a playlist, or played them in the last day), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
+The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files, with how many are lossy), **Kept** (files that are never deleted by eviction because someone saved, liked, queued or put them in a playlist, or played them in the last day), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used, plus **Clear cache…** to delete lossy or all cached files on demand. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
 
 ### Through the API
 
@@ -62,7 +62,8 @@ Other calls:
 | `PATCH /api/v1/admin/acquisition/providers/:id` | Changes `name`, `baseUrl`, `secret`, `enabled`, `priority` or `coverage` (see [Coverage modes](#coverage-modes)). With several providers, higher priority is tried first. |
 | `DELETE /api/v1/admin/acquisition/providers/:id` | Removes it. |
 | `GET /api/v1/admin/acquisition/jobs` | Every fetch: who asked, for what, why (`origin`), which provider, status and error. |
-| `GET /api/v1/admin/acquisition/usage` | The fetched-music cache: `cachedFiles`, `cachedBytes`, `pinnedBytes` and `limitBytes` (see [The cache](#the-cache)). |
+| `GET /api/v1/admin/acquisition/usage` | The fetched-music cache: `cachedFiles`, `cachedBytes`, `pinnedFiles`, `pinnedBytes`, `lossyFiles`, `lossyBytes`, `lossyPinnedFiles`, `lossyPinnedBytes` and `limitBytes` (see [The cache](#the-cache)). |
+| `POST /api/v1/admin/acquisition/cache/clear` | Clears cached files by `scope` (`"lossy"` or `"all"`) and `includePinned` (`true` or `false`), returning `{ deletedFiles, deletedBytes, usage }`. |
 
 ## Coverage modes
 
@@ -111,6 +112,8 @@ Everything a provider delivers is cache, not part of anyone's library. Playing a
 - are deleted when they are not what was asked for (another song, an extra track nobody uses, a file nothing identified), rather than kept for review.
 
 With `storageQuotaBytes` set, an hourly job (and one after each fetch that goes over the limit) deletes the least recently played files until the cache is under 90% of the limit. A file is never deleted while anyone has saved (hearted) its album or the track, has the track in a playlist or in their queue, or played it in the last 24 hours, nor in its first hour on the server. A deleted track is still playable: the next play fetches it again. If what people hold on to is more than the limit, everything else goes and the cache stays over it; raise the limit. With `0` nothing is deleted.
+
+To free space right away, or to let older lossy deliveries re-fetch as lossless after changing **Prefer lossless** or upgrading a provider, press **Clear cache…** under **Admin → Providers → Cache**. Choose **Lossy files only** or **Everything in the cache**, and optionally turn on **Include saved and pinned files** to include kept files as well. Active imports, read-only folders and songs playing right now are left alone, cached offers for the cleared songs are dropped so providers are asked fresh, and libraries and playlists stay untouched.
 
 Files outside a managed folder are never deleted, and a fetched file you move out of `_Fetched/` yourself becomes part of your collection. An upload or inbox file is never dropped as a duplicate of a fetched file. If the database is ever restored without them, files found under a managed folder's `_Fetched/` are taken back in as cache.
 

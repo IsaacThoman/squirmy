@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { Id, IsoDateTime, page } from './common.js'
+import { FileDownloads } from './playback.js'
 
 /**
  * `pending`: an account made by sign-up (or single sign-on) while the server's `newAccounts`
@@ -76,6 +77,8 @@ export const SetupStatus = z.object({
   wantlistEnabled: z.boolean(),
   /** Whether members can make public share links. */
   sharingEnabled: z.boolean(),
+  /** Who may download original audio files to disk from the web app. */
+  fileDownloads: FileDownloads.default('off'),
   /** Whether the sign-in page can offer passkeys: PUBLIC_URL is an https address (or localhost). */
   passkeysAvailable: z.boolean(),
   /** The single sign-on provider's name for "Sign in with …", or null when it is off. */

@@ -18,7 +18,7 @@ export type ChoiceSpec = {
  * The TV has no cellular connection, and plays at the Wi-Fi quality on Ethernet too, so it
  * shows that one setting. It is the account's, shared with the phone.
  */
-export const tvQualityNote = 'Original streams the file as it is when Apple TV can play it. High is AAC at 256 kbps. Data Saver uses the least data. This is your Wi-Fi quality, so it changes on your phone too.';
+export const tvQualityNote = 'Original streams the file as it is when Apple TV can play it. High is Opus at 192 kbps, or AAC at 256 kbps where Opus can’t play. Data Saver uses the least data. This is your Wi-Fi quality, so it changes on your phone too.';
 
 /** The lists and words each choice shows, from the settings screen's own. */
 export type ChoiceContent = {

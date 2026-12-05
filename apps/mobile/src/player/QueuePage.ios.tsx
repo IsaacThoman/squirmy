@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedProps } from 'react-native-reanimated';
-import { addedByName } from '@squirmy/client-core';
+import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { Lists, NativeList, type ListItem, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
@@ -81,11 +81,18 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
 
   const { snapshot, items } = useMemo(() => {
     void summaries;
+    const behind = queueBehind(queue.history, queue.playedInCycle);
     const near = (part: QueuePart, index: number, count: number) => {
-      const range = ranges?.[part] ?? (part === 'history' ? [count - firstRows, count - 1] : [0, firstRows - 1]);
+      const range = ranges?.[part] ?? (part === 'history' || part === 'previous' ? [count - firstRows, count - 1] : [0, firstRows - 1]);
       return index >= range[0] - firstRows && index <= range[1] + firstRows;
     };
-    const counts = { history: queue.history.length, manual: queue.manual.length, upNext: queue.queue.length, autoplay: queue.autoplayQueue.length };
+    const counts = {
+      history: behind.history.length,
+      previous: behind.previous.length,
+      manual: queue.manual.length,
+      upNext: queue.queue.length,
+      autoplay: queue.autoplayQueue.length,
+    };
     return queueListSnapshot({
       queue, modes, nowPlaying: nowItem,
       // Only rows near the view load their songs; the others show what is already at hand.

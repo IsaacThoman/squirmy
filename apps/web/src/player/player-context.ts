@@ -32,6 +32,8 @@ export type PlayerState = {
   /** Next from the context: the rest of what is playing. */
   queue: QueueItem[]
   history: QueueItem[]
+  /** Previous from the context: entries behind the current one in this cycle, capped for display. */
+  previous: QueueItem[]
   autoplayQueue: QueueItem[]
   devices: DeviceInfo[]
   thisDeviceId: string
