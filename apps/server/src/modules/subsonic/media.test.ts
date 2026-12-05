@@ -412,7 +412,7 @@ describe('subsonic media', () => {
       const transcodeDecision = await decisionFor(jsonBody)
       expect(transcodeDecision).toMatchObject({
         canDirectPlay: false, canTranscode: true, transcodeReason: ['UserQualityLimit'],
-        transcodeStream: { container: 'mp4', codec: 'aac', protocol: 'http', audioBitrate: 128_000 },
+        transcodeStream: { container: 'mp4', codec: 'aac', protocol: 'http', audioBitrate: 160_000 },
       })
       const transcodeParams = transcodeDecision.transcodeParams
       const response = await get('getTranscodeStream', { ...params, transcodeParams, offset: 2.5 })

@@ -29,7 +29,7 @@ export type DecoderFactory = (request: DecodeRequest) => Decoder
 const HIGH_WATER_SECONDS = 4
 
 /** The server's fragmented MP4 transcodes, which carry no edit list and seek with `start`. */
-const FRAGMENTED = new Set<StreamProfile>(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_128'])
+const FRAGMENTED = new Set<StreamProfile>(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160'])
 
 /** The server's header naming the frame a live transcode that started at `start` really starts on. */
 const START_FRAME_HEADER = 'x-squirmy-start-frame'
