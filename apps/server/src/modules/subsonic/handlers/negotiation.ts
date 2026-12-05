@@ -104,9 +104,9 @@ function qualityAllows(file: MediaFile, stream: StreamDetails, quality: StreamQu
   if (profile === 'flac_mp4' || ((!profile || profile === 'copy_mp4') && file.lossless)) return false
   const saver = quality === 'data_saver'
   const caps: Record<string, number> = {
-    aac: saver ? 128_000 : 256_000,
+    aac: saver ? 160_000 : 256_000,
     mp3: saver ? 192_000 : 320_000,
-    opus: saver ? (stream.container === 'mp4' ? 96_000 : 128_000) : 192_000,
+    opus: saver ? 96_000 : 192_000,
   }
   return within(stream.audioBitrate, caps[stream.codec] ?? (saver ? 128_000 : 256_000))
 }
@@ -141,8 +141,8 @@ function targetDetails(file: MediaFile, source: StreamDetails, profile: Transcod
 }
 
 const orderedProfiles = [
-  'copy_mp4', 'flac_mp4', 'aac_mp4_256', 'aac_mp4_128', 'opus_mp4_192', 'opus_mp4_96',
-  'aac_256', 'opus_128', 'mp3_320', 'mp3_192',
+  'copy_mp4', 'flac_mp4', 'aac_mp4_256', 'aac_mp4_160', 'opus_mp4_192', 'opus_mp4_96',
+  'aac_256', 'opus_192', 'opus_128', 'opus_96', 'mp3_320', 'mp3_192',
 ] satisfies TranscodeProfile[]
 
 function targetFor(file: MediaFile, source: StreamDetails, info: ClientInfo, quality: StreamQuality) {

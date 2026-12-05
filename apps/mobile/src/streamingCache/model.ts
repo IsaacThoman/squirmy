@@ -49,7 +49,7 @@ export const maxAttempts = 3;
 
 const order: readonly StreamQuality[] = ['data_saver', 'high', 'original'];
 
-const fragmentedProfiles: ReadonlySet<StreamProfile> = new Set(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_128', 'copy_mp4']);
+const fragmentedProfiles: ReadonlySet<StreamProfile> = new Set(['flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160', 'copy_mp4']);
 
 /**
  * The copy is in fragmented MP4, which only the native engine asks for: it carries no edit

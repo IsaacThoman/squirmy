@@ -5,8 +5,8 @@ import { SonicFileTiming } from './sonic.js'
 
 /** `original` serves the file untouched. `copy_mp4` repackages its audio packets. */
 export const StreamProfile = z.enum([
-  'original', 'aac_256', 'opus_128', 'mp3_320', 'mp3_192',
-  'flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_128', 'copy_mp4',
+  'original', 'aac_256', 'opus_192', 'opus_128', 'opus_96', 'mp3_320', 'mp3_192',
+  'flac_mp4', 'opus_mp4_192', 'opus_mp4_96', 'aac_mp4_256', 'aac_mp4_160', 'copy_mp4',
 ])
 export type StreamProfile = z.infer<typeof StreamProfile>
 
