@@ -122,7 +122,6 @@ export function HomePage() {
       onPlayPlaylist={playlist => void playPlaylist(playlist)}
       onPlayMix={mix => void playMix(mix)}
       onPlayLiked={playLiked}
-      onStartRadio={radio => controls.startRadio({ type: radio.seed, id: radio.id })}
     />
   )
 }
@@ -134,7 +133,6 @@ const isEmptySection = (section: HomeSection) => {
     case 'playlists': return !section.playlists.length
     case 'tracks': return !section.tracks.length
     case 'items': return !section.items.length
-    case 'stations': return !section.stations.length
     // A kind from a newer server than this app shows nothing.
     default: return true
   }

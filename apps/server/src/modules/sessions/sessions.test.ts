@@ -21,7 +21,6 @@ import { requestRecording } from '../acquisition/coverage.js'
 import { createSession } from '../auth/service.js'
 import { mergeRecording } from '../matching/merge.js'
 import { suggestAutoplay } from '../radio/suggest.js'
-import { stationPlayId } from './collection-plays.js'
 import { onPlayStart, sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, recordExternalPlay, replaceQueue } from './service.js'
 
@@ -1235,16 +1234,13 @@ describe('sessions', () => {
     clock.advance(60_000)
     for (const command of [{ type: 'pause' }, { type: 'play' }, { type: 'next' }, { type: 'previous' }] as const) await a.send(command)
     // Nor are songs started from Search, a song row on Home or the history, whatever album they are on.
-    for (const type of ['search', 'other', 'radio', 'history', 'mix'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
+    for (const type of ['search', 'other', 'history', 'mix'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
     await a.send(playFrom({ type: 'other', id: 'most-played', title: 'Most played' }, 0))
     // A context naming no place, or one that does not exist, records nothing either.
     await a.send(playFrom({ type: 'album', id: null, title: 'Album' }))
     await a.send(playFrom({ type: 'album', id: newId(), title: 'Gone' }))
-    await a.send(playFrom({ type: 'radio', id: `artist:${newId()}`, title: 'Gone' }))
-    await a.send(playFrom({ type: 'radio', id: 'preset:unknown', title: 'Unknown' }))
 
-    // Play and Shuffle on an artist, a playlist, Liked Songs and a mix each count, and so do
-    // radios of an artist and a song, and a station.
+    // Play and Shuffle on an artist, a playlist, Liked Songs and a mix each count.
     const playlistId = newId()
     const mixId = newId()
     const played: PlaybackContext[] = [
@@ -1252,9 +1248,6 @@ describe('sessions', () => {
       { type: 'playlist', id: playlistId, title: 'Mix' },
       { type: 'liked', id: null, title: 'Liked Songs' },
       { type: 'mix', id: mixId, title: 'Mix 1' },
-      { type: 'radio', id: `artist:${album.artist.id}`, title: 'Radio' },
-      { type: 'radio', id: `track:${album.tracks[0]!.recordingId}`, title: null },
-      { type: 'radio', id: 'preset:mood:focus', title: 'Focus' },
     ]
     for (const context of played) {
       clock.advance(1000)
@@ -1267,21 +1260,18 @@ describe('sessions', () => {
       { type: 'playlist', id: playlistId, at: new Date(start + 2000) },
       { type: 'liked', id: '00000000-0000-0000-0000-000000000000', at: new Date(start + 3000) },
       { type: 'mix', id: mixId, at: new Date(start + 4000) },
-      { type: 'artist-radio', id: album.artist.id, at: new Date(start + 5000) },
-      { type: 'track-radio', id: album.tracks[0]!.recordingId, at: new Date(start + 6000) },
-      { type: 'station', id: stationPlayId('preset:mood:focus'), at: new Date(start + 7000) },
     ]))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(8))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(5))
 
     // Starting the latest played again moves nothing, so no list is fetched again.
     clock.advance(1000)
-    await a.send(playFrom({ type: 'radio', id: 'preset:mood:focus', title: 'Focus' }, 0))
+    await a.send(playFrom({ type: 'mix', id: mixId, title: 'Mix 1' }, 0))
     await eventually(playedRows, (rows) => expect(rows.at(-1)?.at).toEqual(new Date(clock.now())))
     // The album played again comes to the front.
     clock.advance(1000)
     await a.send(playFrom({ type: 'album', id: album.albumId, title: album.title }))
     await eventually(playedRows, (rows) => expect(rows.at(-1)).toEqual({ type: 'album', id: album.albumId, at: new Date(clock.now()) }))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(9))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(6))
   })
 
   it('re-anchors on engine reports that drift or stall, and ignores the rest', async () => {

@@ -24,7 +24,7 @@ export type { SearchListProps } from './searchResults';
  * the list (`ListSlot`). An earlier search's results stay, faded, while this one's load, and
  * nothing in them plays or opens.
  */
-export function SearchList({ shown, active, songs, link, collectionDim, menuFor, onSelect, stale, radioFailed, onClearRecents, stackHeading, header, footer,
+export function SearchList({ shown, active, songs, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer,
   onEndReached, bottomInset, onOpen }: SearchListProps) {
   const listId = useListId('search');
   const theme = useListTheme();
@@ -60,8 +60,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
       }
       const tiles = run.items.map(item => {
         const collection = collectionDim(resultCollection(item, link));
-        const failed = item.type === 'artist' && radioFailed(item.artist.id);
-        const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item, failed).length > 0, mark: markOf(collection) });
+        const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection) });
         return stale ? { ...tile, disabled: true } : tile;
       });
       const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter });
@@ -70,7 +69,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     }
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
     return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, markOf, menuFor, radioFailed, rows.ids, rows.items, runs, source, stale]);
+  }, [bottomInset, collectionDim, link, markOf, menuFor, rows.ids, rows.items, runs, source, stale]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {
@@ -86,7 +85,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     find, onOpen,
     actionsFor: target => {
       const item = target.collection && byKey.get(target.collection.key);
-      return item ? menuFor(item, item.type === 'artist' && radioFailed(item.artist.id)) : [];
+      return item ? menuFor(item) : [];
     },
   });
   const onAction = useCallback<NativeListProps['onAction']>(event => {

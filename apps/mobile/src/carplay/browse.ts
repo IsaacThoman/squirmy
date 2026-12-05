@@ -218,7 +218,7 @@ export function useCarPlayBrowse({
       if (data?.detailPending && !albums.length && !topTracks.length && online) {
         return result(messagePage(header, 'Songs are loading…', undefined, async () => { await artist.refetch(); }));
       }
-      return result(artistPage(route, { id: data?.id ?? route.id, name: data?.name ?? route.title, radio: data?.radio, albums, topTracks }, ui,
+      return result(artistPage(route, { id: data?.id ?? route.id, name: data?.name ?? route.title, albums, topTracks }, ui,
         { offset: detailOffset, onPage }));
     }
     case 'mix': {

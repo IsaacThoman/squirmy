@@ -195,13 +195,6 @@ function ConnectedController() {
           case 'queue':
             playing = actions.playQueueEntryHere(action.entryId, action.track);
             break;
-          case 'radio':
-          case 'station':
-            if (api && !live.current.offline) {
-              const radio = await (action.type === 'station' ? api.radio.preset(action.preset) : api.radio[action.seed](action.id));
-              if (ready() && !live.current.offline) playing = live.current.actions.playRadioHere(radio);
-            }
-            break;
         }
         if (!playing && stillVisible() && Date.now() < expires) {
           await native.showAlert('Nothing to play', 'Choose a song that’s available on this iPhone.');
@@ -284,7 +277,6 @@ function ConnectedController() {
         api, viewer, offline, canPlay: track => live.current.canPlay(track), isCurrent, signal: controller.signal,
         actions: {
           playHere: (...args) => live.current.actions.playHere(...args),
-          playRadioHere: (...args) => live.current.actions.playRadioHere(...args),
           resumeHere: () => live.current.actions.resumeHere(),
         },
         prime: tracks => trackStore.prime(tracks),

@@ -1,6 +1,6 @@
 import { creditGroups, trackBlockLabel } from '@squirmy/client-core'
 import type { TrackSummary } from '@squirmy/contracts'
-import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, FileDown, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Radio, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
+import { ArrowDown, ArrowDownFromLine, ArrowUp, AudioWaveform, Ban, Check, Disc3, FileDown, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Star, StarOff, Trash2, Users } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import type { JamRights } from '@/player/player-context'
 import { librarySaveEntry, wantEntry } from './library-save-entry'
@@ -36,7 +36,7 @@ export type TrackMenuOptions = {
   queued?: { index: number; count: number }
   /**
    * What the listener may do, in someone's jam (`useJamRights`): Play next and Add to queue
-   * wait for its queue policy, and a queued song's moves and Start radio are the host's.
+   * wait for its queue policy, and a queued song's moves are the host's.
    * Everything, when left out.
    */
   rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
@@ -58,7 +58,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
 
 /**
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
- * screen its whole title and credit, then play next, queue, playlists, radio, similar songs, saving it (the heart), the Wantlist, its album and artists.
+ * screen its whole title and credit, then play next, queue, playlists, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
 export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, offline = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
@@ -67,7 +67,6 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
   const toEnd: MenuEntry[] = unmovable ? [] : !queued
     ? [{ label: 'Add to queue', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Added to queue', disabled: unqueueable }]
     : queued.index < queued.count - 1 ? [{ label: 'Move to end', icon: <ListEnd />, onSelect: () => act('enqueue'), done: 'Moved to end', disabled: unqueueable }] : []
-  const noRadio = unavailable || rights?.transport === false
   const credits = trackCreditEntries(track, navigate)
   const blockedSet = new Set(blockedArtistIds ?? [])
   // A blocked song is gray by choice, not for want of a file: the Wantlist has nothing to fetch.
@@ -105,7 +104,6 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, pla
         ...playlists.map(playlist => ({ label: playlist.name, icon: <ListMusic />, onSelect: () => act(`add-to:${playlist.id}`), done: `Added to ${playlist.name}` })),
       ],
     }] : []),
-    { label: 'Start radio', icon: <Radio />, onSelect: () => act('radio'), disabled: noRadio },
     { label: 'Similar songs', icon: <AudioWaveform />, onSelect: () => act('similar-songs'), disabled: unavailable },
     ...(canShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => act('share') }] : []),
     { kind: 'separator' },

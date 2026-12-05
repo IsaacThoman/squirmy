@@ -1,7 +1,7 @@
-import type { Artwork, StationSummary } from '@squirmy/contracts';
+import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
-import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, railSection, rowsSection, stationTile, titleSection, zoomHref } from './browseList';
+import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
 const source = (artwork: Artwork, size: number) => ({ uri: `https://music.test/art/${artwork.id}/${size}.webp`, key: `${artwork.id}:${size}` });
@@ -49,26 +49,6 @@ describe('collectionTile', () => {
     expect(tile).not.toHaveProperty('dim');
     expect(tile).not.toHaveProperty('pinned');
     expect(tile).not.toHaveProperty('menu');
-  });
-});
-
-describe('stationTile', () => {
-  const station = { id: 'st1', title: 'Deep cuts', preset: 'deepCuts', startTrackId: 't1', artwork: art('s1') } as unknown as StationSummary;
-  const tile = (starting: string | null, offline = false) =>
-    stationTile(station, { size: 100, radius: 8, subtitle: starting === 'st1' ? 'Starting…' : 'Station', offline, starting }, source);
-
-  it('carries its mark and plays rather than opens', () => {
-    expect(tile(null)).toEqual({
-      id: 'station:st1', title: 'Deep cuts', subtitle: 'Station', label: 'Deep cuts, Station',
-      cover: { covers: [{ uri: 'https://music.test/art/s1/100.webp', key: 's1:100' }], radius: 8, mark: 'dot.radiowaves.left.and.right' },
-    });
-  });
-
-  it('is busy while it starts, and takes no press while any station starts or offline', () => {
-    expect(tile('st1')).toMatchObject({ busy: true, disabled: true, subtitle: 'Starting…' });
-    expect(tile('st2')).toMatchObject({ disabled: true });
-    expect(tile('st2').busy).toBeUndefined();
-    expect(tile(null, true)).toMatchObject({ dim: true, disabled: true });
   });
 });
 

@@ -8,7 +8,7 @@ import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { useAccount, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
+import { useAccount, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
@@ -33,7 +33,7 @@ import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
 import { useDownloadControl } from './DownloadControl';
-import { playAllFailure, radioFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
+import { playAllFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
 import { heartButton } from './heart';
 import {
   albumCollection, albumTypeLabels, artistCollection, collectionBackdrop, CollectionCover, CollectionRail, EmptyState, FailureLine, gutter, likedCollection, nearEnd, songListInset,
@@ -819,7 +819,6 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
 }
 
 export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
-  const api = useSignedInApi();
   const artist = useArtist(id);
   const [scrolled, setScrolled] = useState(false);
   const settled = useTransitionSettled(scrolled);
@@ -831,7 +830,6 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const kept = useDownloadedArtist(id);
   const download = useDownloadActions();
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const radioFailures = useBriefFailures<true>();
   const saved = kept && (!artist.data || artist.isPlaceholderData || offline);
   const data = saved ? { ...artistPlaceholder(kept.artist), liked: kept.artist.liked ?? false, ...artist.data, topTracks: kept.tracks } : artist.data;
   const title = data?.name ?? '';
@@ -865,17 +863,6 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     tapFeedback();
     actions.playTracks(top, { start, shuffle, context });
   };
-  const radio = () => {
-    if (!api || blocked) return;
-    tapFeedback();
-    radioFailures.drop('radio');
-    starts.run('radio', () => api.radio.artist(data.id).then(actions.playRadio, () => {
-      radioFailures.fail('radio', true);
-      announce(`Couldn’t start a radio for ${data.name}. Try again.`);
-    }));
-  };
-  const startingRadio = starts.pending('radio');
-  const radioFailed = radioFailures.failures.has('radio');
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
   const moreMenu = !offline ? [{
     title: blocked ? 'Unblock artist' : 'Block artist',
@@ -888,20 +875,12 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     // Someone who may not fetch music is told how much of the discography plays, as on web.
     info={artistFacts(data, { blocked, placeholder, viewer, lead: true })}
     download={control.line}
-    status={<>
-      {radioFailed && <FailureLine message={`${radioFailure}.`} />}
-      {downloadError && !kept && <FailureLine message={downloadError} />}
-    </>}
+    status={downloadError && !kept ? <FailureLine message={downloadError} /> : undefined}
     nav={[
       !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
       // The heart saves (follows) the artist, which puts it in the library. The placeholder
       // does not know whether the artist is saved.
       !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
-      // Only when the server says a radio starts for this user (for a requester, from what it
-      // can fetch too).
-      !placeholder && !blocked && data.radio && !offline && {
-        icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', busy: startingRadio, failed: radioFailed, onPress: radio,
-        label: startingRadio ? `Starting a radio for ${data.name}` : radioFailed ? `${radioFailure}, ${data.name}` : `Start a radio for ${data.name}` },
       moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
       { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => share(data.name) },
     ]}

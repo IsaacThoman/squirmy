@@ -402,11 +402,6 @@ export const ArtistDetail = ArtistSummary.extend({
   ownedReleaseCount: z.number().int().nonnegative(),
   similar: z.array(ArtistSummary),
   /**
-   * Whether `POST /radio/artist/:id` starts a radio for the viewer: something of the artist
-   * plays for them (for a requester, fetched on demand included).
-   */
-  radio: z.boolean(),
-  /**
    * As on `AlbumDetail`, for an artist the server had never filled in: the profile and
    * discography are still being fetched. The page shows what is known (a provider's
    * discography first, then MusicBrainz's as it comes in), and invalidations of the artist

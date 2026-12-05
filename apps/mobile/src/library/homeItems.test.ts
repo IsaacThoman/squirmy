@@ -19,14 +19,6 @@ describe('Home items as tiles', () => {
     expect(pinTarget(tile)).toBeNull();
   });
 
-  it('opens an artist radio at the artist, and a song radio at its album', () => {
-    const artist = homeItemCollection({ kind: 'radio', radio: { seed: 'artist', id: 'a1', title: 'Neon Harbor', subtitle: null, albumId: null, artwork: art } }, link)!;
-    expect(artist).toMatchObject({ title: 'Neon Harbor Radio', subtitle: 'Radio', href: '/artist/a1', round: true, artwork: art });
-    const song = homeItemCollection({ kind: 'radio', radio: { seed: 'track', id: 't1', title: 'Halo', subtitle: 'Lumen Drift', albumId: 'al1', artwork: null } }, link)!;
-    expect(song).toMatchObject({ title: 'Halo Radio', subtitle: 'Radio · Lumen Drift', href: '/album/al1', special: 'radio' });
-    expect(pinTarget(song)).toBeNull();
-  });
-
   it('draws Liked Songs as the Library does, and skips a kind from a newer server', () => {
     expect(homeItemCollection({ kind: 'liked' }, link)).toMatchObject({ kind: 'liked', href: '/playlist/liked' });
     expect(homeItemCollection({ kind: 'podcast' } as unknown as HomeItem, link)).toBeNull();
