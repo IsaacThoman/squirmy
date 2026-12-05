@@ -39,8 +39,6 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       return library.setCachePinned({ type: 'track', id: track.id, title: track.title }, !library.isCachePinned('track', track.id))
     } else if (action === 'want') {
       return library.setWanted({ type: 'track', track }, !library.isWanted(track.id))
-    } else if (action === 'radio') {
-      controls.startRadio({ type: 'track', id: track.id })
     } else if (action === 'similar-songs') {
       void navigate(`/similar/track/${track.id}`)
     } else if (action === 'share') {

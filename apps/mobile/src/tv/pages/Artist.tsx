@@ -11,7 +11,6 @@ import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { artistFacts } from '../../library/artistFacts';
 import { heartButton } from '../../library/heart';
-import { useArtistRadio } from '../../library/useArtistRadio';
 import { blockedArtistBody, blockedArtistTitle } from '../../library/pageText';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, useCollectionDim, type Collection } from '../../library/shared';
@@ -43,7 +42,7 @@ const topRowHeight = compactCardHeight * 2 + rowGap;
 
 /**
  * An artist, as the system's music app lays one out: their picture across the screen with the
- * name over it, Play (their top songs), Shuffle, a radio and the heart; then their newest
+ * name over it, Play (their top songs), Shuffle and the heart; then their newest
  * release beside their top songs, their discography a shelf per heading, similar artists, and
  * About. The picture blurs behind the shelves as the page scrolls. An artist the server is
  * still filling in is asked for again until it is done, as on the phone.
@@ -76,12 +75,6 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
     actions.playTracks(top, { start, shuffle, context });
   }, [actions, blocked, context, top]);
   const playable = !blocked && top.some(canPlay);
-  // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
-  const radioOffered = !placeholder && !offline && !blocked && artist.radio;
-  const artistRadio = useArtistRadio();
-  const radio = () => {
-    if (!blocked) artistRadio.start(artist);
-  };
   const heart = heartButton(liked, artist.name, likeFailure);
   const facts = artistFacts(artist, { blocked, placeholder, viewer, lead: false });
   const hasImage = Boolean(artist.image);
@@ -101,9 +94,6 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         <View style={styles.buttons}>
           {playable && <SystemButton label="Play" icon="play.fill" prominent onPress={() => play(false)} />}
           {playable && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" onPress={() => play(true)} />}
-          {radioOffered && (playable
-            ? <SystemButton icon="dot.radiowaves.left.and.right" accessibilityLabel={`Start a radio for ${artist.name}`} onPress={radio} />
-            : <SystemButton label="Start radio" icon="dot.radiowaves.left.and.right" prominent onPress={radio} />)}
           {!placeholder && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined}
             accessibilityLabel={heart.label} onPress={() => setLiked('artist', artist.id, !liked, artist.name)} />}
           {!placeholder && !offline && !blocked && (

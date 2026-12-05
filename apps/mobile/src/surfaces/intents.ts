@@ -5,7 +5,7 @@
  * it is tested without React Native; `SystemSurfaces` gives it the app's clients.
  */
 import { albumPresentation, artworkUrl, mergeSearch, searchPollMs, type SearchItem, type Viewer } from '@squirmy/client-core';
-import type { Artwork, PlaybackContext, RadioResponse, TrackSummary } from '@squirmy/contracts';
+import type { Artwork, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import type { IntentItem } from '../../modules/app-intents';
 import type { Api } from '../account/AccountProvider';
 import { loadRest, maxPlayed } from '../library/loadAll';
@@ -16,8 +16,6 @@ export type IntentDeps = {
   viewer: Viewer | null;
   offline: boolean;
   canPlay: (track: TrackSummary) => boolean;
-  /** The current entry's track, for a radio of it. */
-  currentTrackId: () => string | null;
   prime: (tracks: readonly TrackSummary[]) => void;
   actions: {
     playPause: () => void;
@@ -26,7 +24,6 @@ export type IntentDeps = {
     next: () => void;
     previous: () => void;
     playTracks: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => void;
-    playRadio: (radio: RadioResponse) => void;
   };
   /** Shuffling the library stops loading pages after this long, and shuffles what it has. */
   libraryBudgetMs?: number;
@@ -59,7 +56,7 @@ const libraryBudgetMs = 4000;
 const pageSize = 200;
 const artworkSize = 300;
 
-const kinds = new Set(['album', 'artist', 'playlist', 'track', 'liked', 'mix', 'radio']);
+const kinds = new Set(['album', 'artist', 'playlist', 'track', 'liked', 'mix']);
 
 export async function runIntent(action: string, payload: Record<string, unknown>, deps: IntentDeps): Promise<IntentOutcome> {
   const command = (run: () => void): IntentOutcome => {
@@ -74,7 +71,6 @@ export async function runIntent(action: string, payload: Record<string, unknown>
     case 'previous': return command(deps.actions.previous);
     case 'play': return play(itemOf(payload.item), payload.shuffle === true, deps);
     case 'shuffleLibrary': return shuffleLibrary(deps);
-    case 'radio': return radio(deps);
     case 'search': return { wait: 'none', result: { items: await search(String(payload.query ?? ''), deps) } };
     case 'lookup': return { wait: 'none', result: { items: await lookup(Array.isArray(payload.ids) ? payload.ids.map(String) : [], deps) } };
     default: throw new IntentRefusal(intentText.unknown);
@@ -92,7 +88,7 @@ function online(deps: IntentDeps): Api {
   return deps.api;
 }
 
-/** The id after the kind: `album:<id>` is `<id>`, `radio:track:<id>` is `track:<id>`. */
+/** The id after the kind: `album:<id>` is `<id>`. */
 function idOf(id: string): string {
   return id.slice(id.indexOf(':') + 1);
 }
@@ -103,11 +99,6 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
     if (!tracks.some(deps.canPlay)) throw new IntentRefusal(intentText.unplayable(title));
     deps.prime(tracks);
     deps.actions.playTracks(tracks, { shuffle, context });
-    return { wait: 'playback' as const, result: {} };
-  };
-  const startRadio = (radio: RadioResponse) => {
-    if (!radio.tracks.length) throw new IntentRefusal(intentText.unplayable(item.title));
-    deps.actions.playRadio(radio);
     return { wait: 'playback' as const, result: {} };
   };
   const id = idOf(item.id);
@@ -127,12 +118,7 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
       return start(tracks, { type: 'liked', id: null, title: 'Liked Songs' }, 'Liked Songs');
     }
     case 'artist': {
-      // As the app's artist pages do: the artist's radio when there is one, else their top songs.
       const artist = await api.catalog.artist(id);
-      if (artist.radio) {
-        const radio = await api.radio.artist(artist.id).catch(() => null);
-        if (radio?.tracks.length) return startRadio(radio);
-      }
       return start(artist.topTracks, { type: 'artist', id: artist.id, title: artist.name }, artist.name);
     }
     case 'track': {
@@ -143,12 +129,6 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
     case 'mix': {
       const mix = await api.radio.mix(id);
       return start(mix.tracks, { type: 'mix', id: mix.id, title: mix.name }, mix.name);
-    }
-    case 'radio': {
-      const [seed, seedId] = [id.slice(0, id.indexOf(':')), idOf(id)];
-      if (seed === 'artist') return startRadio(await api.radio.artist(seedId));
-      if (seed === 'track') return startRadio(await api.radio.track(seedId));
-      throw new IntentRefusal(intentText.notFound);
     }
     default: throw new IntentRefusal(intentText.notFound);
   }
@@ -172,15 +152,6 @@ async function shuffleLibrary(deps: IntentDeps): Promise<IntentOutcome> {
   if (!tracks.some(deps.canPlay)) throw new IntentRefusal(intentText.emptyLibrary);
   deps.prime(tracks);
   deps.actions.playTracks(tracks.slice(0, maxPlayed), { shuffle: true, context: { type: 'other', id: null, title: 'Songs' } });
-  return { wait: 'playback', result: {} };
-}
-
-async function radio(deps: IntentDeps): Promise<IntentOutcome> {
-  const trackId = deps.currentTrackId();
-  if (!trackId) throw new IntentRefusal(intentText.nothingPlaying);
-  const radio = await online(deps).radio.track(trackId);
-  if (!radio.tracks.length) throw new IntentRefusal(intentText.unknown);
-  deps.actions.playRadio(radio);
   return { wait: 'playback', result: {} };
 }
 
@@ -268,7 +239,6 @@ export function donationFor(context: PlaybackContext | null | undefined): Intent
     case 'mix':
       return context.id ? { id: `${context.type}:${context.id}`, kind: context.type, title: context.title } : null;
     case 'liked': return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
-    case 'radio': return context.id && /^(track|artist):/.test(context.id) ? { id: `radio:${context.id}`, kind: 'radio', title: context.title } : null;
     default: return null;
   }
 }

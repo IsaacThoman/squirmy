@@ -246,12 +246,12 @@ describe('catalog pages', () => {
     expect(detail.topTracks.map((track) => track.id)).toEqual([creep!.recordingId, you!.recordingId])
   })
 
-  it('gives Various Artists no top tracks, radio or similar artists', async () => {
+  it('gives Various Artists no top tracks or similar artists', async () => {
     const various = await createArtist({ name: 'Various Artists', mbid: '89ad4ac3-39f7-470e-963a-56509c546377' })
     const compilation = await createAlbum({ artist: various, title: 'Now 1', owned: true })
     await db.insert(artistTopTracks).values({ artistId: various.id, position: 0, recordingId: compilation.tracks[0]!.recordingId, source: 'listenbrainz' })
     const detail = body(await get(`/artists/${various.id}`), ArtistDetail)
-    expect(detail).toMatchObject({ topTracks: [], radio: false, similar: [] })
+    expect(detail).toMatchObject({ topTracks: [], similar: [] })
     expect(detail.sections!.map((section) => section.key)).toEqual(['album'])
   })
 
@@ -349,8 +349,8 @@ describe('catalog pages', () => {
     const fresh = await signIn()
     const homeOf = async () => body(await app.inject({ url: '/api/v1/home', headers: fresh.headers }), HomeResponse).sections
 
-    // Only the server's music has content for a new user: what is on it, and stations from it.
-    expect((await homeOf()).map((section) => section.id)).toEqual(['stations', 'recently-added'])
+    // Only the server's music has content for a new user.
+    expect((await homeOf()).map((section) => section.id)).toEqual(['recently-added'])
 
     const played = await createAlbum({ owned: true, title: 'Played' })
     const liked = await createAlbum({ title: 'Liked' })
@@ -378,14 +378,14 @@ describe('catalog pages', () => {
     await db.insert(playlists).values({ id: newId(), ownerId: user.id, name: 'Theirs', isPublic: true })
 
     // The wantlist is off by default: Home leaves it out and does not refresh wants.
-    expect((await homeOf()).map((section) => section.id)).toEqual(['jump-back-in', 'stations', 'most-played', 'playlists', 'recently-added'])
+    expect((await homeOf()).map((section) => section.id)).toEqual(['jump-back-in', 'most-played', 'playlists', 'recently-added'])
     const ownedWant = async () => (await db.select({ fulfilledAt: wants.fulfilledAt }).from(wants)
       .where(and(eq(wants.userId, fresh.id), eq(wants.entityId, played.albumId))))[0]!.fulfilledAt
     expect(await ownedWant()).toBeNull()
     await updateServerSettings({ wantlistEnabled: true })
 
     const sections = await homeOf()
-    expect(sections.map((section) => section.id)).toEqual(['jump-back-in', 'stations', 'most-played', 'playlists', 'recently-added', 'wantlist'])
+    expect(sections.map((section) => section.id)).toEqual(['jump-back-in', 'most-played', 'playlists', 'recently-added', 'wantlist'])
     const byId = Object.fromEntries(sections.map((section) => [section.id, section]))
     expect(byId['recently-added']).toMatchObject({ kind: 'albums', title: 'New on this server' })
     // Recently added is the server's music: an album with files, not a hearted one without.

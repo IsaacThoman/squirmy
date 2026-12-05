@@ -1,11 +1,10 @@
-import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contracts';
+import type { HomeSection, TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { ReactElement, Ref } from 'react';
 import { homeSeeAll } from './homeSeeAll';
 import type { LibraryListHandle } from './LibraryList';
 import { serverMusicHref, type Page } from './links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, type Collection } from './collections';
-import type { StationPlayback } from './stationPlayback';
 
 export type HomeListProps = {
   handle: Ref<LibraryListHandle>;
@@ -15,7 +14,6 @@ export type HomeListProps = {
   link: (page: Page, id: string) => Href;
   onOpen: (href: Href) => void;
   onTrackMenu: (track: TrackSummary) => void;
-  stations: StationPlayback;
   top: number;
   contentGap: number;
   bottomInset: number;
@@ -27,14 +25,13 @@ export function homeRailSize(section: HomeSection): number {
   return section.kind === 'artists' ? 110 : 131;
 }
 
-/** What a section's rail shows: its collections, and stations where it can hold them. */
-export function homeRailItems(section: HomeSection, link: HomeListProps['link']): readonly (Collection | StationSummary)[] {
+/** What a section's rail shows: its collections. */
+export function homeRailItems(section: HomeSection, link: HomeListProps['link']): readonly Collection[] {
   switch (section.kind) {
     case 'albums': return section.albums.map(album => albumCollection(album, link));
     case 'artists': return section.artists.map(artist => artistCollection(artist, link));
     case 'playlists': return section.playlists.map(playlist => playlistCollection(playlist, link));
-    case 'stations': return section.stations;
-    case 'items': return section.items.flatMap<Collection | StationSummary>(item => item.kind === 'station' ? [item.station] : homeItemCollection(item, link) ?? []);
+    case 'items': return section.items.flatMap(item => homeItemCollection(item, link) ?? []);
     default: return [];
   }
 }

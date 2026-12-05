@@ -16,15 +16,11 @@ import { usePlayerTransition } from '../player/transition';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { pageHref } from './links';
 import { tabIn } from './tabs';
-import { createStartGuard } from './pending';
 import { reportQueued } from './queued';
 import { shareLink } from './shareLink';
-import { radioStartingNotice, trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
+import { trackActions, type TrackAction, type TrackActionOptions } from './trackActionList';
 
 export { continueAction, trackActionKey, trackActions, type TrackAction, type TrackActionId, type TrackActionOptions, type TrackActionState } from './trackActionList';
-
-/** Radios started from a song's menu, which closes before the radio arrives. */
-const radioStarts = createStartGuard();
 
 /**
  * Rates a song 1 to 5 stars, or takes its rating away with 0. It shows at once in every cached
@@ -86,19 +82,6 @@ export function useTrackActionRunner(inSheet = false) {
       case 'download': return void manager?.addTrack(track);
       case 'retryDownload': return void manager?.retry();
       case 'removeDownload': return void manager?.removeTrack(track.id);
-      case 'radio': {
-        // The menu has closed by the time the server answers, so the player says it is on its
-        // way until it plays, and a failure shows there too.
-        if (!api) return undefined;
-        let starting: number | null = null;
-        if (radioStarts.run('radio', () => api.radio.track(track.id).then(radio => {
-          if (starting !== null) playbackStatus.withdraw(starting);
-          actions.playRadio(radio);
-        }, () => playbackStatus.report({ message: `Couldn’t start a radio from “${track.title}”` })))) {
-          starting = playbackStatus.report(radioStartingNotice);
-        }
-        return undefined;
-      }
       case 'rate': return setRating(track, action.rating ?? 0);
       case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }) : undefined;
       case 'want': return setWanted('track', track.id, true, track.title);

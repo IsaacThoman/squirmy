@@ -154,8 +154,6 @@ import {
   PlaylistSummary,
   type DeleteAccountRequest,
   type SignupRequest,
-  RadioResponse,
-  type RadioPresetRequest,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -679,9 +677,6 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
-      track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
-      artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
       /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */

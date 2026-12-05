@@ -55,11 +55,9 @@ describe('album page', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const track = blueHour.discs[0]!.tracks[0]!
     await userEvent.click(await screen.findByRole('button', { name: `More options for ${track.title}` }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toHaveAttribute('aria-disabled', 'true')
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Similar songs' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Similar songs' }))
     expect(await screen.findByRole('heading', { name: 'Similar to Night Swimming' })).toBeInTheDocument()
     expect(api.radio.trackMix).toHaveBeenCalledWith(track.id)
-    expect(api.radio.track).not.toHaveBeenCalled()
     expect(socket.session.current).toBeNull()
 
     await userEvent.click(await albumMenuItem('Play'))

@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists, sonicHints } from '../../database/schema.js'
+import { albums, blockedArtists, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -117,30 +117,9 @@ describe('personal home', () => {
     const fresh = await signIn()
     expect(await homeOf(fresh)).toEqual([])
     await shelf('Opening Act', 'pop')
-    expect(ids(await homeOf(fresh))).toEqual(['stations', 'recently-added'])
+    expect(ids(await homeOf(fresh))).toEqual(['recently-added'])
     // Nothing played: no run is due, so none is queued.
     expect(await homePicksDue(fresh.id, undefined, 0)).toBe(false)
-  })
-
-  it('shows an on-demand station only when its song is covered and the listener may fetch it', async () => {
-    const album = await createAlbum({ year: 1986, owned: false, tracks: [{ title: 'Open air' }] })
-    const [track] = album.tracks
-    await db.insert(sonicHints).values({ recordingId: track!.recordingId, deezerBpm: 90 })
-    const requester = await signIn({ role: 'member', canAcquire: true })
-    const listener = await signIn({ role: 'member', canAcquire: false })
-    const cards = async (user: typeof listener, tz = '') => section(await homeOf(user, `tz=${encodeURIComponent(tz)}`), 'stations', 'stations').stations
-    expect((await cards(requester)).map(station => station.id)).toEqual(['preset:deep-cuts', 'preset:decade:2020'])
-    covered.add(track!.recordingId)
-    try {
-      expect((await cards(listener)).map(station => station.id)).toEqual(['preset:deep-cuts', 'preset:decade:2020'])
-      const stations = await cards(requester)
-      expect(stations.find(station => station.id === 'preset:mood:focus')).toMatchObject({ startTrackId: track!.recordingId, artwork: null })
-      expect(stations.map(station => station.id)).toEqual(['preset:mood:focus', 'preset:mood:late_night', 'preset:deep-cuts', 'preset:decade:2020'])
-      const evening = await cards(requester, zoneAt(20))
-      expect(evening.slice(0, 2).map(station => station.id)).toEqual(['preset:mood:late_night', 'preset:mood:focus'])
-    } finally {
-      covered.delete(track!.recordingId)
-    }
   })
 
   /** Starts playback from `context` `minutes` ago, as a `playTracks` command does. */
@@ -154,8 +133,6 @@ describe('personal home', () => {
       case 'playlist': return `playlist ${item.playlist.name}`
       case 'liked': return 'liked'
       case 'mix': return `mix ${item.mix.name}`
-      case 'radio': return `radio ${item.radio.seed} ${item.radio.title}`
-      case 'station': return `station ${item.station.id}`
     }
   }
   const describeLibraryItem = (item: LibraryItem) => {
@@ -193,12 +170,9 @@ describe('personal home', () => {
     await startFrom(u, { type: 'playlist', id: gone }, 52)
     await startFrom(u, { type: 'playlist', id: theirs }, 50)
     await startFrom(u, { type: 'playlist', id: shared }, 45)
-    await startFrom(u, { type: 'radio', id: `artist:${c.artist.id}` }, 40)
-    await startFrom(u, { type: 'radio', id: `track:${d.tracks[0]!.recordingId}` }, 38)
     await startFrom(u, { type: 'mix', id: mix!.mix.id }, 30)
     await startFrom(u, { type: 'album', id: blocked.albumId }, 28)
     await startFrom(u, { type: 'artist', id: blocked.artist.id }, 27)
-    await startFrom(u, { type: 'radio', id: `track:${blocked.tracks[0]!.recordingId}` }, 26)
     await startFrom(u, { type: 'album', id: stub.albumId }, 25)
     await startFrom(u, { type: 'liked', id: null }, 20)
     await startFrom(u, { type: 'artist', id: b.artist.id }, 15)
@@ -214,7 +188,7 @@ describe('personal home', () => {
     const jump = section(await homeOf(user), 'jump-back-in', 'items')
     expect(jump.title).toBe('Jump back in')
     expect(jump.items.map(describeItem)).toEqual([
-      'album Place C LP', 'artist Place B', 'liked', 'mix Mix 1 · Rock', 'radio track Place D 1', 'radio artist Place C',
+      'album Place C LP', 'artist Place B', 'liked', 'mix Mix 1 · Rock',
       'playlist Shared', 'playlist Mine', 'album Place A LP',
     ])
     // A Home mix has no seed.

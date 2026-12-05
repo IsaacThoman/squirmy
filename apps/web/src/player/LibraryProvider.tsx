@@ -188,7 +188,6 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       queryClient.setQueryData<ArtistDetail>(queryKeys.artist(artist.id), current => current && {
         ...current,
         blocked,
-        ...(blocked ? { radio: false } : {}),
       })
       return { previousMe, previousArtist }
     },
@@ -213,7 +212,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked } }])
     },
     onError: (_error, { track, blocked }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked: !blocked } }]),
-    // Station and mix pictures leave blocked songs out.
+    // Mix pictures leave blocked songs out.
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
   })
   const { mutateAsync: setTrackBlocked } = blockTrack

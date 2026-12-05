@@ -1,13 +1,9 @@
-import { RadioResponse, type QueueSeed } from '@squirmy/contracts'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { albums, externalIds, likes, plays, recordingArtists, recordings } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
-import { body, errorCode, signIn } from '../../test/api.js'
 import { createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
@@ -49,7 +45,6 @@ describe('radio', () => {
     return track
   }
   let seed: Track
-  let app: FastifyInstance
 
   async function shelf(name: string, genre: string, year: number, albumCount: number, options: { owned?: boolean; mbid?: string; artist?: { id: string; name: string } } = {}) {
     const owned = options.owned ?? true
@@ -74,10 +69,6 @@ describe('radio', () => {
     for (const name of ['Jazz A', 'Jazz B', 'Jazz C']) await shelf(name, 'Jazz', 1961, 2)
     await shelf('Rock A unowned', 'Rock', 1997, 4, { owned: false, artist: rockA })
     seed = tracks[0]!
-    app = await buildApp()
-  })
-  afterAll(async () => {
-    await app.close()
   })
   beforeEach(() => onDemand.clear())
 
@@ -361,19 +352,6 @@ describe('radio', () => {
     expect(result).toEqual([])
   })
 
-  it('starts an artist radio from a track the artist leads without credit rows', async () => {
-    const user = await signIn()
-    const artist = await createArtist({ name: 'Uncredited' })
-    const album = await createAlbum({ artist, owned: true, tracks: [{ title: 'Only' }] })
-    // Later radios can suggest this owned track (rarely: it shares no genre or era), and
-    // they look every suggestion up in `tracks`.
-    tracks.push({ recordingId: album.tracks[0]!.recordingId, albumId: album.albumId, artistId: artist.id, genre: 'None', owned: true })
-    // Rows from older imports and catalog stubs can carry only the primary artist.
-    await db.delete(recordingArtists).where(eq(recordingArtists.recordingId, album.tracks[0]!.recordingId))
-    const response = await app.inject({ method: 'POST', url: `/api/v1/radio/artist/${artist.id}`, headers: user.headers })
-    expect(body(response, RadioResponse).tracks[0]!.trackId).toBe(album.tracks[0]!.recordingId)
-  })
-
   describe('similar artists', () => {
     let artist: { id: string; name: string }
 
@@ -431,38 +409,6 @@ describe('radio', () => {
       expect(http.requests.filter((request) => request.includes('/search/'))).toEqual([])
       expect(names).toContain('The Beatles')
       expect(names).not.toContain('Jeff Buckley')
-    })
-  })
-
-  describe('routes', () => {
-    it('starts a radio from a track', async () => {
-      const user = await signIn()
-      const response = body(await app.inject({ method: 'POST', url: `/api/v1/radio/track/${seed.recordingId}`, headers: user.headers }), RadioResponse)
-      expect(response.context).toEqual({ type: 'radio', id: `track:${seed.recordingId}`, title: 'Rock A 1.1' })
-      expect(response.tracks[0]).toEqual<QueueSeed>({ trackId: seed.recordingId, albumId: seed.albumId, durationMs: 180_000, state: 'ready' })
-      expect(response.tracks.length).toBeGreaterThan(30)
-      expect(response.tracks.length).toBeLessThanOrEqual(50)
-      expect(new Set(response.tracks.map((item) => item.trackId)).size).toBe(response.tracks.length)
-      expect(response.tracks.every((item) => byId(item.trackId).owned)).toBe(true)
-    })
-
-    it('starts a radio from an artist with one of its owned tracks', async () => {
-      const user = await signIn()
-      const response = body(await app.inject({ method: 'POST', url: `/api/v1/radio/artist/${seed.artistId}`, headers: user.headers }), RadioResponse)
-      expect(response.context).toEqual({ type: 'radio', id: `artist:${seed.artistId}`, title: 'Rock A' })
-      expect(byId(response.tracks[0]!.trackId)).toMatchObject({ artistId: seed.artistId, owned: true })
-    })
-
-    it('answers 404 for unknown ids and 409 when nothing can be played', async () => {
-      const user = await signIn()
-      const unknown = '01900000-0000-7000-8000-000000000000'
-      expect(errorCode(await app.inject({ method: 'POST', url: `/api/v1/radio/track/${unknown}`, headers: user.headers }), 404)).toBe('not_found')
-      expect(errorCode(await app.inject({ method: 'POST', url: `/api/v1/radio/artist/${unknown}`, headers: user.headers }), 404)).toBe('not_found')
-      const unowned = tracks.find((track) => !track.owned)!
-      expect(errorCode(await app.inject({ method: 'POST', url: `/api/v1/radio/track/${unowned.recordingId}`, headers: user.headers }), 409)).toBe('not_playable')
-      const silent = await createArtist({ name: 'Nobody' })
-      expect(errorCode(await app.inject({ method: 'POST', url: `/api/v1/radio/artist/${silent.id}`, headers: user.headers }), 409)).toBe('nothing_playable')
-      expect((await app.inject({ method: 'POST', url: `/api/v1/radio/track/${seed.recordingId}` })).statusCode).toBe(401)
     })
   })
 })
