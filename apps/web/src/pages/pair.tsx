@@ -14,11 +14,11 @@ export function PairPage() {
   const { data: user } = useMe()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
-  usePageTitle('Sign in a TV or speaker')
+  usePageTitle('Sign in a device')
   const raw = params.get('code') ?? ''
   const code = PairingUserCode.safeParse(raw).data
   if (!user) return (
-    <AuthFrame title="Sign in a TV or speaker" description="Use your Squirmy account to approve the sign-in.">
+    <AuthFrame title="Sign in a device" description="Use your Squirmy account to approve the sign-in.">
       <div className="space-y-3">
         {code && <Button asChild variant="primary" className="w-full">
           <a href={`squirmy://pair?code=${code}&server=${encodeURIComponent(window.location.origin)}`}>Open in Squirmy for iOS</a>
@@ -37,12 +37,12 @@ function PairingCode({ initial, onCode }: { initial: string; onCode: (code: stri
   const [input, setInput] = useState(initial)
   const [error, setError] = useState('')
   return (
-    <AuthFrame title="Sign in a TV or speaker" description="Enter the code your Apple TV shows, or the one in your Squirmy speaker’s log and status page.">
+    <AuthFrame title="Sign in a device" description="Enter the code your Apple TV or Apple Watch shows, or the one in your Squirmy speaker’s log and status page.">
       <form className="space-y-4" onSubmit={event => {
         event.preventDefault()
         const parsed = PairingUserCode.safeParse(input)
         if (parsed.success) onCode(parsed.data)
-        else setError('Enter the eight characters the TV or speaker shows.')
+        else setError('Enter the eight characters the device shows.')
       }}>
         <Field label="Code" htmlFor="tv-code" error={error}>
           <Input id="tv-code" value={input} maxLength={9} autoCapitalize="characters" autoComplete="off" spellCheck={false}
@@ -60,6 +60,10 @@ const kinds: Record<PairingDeviceKind, { noun: string; Noun: string; device: str
   speaker: {
     noun: 'speaker', Noun: 'Speaker', device: 'This speaker', shows: 'the one in the speaker’s log or status page',
     done: 'Your speaker will finish signing in by itself, then shows up in every device list.',
+  },
+  watch: {
+    noun: 'Apple Watch', Noun: 'Apple Watch', device: 'This Apple Watch', shows: 'the one on your watch',
+    done: 'Your Apple Watch will finish signing in automatically.',
   },
 }
 
@@ -81,7 +85,7 @@ function ConfirmPairing({ code, account }: { code: string; account: string }) {
     </AuthFrame>
   )
   return (
-    <AuthFrame title={device ? `Sign in ${device.deviceName}?` : 'Sign in a TV or speaker'}
+    <AuthFrame title={device ? `Sign in ${device.deviceName}?` : 'Sign in a device'}
       description={device ? `${kind.device} will be signed in as ${account}. Approve only if this code matches ${kind.shows}.` : undefined}>
       <div className="space-y-4">
         {preview.isPending && <p role="status" className="text-sm text-muted-foreground">Looking up the code…</p>}

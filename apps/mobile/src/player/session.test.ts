@@ -57,6 +57,14 @@ describe('deviceRows', () => {
     ]);
   });
 
+  it('shows an Apple Watch with a watch icon', () => {
+    const watch: DeviceInfo = { id: 'watch', name: 'Isa’s Apple Watch', kind: 'watch', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() };
+    expect(deviceRows([phone, watch], phone, idle).map(row => [row.name, row.subtitle, row.icon])).toEqual([
+      ['This iPhone', 'This device', 'iphone'],
+      ['Isa’s Apple Watch', 'Apple Watch', 'applewatch'],
+    ]);
+  });
+
   it('calls an iPad an iPad, here and on the other devices it is listed on', () => {
     const iPad: DeviceInfo = { id: 'ipad', name: 'iPad', kind: 'ipad', canPlay: true, isActive: false, isCurrent: true, lastSeenAt: Date.now() };
     expect(deviceRows([iPad, phone], iPad, idle).map(row => [row.name, row.subtitle, row.icon])).toEqual([

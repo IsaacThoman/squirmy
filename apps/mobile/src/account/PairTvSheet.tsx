@@ -1,5 +1,5 @@
 import { ApiError } from '@squirmy/client-core';
-import { PairingUserCode } from '@squirmy/contracts';
+import { PairingUserCode, type PairingDeviceKind } from '@squirmy/contracts';
 import { useMutation } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
@@ -16,7 +16,7 @@ export function PairTvSheet() {
   const onClose = () => closeSheet(router);
   const sameServer = typeof server === 'string' && new URL(state.server.url).origin === server;
   if (code && !sameServer) {
-    return <SheetFrame title="Sign in a TV" onClose={onClose}>
+    return <SheetFrame title="Sign in a Device" onClose={onClose}>
       <SheetNote error>This link is for a different server. Switch to an account on that server or approve in your browser.</SheetNote>
     </SheetFrame>;
   }
@@ -48,17 +48,16 @@ function PairingForm({ initialCode, account, onClose }: { initialCode?: string; 
   const error = lookup.error ?? approve.error;
   const preview = lookup.data;
   const code = lookup.variables ?? '';
-  // A Squirmy speaker pairs the same way.
-  const speaker = preview?.deviceKind === 'speaker';
+  const words = pairingWords[preview?.deviceKind ?? 'tv'];
   return (
-    <SheetFrame title="Sign in a TV" onClose={onClose}>
+    <SheetFrame title="Sign in a Device" onClose={onClose}>
       {approve.isSuccess ? <>
-        <SheetNote>{speaker ? 'Your speaker will finish signing in by itself, then shows up in your devices.' : 'Your Apple TV will finish signing in automatically.'}</SheetNote>
+        <SheetNote>{words.done}</SheetNote>
         <SheetAction title="Done" onPress={onClose} />
       </> : preview ? <>
-        <SheetInfo title={`Sign in ${preview.deviceName}?`} subtitle={`IP address ${preview.ipAddress}`} icon={speaker ? 'hifispeaker' : 'appletv'} />
-        <SheetNote>{`Approve only if your ${speaker ? 'speaker' : 'TV'} shows ${code.slice(0, 4)}-${code.slice(4)}. It will sign in as ${account}.`}</SheetNote>
-        <SheetAction title={approve.isPending ? 'Approving…' : speaker ? 'Approve Speaker' : 'Approve TV'} disabled={approve.isPending}
+        <SheetInfo title={`Sign in ${preview.deviceName}?`} subtitle={`IP address ${preview.ipAddress}`} icon={words.icon} />
+        <SheetNote>{`Approve only if your ${words.noun} shows ${code.slice(0, 4)}-${code.slice(4)}. It will sign in as ${account}.`}</SheetNote>
+        <SheetAction title={approve.isPending ? 'Approving…' : `Approve ${words.Noun}`} disabled={approve.isPending}
           onPress={() => approve.mutate({ id: preview.id, code })} />
         <SheetAction title="Enter Another Code" disabled={approve.isPending} onPress={() => {
           approve.reset();
@@ -66,12 +65,20 @@ function PairingForm({ initialCode, account, onClose }: { initialCode?: string; 
           setInput('');
         }} />
       </> : <>
-        <SheetNote>Enter the code shown on your Apple TV, or in your Squirmy speaker’s log or status page.</SheetNote>
-        <SheetField label="TV code" value={input} maxLength={9} onChange={value => { setInput(value.toUpperCase()); setInvalid(false); lookup.reset(); }} onSubmit={submit} />
-        <SheetAction title={lookup.isPending ? 'Looking Up TV…' : 'Continue'} disabled={!input.trim() || lookup.isPending} onPress={submit} />
+        <SheetNote>Enter the code your Apple TV or Apple Watch shows, or the one in your Squirmy speaker’s log or status page.</SheetNote>
+        <SheetField label="Code" value={input} maxLength={9} onChange={value => { setInput(value.toUpperCase()); setInvalid(false); lookup.reset(); }} onSubmit={submit} />
+        <SheetAction title={lookup.isPending ? 'Looking Up Code…' : 'Continue'} disabled={!input.trim() || lookup.isPending} onPress={submit} />
       </>}
-      {invalid && <SheetNote error>Enter the eight characters shown on the TV.</SheetNote>}
+      {invalid && <SheetNote error>Enter the eight characters the device shows.</SheetNote>}
       {error && <SheetNote error>{error instanceof ApiError && error.status > 0 ? error.message : 'Couldn’t reach the server. Try again.'}</SheetNote>}
     </SheetFrame>
   );
 }
+
+/** How the approval names the device asking to sign in: an Apple TV, a Squirmy speaker or an Apple Watch. */
+const pairingWords: Record<PairingDeviceKind, { noun: string; Noun: string; icon: string; done: string }> = {
+  tv: { noun: 'TV', Noun: 'TV', icon: 'appletv', done: 'Your Apple TV will finish signing in automatically.' },
+  speaker: { noun: 'speaker', Noun: 'Speaker', icon: 'hifispeaker', done: 'Your speaker will finish signing in by itself, then shows up in your devices.' },
+  // Usually the watch's own iPhone approves it without this sheet; this is for another phone, or a watch set up apart.
+  watch: { noun: 'Apple Watch', Noun: 'Apple Watch', icon: 'applewatch', done: 'Your Apple Watch will finish signing in automatically.' },
+};

@@ -30,6 +30,8 @@ Only approve a request you started. Check the code against the TV screen and rev
 
 A [Squirmy speaker](./speaker.md) pairs the same way. It shows its code in its log and on its status page, and the web app also takes it in **Settings → Security → Add a speaker**. The approval page says it is a speaker, and the speaker is listed as a Squirmy speaker, signed in by pairing.
 
+The [Apple Watch app](../use/watch.md) pairs the same way too. Its iPhone approves the code by itself when Squirmy is signed in there; otherwise the watch shows the code and a QR code for **Account → Sign in a Device…** on any iPhone or the `/pair` page in a browser.
+
 ### LAN discovery
 
 Set `SQUIRMY_LAN_DISCOVERY=true` and restart the API server to advertise its direct HTTP port as `_squirmy._tcp` over Bonjour. The default is off. Enable it only when the direct port is reachable on a trusted LAN. It is independent of `PUBLIC_URL`, so the TV can connect over the LAN while the phone opens the QR at your HTTPS address. For an HTTPS connection on the TV, enter the HTTPS address manually.

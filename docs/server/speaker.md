@@ -44,7 +44,7 @@ The first time it starts, the speaker finds the server (the one in `SQUIRMY_SERV
 Approve it from any device signed in to Squirmy:
 
 - **Web:** **Settings → Security → Add a speaker**, then enter the code. Or open the link, or scan the QR code with a phone.
-- **iOS:** **Account → Sign in a TV…**, then enter the code.
+- **iOS:** **Account → Sign in a Device…**, then enter the code.
 
 Check that the code matches before you approve: approving signs the speaker in to your account. It appears in **Settings → Security → Where you're signed in** as a Squirmy speaker, where you can sign it out. A code lasts ten minutes; the speaker shows a new one when it expires. Pairing works as [Apple TV pairing](./authentication.md#apple-tv-pairing) does, with the same limits.
 
