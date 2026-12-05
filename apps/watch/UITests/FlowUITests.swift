@@ -7,9 +7,9 @@ import XCTest
  * `TEST_RUNNER_SQUIRMY_FLOW_MARKS=<file>` gets a line `<flow> <start> <end>` (seconds since 1970)
  * per flow, to cut the recording at.
  *
- * Flows: launch, player, menu, queue, devices (needs `TEST_RUNNER_SQUIRMY_DEVICE`), home, album,
- * artist, library, search, downloads, signin. `TEST_RUNNER_SQUIRMY_SHOTS=<folder>` also saves a
- * screenshot at each named moment.
+ * Flows: launch, slow (through a slow proxy), player, menu, queue, devices (needs
+ * `TEST_RUNNER_SQUIRMY_DEVICE`), home, album, artist, library, search, downloads, offline,
+ * signin. `TEST_RUNNER_SQUIRMY_SHOTS=<folder>` also saves a screenshot at each named moment.
  */
 final class FlowUITests: XCTestCase {
   private let environment = ProcessInfo.processInfo.environment
@@ -27,6 +27,7 @@ final class FlowUITests: XCTestCase {
       let start = Date()
       switch flow {
       case "launch": try launchFlow()
+      case "slow": try slowFlow()
       case "player": try playerFlow()
       case "menu": try menuFlow()
       case "queue": try queueFlow()
@@ -62,6 +63,28 @@ final class FlowUITests: XCTestCase {
     tapClose(app)
     pause(2)
     shot("launch-root")
+  }
+
+  /// A slow server (run it with `TEST_RUNNER_SQUIRMY_SERVER` pointing at a proxy that holds each
+  /// new connection a few seconds, and something playing, for example on the stack's TV): the
+  /// wearer goes to Home while the app still reaches the server, and Now Playing does not open
+  /// over Home when the server answers. Then a launch left alone, for comparison.
+  @MainActor private func slowFlow() throws {
+    let app = launch(route: nil)
+    let home = app.buttons["root-home"]
+    XCTAssertTrue(home.waitForExistence(timeout: 10))
+    shot("slow-connecting")
+    home.tap()
+    pause(10)
+    shot("slow-stayed-home")
+    XCTAssertFalse(app.staticTexts["nowPlayingTitle"].exists, "Now Playing opened over Home")
+    XCTAssertTrue(app.staticTexts["Home"].exists, "not on Home")
+    app.terminate()
+    pause(1)
+    let untouched = launch(route: nil)
+    pause(12)
+    shot("slow-untouched")
+    _ = untouched
   }
 
   /// Now Playing: pause and play, next, holding next to scrub, resting after eight seconds, waking.

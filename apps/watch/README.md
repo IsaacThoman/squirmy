@@ -109,11 +109,12 @@ onboarding and Now Playing's Always On and volume states. `TEST_RUNNER_SQUIRMY_S
 draws it at another text size and `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=queue,devices,…` takes only some parts.
 
 `UITests/FlowUITests.swift` walks whole flows as a person would, for screen recordings: only when
-`TEST_RUNNER_SQUIRMY_FLOW=launch,player,menu,queue,devices,home,album,artist,library,search,downloads,offline,signin`
+`TEST_RUNNER_SQUIRMY_FLOW=launch,slow,player,menu,queue,devices,home,album,artist,library,search,downloads,offline,signin`
 (any of them) is set. `TEST_RUNNER_SQUIRMY_FLOW_MARKS=<file>` gets each flow's start and end time, to cut a
 recording (`xcrun simctl io <watch> recordVideo`) into one clip per flow; with `TEST_RUNNER_SQUIRMY_SHOTS` it also
 takes screenshots. `offline` needs the server stopped after `downloads`; `devices` needs
-`TEST_RUNNER_SQUIRMY_DEVICE`.
+`TEST_RUNNER_SQUIRMY_DEVICE`; `slow` needs the server behind a proxy that holds each new connection a few
+seconds (it checks that a tap while the app connects keeps Now Playing from opening over the wearer).
 
 On watchOS a `confirmationDialog` button drops its `accessibilityIdentifier`, so tests find those by label, and a
 parent's identifier replaces its children's unless the parent is `.accessibilityElement(children: .contain)`.
