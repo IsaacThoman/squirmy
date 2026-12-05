@@ -1,0 +1,164 @@
+import Foundation
+
+/**
+ * ThumbHash decoding (Evan Wallace's algorithm, as the `thumbhash` package the server encodes
+ * with): a cover's few-byte placeholder decoded to at most 32×32 RGBA pixels.
+ */
+public struct RGBAImage: Sendable, Equatable {
+  public var width: Int
+  public var height: Int
+  /// Row-major RGBA bytes, `width × height × 4`.
+  public var pixels: [UInt8]
+
+  public init(width: Int, height: Int, pixels: [UInt8]) {
+    self.width = width
+    self.height = height
+    self.pixels = pixels
+  }
+
+  public func pixel(x: Int, y: Int) -> RGB {
+    let at = (min(max(y, 0), height - 1) * width + min(max(x, 0), width - 1)) * 4
+    return RGB(pixels[at], pixels[at + 1], pixels[at + 2])
+  }
+}
+
+public enum ThumbHash {
+  /// The image of a base64 ThumbHash; nil for one that does not decode.
+  public static func decode(base64: String) -> RGBAImage? {
+    guard let data = Data(base64Encoded: base64) else { return nil }
+    return decode([UInt8](data))
+  }
+
+  public static func decode(_ hash: [UInt8]) -> RGBAImage? {
+    // The header alone is five bytes.
+    guard hash.count >= 5 else { return nil }
+    let header24 = Int(hash[0]) | Int(hash[1]) << 8 | Int(hash[2]) << 16
+    let header16 = Int(hash[3]) | Int(hash[4]) << 8
+    let lDC = Double(header24 & 63) / 63
+    let pDC = Double((header24 >> 6) & 63) / 31.5 - 1
+    let qDC = Double((header24 >> 12) & 63) / 31.5 - 1
+    let lScale = Double((header24 >> 18) & 31) / 31
+    let hasAlpha = (header24 >> 23) != 0
+    let pScale = Double((header16 >> 3) & 63) / 63
+    let qScale = Double((header16 >> 9) & 63) / 63
+    let isLandscape = (header16 >> 15) != 0
+    let lx = max(3, isLandscape ? (hasAlpha ? 5 : 7) : header16 & 7)
+    let ly = max(3, isLandscape ? header16 & 7 : (hasAlpha ? 5 : 7))
+    if hasAlpha && hash.count < 6 { return nil }
+    let aDC = hasAlpha ? Double(hash[5] & 15) / 15 : 1
+    let aScale = hasAlpha ? Double(hash[5] >> 4) / 15 : 0
+
+    // The varying factors, saturation boosted 1.25× against quantization.
+    let acStart = hasAlpha ? 6 : 5
+    var acIndex = 0
+    func channel(_ nx: Int, _ ny: Int, _ scale: Double) -> [Double] {
+      var ac: [Double] = []
+      for cy in 0..<ny {
+        var cx = cy > 0 ? 0 : 1
+        while cx * ny < nx * (ny - cy) {
+          let at = acStart + (acIndex >> 1)
+          let byte = at < hash.count ? Int(hash[at]) : 0
+          ac.append((Double((byte >> ((acIndex & 1) << 2)) & 15) / 7.5 - 1) * scale)
+          acIndex += 1
+          cx += 1
+        }
+      }
+      return ac
+    }
+    let lAC = channel(lx, ly, lScale)
+    let pAC = channel(3, 3, pScale * 1.25)
+    let qAC = channel(3, 3, qScale * 1.25)
+    let aAC = hasAlpha ? channel(5, 5, aScale) : []
+
+    let ratio = aspectRatio(hash)
+    let width = Int((ratio > 1 ? 32 : 32 * ratio).rounded())
+    let height = Int((ratio > 1 ? 32 / ratio : 32).rounded())
+    guard width > 0, height > 0 else { return nil }
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    let nx = max(lx, hasAlpha ? 5 : 3)
+    let ny = max(ly, hasAlpha ? 5 : 3)
+    var fx = [Double](repeating: 0, count: nx)
+    var fy = [Double](repeating: 0, count: ny)
+    var i = 0
+    for y in 0..<height {
+      for x in 0..<width {
+        var l = lDC, p = pDC, q = qDC, a = aDC
+        for cx in 0..<nx { fx[cx] = cos(Double.pi / Double(width) * (Double(x) + 0.5) * Double(cx)) }
+        for cy in 0..<ny { fy[cy] = cos(Double.pi / Double(height) * (Double(y) + 0.5) * Double(cy)) }
+
+        var j = 0
+        for cy in 0..<ly {
+          let fy2 = fy[cy] * 2
+          var cx = cy > 0 ? 0 : 1
+          while cx * ly < lx * (ly - cy) {
+            l += lAC[j] * fx[cx] * fy2
+            j += 1
+            cx += 1
+          }
+        }
+        j = 0
+        for cy in 0..<3 {
+          let fy2 = fy[cy] * 2
+          var cx = cy > 0 ? 0 : 1
+          while cx < 3 - cy {
+            let f = fx[cx] * fy2
+            p += pAC[j] * f
+            q += qAC[j] * f
+            j += 1
+            cx += 1
+          }
+        }
+        if hasAlpha {
+          j = 0
+          for cy in 0..<5 {
+            let fy2 = fy[cy] * 2
+            var cx = cy > 0 ? 0 : 1
+            while cx < 5 - cy {
+              a += aAC[j] * fx[cx] * fy2
+              j += 1
+              cx += 1
+            }
+          }
+        }
+
+        let b = l - 2.0 / 3.0 * p
+        let r = (3 * l - b + q) / 2
+        let g = r - q
+        rgba[i] = byte(r)
+        rgba[i + 1] = byte(g)
+        rgba[i + 2] = byte(b)
+        rgba[i + 3] = byte(a)
+        i += 4
+      }
+    }
+    return RGBAImage(width: width, height: height, pixels: rgba)
+  }
+
+  /// The hash's mean colour, without decoding the image.
+  public static func averageColor(base64: String) -> RGB? {
+    guard let data = Data(base64Encoded: base64), data.count >= 5 else { return nil }
+    let hash = [UInt8](data)
+    let header = Int(hash[0]) | Int(hash[1]) << 8 | Int(hash[2]) << 16
+    let l = Double(header & 63) / 63
+    let p = Double((header >> 6) & 63) / 31.5 - 1
+    let q = Double((header >> 12) & 63) / 31.5 - 1
+    let b = l - 2.0 / 3.0 * p
+    let r = (3 * l - b + q) / 2
+    let g = r - q
+    return RGB(byte(r), byte(g), byte(b))
+  }
+
+  static func aspectRatio(_ hash: [UInt8]) -> Double {
+    let header = Int(hash[3])
+    let hasAlpha = hash[2] & 0x80 != 0
+    let isLandscape = hash[4] & 0x80 != 0
+    let lx = isLandscape ? (hasAlpha ? 5 : 7) : header & 7
+    let ly = isLandscape ? header & 7 : (hasAlpha ? 5 : 7)
+    return ly == 0 ? 1 : Double(lx) / Double(ly)
+  }
+
+  /// As a `Uint8Array` stores it: clamped, then truncated.
+  private static func byte(_ value: Double) -> UInt8 {
+    UInt8(max(0, 255 * min(1, value)))
+  }
+}
