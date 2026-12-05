@@ -1,0 +1,82 @@
+import Foundation
+import Testing
+@testable import SquirmyKit
+
+@Suite("socket packets")
+struct SocketPacketTests {
+  @Test func readsAHandshakeAndPings() {
+    let body = Data("0{\"sid\":\"abc\",\"upgrades\":[],\"pingInterval\":5000,\"pingTimeout\":10000,\"maxPayload\":1000000}".utf8)
+    #expect(EnginePacket.decodePayload(body) == [.open(EngineHandshake(sid: "abc", pingInterval: 5000, pingTimeout: 10000, maxPayload: 1_000_000))])
+    var batch = Data("2".utf8)
+    batch.append(0x1E)
+    batch.append(Data("6".utf8))
+    #expect(EnginePacket.decodePayload(batch) == [.ping, .noop])
+  }
+
+  @Test func readsEventsAcksAndErrors() {
+    let event = Data("42[\"session:state\",{\"version\":3}]".utf8)
+    guard case .message(.event(let name, let json, let ackId)) = EnginePacket.decode(event) else { Issue.record("not an event"); return }
+    #expect(name == "session:state")
+    #expect(ackId == nil)
+    #expect((try? SocketArguments(json: json, offset: 1).decode(JSONValue.self))?["version"]?.number == 3)
+
+    guard case .message(.ack(let id, let ackJson)) = EnginePacket.decode(Data("4317[{\"ok\":true,\"version\":9}]".utf8)) else { Issue.record("not an ack"); return }
+    #expect(id == 17)
+    #expect((try? SocketArguments(json: ackJson).decode(CommandAck.self)) == .ok(version: 9))
+
+    #expect(EnginePacket.decode(Data("44{\"message\":\"unauthorized\"}".utf8)) == .message(.connectError(message: "unauthorized")))
+    #expect(EnginePacket.decode(Data("40{\"sid\":\"x\"}".utf8)) == .message(.connect))
+    #expect(EnginePacket.decode(Data("41".utf8)) == .message(.disconnect))
+    #expect(EnginePacket.decode(Data("b4AAAA".utf8)) == .unsupported)
+  }
+
+  @Test func readsEscapedEventNames() {
+    #expect(SocketPacket.eventName(Data("[\"a\\\"b\",1]".utf8)) == "a\"b")
+    #expect(SocketPacket.eventName(Data(" [ \"devices\" ,[]]".utf8)) == "devices")
+    #expect(SocketPacket.eventName(Data("{}".utf8)) == nil)
+  }
+
+  @Test func writesEventsAndBatches() throws {
+    let packet = try SocketPacket.encodeEvent("session:hello", ["canPlay": true], ackId: 4)
+    #expect(String(data: packet, encoding: .utf8) == "424[\"session:hello\",{\"canPlay\":true}]")
+    let connect = try SocketPacket.encodeConnect(token: "t")
+    #expect(String(data: connect, encoding: .utf8) == "40{\"token\":\"t\"}")
+    let payload = EnginePacket.encodePayload([Data("3".utf8), packet])
+    #expect(payload.split(separator: 0x1E).count == 2)
+  }
+}
+
+@Suite("endpoints")
+struct EndpointTests {
+  let api = APIClient(baseURL: URL(string: "https://music.test/root/")!, token: { nil })
+
+  @Test func buildsURLs() {
+    #expect(api.url(.album("a b")).absoluteString == "https://music.test/root/api/v1/albums/a%20b")
+    #expect(api.url(.search("rock + roll", limit: 5)).absoluteString == "https://music.test/root/api/v1/search?limit=5&q=rock%20%2B%20roll")
+    let playback = api.url(.playback("t1", PlaybackQuery(albumId: "a1", quality: .high)))
+    #expect(playback.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?albumId=a1&codecs=flac,alac,aac,mp3,wav,aiff&engine=native&quality=high")
+  }
+
+  @Test func namesCacheEntriesWithoutTheToken() {
+    #expect(Endpoint<Page<TrackSummary>>.likedTracks(limit: 50).cacheKey == "/me/likes/track?limit=50")
+    #expect(Endpoint<Ok>.like(.track, "x").isCacheable == false)
+  }
+
+  @Test func buildsArtworkAndStreamURLs() {
+    let artwork = Artwork(id: "art1")
+    #expect(api.artworkURL(artwork, pixels: 161)?.absoluteString == "https://music.test/root/api/v1/art/art1/300.webp")
+    #expect(api.artworkURL(artwork, pixels: 5000)?.absoluteString == "https://music.test/root/api/v1/art/art1/1200.webp")
+    #expect(resolveStreamURL(base: URL(string: "https://music.test/root/")!, "/stream/x?sig=1")?.absoluteString == "https://music.test/root/stream/x?sig=1")
+    #expect(resolveStreamURL(base: URL(string: "https://music.test")!, "file:///a.flac")?.absoluteString == "file:///a.flac")
+  }
+
+  @Test func readsServerErrors() {
+    let body = Data("{\"error\":{\"code\":\"two_factor_required\",\"message\":\"Enter\",\"details\":{\"challenge\":\"c1\",\"expiresAt\":\"x\"}}}".utf8)
+    let error = APIClient.error(status: 401, data: body)
+    #expect(error.twoFactorChallenge == "c1")
+    #expect(!error.isUnauthorized)
+    #expect(APIClient.error(status: 502, data: Data()).code == "http_502")
+    #expect(APIError(status: 404, code: "not_found", message: "").isRefusal)
+    #expect(!APIError(status: 429, code: "too_many_requests", message: "").isRefusal)
+  }
+}

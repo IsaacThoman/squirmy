@@ -1,0 +1,76 @@
+import Foundation
+
+/**
+ * The arguments of a socket.io message, kept as the JSON array they came in and decoded on
+ * demand, so a 2 MB queue is parsed once, into the type that reads it.
+ */
+public struct SocketArguments: Sendable {
+  /// A JSON array.
+  public let json: Data
+  /// Elements of the array before the first argument (1 for an event, whose name comes first).
+  public let offset: Int
+
+  public init(json: Data, offset: Int = 0) {
+    self.json = json
+    self.offset = offset
+  }
+
+  /// Arguments made from values, for fakes.
+  public init<T: Encodable>(_ value: T) throws {
+    self.init(json: try SquirmyJSON.encoder().encode([value]))
+  }
+
+  public func decode<T: Decodable>(_ type: T.Type, at index: Int = 0) throws -> T {
+    let decoder = SquirmyJSON.decoder()
+    decoder.userInfo[ArgumentAt<T>.indexKey] = offset + index
+    return try decoder.decode(ArgumentAt<T>.self, from: json).value
+  }
+
+  public var count: Int {
+    ((try? JSONSerialization.jsonObject(with: json) as? [Any])?.count ?? 0) - offset
+  }
+}
+
+private struct ArgumentAt<T: Decodable>: Decodable {
+  nonisolated(unsafe) static var indexKey: CodingUserInfoKey { CodingUserInfoKey(rawValue: "argumentIndex")! }
+  let value: T
+
+  init(from decoder: Decoder) throws {
+    var container = try decoder.unkeyedContainer()
+    let index = decoder.userInfo[Self.indexKey] as? Int ?? 0
+    for _ in 0..<index { _ = try container.decode(Skip.self) }
+    value = try container.decode(T.self)
+  }
+}
+
+/// Decodes any JSON value and drops it.
+private struct Skip: Decodable {
+  init(from decoder: Decoder) throws {
+    _ = try JSONValue(from: decoder)
+  }
+}
+
+public enum TransportError: Error, Sendable, Equatable {
+  case timeout
+  case disconnected
+}
+
+/**
+ * The connection `SessionClient` talks through (client-core's `SessionTransport`). The socket.io
+ * client implements it; tests use a fake.
+ *
+ * `request`'s callback must run when the ack arrives, in order with server events: the client
+ * relies on seeing a command's ack before the `session:state` that includes it.
+ */
+@MainActor
+public protocol SessionTransport: AnyObject {
+  var isConnected: Bool { get }
+  /// Called with true on every (re)connect and false on every disconnect.
+  func onConnectionChange(_ listener: @escaping @MainActor (Bool) -> Void) -> Cancellable
+  /// Emits `event` with one argument and calls `callback` once: with the ack's arguments, or an error after `timeoutMs`.
+  func request(_ event: String, _ payload: any Encodable & Sendable, timeoutMs: Double, _ callback: @escaping @MainActor (Result<SocketArguments, TransportError>) -> Void)
+  /// Fire and forget.
+  func emit(_ event: String, _ payload: any Encodable & Sendable)
+  /// Subscribes to a server event.
+  func on(_ event: String, _ listener: @escaping @MainActor (SocketArguments) -> Void) -> Cancellable
+}
