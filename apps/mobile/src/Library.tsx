@@ -34,7 +34,7 @@ import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions'
 import { albumActions, libraryEntry } from './library/albumActions';
 import { useArtistRadio } from './library/useArtistRadio';
 import { similarSongsId } from './library/similarSongs';
-import { chooseLibraryView, gridLayout, libraryViewOption, wideGridWidth } from './library/gridLayout';
+import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from './library/gridLayout';
 import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
@@ -386,11 +386,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />)}
           <View style={styles.libraryActions}>
             {!offline && !server && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
-            {/* A wide window's grid has sizes to choose among, so its button is a menu. */}
-            {!showSongs && (width >= wideGridWidth
-              ? <LibraryViewMenu value={libraryViewOption(view)} onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />
-              : <BrowseButton label={grid ? 'Show list view' : 'Show grid view'} icon={grid ? 'list.bullet' : 'square.grid.2x2'}
-                onPress={() => { tapFeedback(); setLibraryView({ ...view, list: grid }); }} />)}
+            {!showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
+              onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />}
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
