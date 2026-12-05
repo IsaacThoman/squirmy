@@ -87,6 +87,18 @@ extension AppModel {
   func setSleepTimer(_ request: SleepTimerRequest?) { session?.dispatch(.setSleepTimer(request)) }
   func setRate(_ rate: Double) { session?.dispatch(.setRate(rate)) }
 
+  /// The sleep timer's menu: lengths, then the ends that fit what plays. `id` matches `sleepTimerChoiceId`.
+  var sleepTimerMenu: [SleepTimerChoice] { sleepTimerChoices(snapshot.session.context) }
+  /// The id of the choice the running timer came from, to mark it in the menu.
+  var sleepTimerChosen: String? { sleepTimerChoiceId(snapshot.session.sleepTimer) }
+
+  /// The time left ("12:04") or the end it waits for ("End of song") while a sleep timer runs. Poll it (a `TimelineView`).
+  func sleepTimerText() -> String? {
+    guard let session else { return nil }
+    let snapshot = session.snapshot
+    return sleepTimerLabel(Session(state: snapshot.session, queue: snapshot.queue), now: session.serverNow(), positionMs: session.positionMs())
+  }
+
   // MARK: Queue
 
   func playNext(_ tracks: [TrackSummary]) { enqueue(tracks, .next, "Playing next") }

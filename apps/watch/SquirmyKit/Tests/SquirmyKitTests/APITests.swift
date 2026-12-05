@@ -96,4 +96,14 @@ struct QRMatrixTests {
     #expect(matrix.modules.filter { $0 }.count == 2)
     #expect(QRMatrix(svgDataURL: "data:image/svg+xml;base64,AAAA") == nil)
   }
+
+  @Test func findsTheLyricLineSungAtAPosition() throws {
+    let json = #"{"trackId":"t1","instrumental":false,"source":"lrclib","lines":[{"startMs":1000,"text":"one"},{"startMs":2500,"text":""},{"startMs":4000,"text":"two"}]}"#
+    let lyrics = try JSONDecoder().decode(Lyrics.self, from: Data(json.utf8))
+    #expect(lyrics.isSynced)
+    #expect(lyrics.lineIndex(at: 0) == nil)
+    #expect(lyrics.lineIndex(at: 1000) == 0)
+    #expect(lyrics.lineIndex(at: 3999) == 1)
+    #expect(lyrics.lineIndex(at: 60_000) == 2)
+  }
 }

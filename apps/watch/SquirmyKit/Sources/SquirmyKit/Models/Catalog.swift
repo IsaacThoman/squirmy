@@ -408,6 +408,17 @@ public struct Lyrics: Codable, Sendable, Hashable {
 
   /// Synced lines to follow the music with; empty when only plain text is known.
   public var isSynced: Bool { !lines.isEmpty }
+
+  /// The synced line sung at `positionMs`: the last that has started; nil before the first.
+  public func lineIndex(at positionMs: Double) -> Int? {
+    var low = 0
+    var high = lines.count
+    while low < high {
+      let middle = (low + high) / 2
+      if Double(lines[middle].startMs) <= positionMs { low = middle + 1 } else { high = middle }
+    }
+    return low == 0 ? nil : low - 1
+  }
 }
 
 /// `{ items, nextCursor }`.
