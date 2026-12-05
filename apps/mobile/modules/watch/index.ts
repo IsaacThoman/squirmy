@@ -54,7 +54,7 @@ export type PhoneContext = {
   deviceName: string;
 };
 
-/** Queued for the watch app: downloads it should keep or drop, and a sign-out it follows. */
+/** For the watch app: downloads it should keep or drop, and a sign-out it follows. The bridge adds `sentAt`. */
 export type PhoneMessage =
   | { t: 'download.add'; kind: WatchDownloadKind; id: string; title: string; accountKey: string }
   | { t: 'download.remove'; kind: WatchDownloadKind; id: string; accountKey: string }
@@ -65,7 +65,7 @@ type WatchModule = {
   isAvailable: boolean;
   getState(): Promise<WatchState>;
   setContext(context: PhoneContext): Promise<void>;
-  /** Rejects when no watch with Squirmy is paired. */
+  /** Queues it, and sends it at once while the watch app is open. Rejects when no watch with Squirmy is paired. */
   send(message: PhoneMessage): Promise<void>;
   /** JavaScript answers requests now (`true`), or no longer does. */
   setListening(listening: boolean): void;

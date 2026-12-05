@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WatchState, WatchStatus } from '../../modules/watch';
 import {
-  downloadMessage, downloadRows, offersWatch, onWatch, phoneContext, settleRequests, signedOut, statusFor, watchAction, watchKey, watchSummary,
+  downloadMessage, downloadRows, offersWatch, onWatch, phoneContext, requestsOfSignedIn, settleRequests, signedOut, statusFor, watchAction, watchKey, watchSummary,
 } from './model';
 
 const key = 'https://music.example.com|user-1';
@@ -84,6 +84,17 @@ describe('requests the watch has not caught up with', () => {
     ] }));
     expect([...next]).toEqual([['playlist:p', 'remove'], ['mix:m', 'add']]);
     expect(settleRequests(next, status({ downloads: [{ kind: 'playlist', id: 'p', title: 'Mine', done: 1, total: 1, bytes: 1, state: 'done' }] }))).toBe(next);
+  });
+
+  it('for an account are dropped once the watch is signed in to another, which forgets them', () => {
+    const requests = new Map([[key, new Map([['album:album-1', 'add' as const]])], ['other', new Map([['mix:m', 'add' as const]])]]);
+    expect([...requestsOfSignedIn(requests, status()).keys()]).toEqual([key]);
+    expect([...requestsOfSignedIn(requests, status({ accountKey: 'other' })).keys()]).toEqual(['other']);
+    // Signed out or not heard from, the watch still holds them for their account.
+    expect(requestsOfSignedIn(requests, status({ signedIn: false, accountKey: undefined }))).toBe(requests);
+    expect(requestsOfSignedIn(requests, undefined)).toBe(requests);
+    const mine = new Map([[key, new Map([['album:album-1', 'add' as const]])]]);
+    expect(requestsOfSignedIn(mine, status())).toBe(mine);
   });
 });
 

@@ -1,7 +1,7 @@
 import 'expo-sqlite/localStorage/install';
 import { useSyncExternalStore } from 'react';
 import Watch, { type PhoneMessage, type WatchState } from '../../modules/watch';
-import { settleRequests, watchKey, type WatchRequests, type WatchTarget } from './model';
+import { requestsOfSignedIn, settleRequests, watchKey, type WatchRequests, type WatchTarget } from './model';
 
 export type WatchSnapshot = {
   /** Null until the bridge has answered, and in builds without the watch app. */
@@ -53,7 +53,7 @@ function start() {
 
 function update(watch: WatchState) {
   const key = watch.status?.accountKey;
-  let requests = snapshot.requests;
+  let requests = requestsOfSignedIn(snapshot.requests, watch.status);
   const mine = key ? requests.get(key) : undefined;
   if (key && mine) {
     const settled = settleRequests(mine, watch.status ?? null);

@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import UIKit
 import WatchConnectivity
 
 /// Implemented by the app target (`SquirmyWatchReactHost`), which owns React Native.
@@ -18,7 +19,8 @@ import WatchConnectivity
  *   when it takes too long. The same requests may come as user info, without a reply.
  * - The watch tells (`updateApplicationContext`): `watch.status`, its account and downloads.
  * - The phone tells: `phone.context` (application context, kept here so it can be sent again to a
- *   watch that pairs later), and queued user info (`download.add`, `download.remove`, `signOut`).
+ *   watch that pairs later), and `download.add`, `download.remove` and `signOut` (queued user
+ *   info, and a message too while the watch app is open).
  *
  * One serial queue orders JavaScript's calls and WatchConnectivity's callbacks.
  */
@@ -30,6 +32,8 @@ final class WatchBridge: NSObject, WCSessionDelegate {
   private let contextKey = "SquirmyWatchPhoneContext"
   /// A cold start, restoring the account and reaching the server all fit.
   private let requestTimeout: TimeInterval = 25
+  /// How long the phone stays awake after a `phone.wake`, for the playback the watch hands it next.
+  private let handoverTime: TimeInterval = 20
   private let jsRequests: Set<String> = ["signIn.approve", "phone.wake"]
 
   private var session: WCSession?
@@ -40,6 +44,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     let id: String
     let message: [String: Any]
     let reply: (([String: Any]) -> Void)?
+    let awake: BackgroundTime
     var delivered = false
   }
   private var pending: [String: Request] = [:]
@@ -107,12 +112,20 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     publishContext()
   }
 
-  /// Queued user info for the watch app; it arrives even when the app is not running.
+  /// For the watch app: queued as user info, which arrives even when it is not running, and as a
+  /// message while it is open, which arrives now. Both copies carry the same `sentAt`, by which
+  /// the watch takes each command once.
   func send(_ message: [String: Any]) throws {
     guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
       throw WatchUnavailable()
     }
-    session.transferUserInfo(plist(message))
+    var message = plist(message)
+    message["sentAt"] = Date().timeIntervalSince1970
+    session.transferUserInfo(message)
+    guard session.isReachable else { return }
+    session.sendMessage(message, replyHandler: nil) { [logger] error in
+      logger.notice("The watch app didn’t take a message at once: \(error.localizedDescription, privacy: .public)")
+    }
   }
 
   // MARK: Requests
@@ -131,7 +144,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
       return
     }
     let id = UUID().uuidString
-    pending[id] = Request(id: id, message: message, reply: reply)
+    pending[id] = Request(id: id, message: message, reply: reply, awake: BackgroundTime("Apple Watch \(type)"))
     order.append(id)
     queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self] in
       self?.finish(id, ["ok": false, "error": "timeout"])
@@ -170,14 +183,19 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     guard let request = pending.removeValue(forKey: id) else { return }
     order.removeAll { $0 == id }
     request.reply?(reply)
+    let woken = request.message["t"] as? String == "phone.wake" && reply["ok"] as? Bool == true
+    queue.asyncAfter(deadline: .now() + (woken ? handoverTime : 0)) { request.awake.end() }
   }
 
   // MARK: Context
 
   private func publishContext() {
     guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
-          let context = UserDefaults.standard.dictionary(forKey: contextKey),
-          !NSDictionary(dictionary: session.applicationContext).isEqual(to: context) else { return }
+          var context = UserDefaults.standard.dictionary(forKey: contextKey) else { return }
+    // Which installation of the watch app this is for (its directory changes with each): a
+    // reinstalled one has no context, and one equal to the last sent would not reach it.
+    context["watchInstallation"] = session.watchDirectoryURL?.lastPathComponent
+    guard !NSDictionary(dictionary: session.applicationContext).isEqual(to: context) else { return }
     do {
       try session.updateApplicationContext(context)
     } catch {
@@ -245,6 +263,29 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     queue.async { self.changed() }
+  }
+}
+
+/// Background time while the watch waits: iOS may otherwise suspend an app it woke for a message
+/// before JavaScript has answered. Made and ended on any queue.
+private final class BackgroundTime: @unchecked Sendable {
+  /// Read and written on the main queue only.
+  private var id = UIBackgroundTaskIdentifier.invalid
+
+  init(_ name: String) {
+    DispatchQueue.main.async {
+      self.id = UIApplication.shared.beginBackgroundTask(withName: name) { self.endNow() }
+    }
+  }
+
+  func end() {
+    DispatchQueue.main.async { self.endNow() }
+  }
+
+  private func endNow() {
+    guard id != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(id)
+    id = .invalid
   }
 }
 

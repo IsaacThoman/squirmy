@@ -55,6 +55,16 @@ export function onWatch(target: Pick<WatchTarget, 'kind' | 'id'>, status: WatchS
   return Boolean(status?.downloads?.some(download => download.kind === target.kind && download.id === target.id));
 }
 
+/**
+ * Per account, what a watch signed in to one account still has to hear of: what was asked for
+ * the others it has ignored or forgotten, so waiting for it would never end.
+ */
+export function requestsOfSignedIn(requests: ReadonlyMap<string, WatchRequests>, status: WatchStatus | undefined): ReadonlyMap<string, WatchRequests> {
+  if (!status?.signedIn || !status.accountKey) return requests;
+  const kept = [...requests].filter(([account]) => account === status.accountKey);
+  return kept.length === requests.size ? requests : new Map(kept);
+}
+
 /** Requests the watch's status has caught up with are dropped. */
 export function settleRequests(requests: WatchRequests, status: WatchStatus | null): WatchRequests {
   if (!status) return requests;
