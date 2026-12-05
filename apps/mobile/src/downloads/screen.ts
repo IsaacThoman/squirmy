@@ -22,7 +22,7 @@ export const capOptions: readonly { value: number | null; label: string }[] = [
   ...[1, 2, 5, 10, 25, 50].map(size => ({ value: size * GIGABYTE, label: `${size} GB` })),
 ];
 
-export const downloadQualityNote = 'Original keeps each file as it is when this device can play it. High is AAC at 256 kbps. Data Saver takes the least space. A change applies to new downloads.';
+export const downloadQualityNote = 'Original keeps each file as it is when this device can play it. High is Opus at 192 kbps, or AAC at 256 kbps where Opus can’t play. Data Saver takes the least space. A change applies to new downloads.';
 export const wifiNote = 'Downloads wait for Wi-Fi instead of using cellular data.';
 export const capNote = 'New downloads wait once this much is used.';
 
