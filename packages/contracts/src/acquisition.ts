@@ -332,6 +332,13 @@ export const AcquisitionPolicy = z.object({
    * 0 means unlimited.
    */
   storageQuotaBytes: z.number().int().min(0).default(0),
+  /**
+   * Fetch missing music when someone saves an album or track to their library, and keep
+   * saved music pinned against cache eviction. Off treats saved music like any other
+   * cached delivery: saving fetches nothing, eviction can clear it out when unused, and
+   * playing fetches it again on demand.
+   */
+  keepSavedMusic: z.boolean().default(true),
   /** Fail a job whose provider has not delivered after this long. */
   timeoutSeconds: z.number().int().min(30).max(86_400).default(900),
   /** Managed library root that receives the files. Null means the root imports go to (`importRootId`). */
@@ -345,9 +352,9 @@ export const AcquisitionPolicy = z.object({
 export type AcquisitionPolicy = z.infer<typeof AcquisitionPolicy>
 
 /**
- * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (saved,
- * liked, in a playlist or a stored queue, or played in the last day) are never evicted.
- * `limitBytes` is `storageQuotaBytes`, 0 for unlimited.
+ * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (in a
+ * playlist or stored queue, played in the last day, and saved or liked when `keepSavedMusic`
+ * is on) are never evicted. `limitBytes` is `storageQuotaBytes`, 0 for unlimited.
  */
 export const AcquisitionUsage = z.object({
   cachedFiles: z.number().int().nonnegative(),
@@ -373,7 +380,7 @@ export type ClearAcquisitionCacheScope = z.infer<typeof ClearAcquisitionCacheSco
 export const ClearAcquisitionCacheRequest = z.object({
   /** `'lossy'` deletes only probed non-lossless cached files; `'all'` deletes every cached format. */
   scope: ClearAcquisitionCacheScope.default('lossy'),
-  /** Also delete pinned cached files (saved, liked, in a playlist or queue, or played in the last day). */
+  /** Also delete pinned cached files (in a playlist or queue, played in the last day, and saved or liked when `keepSavedMusic` is on). */
   includePinned: z.boolean().default(false),
 })
 export type ClearAcquisitionCacheRequest = z.infer<typeof ClearAcquisitionCacheRequest>
@@ -392,6 +399,7 @@ export const UpdateAcquisitionPolicy = z.object({
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120),
   maxFileBytes: z.number().int().min(0),
   storageQuotaBytes: z.number().int().min(0),
+  keepSavedMusic: z.boolean(),
   timeoutSeconds: z.number().int().min(30).max(86_400),
   targetRootId: Id.nullable(),
   deliveryBaseUrl: z.string().url().nullable(),

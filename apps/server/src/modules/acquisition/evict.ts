@@ -9,10 +9,11 @@
  * - **Least recently used** is the later of the file's recording's last play (by anyone)
  *   and the file's arrival, so a file fetched a minute ago is not taken before one played
  *   last month.
- * - **Pinned** files are never evicted (userdata/pins.ts): saved, liked, in a playlist or a
- *   stored queue, or played in the last day. Also spared: files that arrived in the last
- *   hour (a device may be downloading them), files of imports still running, and anything
- *   outside a managed root (a read-only root is never written to).
+ * - **Pinned** files are never evicted (userdata/pins.ts): in a playlist or a stored queue,
+ *   played in the last day, and saved or liked when the policy's `keepSavedMusic` is on.
+ *   Also spared: files that arrived in the last hour (a device may be downloading them),
+ *   files of imports still running, and anything outside a managed root (a read-only root
+ *   is never written to).
  * - **Deleting** a file is `deleteLibraryFile` (library/delete.ts): from disk and its
  *   `media_files` row, then the local-only catalog rows it leaves unused, exactly as a
  *   purge of a missing file would. Catalog albums and recordings stay, so the track goes
@@ -78,9 +79,9 @@ export async function cachedBytes({ fresh = false } = {}): Promise<number> {
 
 /** `GET /admin/acquisition/usage`. */
 export async function cacheUsage(): Promise<AcquisitionUsage> {
-  const { storageQuotaBytes } = await getAcquisitionPolicy()
+  const { storageQuotaBytes, keepSavedMusic } = await getAcquisitionPolicy()
   const queued = await queuedRecordings()
-  const pinned = pinnedFile(fileLinks, queued)
+  const pinned = pinnedFile(fileLinks, queued, { includeSaves: keepSavedMusic })
   const [row] = await db.select({
     files: sql<number>`count(*)::int`,
     bytes: sql<string>`coalesce(sum(${mediaFiles.size}), 0)`,
@@ -124,7 +125,7 @@ const RANK_BATCH = 5_000
  * stays over: the limit is then too small for what users hold on to. Returns what it deleted.
  */
 export async function evictCache(): Promise<{ files: number; bytes: number }> {
-  const { storageQuotaBytes } = await getAcquisitionPolicy()
+  const { storageQuotaBytes, keepSavedMusic } = await getAcquisitionPolicy()
   const evicted = { files: 0, bytes: 0 }
   if (storageQuotaBytes === 0) return evicted
   let usage = await cachedBytes({ fresh: true })
@@ -134,11 +135,11 @@ export async function evictCache(): Promise<{ files: number; bytes: number }> {
   const recordings = new Set<string>()
   const albums = new Set<string>()
   while (usage > target) {
-    const ranked = await candidates(await queuedRecordings(), [...skipped])
+    const ranked = await candidates(await queuedRecordings(), [...skipped], keepSavedMusic)
     if (ranked.length === 0) break
     for (const candidate of ranked) {
       if (usage <= target) break
-      const deleted = await deleteCachedFile(candidate.id, { unpinned: true }).catch((error: unknown) => {
+      const deleted = await deleteCachedFile(candidate.id, { unpinned: true, includeSaves: keepSavedMusic }).catch((error: unknown) => {
         report(error)
         return null
       })
@@ -168,12 +169,12 @@ const settled = sql`(${mediaFiles.importId} is null or exists (
  * Unpinned cached files past their grace, least recently used first, ranked once for many
  * deletions. Files of an import still running are not ready to judge.
  */
-async function candidates(queued: readonly string[], skipped: readonly string[]): Promise<Candidate[]> {
+async function candidates(queued: readonly string[], skipped: readonly string[], includeSaves: boolean): Promise<Candidate[]> {
   const lastUsed = sql`greatest(${mediaFiles.addedAt}, (select max(p.started_at) from plays p where p.recording_id = ${mediaFiles.recordingId} and not p.skipped))`
   return db.select({ id: mediaFiles.id, size: mediaFiles.size }).from(mediaFiles).where(and(
     eq(mediaFiles.cached, true), present, settled, deletable,
     sql`${mediaFiles.addedAt} < ${new Date(Date.now() - timing.graceMs).toISOString()}::timestamptz`,
-    sql`not ${pinnedFile(fileLinks, queued)}`,
+    sql`not ${pinnedFile(fileLinks, queued, { includeSaves })}`,
     skipped.length > 0 ? sql`${mediaFiles.id} <> all(${uuidArray(skipped)})` : undefined,
   )).orderBy(lastUsed, mediaFiles.id).limit(RANK_BATCH)
 }
@@ -185,6 +186,7 @@ async function candidates(queued: readonly string[], skipped: readonly string[])
  * Cached offers for cleared recordings are dropped so the next fetch asks providers fresh.
  */
 export async function clearCache(options: ClearAcquisitionCacheRequest): Promise<ClearAcquisitionCacheResponse> {
+  const { keepSavedMusic } = await getAcquisitionPolicy()
   const lossyOnly = options.scope === 'lossy'
   const skipped = new Set<string>()
   const recordings = new Set<string>()
@@ -199,13 +201,15 @@ export async function clearCache(options: ClearAcquisitionCacheRequest): Promise
     const batch = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
       eq(mediaFiles.cached, true), present, settled, deletable,
       lossyOnly ? lossyFile : undefined,
-      options.includePinned ? undefined : sql`not ${pinnedFile(fileLinks, queued)}`,
+      options.includePinned ? undefined : sql`not ${pinnedFile(fileLinks, queued, { includeSaves: keepSavedMusic })}`,
       playing.length > 0 ? sql`(${mediaFiles.recordingId} is null or ${mediaFiles.recordingId} <> all(${uuidArray(playing)}))` : undefined,
       skipped.size > 0 ? sql`${mediaFiles.id} <> all(${uuidArray([...skipped])})` : undefined,
     )).orderBy(mediaFiles.id).limit(RANK_BATCH)
     if (batch.length === 0) break
     for (const candidate of batch) {
-      const deleted = await deleteCachedFile(candidate.id, { unpinned: !options.includePinned, lossyOnly }).catch((error: unknown) => {
+      const deleted = await deleteCachedFile(candidate.id, {
+        unpinned: !options.includePinned, includeSaves: keepSavedMusic, lossyOnly,
+      }).catch((error: unknown) => {
         report(error)
         return null
       })
@@ -242,11 +246,11 @@ type Deleted = { size: number; recordingId: string | null; albumId: string | nul
  */
 export async function deleteCachedFile(
   fileId: string,
-  check: { unpinned?: boolean; lossyOnly?: boolean; recordingId?: string | null } = {},
+  check: { unpinned?: boolean; includeSaves?: boolean; lossyOnly?: boolean; recordingId?: string | null } = {},
 ): Promise<Deleted | null> {
   if (check.unpinned) {
     const [links] = await db.select({ recordingId: mediaFiles.recordingId, albumId: mediaFiles.albumId }).from(mediaFiles).where(eq(mediaFiles.id, fileId))
-    if (!links || await isPinned(links)) return null
+    if (!links || await isPinned(links, { includeSaves: check.includeSaves })) return null
   }
   const removed = await deleteLibraryFile(fileId, {
     where: and(
@@ -337,7 +341,8 @@ async function stillServing(fileId: string, recordingId: string, jobId: string |
     .where(and(eq(mediaFiles.recordingId, recordingId), present, sql`${mediaFiles.id} <> ${fileId}`)).limit(1)
   if (other) return false
   const [file] = await db.select({ albumId: mediaFiles.albumId }).from(mediaFiles).where(eq(mediaFiles.id, fileId))
-  if (await isPinned({ recordingId, albumId: file?.albumId ?? null })) return true
+  const { keepSavedMusic } = await getAcquisitionPolicy()
+  if (await isPinned({ recordingId, albumId: file?.albumId ?? null }, { includeSaves: keepSavedMusic })) return true
   const since = new Date(Date.now() - RECENT_JOB_MS).toISOString()
   const [relied] = await db.execute<{ relied: boolean }>(sql`select (
     exists (

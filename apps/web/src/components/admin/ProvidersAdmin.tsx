@@ -107,7 +107,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
           )}
         </section>
 
-        <CacheUsage usage={usage} onClear={onClearCache} failure={failures?.usage} />
+        <CacheUsage usage={usage} keepSaved={policy?.keepSavedMusic ?? true} onClear={onClearCache} failure={failures?.usage} />
         <PolicySettings policy={policy} managedRoots={managedRoots} onSave={onSavePolicy} failure={failures?.policy} />
         <JobsList jobs={jobs} more={moreJobs} status={jobStatus} onStatusChange={onJobStatusChange} failure={failures?.jobs} />
       </div>
@@ -306,10 +306,10 @@ function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: Pro
 
 /**
  * The cache (product decisions 16 to 20): every file a provider delivered, what of it is
- * pinned (saved, liked, in a playlist or a queue, or played in the last day) and so never
- * evicted, and the limit eviction works to.
+ * pinned (in a playlist or a queue, played in the last day, and saved or liked when
+ * `keepSavedMusic` is on) and so never evicted, and the limit eviction works to.
  */
-function CacheUsage({ usage, onClear, failure }: { usage: AcquisitionUsage | undefined; onClear: ProvidersAdminProps['onClearCache']; failure?: ReactNode }) {
+function CacheUsage({ usage, keepSaved, onClear, failure }: { usage: AcquisitionUsage | undefined; keepSaved: boolean; onClear: ProvidersAdminProps['onClearCache']; failure?: ReactNode }) {
   const [clearing, setClearing] = useState(false)
   const { note, setNote } = useNote()
   if (!usage) return failure ? <Panel title="Cache">{failure}</Panel> : <Skeleton className="h-32 rounded-xl" />
@@ -337,7 +337,7 @@ function CacheUsage({ usage, onClear, failure }: { usage: AcquisitionUsage | und
         <div className="@container flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
             <Stat label="Cached" value={formatBytes(cachedBytes)} detail={lossyFiles > 0 ? `${plural(cachedFiles, 'file')} · ${lossyFiles} lossy` : plural(cachedFiles, 'file')} />
-            <Stat label="Kept" value={formatBytes(pinnedBytes)} detail="Saved, liked, in a playlist or queue, or played in the last day" />
+            <Stat label="Kept" value={formatBytes(pinnedBytes)} detail={keepSaved ? 'Saved, liked, in a playlist or queue, or played in the last day' : 'In a playlist or queue, or played in the last day'} />
             <Stat label="Can make room" value={formatBytes(evictable)} detail="Least recently played go first" />
             <Stat label="Limit" value={limitBytes ? formatBytes(limitBytes) : 'None'} detail={limitBytes ? `${Math.round((cachedBytes / limitBytes) * 100)}% used` : 'Nothing is ever deleted'} />
           </div>
@@ -355,7 +355,7 @@ function CacheUsage({ usage, onClear, failure }: { usage: AcquisitionUsage | und
           )}
         </div>
       )}
-      {clearing && <ClearCacheDialog usage={usage} onOpenChange={setClearing} onClear={clear} />}
+      {clearing && <ClearCacheDialog usage={usage} keepSaved={keepSaved} onOpenChange={setClearing} onClear={clear} />}
     </Panel>
   )
 }
@@ -380,8 +380,8 @@ function CacheScopeChoice({
 }
 
 function ClearCacheDialog({
-  usage, onOpenChange, onClear,
-}: { usage: AcquisitionUsage; onOpenChange: (open: boolean) => void; onClear: (request: ClearAcquisitionCacheRequest) => Promise<void> }) {
+  usage, keepSaved, onOpenChange, onClear,
+}: { usage: AcquisitionUsage; keepSaved: boolean; onOpenChange: (open: boolean) => void; onClear: (request: ClearAcquisitionCacheRequest) => Promise<void> }) {
   const [scope, setScope] = useState<ClearAcquisitionCacheScope>(() => (usage.lossyFiles > 0 ? 'lossy' : 'all'))
   const [includePinned, setIncludePinned] = useState(false)
   const [pending, setPending] = useState(false)
@@ -395,6 +395,8 @@ function ClearCacheDialog({
   const targetBytes = scope === 'lossy' ? lossyBytes : allBytes
   const scopePinnedFiles = scope === 'lossy' ? usage.lossyPinnedFiles : usage.pinnedFiles
   const scopePinnedBytes = scope === 'lossy' ? usage.lossyPinnedBytes : usage.pinnedBytes
+  const pinnedLabel = keepSaved ? 'Include saved and pinned files' : 'Include pinned files'
+  const pinnedReasons = keepSaved ? 'saved, liked, in a playlist or queue, or played in the last day' : 'in a playlist or queue, or played in the last day'
 
   const submit = async () => {
     setPending(true)
@@ -439,14 +441,14 @@ function ClearCacheDialog({
           <OptionGroup>
             <label className="flex cursor-pointer items-center justify-between gap-4 px-3 py-2.5">
               <span className="min-w-0">
-                <span className="block text-sm font-medium">Include saved and pinned files</span>
+                <span className="block text-sm font-medium">{pinnedLabel}</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
                   {scopePinnedFiles > 0
-                    ? `Also clear ${plural(scopePinnedFiles, 'kept file')} (${formatBytes(scopePinnedBytes)}) — saved, liked, in a playlist or queue, or played in the last day.`
-                    : 'Also clear songs that are saved, liked, in a playlist or queue, or played in the last day.'}
+                    ? `Also clear ${plural(scopePinnedFiles, 'kept file')} (${formatBytes(scopePinnedBytes)}) — ${pinnedReasons}.`
+                    : `Also clear songs that are ${pinnedReasons}.`}
                 </span>
               </span>
-              <Switch aria-label="Include saved and pinned files" checked={includePinned} onCheckedChange={setIncludePinned} />
+              <Switch aria-label={pinnedLabel} checked={includePinned} onCheckedChange={setIncludePinned} />
             </label>
           </OptionGroup>
 
@@ -458,7 +460,7 @@ function ClearCacheDialog({
               </>
             ) : !includePinned && scopePinnedFiles > 0 ? (
               <>
-                All {plural(scopePinnedFiles, 'matching file')} {scopePinnedFiles === 1 ? 'is' : 'are'} saved or pinned. Turn on “Include saved and pinned files” to clear {scopePinnedFiles === 1 ? 'it' : 'them'}.
+                All {plural(scopePinnedFiles, 'matching file')} {scopePinnedFiles === 1 ? 'is' : 'are'} {keepSaved ? 'saved or pinned' : 'pinned'}. Turn on “{pinnedLabel}” to clear {scopePinnedFiles === 1 ? 'it' : 'them'}.
               </>
             ) : scope === 'lossy' ? (
               'There are no lossy files in the cache.'
@@ -510,6 +512,12 @@ function PolicySettings({ policy, managedRoots, onSave, failure }: { policy: Acq
       <Row htmlFor="policy-quota" label="Cache limit" description="Once fetched music takes more, the least recently played songs nobody holds on to are deleted until it is under 90% of this. Playing is never refused. 0 means no limit.">
         <DraftField id="policy-quota" field="storageQuotaBytes" value={policy.storageQuotaBytes} {...draft} type="number" inputMode="decimal" step="any" className="w-24 text-right" unit="GB" {...inGigabytes} />
       </Row>
+      <SettingRow
+        label="Keep library saves"
+        description="Fetch missing songs when someone saves an album or song, and keep them from being cleared out. Off treats saved music like anything else played, fetching it on demand."
+      >
+        {save => <Switch aria-label="Keep library saves" checked={policy.keepSavedMusic} onCheckedChange={keepSavedMusic => void save(() => onSave({ keepSavedMusic }))} />}
+      </SettingRow>
       <Row htmlFor="policy-timeout" label="Give up after" description="A provider that has not delivered by then fails the request.">
         <DraftField
           id="policy-timeout" field="timeoutSeconds" value={policy.timeoutSeconds} {...draft} type="number" inputMode="decimal" step="any" className="w-24 text-right" unit="min"
