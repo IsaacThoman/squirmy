@@ -9,6 +9,8 @@ describe('acquisition patches', () => {
     expect(UpdateAcquisitionProviderRequest.parse({ enabled: false })).toEqual({ enabled: false })
     expect(UpdateAcquisitionProviderRequest.parse({})).toEqual({})
     expect(UpdateAcquisitionPolicy.parse({ timeoutSeconds: 60 })).toEqual({ timeoutSeconds: 60 })
+    expect(UpdateAcquisitionPolicy.parse({ keepSavedMusic: false })).toEqual({ keepSavedMusic: false })
+    expect(AcquisitionPolicy.parse({}).keepSavedMusic).toBe(true)
   })
 
   it('can change everything a provider or the policy stores', () => {

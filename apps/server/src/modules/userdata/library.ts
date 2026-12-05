@@ -13,6 +13,7 @@ import { likes, users } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { enqueue } from '../../jobs/index.js'
 import { requestAlbum, requestTrack } from '../acquisition/jobs.js'
+import { getAcquisitionPolicy } from '../acquisition/policy.js'
 import { activeProviders } from '../acquisition/providers.js'
 import { albumDetailRun } from '../enrichment/detail.js'
 import { storedType } from './entities.js'
@@ -35,12 +36,12 @@ async function isRequester(userId: string): Promise<boolean> {
 
 /**
  * After a save of an album or track, asks in the background for what it is missing when the
- * user may fetch music and a provider is active. Never fails the save: a provider that is
- * slow or down only shows later, as unavailable rows.
+ * acquisition policy keeps saved music, the user may fetch music and a provider is active.
+ * Never fails the save: a provider that is slow or down only shows later, as unavailable rows.
  */
 export async function fetchMissingOf(userId: string, type: SavedType, id: string): Promise<void> {
   try {
-    if ((await activeProviders()).length > 0 && await isRequester(userId)) {
+    if ((await getAcquisitionPolicy()).keepSavedMusic && (await activeProviders()).length > 0 && await isRequester(userId)) {
       await enqueue<FetchSavedJob>('userdata.fetch-saved', { userId, type, id }, { singletonKey: `${userId}:${type}:${id}` })
     }
   } catch (error) {
@@ -52,9 +53,11 @@ export async function fetchMissingOf(userId: string, type: SavedType, id: string
  * The `userdata.fetch-saved` job: asks acquisition for what a save is missing. An album
  * from a search may not have a track list yet, so that is completed first. Refusals
  * (nothing to fetch, no provider has it, the user may no longer fetch) are logged and end
- * the job; only unexpected errors retry. A save removed meanwhile fetches nothing.
+ * the job; only unexpected errors retry. A save removed meanwhile, or `keepSavedMusic`
+ * turned off, fetches nothing.
  */
 export async function fetchSaved({ userId, type, id }: FetchSavedJob): Promise<void> {
+  if (!(await getAcquisitionPolicy()).keepSavedMusic) return
   const [kept] = await db.select({ id: likes.entityId }).from(likes)
     .where(and(eq(likes.userId, userId), eq(likes.entityType, storedType[type]), eq(likes.entityId, id)))
   if (!kept) return

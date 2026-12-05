@@ -16,11 +16,13 @@ import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
 import { createProvider, invalidateProviders } from '../acquisition/providers.js'
+import { invalidateAcquisitionPolicy, updateAcquisitionPolicy } from '../acquisition/policy.js'
 import { albumDetailRun } from '../enrichment/detail.js'
 import { insertRoot } from '../library/roots.js'
 import { mergeAlbum, mergeRecording } from '../matching/merge.js'
 import { cleanupStubs } from '../search/cleanup.js'
 import { userdataModule } from './index.js'
+import { fetchSaved } from './library.js'
 
 vi.mock('../../realtime/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../realtime/index.js')>(),
@@ -44,6 +46,7 @@ describe('library saves', () => {
   let mira: Awaited<ReturnType<typeof signIn>>
   let fan: Awaited<ReturnType<typeof signIn>>
   let mock: MockProvider
+  let mockUrl = ''
   let rootDir = ''
 
   const call = (who: { headers: Record<string, string> }, options: InjectOptions) =>
@@ -58,6 +61,7 @@ describe('library saves', () => {
     await userdataModule.jobs!(jobs)
     await startJobs({ work: true })
     mock = createMockProvider({ secret: 'library-secret', onError: () => {} })
+    mockUrl = await mock.listen()
     rootDir = await realpath(await mkdtemp(path.join(tmpdir(), 'squirmy-library-saves-')))
     const root = await insertRoot({ name: 'Fetched', path: rootDir, mode: 'managed', watch: false })
     await updateServerSettings({ importRootId: root.id })
@@ -67,6 +71,8 @@ describe('library saves', () => {
     changed.mockClear()
     await db.delete(acquisitionProviders)
     invalidateProviders()
+    await updateAcquisitionPolicy({ keepSavedMusic: true })
+    invalidateAcquisitionPolicy()
   })
   afterAll(async () => {
     await stopJobs()
@@ -151,7 +157,7 @@ describe('library saves', () => {
     const stub = await createAlbum({ title: 'Not here yet' })
     // Nothing is fetched without a provider, or for a member who may not fetch.
     body(await call(fan, { method: 'PUT', url: `/me/likes/album/${stub.albumId}` }), Ok)
-    await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret: 'library-secret', enabled: true, priority: 0 })
+    await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
     body(await call(mira, { method: 'PUT', url: `/me/likes/album/${stub.albumId}` }), Ok)
     await drainJobs()
     expect(await db.select().from(acquisitionJobs)).toEqual([])
@@ -179,5 +185,28 @@ describe('library saves', () => {
     await drainJobs()
     expect(await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, later.albumId))).toEqual([])
     expect(await db.select().from(likes).where(and(eq(likes.userId, fan.id), eq(likes.entityId, later.albumId)))).toHaveLength(1)
+  })
+
+  it('does not fetch on save when keepSavedMusic is off, while keeping the library save', async () => {
+    await db.delete(acquisitionJobs)
+    await createProvider({ name: 'Mock', baseUrl: mockUrl, secret: 'library-secret', enabled: true, priority: 0 })
+    await updateAcquisitionPolicy({ keepSavedMusic: false })
+    const album = await createAlbum({ title: 'On-Demand Save' })
+    const track = album.tracks[0]!
+    vi.mocked(albumDetailRun).mockClear()
+
+    body(await call(fan, { method: 'PUT', url: `/me/likes/album/${album.albumId}` }), Ok)
+    body(await call(fan, { method: 'PUT', url: `/me/likes/track/${track.recordingId}` }), Ok)
+    await drainJobs()
+
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
+    expect(vi.mocked(albumDetailRun)).not.toHaveBeenCalled()
+    expect(body(await call(fan, { url: `/albums/${album.albumId}` }), AlbumDetail).library).toBe('saved')
+    expect((await saved(fan.id)).map((row) => row.entityId)).toEqual(expect.arrayContaining([album.albumId, track.recordingId]))
+
+    // A fetch-saved job already queued before the switch was turned off also fetches nothing.
+    await fetchSaved({ userId: fan.id, type: 'album', id: album.albumId })
+    await fetchSaved({ userId: fan.id, type: 'track', id: track.recordingId })
+    expect(await db.select().from(acquisitionJobs)).toEqual([])
   })
 })
