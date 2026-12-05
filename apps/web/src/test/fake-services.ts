@@ -295,6 +295,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       directories: vi.fn(async ({ path }: { path?: string } = {}) => ({
         path: path ?? '/home/alex', parent: '/home', directories: [{ name: 'Music', path: `${path ?? '/home/alex'}/Music` }],
       })),
+      acquisitionUsage: vi.fn(async () => ({
+        cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
+      })),
     },
     library: {
       roots: vi.fn(async () => list([root])),
@@ -434,6 +437,10 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     acquisition: {
       providers: vi.fn(async () => list([])),
       policy: vi.fn(async () => policy),
+      clearCache: vi.fn(async () => ({
+        deletedFiles: 0, deletedBytes: 0,
+        usage: { cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 },
+      })),
       jobs: vi.fn(async () => list([])),
       acquireAlbum: vi.fn(async () => list([])),
     },

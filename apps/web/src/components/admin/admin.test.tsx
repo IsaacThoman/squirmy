@@ -126,7 +126,7 @@ describe('library admin', () => {
 
   it('counts the collection apart from the provider cache, and says so on the folder too', () => {
     const stats = { artists: 0, albums: 0, tracks: 0, files: 0, bytes: 0, durationMs: 0, matched: 0, unmatched: 0, inReview: 0, pending: 0, missing: 0 }
-    const cache = { cachedFiles: 110, cachedBytes: 970 * 1024 ** 2, pinnedBytes: 0, limitBytes: 0 }
+    const cache = { cachedFiles: 110, cachedBytes: 970 * 1024 ** 2, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 }
     renderLibrary({ roots: [{ ...root, fileCount: 110, cachedFileCount: 110 }], stats, cache })
     expect(screen.getByText(/The 110 files \(970 MB\) fetched for playing are cache/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Providers' })).toHaveAttribute('href', '/admin/providers')

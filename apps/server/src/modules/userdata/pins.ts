@@ -38,6 +38,19 @@ export async function queuedRecordings(): Promise<string[]> {
   return [...new Set([...ids, ...resolved.values()])]
 }
 
+/** Recordings actively playing in any user's stored session, as stored and after merges. */
+export async function playingRecordings(): Promise<string[]> {
+  const rows = await db.execute<{ id: string | null }>(sql`
+    select distinct s.state->'state'->'current'->>'trackId' as id
+    from playback_sessions s
+    where s.state->'state'->>'playing' = 'true'
+      and s.state->'state'->'current'->>'trackId' is not null`)
+  const ids = rows.flatMap((row) => row.id && Id.safeParse(row.id).success ? [row.id] : [])
+  if (ids.length === 0) return []
+  const resolved = await resolveMerged('recordings', ids)
+  return [...new Set([...ids, ...resolved.values()])]
+}
+
 /** Albums someone saved: their whole track list is held, wherever its files sit. */
 const keptAlbums = sql`(select entity_id from likes where entity_type = 'album')`
 
