@@ -1,0 +1,253 @@
+import Foundation
+import OSLog
+import WatchConnectivity
+
+/// Implemented by the app target (`SquirmyWatchReactHost`), which owns React Native.
+@objc public protocol SquirmyWatchReactHosting {
+  @MainActor static func start()
+}
+
+/**
+ * The phone's end of WatchConnectivity, for the life of the process: iOS launches the app in the
+ * background for a watch's message, before React Native runs. Messages are dictionaries keyed by
+ * `t` (docs/architecture.md, "Apple Watch"):
+ *
+ * - The watch asks (`sendMessage` with a reply): `signIn.server` is answered here from the
+ *   phone's last `phone.context`; `signIn.approve` and `phone.wake` go to JavaScript, which is
+ *   started without a window when it is not running, and are answered `{ok: false, error: "timeout"}`
+ *   when it takes too long. The same requests may come as user info, without a reply.
+ * - The watch tells (`updateApplicationContext`): `watch.status`, its account and downloads.
+ * - The phone tells: `phone.context` (application context, kept here so it can be sent again to a
+ *   watch that pairs later), and queued user info (`download.add`, `download.remove`, `signOut`).
+ *
+ * One serial queue orders JavaScript's calls and WatchConnectivity's callbacks.
+ */
+final class WatchBridge: NSObject, WCSessionDelegate {
+  static let shared = WatchBridge()
+
+  let queue = DispatchQueue(label: "squirmy.watch-bridge", qos: .userInitiated)
+  private let logger = Logger(subsystem: "squirmy", category: "watch")
+  private let contextKey = "SquirmyWatchPhoneContext"
+  /// A cold start, restoring the account and reaching the server all fit.
+  private let requestTimeout: TimeInterval = 25
+  private let jsRequests: Set<String> = ["signIn.approve", "phone.wake"]
+
+  private var session: WCSession?
+  private var emit: ((String, [String: Any]) -> Void)?
+  private var listening = false
+
+  private struct Request {
+    let id: String
+    let message: [String: Any]
+    let reply: (([String: Any]) -> Void)?
+    var delivered = false
+  }
+  private var pending: [String: Request] = [:]
+  /// Arrival order, so queued requests reach JavaScript as they came.
+  private var order: [String] = []
+
+  /// The build embeds the watch app (the config plugin sets `SquirmyWatchApp`).
+  static var embedsWatchApp: Bool {
+    Bundle.main.object(forInfoDictionaryKey: "SquirmyWatchApp") as? Bool == true
+  }
+
+  func start() {
+    queue.async {
+      guard self.session == nil, Self.embedsWatchApp, WCSession.isSupported() else { return }
+      let session = WCSession.default
+      self.session = session
+      session.delegate = self
+      session.activate()
+    }
+  }
+
+  // MARK: JavaScript
+
+  func attach(_ emit: @escaping (String, [String: Any]) -> Void) {
+    self.emit = emit
+    listening = false
+  }
+
+  func detach() {
+    emit = nil
+    listening = false
+  }
+
+  func setListening(_ listening: Bool) {
+    self.listening = listening && emit != nil
+    if self.listening { order.forEach(deliver) }
+  }
+
+  func respond(_ id: String, _ reply: [String: Any]) {
+    finish(id, plist(reply))
+  }
+
+  func state() -> [String: Any] {
+    let activated = session?.activationState == .activated
+    let paired = activated && session?.isPaired == true
+    let installed = paired && session?.isWatchAppInstalled == true
+    var state: [String: Any] = [
+      "supported": session != nil,
+      "paired": paired,
+      "installed": installed,
+      "reachable": installed && session?.isReachable == true,
+    ]
+    // What the watch last said about itself; WatchConnectivity keeps it across launches.
+    if installed, let status = session?.receivedApplicationContext, status["t"] as? String == "watch.status" {
+      state["status"] = status
+    }
+    return state
+  }
+
+  /// `phone.context`: kept, and sent now when a watch with the app is there.
+  func setContext(_ context: [String: Any]) {
+    var context = plist(context)
+    context["t"] = "phone.context"
+    UserDefaults.standard.set(context, forKey: contextKey)
+    publishContext()
+  }
+
+  /// Queued user info for the watch app; it arrives even when the app is not running.
+  func send(_ message: [String: Any]) throws {
+    guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
+      throw WatchUnavailable()
+    }
+    session.transferUserInfo(plist(message))
+  }
+
+  // MARK: Requests
+
+  private func receive(_ message: [String: Any], reply: (([String: Any]) -> Void)?) {
+    guard let type = message["t"] as? String else {
+      reply?(["ok": false, "error": "unknown"])
+      return
+    }
+    if type == "signIn.server" {
+      reply?(serverAnswer())
+      return
+    }
+    guard jsRequests.contains(type) else {
+      reply?(["ok": false, "error": "unknown"])
+      return
+    }
+    let id = UUID().uuidString
+    pending[id] = Request(id: id, message: message, reply: reply)
+    order.append(id)
+    queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self] in
+      self?.finish(id, ["ok": false, "error": "timeout"])
+    }
+    if listening {
+      deliver(id)
+    } else {
+      DispatchQueue.main.async {
+        (NSClassFromString("SquirmyWatchReactHost") as? SquirmyWatchReactHosting.Type)?.start()
+      }
+    }
+  }
+
+  /// The account the phone is signed in to, so the watch can sign in to the same one.
+  private func serverAnswer() -> [String: Any] {
+    guard let context = UserDefaults.standard.dictionary(forKey: contextKey) else {
+      return ["ok": false, "error": "unavailable"]
+    }
+    guard context["signedIn"] as? Bool == true, let serverUrl = context["serverUrl"] as? String, let userId = context["userId"] as? String else {
+      return ["ok": false, "error": "signed_out"]
+    }
+    var answer: [String: Any] = ["ok": true, "serverUrl": serverUrl, "userId": userId]
+    answer["username"] = context["username"]
+    answer["displayName"] = context["displayName"]
+    return answer
+  }
+
+  private func deliver(_ id: String) {
+    guard listening, let emit, var request = pending[id], !request.delivered else { return }
+    request.delivered = true
+    pending[id] = request
+    emit("onRequest", ["id": id, "message": request.message])
+  }
+
+  private func finish(_ id: String, _ reply: [String: Any]) {
+    guard let request = pending.removeValue(forKey: id) else { return }
+    order.removeAll { $0 == id }
+    request.reply?(reply)
+  }
+
+  // MARK: Context
+
+  private func publishContext() {
+    guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
+          let context = UserDefaults.standard.dictionary(forKey: contextKey),
+          !NSDictionary(dictionary: session.applicationContext).isEqual(to: context) else { return }
+    do {
+      try session.updateApplicationContext(context)
+    } catch {
+      logger.error("Couldn’t update the watch’s context: \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  private func changed() {
+    publishContext()
+    emit?("onState", state())
+  }
+
+  /// Property-list values only: JavaScript's null and undefined are left out.
+  private func plist(_ values: [String: Any]) -> [String: Any] {
+    values.compactMapValues(plistValue)
+  }
+
+  private func plistValue(_ value: Any) -> Any? {
+    switch value {
+    case let dictionary as [String: Any]: return plist(dictionary)
+    case let array as [Any]: return array.compactMap(plistValue)
+    case is NSNull: return nil
+    case is String, is NSNumber, is Date, is Data: return value
+    default: return nil
+    }
+  }
+
+  // MARK: WCSessionDelegate
+
+  func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+    queue.async { self.changed() }
+  }
+
+  func sessionDidBecomeInactive(_ session: WCSession) {
+    queue.async { self.emit?("onState", self.state()) }
+  }
+
+  func sessionDidDeactivate(_ session: WCSession) {
+    // Another watch was chosen in the Watch app: talk to that one.
+    session.activate()
+  }
+
+  func sessionWatchStateDidChange(_ session: WCSession) {
+    queue.async { self.changed() }
+  }
+
+  func sessionReachabilityDidChange(_ session: WCSession) {
+    queue.async { self.emit?("onState", self.state()) }
+  }
+
+  func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+    queue.async { self.receive(message, reply: replyHandler) }
+  }
+
+  func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+    queue.async { self.receive(message, reply: nil) }
+  }
+
+  func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+    queue.async {
+      if userInfo["t"] as? String == "watch.status" { return self.changed() }
+      self.receive(userInfo, reply: nil)
+    }
+  }
+
+  func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+    queue.async { self.changed() }
+  }
+}
+
+struct WatchUnavailable: LocalizedError {
+  var errorDescription: String? { "Your Apple Watch isn’t paired, or Squirmy isn’t installed on it." }
+}
