@@ -1,0 +1,54 @@
+# The Apple Watch app
+
+Squirmy for Apple Watch plays your server's music on the watch's speaker or Bluetooth headphones, controls whatever plays on your other devices, and keeps albums, playlists, mixes and Liked Songs on the watch to play without your iPhone. It talks to your Squirmy server itself, over the iPhone's connection, Wi-Fi or cellular, so it keeps working when the iPhone is out of reach. This page covers installing it, signing in, and what the iPhone app does for it.
+
+## Getting the app
+
+The watch app comes with the iOS app. It needs watchOS 26 or later.
+
+- If the **Watch** app on your iPhone is set to install apps automatically, Squirmy appears on the watch once the iOS app is installed.
+- Otherwise open **Watch** on the iPhone, find Squirmy under **Available Apps**, and choose **Install**.
+
+If you build the iOS app yourself, see [Building it yourself](#building-it-yourself).
+
+## Signing in
+
+Open Squirmy on the watch. It offers three ways in:
+
+- **With your iPhone.** While the iOS app is signed in on the paired iPhone, the watch offers that account: tap it, and the iPhone approves the sign-in for you. The iPhone doesn't have to be unlocked or have Squirmy open. If the iPhone is signed in to several accounts, the watch offers the one in use.
+- **With a code.** The watch shows an eight-character code. Approve it on any device signed in to your account: in the iOS app, **Account → Sign in a Device…**; on the web, the **Sign in a device** page at `/pair` on your server. This works without the iOS app.
+- **With your password.** Enter the server's address, your username and your password, and a code from your authenticator app if [two-factor authentication](../server/authentication.md#two-factor-authentication) is on.
+
+Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings → Security → Where you're signed in** on the web, where you can end it. A watch signed in with your iPhone signs out of that account when the iPhone does.
+
+## Downloading from your iPhone
+
+While a watch with Squirmy is paired, the ⋯ menu of an album, a playlist, a mix and Liked Songs in the iOS app has **Download to Apple Watch**. The watch downloads it straight from your server, at its own pace: you don't need to keep either app open, and a request made while the watch is away waits for it. Once it is on the watch, the same menu says **Remove from Apple Watch**. Downloaded playlists and Liked Songs stay up to date as they change.
+
+The menu is not offered while the watch is signed in to another account: the watch only takes downloads for the account it uses.
+
+## Apple Watch in the iOS app's Settings
+
+**Settings** in the iOS app has an **Apple Watch** section while a watch is paired:
+
+- **Squirmy** says whether the watch app is installed and whether it is open now.
+- **Signed In As** names the watch's account, or says **Not Signed In**. If it is another account than the iPhone's, a note says so, and the watch's downloads aren't listed.
+- **Downloaded** is how much music the watch keeps.
+
+Below it, **On Apple Watch** lists each download with its progress (**3 of 12 songs**), its size once done, **Couldn’t download** when it failed, or **Waiting for your Apple Watch** for a request the watch hasn't picked up yet. Swipe one to the left to remove it from the watch.
+
+## Playing on the iPhone from the watch
+
+The watch lists your iPhone among your devices even when Squirmy isn't open on it. Choosing it wakes the iOS app in the background, which connects to your session and plays, as if you had opened it.
+
+## Building it yourself
+
+The watch app is in `apps/watch` and is embedded in the iOS app when you build that ([The iOS app](./ios.md#getting-the-app)). Its bundle identifiers follow the iOS app's: `<bundle id>.watchkitapp` for the app and `<bundle id>.watchkitapp.widgets` for its complications, which share the iOS app's App Group, `group.<bundle id>`, when the [widgets](./ios.md#building-with-widgets) are on. Xcode's automatic signing registers both with your team.
+
+To build the iOS app without the watch app, prebuild with `SQUIRMY_IOS_WATCH=0`:
+
+```sh
+SQUIRMY_IOS_WATCH=0 npx expo prebuild --platform ios --clean
+```
+
+To work on the watch app on its own, generate its Xcode project with `apps/watch/scripts/generate.sh` and open `apps/watch/SquirmyWatch.xcodeproj`.

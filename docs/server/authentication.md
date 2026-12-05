@@ -10,6 +10,7 @@ How people sign in to a Squirmy server, and what an admin can do when something 
 | [Single sign-on](#single-sign-on-openid-connect) (OpenID Connect) | yes | iOS: yes; Apple TV: no | no |
 | [TV pairing](#apple-tv-pairing) | approve | iOS: approve, Apple TV: sign in | no |
 | [Speaker pairing](./speaker.md#pairing) | approve | iOS: approve | no |
+| [Apple Watch pairing](../use/watch.md#signing-in) | approve | iOS: approve | no |
 | [App password](./users.md#app-passwords) | no | no | yes |
 
 ## Sessions
