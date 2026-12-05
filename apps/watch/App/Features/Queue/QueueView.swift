@@ -332,9 +332,12 @@ struct QueueRow: View {
   let playing: Bool
   var faded = false
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let playable = summary.map { app.canPlay($0) } ?? entry.isPlayable
+    // At accessibility sizes a title wraps rather than losing its middle.
+    let lines = typeSize.isAccessibilitySize ? 3 : 1
     let gray = !playable || entry.state == .failed
     HStack(spacing: 8) {
       CoverView(artwork: summary?.album?.artwork, points: 32, cornerRadius: Theme.thumbRadius, faded: gray)
@@ -351,8 +354,8 @@ struct QueueRow: View {
           HStack(spacing: 3) {
             Text(summary.title)
               .font(.system(.body, weight: current ? .semibold : .regular))
-              .lineLimit(1)
-              .truncationMode(.middle)
+              .lineLimit(lines)
+              .truncationMode(lines == 1 ? .middle : .tail)
               .layoutPriority(1)
             if summary.explicit == true { ExplicitBadge(color: .white.opacity(0.6)) }
           }
@@ -360,7 +363,7 @@ struct QueueRow: View {
           Text(summary.artistCredit)
             .font(.footnote)
             .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : .white.opacity(0.62))
-            .lineLimit(1)
+            .lineLimit(lines)
         }
       } else {
         VStack(alignment: .leading, spacing: 5) {
