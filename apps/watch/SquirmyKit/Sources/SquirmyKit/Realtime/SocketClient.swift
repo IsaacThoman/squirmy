@@ -20,8 +20,12 @@ public final class SocketClient: SessionTransport {
     case stopped, connecting, connected, waiting
   }
 
-  public private(set) var status: Status = .stopped
+  public private(set) var status: Status = .stopped {
+    didSet { if status != oldValue { onStatusChange?(status) } }
+  }
   public var isConnected: Bool { status == .connected }
+  /// Every change of `status`, including a first attempt that failed (which `onConnectionChange` does not report).
+  public var onStatusChange: (@MainActor (Status) -> Void)?
   /// The server refused the token: the app signs out. The client stops.
   public var onUnauthorized: (@MainActor () -> Void)?
 

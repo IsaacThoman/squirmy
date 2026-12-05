@@ -101,6 +101,16 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
     }
   }
 
+  /// Reads pages until there are no more or `limit` items are in (Shuffle on a long list wants more than the first page).
+  func loadAll(_ app: AppModel, upTo limit: Int) async {
+    while hasMore, items.count < limit, !moreFailed {
+      let before = items.count
+      await loadMore(app)
+      if items.count == before && !isLoadingMore { break }
+      while isLoadingMore { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+  }
+
   /// Call as a row appears: the next page starts a little before the end, so the crown never waits.
   func appeared(_ item: Item, _ app: AppModel) {
     guard hasMore, !isLoadingMore, !moreFailed else { return }

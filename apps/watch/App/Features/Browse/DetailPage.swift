@@ -75,6 +75,10 @@ struct HeroPage<Art: View>: View {
   @ViewBuilder var art: () -> Art
 
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// The cover grows into place as the page arrives (watchOS pushes slide; this is the zoom's
+  /// feel without replacing the system's navigation).
+  @State private var arrived = false
 
   var body: some View {
     GeometryReader { outer in
@@ -86,6 +90,8 @@ struct HeroPage<Art: View>: View {
             .frame(width: metrics.art, height: metrics.art)
             .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: metrics.art * 0.06, style: .continuous)))
             .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+            .scaleEffect(arrived || reduceMotion ? 1 : 0.82, anchor: .center)
+            .opacity(arrived || reduceMotion ? 1 : 0.4)
             .padding(.top, metrics.artTop)
             .accessibilityHidden(true)
           bottomRow(metrics)
@@ -96,6 +102,10 @@ struct HeroPage<Art: View>: View {
       .ignoresSafeArea()
     }
     .accessibilityElement(children: .contain)
+    .onAppear {
+      guard !arrived else { return }
+      withAnimation(.spring(response: 0.55, dampingFraction: 0.8).delay(0.05)) { arrived = true }
+    }
   }
 
   private func bottomRow(_ metrics: Metrics) -> some View {

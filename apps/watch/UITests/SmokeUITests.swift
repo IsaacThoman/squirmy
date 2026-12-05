@@ -10,7 +10,8 @@ import XCTest
  * ```
  *
  * `TEST_RUNNER_SQUIRMY_ALBUM=<title>` names the album to play (default "Afterglow Drive", the
- * first by title in the demo library). `TEST_RUNNER_SQUIRMY_DEVICE=<name>` also hands playback to
+ * first by title in the demo library), `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` the one to
+ * download (default "Porchlight"). `TEST_RUNNER_SQUIRMY_DEVICE=<name>` also hands playback to
  * that Squirmy Connect device and back.
  */
 final class SmokeUITests: XCTestCase {
@@ -100,9 +101,13 @@ final class SmokeUITests: XCTestCase {
     XCTAssertTrue(app.buttons["root-home"].waitForExistence(timeout: 10))
   }
 
+  /// The album the download tests save, by title: ids change with every seeded server.
+  private var downloadAlbum: String { environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "Porchlight" }
+
   @MainActor func testDownloadsAnAlbum() throws {
-    // Discovery: 14 MP3 originals, downloaded on the background session.
-    let app = try signedIn(route: "album/\(environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "01a2459a-ff5b-72ac-877e-0c3dc72f0e2e")")
+    // Downloaded on the background session.
+    let id = try XCTUnwrap(TestServer.configured, "no server").albumId(titled: downloadAlbum)
+    let app = try signedIn(route: "album/\(id)")
     let download = app.buttons["download"]
     let state = app.staticTexts["downloadState"]
     // The row is under the songs, on the album's second page: turn the crown down to it (a swipe flings past it).
@@ -124,7 +129,12 @@ final class SmokeUITests: XCTestCase {
   /// the album comes from the cache and plays from the watch's files.
   @MainActor func testPlaysADownloadOffline() throws {
     guard environment["SQUIRMY_OFFLINE"] == "1" else { throw XCTSkip("Stop the server and set TEST_RUNNER_SQUIRMY_OFFLINE=1.") }
-    let app = try signedIn(route: "album/\(environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "01a2459a-ff5b-72ac-877e-0c3dc72f0e2e")")
+    // The server is away: the album is found in Downloads, by its title.
+    let app = try signedIn(route: "downloads")
+    let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'download-album-' AND label BEGINSWITH %@", downloadAlbum)).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 30), "\(downloadAlbum) is not in Downloads")
+    for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+    row.tap()
     let play = app.buttons["playAlbum"]
     XCTAssertTrue(play.waitForExistence(timeout: 30))
     play.tap()

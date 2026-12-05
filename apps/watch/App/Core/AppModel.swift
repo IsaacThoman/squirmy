@@ -69,6 +69,10 @@ final class AppModel {
   @ObservationIgnored private let nowPlaying = NowPlayingPublisher()
   /// Until when the first word from the server may still open Now Playing (launch only).
   @ObservationIgnored private var openPlayerUntil: Date?
+  /// The server has not answered for a while: the app says it is offline until the session is
+  /// back, rather than flickering with each attempt to reach it (`connection`).
+  private(set) var serverLost = false
+  @ObservationIgnored private var serverLostTask: Task<Void, Never>?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -146,11 +150,37 @@ final class AppModel {
 
   var connection: Connection {
     guard network.isOnline else { return .offline }
-    switch session?.snapshot.connection {
-    case .online?: return .online
-    case .connecting?: return .connecting
-    case .offline?, nil: return socket?.status == .connecting ? .connecting : .offline
+    if session?.snapshot.connection == .online { return .online }
+    // Retrying a server that stopped answering is still offline; a first try, or one after a
+    // short blip, is only connecting.
+    return serverLost || session == nil ? .offline : .connecting
+  }
+
+  /// The socket's state: a failed attempt that is not followed by the session coming back within
+  /// a few seconds marks the server lost, until the session is online again.
+  private func socketStatusChanged(_ status: SocketClient.Status) {
+    switch status {
+    case .waiting:
+      guard serverLostTask == nil, !serverLost else { return }
+      serverLostTask = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(2.5))
+        guard !Task.isCancelled, let self else { return }
+        self.serverLostTask = nil
+        if self.session?.snapshot.connection != .online { self.serverLost = true }
+      }
+    case .stopped:
+      serverLostTask?.cancel()
+      serverLostTask = nil
+    case .connecting, .connected:
+      break
     }
+  }
+
+  private func sessionConnectionChanged(_ connection: ConnectionStatus) {
+    guard connection == .online else { return }
+    serverLostTask?.cancel()
+    serverLostTask = nil
+    if serverLost { serverLost = false }
   }
 
   var isOffline: Bool { connection == .offline }
@@ -333,6 +363,7 @@ final class AppModel {
     tracks.restore(Self.read([TrackSummary].self, from: stateURL("tracks.json")) ?? [])
     let socket = SocketClient(baseURL: account.serverURL, token: { token })
     socket.onUnauthorized = { [weak self] in self?.expired() }
+    socket.onStatusChange = { [weak self] status in self?.socketStatusChanged(status) }
     let player = SessionPlayer(
       engine: playback.engine,
       resolvePlayback: { [weak self] entry in
@@ -366,6 +397,7 @@ final class AppModel {
     })
     subscriptions.append(session.subscribe { [weak self] snapshot in
       guard let self else { return }
+      self.sessionConnectionChanged(snapshot.connection)
       if !self.sessionConfirmed, snapshot.connection == .online { self.confirmSession(snapshot) }
       self.scheduleSave()
       self.nowPlaying.update(self)
@@ -393,6 +425,12 @@ final class AppModel {
       }
       await self.downloads.sync()
     }
+  }
+
+  /// The wearer has started doing something (a tap, a scroll, a push): the launch's chance to
+  /// open Now Playing by itself is gone, so it never covers where they went.
+  func userInteracted() {
+    openPlayerUntil = nil
   }
 
   /// The server has answered: the session shown is live. Opens Now Playing if it plays and the app has only just started.
@@ -425,6 +463,9 @@ final class AppModel {
     account = nil
     user = nil
     sessionConfirmed = false
+    serverLostTask?.cancel()
+    serverLostTask = nil
+    serverLost = false
     Task { await ArtworkLoader.shared.clearMemory() }
   }
 

@@ -12,7 +12,7 @@ import XCTest
  * ```
  *
  * `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what to search for (default "Pale", which finds an
- * album, its artist and its songs in the demo library). `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>`
+ * album, its artist and its songs in the demo library). `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>`
  * is the album to download (default the demo library's "Afterglow Drive"). For
  * `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage` first, stop the server and
  * set `TEST_RUNNER_SQUIRMY_OFFLINE=1`.
@@ -24,7 +24,10 @@ final class BrowseUITests: XCTestCase {
     continueAfterFailure = false
   }
 
-  private var downloadAlbum: String { environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "01a24656-4cca-70d1-8777-37f33b977852" }
+  /// The album to download, found by its title: ids change with every seeded server.
+  private func downloadAlbum() throws -> String {
+    try XCTUnwrap(TestServer.configured, "no server").albumId(titled: environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "Afterglow Drive")
+  }
 
   /// Library → Albums → an album → Play: its first song plays here.
   @MainActor func testOpensAnAlbumFromTheLibraryAndPlays() throws {
@@ -72,7 +75,7 @@ final class BrowseUITests: XCTestCase {
 
   /// Download from the album's songs page, see it finish, then find it in Downloads with its songs.
   @MainActor func testDownloadsAnAlbumFromItsPage() throws {
-    let app = try signedIn(route: "album/\(downloadAlbum)", page: 1)
+    let app = try signedIn(route: "album/\(try downloadAlbum())", page: 1)
     let download = app.buttons["download"]
     // Download is under the songs.
     XCTAssertTrue(app.buttons["track-0"].waitForExistence(timeout: 30))
@@ -93,6 +96,7 @@ final class BrowseUITests: XCTestCase {
 
   /// A swipe on a download removes it; the album page offers Download again.
   @MainActor func testRemovesADownload() throws {
+    let downloadAlbum = try self.downloadAlbum()
     let app = try signedIn(route: "album/\(downloadAlbum)", page: 1)
     let download = app.buttons["download"]
     XCTAssertTrue(app.buttons["track-0"].waitForExistence(timeout: 30))
@@ -138,15 +142,17 @@ final class BrowseUITests: XCTestCase {
   /// With `TEST_RUNNER_SQUIRMY_SHOTS=<folder>`: each browsing screen, scrolled a screen at a time,
   /// saved as `<prefix>-browse-<screen>-<n>.png` for design review. `TEST_RUNNER_SQUIRMY_SHOTS_PREFIX`
   /// names the watch size; `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` sets the text size;
-  /// `TEST_RUNNER_SQUIRMY_SHOTS_ROUTES=<a,b>` replaces the list of screens.
+  /// `TEST_RUNNER_SQUIRMY_SHOTS_ROUTES=<a,b>` replaces the list of screens, and
+  /// `TEST_RUNNER_SQUIRMY_SHOTS_ARTIST=<name>` picks the artist page (default "Neon Harbor").
   @MainActor func testScreenshotTour() throws {
     guard let shots = environment["SQUIRMY_SHOTS"] else { throw XCTSkip("Set TEST_RUNNER_SQUIRMY_SHOTS to a folder.") }
     let folder = URL(fileURLWithPath: shots)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let prefix = environment["SQUIRMY_SHOTS_PREFIX"].map { "\($0)-" } ?? ""
-    let routes = environment["SQUIRMY_SHOTS_ROUTES"].map { $0.split(separator: ",").map(String.init) } ?? [
+    let server = try XCTUnwrap(TestServer.configured, "no server")
+    let routes = try environment["SQUIRMY_SHOTS_ROUTES"].map { $0.split(separator: ",").map(String.init) } ?? [
       "home", "radio", "library", "playlists", "artists", "albums", "songs", "search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")",
-      "downloads", "liked", "album/\(downloadAlbum)", "artist/\(environment["SQUIRMY_SHOTS_ARTIST"] ?? "01a24656-4af4-7435-8199-ff7f13a903d9")",
+      "downloads", "liked", "album/\(downloadAlbum())", "artist/\(server.artistId(named: environment["SQUIRMY_SHOTS_ARTIST"] ?? "Neon Harbor"))",
     ]
     for route in routes {
       let detail = route.hasPrefix("album/") || route.hasPrefix("artist/") || route.hasPrefix("playlist/") || route == "liked"

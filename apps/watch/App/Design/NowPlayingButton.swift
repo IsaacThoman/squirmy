@@ -25,6 +25,10 @@ struct NowPlayingButton: View {
           .frame(width: 14, height: 13)
       }
       .frame(width: 29, height: 29)
+      // The toolbar sizes its glass from the label: laid out smaller, the glass matches the back
+      // button's (as Apple's does), the ring hugs its edge, and a centred title such as
+      // "Settings" keeps its room on a 40 mm watch.
+      .padding(-4)
     }
     .accessibilityLabel("Now Playing")
     .accessibilityValue(summary.map { "\($0.title), \($0.artistCredit), \(session.playing ? "playing" : "paused")" } ?? "Nothing playing")

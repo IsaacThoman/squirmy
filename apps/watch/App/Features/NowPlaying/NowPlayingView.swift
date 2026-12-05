@@ -52,6 +52,8 @@ struct NowPlayingView: View {
   @State private var scrubTask: Task<Void, Never>?
   /// The title, artist and status lines' height: the cover takes the room they leave.
   @State private var infoHeight: CGFloat = 40
+  /// The cover grows into place as the player opens.
+  @State private var arrived = false
 
   /// A skip button held down: where the scrub has got to.
   struct Scrub: Equatable {
@@ -75,6 +77,7 @@ struct NowPlayingView: View {
         let metrics = Metrics(size: proxy.size, inset: inset, info: infoHeight, resting: resting)
         VStack(spacing: 0) {
           cover(summary, current: current, size: metrics.cover)
+            .scaleEffect(arrived || reduceMotion ? 1 : 0.78)
             .accessibilityHidden(true)
             .padding(.top, metrics.top)
           info(summary, current: current, palette: palette, resting: resting)
@@ -141,7 +144,10 @@ struct NowPlayingView: View {
       Task { remoteVolumeReady = true }
     }
     .sensoryFeedback(.selection, trigger: scrub?.direction)
-    .onAppear { if Self.keepsVolumeShown { volumeShown = true } }
+    .onAppear {
+      if Self.keepsVolumeShown { volumeShown = true }
+      withAnimation(.spring(response: 0.5, dampingFraction: 0.78).delay(0.08)) { arrived = true }
+    }
   }
 
   /// The DEBUG `SQUIRMY_SHOW_VOLUME=1`, for screenshots of the indicator.

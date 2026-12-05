@@ -63,14 +63,16 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 | `TEST_RUNNER_SQUIRMY_SERVER`, `_USERNAME`, `_PASSWORD` | sign in and play an album; Now Playing (play, scrub, the menu, a toast, Up next); download an album; sign out |
 | `TEST_RUNNER_SQUIRMY_ALBUM=<title>` | the album to play (default "Afterglow Drive", the first by title in the demo library) |
 | `TEST_RUNNER_SQUIRMY_DEVICE=<name>` | hand playback to that Connect device, control it, take it back |
-| `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>` | the album to download (Discovery in the demo library) |
+| `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` | the album to download (default "Porchlight" in the smoke tests, "Afterglow Drive" in the browsing ones) |
 | `TEST_RUNNER_SQUIRMY_OFFLINE=1` | with the server stopped: play the downloaded album offline |
 | `TEST_RUNNER_SQUIRMY_PAIRED_PHONE=1` | the `PairingUITests`, on a watch simulator paired with an iPhone one (below) |
 
 `UITests/BrowseUITests.swift` needs the same three variables and covers browsing: an album from the Library,
 played; a search, its See All and a song from it; a download from an album's page, listed in Downloads, and a
 swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches for (default "Pale") and
-`TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<id>` the album it downloads (default the demo library's "Afterglow Drive").
+`TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` the album it downloads (default the demo library's "Afterglow Drive").
+Tests name albums, artists and songs by title and look their ids up over the API (`UITests/TestServer.swift`), so
+they run against any freshly seeded demo server.
 For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the server, then run it with
 `TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
 

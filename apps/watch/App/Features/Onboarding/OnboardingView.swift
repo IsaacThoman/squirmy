@@ -148,6 +148,7 @@ struct CodeSignInView: View {
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
     .navigationTitle("Use a Code")
+    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onDisappear {
       // Back to the start: a code left waiting is no use.
@@ -289,6 +290,7 @@ struct PasswordSignInView: View {
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
     .navigationTitle(isTwoFactor ? "Two-Factor" : "Sign In")
+    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onDisappear {
       if isTwoFactor { app.cancelSignIn() }

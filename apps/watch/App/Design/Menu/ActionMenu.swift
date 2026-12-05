@@ -359,6 +359,7 @@ struct AddToPlaylistView: View {
       }
     }
     .navigationTitle("Add to Playlist")
+    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .task { playlists = await app.editablePlaylists() }
   }
 
@@ -406,6 +407,7 @@ struct SleepTimerView: View {
       }
     }
     .navigationTitle("Sleep Timer")
+    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
   }
 }
 
@@ -442,6 +444,7 @@ struct ShareView: View {
       .padding(.horizontal, 4)
     }
     .navigationTitle("Share")
+    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .task {
       link = await app.shareLink(request.kind, request.id, albumId: request.albumId)
       failed = link == nil

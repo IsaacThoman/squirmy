@@ -222,42 +222,9 @@ final class PlayerSystemTourUITests: XCTestCase {
     RunLoop.current.run(until: Date().addingTimeInterval(seconds))
   }
 
-  private var base: String { (environment["SQUIRMY_SERVER"] ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/v1" }
+  private var server: TestServer { TestServer.configured! }
 
-  private func firstAlbum() throws -> String {
-    let page = try send("\(base)/library/albums?limit=20", nil, token: try token())
-    let albums = try XCTUnwrap(page["items"] as? [[String: Any]])
-    let album = albums.max { ($0["trackCount"] as? Int ?? 0) < ($1["trackCount"] as? Int ?? 0) }
-    return try XCTUnwrap(album?["id"] as? String, "no albums")
-  }
+  private func firstAlbum() throws -> String { try server.longestAlbum() }
 
-  private func songId(_ title: String) throws -> String {
-    let query = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title
-    let results = try send("\(base)/search?q=\(query)&limit=5", nil, token: try token())
-    let tracks = (results["library"] as? [String: Any])?["tracks"] as? [[String: Any]] ?? []
-    return try XCTUnwrap((tracks.first { ($0["title"] as? String)?.hasPrefix(title) == true } ?? tracks.first)?["id"] as? String, "no song \(title)")
-  }
-
-  private func token() throws -> String {
-    let login = try send("\(base)/auth/login", ["username": environment["SQUIRMY_USERNAME"] ?? "", "password": environment["SQUIRMY_PASSWORD"] ?? ""], token: nil)
-    return try XCTUnwrap(login["token"] as? String, "no token")
-  }
-
-  private func send(_ url: String, _ body: [String: String]?, token: String?) throws -> [String: Any] {
-    var request = URLRequest(url: try XCTUnwrap(URL(string: url)))
-    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    if let body {
-      request.httpMethod = "POST"
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      request.httpBody = try JSONSerialization.data(withJSONObject: body)
-    }
-    var result: Result<Data, Error>?
-    URLSession.shared.dataTask(with: request) { data, _, error in
-      result = data.map { .success($0) } ?? .failure(error ?? URLError(.badServerResponse))
-    }.resume()
-    let deadline = Date().addingTimeInterval(15)
-    while result == nil && Date() < deadline { pause(0.2) }
-    let data = try XCTUnwrap(result, "\(url) never answered").get()
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-  }
+  private func songId(_ title: String) throws -> String { try server.songId(titled: title) }
 }

@@ -39,6 +39,10 @@ private struct MainView: View {
           RouteDestination(route: route).nowPlayingButton()
         }
     }
+    // Any move at launch cancels Now Playing opening by itself over it (scrolling the root
+    // does too, in RootMenu). A tap gesture here would take the list rows' taps.
+    .onChange(of: navigator.path) { app.userInteracted() }
+    .onChange(of: navigator.sheet) { app.userInteracted() }
     .fullScreenCover(isPresented: $navigator.isPlayerOpen) {
       NowPlayingScreen()
     }

@@ -115,6 +115,7 @@ struct HomeCard: View {
       if let route = item.route {
         NavigationLink(value: route) { card }
           .actionMenu(item.menu ?? .liked())
+          .accessibilityIdentifier("homeCard")
       } else {
         Button { start() } label: { card }
           .buttonStyle(PlainRowStyle())

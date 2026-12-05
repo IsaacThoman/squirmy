@@ -42,6 +42,7 @@ struct RootMenu: View {
     }
     .browseTitle("Squirmy")
     .nowPlayingButton()
+    .onScrollPhaseChange { _, phase in if phase != .idle { app.userInteracted() } }
   }
 
   private var downloadsDetail: String? {

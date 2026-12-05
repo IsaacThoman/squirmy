@@ -126,7 +126,7 @@ struct SettingsView: View {
         }
       }
     }
-    .navigationTitle("Settings")
+    .browseTitle("Settings")
     .onChange(of: settings.normalization) { _, mode in app.applyNormalization(mode) }
     .confirmationDialog("Sign out of Squirmy?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign Out", role: .destructive) {

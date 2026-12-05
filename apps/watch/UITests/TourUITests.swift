@@ -13,7 +13,7 @@ import XCTest
  *
  * `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` draws it at another text size,
  * `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=<a,b>` takes only the named parts, and
- * `TEST_RUNNER_SQUIRMY_SHOTS_ALBUM=<id>` adds an album page and a song's menu.
+ * `TEST_RUNNER_SQUIRMY_SHOTS_ALBUM=<title>` picks the album page and song menu (default "Pale Fruit").
  */
 final class TourUITests: XCTestCase {
   private let environment = ProcessInfo.processInfo.environment
@@ -107,7 +107,7 @@ final class TourUITests: XCTestCase {
         shot("screen-\(route)")
       }
     }
-    if wants("album"), let album = environment["SQUIRMY_SHOTS_ALBUM"] {
+    if wants("album"), let album = try? TestServer.configured?.albumId(titled: environment["SQUIRMY_SHOTS_ALBUM"] ?? "Pale Fruit") {
       let app = launch("album/\(album)")
       pause(4)
       shot("album")

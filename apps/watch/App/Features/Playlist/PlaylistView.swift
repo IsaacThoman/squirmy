@@ -63,9 +63,20 @@ struct SongsPage: View {
   var paged: PagedLoader<TrackSummary>?
   @Environment(AppModel.self) private var app
 
+  @State private var shuffling = false
+
+  /// A long list (Liked Songs pages in thousands) puts Shuffle and Download first, where the
+  /// crown does not have to travel to every song to reach them; a short one keeps them under
+  /// its songs, as an album's page does.
+  private var actionsFirst: Bool { paged != nil || items.count > 25 }
+
   var body: some View {
     let tracks = items.map(\.track)
     List {
+      if actionsFirst, !items.isEmpty {
+        actions(tracks)
+        if let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
+      }
       ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
         Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: item.track) }
           .actionMenu(.track(item.track))
@@ -73,21 +84,38 @@ struct SongsPage: View {
           .onAppear { if let paged { paged.appeared(item.track, app) } }
       }
       if let paged { LoadMoreRow(loader: paged) }
-      if !items.isEmpty {
-        HStack(spacing: 6) {
-          PageActionButton(symbol: "shuffle", label: "Shuffle \(context.title ?? "")") { app.play(tracks, context: context, shuffle: true) }
-            .disabled(!tracks.contains(where: app.canPlay))
-            .accessibilityIdentifier("shuffle")
-          if let download { DownloadButton(kind: download.kind, id: download.id, title: download.title) }
-        }
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 2, trailing: 0))
-      }
+      if !actionsFirst, !items.isEmpty { actions(tracks) }
       if items.isEmpty, paged?.isLoading != true {
         EmptyStateView(title: empty.title, message: empty.message, symbol: "music.note.list").listRowBackground(Color.clear)
       }
-      if let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
+      if !actionsFirst, let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
       if !footer.isEmpty, !items.isEmpty { DetailsFooter(lines: footer) }
+    }
+  }
+
+  private func actions(_ tracks: [TrackSummary]) -> some View {
+    HStack(spacing: 6) {
+      PageActionButton(symbol: "shuffle", label: "Shuffle \(context.title ?? "")", busy: shuffling) { shuffle(tracks) }
+        .disabled(!tracks.contains(where: app.canPlay) || shuffling)
+        .accessibilityIdentifier("shuffle")
+      if let download { DownloadButton(kind: download.kind, id: download.id, title: download.title) }
+    }
+    .listRowBackground(Color.clear)
+    .listRowInsets(EdgeInsets(top: actionsFirst ? 2 : 6, leading: 0, bottom: actionsFirst ? 6 : 2, trailing: 0))
+  }
+
+  /// Shuffles the whole list: a paged one reads its other pages first (up to 500 songs, as the
+  /// iPhone's Liked Songs shuffle does), so the mix is not only the first hundred.
+  private func shuffle(_ shown: [TrackSummary]) {
+    guard let paged, paged.hasMore, !app.isOffline else {
+      app.play(shown, context: context, shuffle: true)
+      return
+    }
+    shuffling = true
+    Task {
+      await paged.loadAll(app, upTo: 500)
+      shuffling = false
+      app.play(paged.items, context: context, shuffle: true)
     }
   }
 }

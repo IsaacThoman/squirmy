@@ -107,6 +107,12 @@ struct CoverView: View {
   var faded = false
 
   @State private var loaded: UIImage?
+  @State private var loadedKey: String?
+
+  private struct TaskKey: Equatable {
+    var cover: String?
+    var offline: Bool
+  }
 
   private var key: String? {
     guard let artwork else { return nil }
@@ -114,7 +120,7 @@ struct CoverView: View {
   }
 
   var body: some View {
-    let image = loaded ?? key.flatMap { CoverMemory.images.object(forKey: $0 as NSString) }
+    let image = (loadedKey == key ? loaded : nil) ?? key.flatMap { CoverMemory.images.object(forKey: $0 as NSString) }
     ZStack {
       placeholder
       if let image {
@@ -125,12 +131,22 @@ struct CoverView: View {
     .clipShape(shape)
     .opacity(faded ? Theme.fadedOpacity : 1)
     .saturation(faded ? 0 : 1)
-    .task(id: key) {
-      guard let key, CoverMemory.images.object(forKey: key as NSString) == nil else { return }
-      loaded = nil
-      guard let fetched = await fetch() else { return }
-      CoverMemory.images.setObject(fetched, forKey: key as NSString)
-      withAnimation(.easeOut(duration: 0.2)) { loaded = fetched }
+    // Again when the connection comes back: a cover that failed offline loads by itself.
+    .task(id: TaskKey(cover: key, offline: app.isOffline)) {
+      guard let key, CoverMemory.images.object(forKey: key as NSString) == nil, loadedKey != key || loaded == nil else { return }
+      // A request can fail while the server is busy or the watch changes network: try a few
+      // times rather than leave the blur up until the row is scrolled away and back.
+      for wait in [1.5, 4.0, 10.0] {
+        if let fetched = await fetch() {
+          CoverMemory.images.setObject(fetched, forKey: key as NSString)
+          loadedKey = key
+          withAnimation(.easeOut(duration: 0.2)) { loaded = fetched }
+          return
+        }
+        if app.isOffline { return }
+        try? await Task.sleep(for: .seconds(wait))
+        if Task.isCancelled { return }
+      }
     }
     .accessibilityHidden(true)
   }
