@@ -33,7 +33,7 @@ import { useEndReached } from './use-end-reached'
  * `like` is the heart, which saves the track to the library or takes it out. `add-to:<playlist id>`
  * adds the track to a playlist; `add-to:new` starts one with it.
  */
-export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'want' | 'radio' | 'similar-songs' | 'share' | 'download-file' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
+export type TrackAction = 'play-next' | 'enqueue' | 'like' | 'cache-pin' | 'want' | 'similar-songs' | 'share' | 'download-file' | 'remove' | 'move-up' | 'move-down' | `add-to:${string}` | `rate:${number}` | `block-artist:${string}` | `unblock-artist:${string}` | 'block-track' | 'unblock-track'
 
 export type PlaylistChoice = { id: string; name: string }
 
@@ -48,6 +48,7 @@ export type TrackListVariant = 'album' | 'playlist' | 'compact'
 type SharedProps = {
   variant?: TrackListVariant
   isWanted?: (track: TrackSummary) => boolean
+  isCachePinned?: (track: TrackSummary) => boolean
   onPlay: (index: number) => void
   /** Resolves (or rejects) for the actions that answer later: the menu entry waits for those. */
   onAction?: (action: TrackAction, track: TrackSummary, index: number) => void | Promise<unknown>
@@ -179,7 +180,7 @@ function useWholeLinks(track: TrackSummary, showArtists: boolean, showAlbum: boo
 type DropTarget = { index: number; side: 'before' | 'after' }
 type Reorder = { list: string; count: number; target: DropTarget | null; setTarget: (target: DropTarget | null) => void; onMove: (from: number, to: number) => void }
 
-type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'onMove' | 'batch'> & {
+type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'isCachePinned' | 'onMove' | 'batch'> & {
   track: TrackSummary
   index: number
   /** The row's key in its list's selection. */
@@ -190,6 +191,7 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'onMove' | 'batch
   addedAt?: string
   addedByName?: string | null
   wanted?: boolean
+  cachePinned?: boolean
   onPlay: () => void
   /** Owners such as the queue add their own entries to the menu. */
   extraMenu?: MenuEntry[]
@@ -205,7 +207,7 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'onMove' | 'batch
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
-export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
+export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
   const navigate = useNavigate()
   const { rowProps, trigger, renderMenu, present } = useTrackRowMenu()
   useLayoutEffect(() => {
@@ -251,7 +253,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Album rows are on that album's page already. One of several picked rows opens their menu.
   const menu = () => (selected && picked?.several()
     ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
+    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
 
   const onDragOver = (event: DragEvent) => {
     const drag = draggedTracks(event)
@@ -474,7 +476,7 @@ function useSelectionKeys(tracks: TrackSummary[], getItemKey?: (index: number) =
   return useMemo(() => tracks.map((track, index) => getItemKey?.(index) ?? track.id), [tracks, getItemKey])
 }
 
-export function TrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, onPlay, onMove, batch, ...rest }: TrackListProps) {
+export function TrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, isCachePinned, onPlay, onMove, batch, ...rest }: TrackListProps) {
   const reorder = useReorder(tracks.length, onMove)
   const list = useRef<HTMLOListElement>(null)
   const keys = useSelectionKeys(tracks)
@@ -512,6 +514,7 @@ export function TrackList({ tracks, discs, addedAt, addedByNames, header = true,
           addedByName={addedByNames?.[start + i]}
           variant={variant}
           wanted={isWanted?.(track)}
+          cachePinned={isCachePinned?.(track)}
           onPlay={() => onPlay(start + i)}
           reorder={reorder}
           {...rest}
@@ -547,7 +550,7 @@ type VirtualTrackListProps = Omit<TrackListProps, 'variant' | 'discs' | 'header'
   onEndReached?: () => void
 }
 
-export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant = 'compact', isWanted, onPlay, onMove, onEndReached, getItemKey, batch, ...rest }: VirtualTrackListProps) {
+export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant = 'compact', isWanted, isCachePinned, onPlay, onMove, onEndReached, getItemKey, batch, ...rest }: VirtualTrackListProps) {
   const scroller = useScrollContainer()
   const list = useRef<HTMLOListElement>(null)
   const reorder = useReorder(tracks.length, onMove)
@@ -593,6 +596,7 @@ export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant
               addedAt={addedAt?.[item.index]}
               addedByName={addedByNames?.[item.index]}
               wanted={isWanted?.(track)}
+              cachePinned={isCachePinned?.(track)}
               onPlayAt={onPlay}
               reorder={reorder}
               setSize={tracks.length}

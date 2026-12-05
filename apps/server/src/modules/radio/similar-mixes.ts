@@ -25,14 +25,13 @@ import { similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { canonicalRelease } from '../catalog/availability.js'
-import { albumByBlockedArtist, blockedRecordingsFor } from '../catalog/blocked.js'
+import { albumByBlockedArtist, blockedRecordingsFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { completedPlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { analyzeSoon, sonicPoints } from '../sonic/index.js'
 import { addGenre, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, type MixTrack, type SimilarMixRow, type Topic } from './mix-shared.js'
-import { startableTrack } from './radio.js'
 import { isRequester, playable, suggest } from './ranking.js'
 import { seedSound } from './sonic.js'
 
@@ -80,7 +79,20 @@ async function themeOf(albumIds: string[], artistIds: string[]): Promise<Map<str
   return theme
 }
 
-/** A song the user can start (the rule a radio applies), else 409 `not_playable`. */
+/**
+ * The track (a resolved id) as a Similar songs mix starts from it, by the rule the queue
+ * applies (`playable`); a blocked song, or one by a blocked artist, never starts one either.
+ * Else 409 `not_playable`.
+ */
+async function startableTrack(userId: string, trackId: string): Promise<TrackSummary> {
+  const [[track], requester, allowsExplicit, blocked] = await Promise.all([
+    trackSummaries(userId, [{ id: trackId }]), isRequester(userId), explicitAllowed(userId), recordingBlockedFor(userId, trackId),
+  ])
+  if (!track || blocked || !playable(track, requester, allowsExplicit)) throw new AppError(409, 'not_playable', 'This track cannot be played')
+  return track
+}
+
+/** A song the user can start, else 409 `not_playable`. */
 async function trackSeed(userId: string, trackId: string): Promise<Seed> {
   const track = await startableTrack(userId, trackId)
   const artistIds = [...new Set(track.artists.map((artist) => artist.id))]

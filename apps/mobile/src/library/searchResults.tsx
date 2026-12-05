@@ -22,14 +22,12 @@ export type SearchListProps = {
   songs: SongListProps;
   link: (page: Page, id: string) => Href;
   collectionDim: (item: Collection) => Collection;
-  /** A result's menu, worked out as it opens; `radioFailed`: its artist's radio just failed to start. */
-  menuFor: (item: CollectionResult, radioFailed: boolean) => RowAction[];
+  /** A result's menu, worked out as it opens. */
+  menuFor: (item: CollectionResult) => RowAction[];
   /** Runs as a result opens: Search keeps it among the recently viewed. */
   onSelect: (item: CollectionResult) => void;
   /** An earlier search's results, faded while this one's load: not there to be played or opened. */
   stale: boolean;
-  /** Whether an artist's radio just failed to start. */
-  radioFailed: (artistId: string) => boolean;
   onClearRecents: () => void;
   /** The recently viewed heading's Clear all goes under it (accessibility text sizes). */
   stackHeading: boolean;

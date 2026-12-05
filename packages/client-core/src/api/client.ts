@@ -50,6 +50,8 @@ import {
   TvPairing,
   TvPairingPoll,
   TvPairingPreview,
+  type CachePinEntityType,
+  CachePinsResponse,
   CatalogIndexStatus,
   type ClearAcquisitionCacheRequest,
   ClearAcquisitionCacheResponse,
@@ -152,8 +154,6 @@ import {
   PlaylistSummary,
   type DeleteAccountRequest,
   type SignupRequest,
-  RadioResponse,
-  type RadioPresetRequest,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -632,6 +632,9 @@ export function createApiClient(options: ApiClientOptions) {
       wants: (query: Partial<PageQuery> = {}) => get('/me/wants', WantPage, query),
       want: (type: WantEntityType, entityId: string) => send('PUT', `/me/wants/${type}/${id(entityId)}`, Ok),
       unwant: (type: WantEntityType, entityId: string) => send('DELETE', `/me/wants/${type}/${id(entityId)}`, Ok),
+      cachePins: () => get('/me/cache-pins', CachePinsResponse),
+      pinCache: (type: CachePinEntityType, entityId: string) => send('PUT', `/me/cache-pins/${type}/${id(entityId)}`, Ok),
+      unpinCache: (type: CachePinEntityType, entityId: string) => send('DELETE', `/me/cache-pins/${type}/${id(entityId)}`, Ok),
       blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
       blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
       unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
@@ -674,9 +677,6 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
-      track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
-      artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
       /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */

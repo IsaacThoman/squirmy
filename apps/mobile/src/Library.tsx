@@ -26,13 +26,11 @@ import {
   catalogNoteText, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { radioFailure } from './library/failures';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
 import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
-import { useArtistRadio } from './library/useArtistRadio';
 import { similarSongsId } from './library/similarSongs';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from './library/gridLayout';
 import { setLibraryView, useLibraryView } from './library/libraryView';
@@ -42,7 +40,6 @@ import {
   OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
-import { useStationPlayback, type StationPlayback } from './library/stationPlayback';
 import { homeEmpty } from './library/homeEmpty';
 import { pinnedFirst, playlistsShown } from './library/playlistFolders';
 import type { SongListProps } from './library/SongList';
@@ -72,7 +69,6 @@ function sectionSize(section: HomeSection) {
     case 'tracks': return section.tracks.length;
     case 'playlists': return section.playlists.length;
     case 'items': return section.items.length;
-    case 'stations': return section.stations.length;
     // A kind from a newer server than this app shows nothing.
     default: return 0;
   }
@@ -98,14 +94,6 @@ function useMadeOnce<S extends object, T>(make: (source: S) => T): (source: S) =
     if (!made.has(source)) made.set(source, make(source));
     return made.get(source)!;
   }, [made, make]);
-}
-
-/** `stations`, as one object until what it says changes; `play` always reaches the latest. */
-function useSteadyStations(stations: StationPlayback): StationPlayback {
-  const play = useRef(stations.play);
-  play.current = stations.play;
-  const { starting, offline, failures } = stations;
-  return useMemo(() => ({ play: station => play.current(station), starting, offline, failures }), [failures, offline, starting]);
 }
 
 /**
@@ -169,7 +157,6 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const { top, rowTop, titleRoom } = useTitleRow(12);
   const { state } = useAccount();
   const home = useHome();
-  const stations = useSteadyStations(useStationPlayback());
   const wantlist = useWantlistEnabled();
   // A Home saved before the wantlist was switched off may still have it.
   const sections = (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist'));
@@ -182,7 +169,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   useTabRetap(() => list.current?.scrollToTop(true));
 
   return <View style={styles.page}>
-    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} stations={stations}
+    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu}
       top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
       {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
@@ -478,8 +465,6 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const viewer = useViewer();
   const { setLiked } = useLibraryActions();
   const likeFailures = useLikeFailures();
-  // An artist's radio that didn't start: its menu entry says so for a few seconds, and choosing it tries again.
-  const radio = useArtistRadio();
 
   useTabRetap(() => searchInput.current?.focus());
 
@@ -509,9 +494,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   }), [actions, active, link, onOpen, onTrackMenu, recents, term, tracks]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
-  const runners = useRef({ albumPlayer, setLiked, radio, onOpen, link, add: recents.add });
-  runners.current = { albumPlayer, setLiked, radio, onOpen, link, add: recents.add };
-  const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>, radioFailed: boolean): RowAction[] => {
+  const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
+  runners.current = { albumPlayer, setLiked, onOpen, link, add: recents.add };
+  const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
     if (offline) return [];
     const run = () => runners.current;
     /** The heart's entry (`libraryEntry`); nothing when the answer does not say. */
@@ -535,14 +520,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       });
     }
     if (item.type === 'artist') {
-      // The menu has closed, so the player says the radio is on its way, and that it failed if it
-      // does (VoiceOver hears both from there).
-      return [{
-        title: radioFailed ? radioFailure : 'Start radio', icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', onPress: () => {
-          tapFeedback();
-          run().radio.start(item.artist);
-        },
-      }, ...saveAction('artist', item.artist.id, item.artist.name, item.artist.liked)];
+      return saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
     }
     return [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(run().link('playlist', item.playlist.id)) }];
   }, [likeFailures, offline, viewer]);
@@ -589,7 +567,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     </TitleRow>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
     <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
-      stale={list.stale} radioFailed={radio.failed} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer}
+      stale={list.stale} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer}
       onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />
   </View>;
 }

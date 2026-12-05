@@ -13,7 +13,6 @@ export function contextLabel(context: PlaybackContext | null | undefined): Conte
     case 'album':
     case 'playlist':
     case 'artist':
-    case 'radio':
     case 'mix':
       return title ? { heading: `Playing from ${context.type}`, title } : null
     case 'search':

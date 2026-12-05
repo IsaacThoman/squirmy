@@ -55,11 +55,9 @@ describe('album page', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const track = blueHour.discs[0]!.tracks[0]!
     await userEvent.click(await screen.findByRole('button', { name: `More options for ${track.title}` }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toHaveAttribute('aria-disabled', 'true')
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Similar songs' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Similar songs' }))
     expect(await screen.findByRole('heading', { name: 'Similar to Night Swimming' })).toBeInTheDocument()
     expect(api.radio.trackMix).toHaveBeenCalledWith(track.id)
-    expect(api.radio.track).not.toHaveBeenCalled()
     expect(socket.session.current).toBeNull()
 
     await userEvent.click(await albumMenuItem('Play'))
@@ -654,6 +652,15 @@ describe('album page', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Fix match…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Keep in server cache' })).toBeNull()
+  })
+
+  it('offers Keep in server cache when cache pinning is enabled', async () => {
+    const { services, api } = fakeServices({ status: { cachePinsEnabled: true } })
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Keep in server cache' }))
+    expect(api.userdata.pinCache).toHaveBeenCalledWith('album', blueHour.id)
   })
 
   it.each([

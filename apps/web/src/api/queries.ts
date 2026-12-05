@@ -164,6 +164,11 @@ export function useWants(enabled = true) {
   return useQuery({ queryKey: queryKeys.wants(), queryFn: () => everything(cursor => api.userdata.wants({ cursor, limit: 200 })), enabled })
 }
 
+export function useCachePins(enabled = true) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.cachePins(), queryFn: () => api.userdata.cachePins(), enabled })
+}
+
 export function useGenres() {
   const api = useApi()
   return useQuery({

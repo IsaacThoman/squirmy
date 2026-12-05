@@ -276,7 +276,6 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     queryClient.setQueryData<ArtistDetail>(queryKeys.artist(id), current => current && {
       ...current,
       blocked,
-      ...(blocked ? { radio: false } : {}),
     });
     try {
       if (blocked) await api.userdata.blockArtist(id);

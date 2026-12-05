@@ -3,7 +3,7 @@ import Foundation
 internal import SquirmyAppIntents
 
 /**
- * Something to play: an album, artist, playlist, song, Liked Songs, a mix or a radio, as the
+ * Something to play: an album, artist, playlist, song, Liked Songs, or a mix, as the
  * app names it (`album:<id>`). Siri's phrases match the suggested ones (Jump back in, and
  * what was played lately); Shortcuts and Siri's follow-up question search the server.
  */
@@ -180,17 +180,6 @@ struct ShuffleLibraryIntent: AudioPlaybackIntent {
 }
 
 @available(iOS 17.0, *)
-struct StartRadioIntent: AudioPlaybackIntent {
-  static let title: LocalizedStringResource = "Start Radio"
-  static let description = IntentDescription("Starts a radio of music like the song playing in Squirmy.")
-
-  func perform() async throws -> some IntentResult {
-    _ = try await IntentRunner.run("radio")
-    return .result()
-  }
-}
-
-@available(iOS 17.0, *)
 struct SquirmyShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
     AppShortcut(
@@ -223,16 +212,6 @@ struct SquirmyShortcuts: AppShortcutsProvider {
       ],
       shortTitle: "Shuffle Library",
       systemImageName: "shuffle"
-    )
-    AppShortcut(
-      intent: StartRadioIntent(),
-      phrases: [
-        "Start radio in \(.applicationName)",
-        "Start a radio from this song in \(.applicationName)",
-        "Play more like this in \(.applicationName)",
-      ],
-      shortTitle: "Start Radio",
-      systemImageName: "dot.radiowaves.left.and.right"
     )
     AppShortcut(intent: PauseIntent(), phrases: ["Pause \(.applicationName)"], shortTitle: "Pause", systemImageName: "pause")
     AppShortcut(

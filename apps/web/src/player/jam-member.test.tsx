@@ -83,7 +83,7 @@ describe('a member of someone’s jam', () => {
     await joinJam('everyone')
     await userEvent.keyboard('{Control>}k{/Control}')
     const field = await screen.findByRole('combobox', { name: 'Search' })
-    for (const typed of ['Next song', 'Previous song', 'Pause', 'shuffle', 'repeat', 'Clear queue', 'Start radio']) {
+    for (const typed of ['Next song', 'Previous song', 'Pause', 'shuffle', 'repeat', 'Clear queue']) {
       await userEvent.clear(field)
       await userEvent.type(field, typed)
       expect(screen.queryByRole('option', { name: new RegExp(`^${typed}`, 'i') })).toBeNull()
@@ -108,7 +108,6 @@ describe('a member of someone’s jam', () => {
     await screen.findByRole('menu')
     expect(screen.queryByRole('menuitem', { name: 'Move to end' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Play next' })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: 'Start radio' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('takes out of the queue only the songs they added, from the row and the selection bar', async () => {

@@ -18,6 +18,7 @@ import { addressKey, networkKey } from '../../lib/proxy.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { getVersion } from '../../lib/version.js'
 import { disconnectSockets, invalidate } from '../../realtime/index.js'
+import { getAcquisitionPolicy } from '../acquisition/policy.js'
 import {
   authenticationOptions, deletePasskey, listPasskeys, registerPasskey, registrationOptions, relyingParty, renamePasskey, verifyPasskeySignIn,
 } from './passkeys.js'
@@ -143,7 +144,7 @@ export async function authRoutes(app: FastifyInstance) {
   }
 
   app.get('/setup/status', async (): Promise<SetupStatus> => {
-    const settings = await getServerSettings()
+    const [settings, acquisition] = await Promise.all([getServerSettings(), getAcquisitionPolicy()])
     return {
       needsSetup: (await countUsers()) === 0,
       version: getVersion(),
@@ -152,6 +153,7 @@ export async function authRoutes(app: FastifyInstance) {
       pendingMessage: settings.pendingMessage,
       wantlistEnabled: settings.wantlistEnabled,
       sharingEnabled: settings.sharingEnabled,
+      cachePinsEnabled: acquisition.cachePinsEnabled,
       fileDownloads: settings.fileDownloads,
       passkeysAvailable: relyingParty() !== null,
       ssoName: await ssoProvider() ? settings.ssoName : null,

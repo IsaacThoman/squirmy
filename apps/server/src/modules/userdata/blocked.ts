@@ -14,7 +14,7 @@ import { resolveEntity } from './entities.js'
  * Blocks an artist for `userId` (idempotent). Follows merge redirects; 404 when unknown.
  * Updates live sessions so currently playing tracks by that artist skip immediately and
  * queued/autoplay entries gray out, then invalidates `me`, `blockedArtists`, the artist
- * page and Home (so station and mix pictures refresh).
+ * page and Home (so mix pictures refresh).
  */
 export async function blockArtist(userId: string, id: string): Promise<string> {
   const artistId = await resolveEntity('artist', id)
@@ -50,7 +50,7 @@ export async function unblockArtist(userId: string, id: string): Promise<void> {
  * `userId` (idempotent). The song stays listed everywhere, grayed out: its `blocked` goes out
  * to the user's devices as a `patch` change, so every cached row turns gray in place, and
  * live sessions mark its entries blocked and skip it if it is playing. Home is invalidated
- * so station and mix pictures leave it out.
+ * so mix pictures leave it out.
  */
 export async function blockTrack(userId: string, id: string): Promise<string> {
   const recordingId = await resolveEntity('track', id)

@@ -38,7 +38,6 @@ describe('song blocking', () => {
   const get = (user: { headers: Record<string, string> }, url: string) => app.inject({ url: `/api/v1${url}`, headers: user.headers })
   const put = (user: { headers: Record<string, string> }, url: string) => app.inject({ method: 'PUT', url: `/api/v1${url}`, headers: user.headers })
   const del = (user: { headers: Record<string, string> }, url: string) => app.inject({ method: 'DELETE', url: `/api/v1${url}`, headers: user.headers })
-  const post = (user: { headers: Record<string, string> }, url: string) => app.inject({ method: 'POST', url: `/api/v1${url}`, headers: user.headers })
   const track = (index: number) => album.tracks[index]!
   const seed = (index: number) => ({ trackId: track(index).recordingId, albumId: album.albumId, durationMs: 1000 })
   const blockedFlags = async (user: { headers: Record<string, string> }) =>
@@ -147,9 +146,8 @@ describe('song blocking', () => {
       expect(parsed['subsonic-response']).toMatchObject({ status: 'failed', error: { code: 50 } })
     })
 
-    it('starts no radio from a blocked song, and marks it blocked among suggestions', async () => {
+    it('marks a blocked song blocked among autoplay suggestions', async () => {
       await put(listener, `/me/blocked-tracks/${track(1).recordingId}`)
-      expect(errorCode(await post(listener, `/radio/track/${track(1).recordingId}`), 409)).toBe('not_playable')
       const suggested = await suggest({ userId: listener.id, seeds: [track(0).recordingId], exclude: [], limit: 10 }, { random: () => 0.5 })
       for (const one of suggested) expect(Boolean(one.blocked)).toBe(one.trackId === track(1).recordingId)
     })

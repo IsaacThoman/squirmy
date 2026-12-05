@@ -1,4 +1,4 @@
-import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
@@ -20,26 +20,6 @@ async function playAlbum() {
 }
 
 describe('PlayerProvider', () => {
-  it('says on the player that a radio is starting, and why one did not, with no second request meanwhile', async () => {
-    const { services, api } = fakeServices()
-    let fail!: (error: Error) => void
-    const request = new Promise<never>((_resolve, reject) => { fail = reject })
-    const track = vi.fn(() => request)
-    Object.assign(api, { radio: { track, artist: vi.fn() } })
-    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    const song = blueHour.discs[0].tracks[0]
-    for (let i = 0; i < 2; i++) {
-      await userEvent.click(await screen.findByRole('button', { name: `More options for ${song.title}` }))
-      await userEvent.click(await screen.findByRole('menuitem', { name: 'Start radio' }))
-    }
-    const player = screen.getByRole('region', { name: 'Player' })
-    expect(await within(player).findByText('Starting radio…')).toBeInTheDocument()
-    expect(track).toHaveBeenCalledOnce()
-    await act(async () => { fail(new Error('Boom')) })
-    expect(within(player).getByText('Couldn’t start a radio from this song. Try again.')).toBeInTheDocument()
-    expect(within(player).queryByText('Starting radio…')).toBeNull()
-  })
-
   it('plays an album through the session, never sending what cannot play', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
@@ -259,7 +239,7 @@ describe('song menus in the queue and Now Playing', () => {
     await userEvent.click(within(player).getByRole('button', { name: 'Now Playing' }))
     const nowPlaying = await screen.findByRole('dialog', { name: 'Now Playing' })
     await userEvent.click(await within(nowPlaying).findByRole('button', { name: `More options for ${first!.title}` }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Add to playlist' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: 'Go to album' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Now Playing' })).toBeNull())

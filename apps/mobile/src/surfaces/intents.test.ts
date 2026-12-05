@@ -25,7 +25,7 @@ const page = <T>(items: T[], nextCursor: string | null = null) => ({ items, next
 
 function setup(api: Record<string, Record<string, unknown>> = {}, parts: Partial<IntentDeps> = {}) {
   const actions = {
-    playPause: vi.fn(), play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(), playTracks: vi.fn(), playRadio: vi.fn(),
+    playPause: vi.fn(), play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(), playTracks: vi.fn(),
   };
   const deps: IntentDeps = {
     api: api as unknown as Api,
@@ -33,7 +33,6 @@ function setup(api: Record<string, Record<string, unknown>> = {}, parts: Partial
     viewer: { role: 'member', canAcquire: false },
     offline: false,
     canPlay: candidate => candidate.availability === 'server',
-    currentTrackId: () => 't1',
     prime: vi.fn(),
     actions,
     ...parts,
@@ -85,25 +84,11 @@ describe('playing something', () => {
     expect(actions.playTracks).not.toHaveBeenCalled();
   });
 
-  it('plays an artist’s radio when there is one, else their top songs', async () => {
-    const artist = { id: 'r1', name: 'Lumen Drift', radio: true, topTracks: [track('t1')] } as unknown as ArtistDetail;
-    const radio = { tracks: [{ trackId: 't5', albumId: null, durationMs: 1 }], context: { type: 'radio', id: 'artist:r1', title: 'Lumen Drift' } };
-    const { deps, actions } = setup({ catalog: { artist: vi.fn(async () => artist) }, radio: { artist: vi.fn(async () => radio) } });
+  it('plays an artist’s top songs', async () => {
+    const artist = { id: 'r1', name: 'Lumen Drift', topTracks: [track('t1')] } as unknown as ArtistDetail;
+    const { deps, actions } = setup({ catalog: { artist: vi.fn(async () => artist) } });
     await runIntent('play', { item: { id: 'artist:r1', kind: 'artist', title: 'Lumen Drift' } }, deps);
-    expect(actions.playRadio).toHaveBeenCalledWith(radio);
-
-    const quiet = setup({ catalog: { artist: vi.fn(async () => ({ ...artist, radio: false })) } });
-    await runIntent('play', { item: { id: 'artist:r1', kind: 'artist', title: 'Lumen Drift' } }, quiet.deps);
-    expect(quiet.actions.playTracks).toHaveBeenCalledWith([track('t1')], { shuffle: false, context: { type: 'artist', id: 'r1', title: 'Lumen Drift' } });
-  });
-
-  it('starts a Jump back in radio again from its seed', async () => {
-    const radio = { tracks: [{ trackId: 't5', albumId: null, durationMs: 1 }], context: { type: 'radio', id: 'track:t9', title: null } };
-    const fromTrack = vi.fn(async () => radio);
-    const { deps, actions } = setup({ radio: { track: fromTrack } });
-    await runIntent('play', { item: { id: 'radio:track:t9', kind: 'radio', title: 'Halo Radio' } }, deps);
-    expect(fromTrack).toHaveBeenCalledWith('t9');
-    expect(actions.playRadio).toHaveBeenCalledWith(radio);
+    expect(actions.playTracks).toHaveBeenCalledWith([track('t1')], { shuffle: false, context: { type: 'artist', id: 'r1', title: 'Lumen Drift' } });
   });
 
   it('needs the server', async () => {
@@ -113,7 +98,7 @@ describe('playing something', () => {
   });
 });
 
-describe('shuffling the library and starting a radio', () => {
+describe('shuffling the library', () => {
   it('shuffles the library’s songs, stopping at the time budget with what it loaded', async () => {
     let clock = 0;
     const tracks = vi.fn(async (query: { cursor?: string }) => {
@@ -124,14 +109,6 @@ describe('shuffling the library and starting a radio', () => {
     await runIntent('shuffleLibrary', {}, deps);
     expect(tracks).toHaveBeenCalledTimes(2);
     expect(actions.playTracks).toHaveBeenCalledWith([track('t1'), track('t2')], { shuffle: true, context: { type: 'other', id: null, title: 'Songs' } });
-  });
-
-  it('starts a radio from the song playing, and says when nothing is', async () => {
-    const radio = { tracks: [{ trackId: 't5', albumId: null, durationMs: 1 }], context: { type: 'radio', id: 'track:t1', title: null } };
-    const { deps, actions } = setup({ radio: { track: vi.fn(async () => radio) } });
-    await runIntent('radio', {}, deps);
-    expect(actions.playRadio).toHaveBeenCalledWith(radio);
-    await expect(runIntent('radio', {}, setup({}, { currentTrackId: () => null }).deps)).rejects.toThrow(intentText.nothingPlaying);
   });
 });
 
@@ -169,9 +146,9 @@ describe('donations to Siri', () => {
   it('names what the session played from, when an intent can play it again', () => {
     expect(donationFor({ type: 'album', id: 'a1', title: 'Harbor' })).toEqual({ id: 'album:a1', kind: 'album', title: 'Harbor' });
     expect(donationFor({ type: 'liked', id: null, title: 'Liked Songs' })).toMatchObject({ id: 'liked', kind: 'liked' });
-    expect(donationFor({ type: 'radio', id: 'artist:r1', title: 'Lumen Drift' })).toEqual({ id: 'radio:artist:r1', kind: 'radio', title: 'Lumen Drift' });
+    expect(donationFor({ type: 'mix', id: 'm1', title: 'Mix 1' })).toEqual({ id: 'mix:m1', kind: 'mix', title: 'Mix 1' });
     expect(donationFor({ type: 'search', id: null, title: 'halo' })).toBeNull();
-    expect(donationFor({ type: 'radio', id: 'track:t1', title: null })).toBeNull();
+    expect(donationFor({ type: 'mix', id: 'm1', title: null })).toBeNull();
     expect(donationFor(null)).toBeNull();
   });
 });
