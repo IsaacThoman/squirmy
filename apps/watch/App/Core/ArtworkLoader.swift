@@ -69,6 +69,17 @@ actor ArtworkLoader {
     try? data.write(to: kept, options: .atomic)
   }
 
+  /// Deletes the kept covers no download needs any more, after one was removed. Kept files are
+  /// named `<cover id>-<size>.jpg`; any whose cover is not in `artworks` goes.
+  func discardKept(keeping artworks: [Artwork], base: URL) {
+    guard let keptDirectory, let names = try? FileManager.default.contentsOfDirectory(atPath: keptDirectory.path) else { return }
+    let needed = Set(artworks.compactMap { makeArtworkURL(base: base, $0, pixels: 1)?.deletingLastPathComponent().lastPathComponent })
+    for name in names {
+      guard let dash = name.lastIndex(of: "-"), !needed.contains(String(name[..<dash])) else { continue }
+      try? FileManager.default.removeItem(at: keptDirectory.appendingPathComponent(name))
+    }
+  }
+
   /// Drops cached covers past `limit` bytes, oldest first (kept covers stay).
   func prune(limit: Int = 30_000_000) {
     let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]

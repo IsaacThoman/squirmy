@@ -167,6 +167,7 @@ final class DownloadService {
     delete(deleted)
     cancelUnneeded()
     if let cache { Task { for key in pinned { await cache.store.setPinned(key, false) } } }
+    discardArtwork()
     changed()
   }
 
@@ -176,6 +177,7 @@ final class DownloadService {
     session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
     transfers = [:]
     if let cache { Task { for key in pinned { await cache.store.setPinned(key, false) } } }
+    discardArtwork()
     changed()
   }
 
@@ -285,6 +287,21 @@ final class DownloadService {
       for artwork in artworks.prefix(200) {
         for pixels in [160, 300] { await ArtworkLoader.shared.keep(artwork, pixels: pixels, base: base) }
       }
+      await MainActor.run { [weak self] in self?.measure() }
+    }
+  }
+
+  /// Deletes the covers kept for downloads that are gone: those no remaining download or song shows.
+  private func discardArtwork() {
+    guard let account else { return }
+    var artworks: [Artwork] = []
+    for collection in index.orderedCollections {
+      if let artwork = collection.artwork { artworks.append(artwork) }
+      for ref in collection.tracks { if let artwork = index.summary(ref)?.album?.artwork { artworks.append(artwork) } }
+    }
+    let base = account.serverURL
+    Task {
+      await ArtworkLoader.shared.discardKept(keeping: artworks, base: base)
       await MainActor.run { [weak self] in self?.measure() }
     }
   }
