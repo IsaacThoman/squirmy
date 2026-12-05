@@ -94,7 +94,7 @@ function delivered(file: MediaFile, profile: StreamProfile) {
  */
 export async function selectFile(
   recordingId: string,
-  options: { albumId?: string; codecs?: string; quality: StreamQuality; userId?: string } & Delivery,
+  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string } & Delivery,
 ): Promise<FileSelection | null> {
   const files = await db.select().from(mediaFiles)
     .where(and(eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince)))
@@ -103,7 +103,7 @@ export async function selectFile(
   const codecs = parseCodecs(options.codecs)
   const preferences = await filePreferences(options.userId, recordingId, files.map((file) => file.id))
   const ranked = files.map((file, order) => {
-    const profile = chooseProfile(file, options.quality, codecs, options)
+    const profile = options.originalOnly ? 'original' : chooseProfile(file, options.quality, codecs, options)
     const preference = preferences.get(file.id)
     const reaches = delivered(file, profile)
     const key = [

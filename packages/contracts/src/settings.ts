@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { DEFAULT_PENDING_MESSAGE, NewAccounts } from './auth.js'
 import { Id } from './common.js'
-import { NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
+import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import { SharePlayback } from './share.js'
 
 /** Per-user preferences, stored on the user row. */
@@ -149,6 +149,8 @@ export const ServerSettings = z.object({
   sharingEnabled: z.boolean().default(true),
   /** What a share page plays to people without an account. See `SharePlayback`. */
   sharePlayback: SharePlayback.default('previews'),
+  /** Who may download original audio files to disk from the web app. See `FileDownloads`. */
+  fileDownloads: FileDownloads.default('off'),
 })
 export type ServerSettings = z.infer<typeof ServerSettings>
 
@@ -190,6 +192,7 @@ export const UpdateServerSettings = z.object({
   ssoClientSecret: z.string().nullable(),
   sharingEnabled: z.boolean(),
   sharePlayback: SharePlayback,
+  fileDownloads: FileDownloads,
   listenBrainzToken: z.string().nullable(),
   acoustIdKey: z.string().nullable(),
   fanartKey: z.string().nullable(),

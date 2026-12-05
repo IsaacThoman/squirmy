@@ -222,7 +222,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 
 | Route | Module | Notes |
 |---|---|---|
-| `GET /setup/status`, `POST /setup` | auth | create the first admin; the status carries `wantlistEnabled` |
+| `GET /setup/status`, `POST /setup` | auth | create the first admin; the status carries `wantlistEnabled`, `sharingEnabled` and `fileDownloads` |
 | `POST /auth/login`, `/auth/logout`, `/auth/signup`, `/auth/password`; `GET /auth/me` | auth | sign-up follows `newAccounts`: `approval` makes a `pending` user, `open` a member, `off` is 403 `signup_disabled`; it invalidates `adminUsers` for admins |
 | `GET /me/deletion`, `DELETE /me` | auth | `AccountDeletion`: what deleting asks for (`password`, or `username` for an account without one; `twoFactor`) and why it can't now (`blocked`: `disabled` while `accountDeletionEnabled` is off, `last_admin`); `DELETE` checks them (`current_password_required`, `invalid_credentials`, `username_mismatch`, `code_required`, `invalid_code`, 403 `account_deletion_disabled`, 409 `last_admin`), deletes through `deleteAccount` as an admin does, closes the sockets and clears the cookie |
 | `POST /auth/tv-pairing/start`, `/auth/tv-pairing/poll` | auth | issue the QR and separate polling secret; poll for a TV device session |
@@ -251,6 +251,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `POST /tracks/summaries` | catalog | hydrate queue entries |
 | `GET /tracks/:id/versions`, `PUT/DELETE /me/versions/:type/:id` | catalog | `TrackVersions` (`albumId` for the album asked about) for Track info; a pick of the version of an `album` or a `track` that plays by default (`VersionPickRequest`), or back to Automatic; follows merges, 404 `version_not_found` for a version the server does not hold of it, and invalidates the user's `album(id)` or `track(id)`. See [Editions and versions](#editions-and-versions) |
 | `GET /tracks/:id/playback` | streaming | `PlaybackDescriptor` |
+| `GET /tracks/:id/download` | streaming | original file attachment (`albumId` optional), governed by `ServerSettings.fileDownloads` (`off`, `admins` or `all`; 403 `file_downloads_disabled`) |
 | `GET /stream/:fileId`, `/stream/:fileId/:profile` | streaming | signed URL or session; Range |
 | `GET /art/:assetId/:size` | artwork | no auth; immutable cache headers; `:size` may end in `.webp` |
 | `PUT /me/ratings/:type/:id` | userdata | `RatingRequest`, 1 to 5 stars or 0 to remove, for a track, album or artist; follows merges, 404 for an unknown id. A track's new rating goes to the user's devices as a `patch` (`rating`), `TrackSummary.rating` carries it, and the user's smart playlists refresh. The web shows ratings only with `UserSettings.showRatings` (off by default) |
