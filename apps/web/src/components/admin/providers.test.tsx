@@ -193,6 +193,14 @@ describe('wantlist setting', () => {
     expect(await screen.findByText('The settings could not be saved')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Wantlist' })).not.toBeChecked()
   })
+
+  it('changes the 3-way file downloads setting from General', async () => {
+    const onSave = vi.fn(async () => {})
+    renderWithApp(<ServerSettingsAdmin settings={serverSettings as ServerSettings} managedRoots={[managed]} onSave={onSave} status="idle" onTestSso={vi.fn()} />)
+    await userEvent.click(screen.getByRole('combobox', { name: 'File downloads' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Admins only' }))
+    expect(onSave).toHaveBeenCalledWith({ fileDownloads: 'admins' })
+  })
 })
 
 describe('single sign-on settings', () => {
