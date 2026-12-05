@@ -15,7 +15,7 @@ const provider: AcquisitionProvider = {
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0,
 }
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
   status: 'failed', error: 'The provider failed: gone', importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
@@ -135,6 +135,27 @@ describe('providers admin', () => {
     await userEvent.click(within(dialog).getByRole('switch', { name: 'Include saved and pinned files' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Clear 12 files' }))
     expect(await within(dialog).findByText('Disk busy')).toBeInTheDocument()
+  })
+
+  it('toggles Keep library saves and adjusts cache kept/clear descriptions when off', async () => {
+    const MB = 1024 ** 2
+    const usage = {
+      cachedFiles: 10, cachedBytes: 100 * MB, pinnedFiles: 4, pinnedBytes: 40 * MB,
+      lossyFiles: 4, lossyBytes: 40 * MB, lossyPinnedFiles: 4, lossyPinnedBytes: 40 * MB, limitBytes: 0,
+    }
+    const props = renderProviders({ policy: { ...policy, keepSavedMusic: false }, usage })
+    const toggle = screen.getByRole('switch', { name: 'Keep library saves' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ keepSavedMusic: true })
+
+    const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
+    expect(within(cache).getByText('In a playlist or queue, or played in the last day')).toBeInTheDocument()
+
+    await userEvent.click(within(cache).getByRole('button', { name: 'Clear cache…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('switch', { name: 'Include pinned files' })).not.toBeChecked()
+    expect(within(dialog).getByText(/All 4 matching files are pinned\. Turn on “Include pinned files”/)).toBeInTheDocument()
   })
 
   it('adds a provider, checking the secret first', async () => {
