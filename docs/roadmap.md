@@ -163,7 +163,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M7. Playback speed, with the rate in the session
 - [x] M8. AirPlay 2 buffering (receiver verification pending)
 - [x] M9 step 1. The native engine by default on Apple builds with the native module, with Classic available in development and TestFlight for one release
-- [ ] M9 step 2. Verify the TestFlight rollout and remove Classic and `expo-audio`
+- [x] M9 step 2. Verify the TestFlight rollout and remove Classic and `expo-audio`
 - [x] [Adaptive streaming quality](./audio-engine.md#adaptive-streaming-quality) on web and mobile
 - [x] W1. Ramped gain changes on the web
 - [x] W2. Gapless web playback through Media Source Extensions (Chromium; Firefox and Safari keep today's engine)

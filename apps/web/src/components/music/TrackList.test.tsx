@@ -13,7 +13,7 @@ import { TrackList, TrackRow } from './TrackList'
 const requester: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
 
-type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; wanted?: boolean; track?: TrackSummary; context?: PlaybackContext; onContinue?: (index: number) => void }
+type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; wanted?: boolean; canDownloadFile?: boolean; track?: TrackSummary; context?: PlaybackContext; onContinue?: (index: number) => void }
 
 /** The fixture player's commands, with play and pause going to `onTogglePlay`. */
 function TogglePlay({ onTogglePlay, children }: { onTogglePlay?: () => void; children: ReactNode }) {
@@ -366,5 +366,19 @@ describe('TrackRow', () => {
     expect(screen.getByTitle('Explicit')).toHaveTextContent('Explicit')
     await userEvent.click(screen.getByRole('button', { name: 'Save After the Rain to library' }))
     expect(onAction).toHaveBeenCalledWith('like', track('after-the-rain'), 0)
+  })
+
+  it('offers Download file when enabled and the track is on disk', async () => {
+    const { onAction, row } = renderRow('soft-signal', { canDownloadFile: true })
+    await userEvent.click(within(row).getByRole('button', { name: 'More options for Soft Signal' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Download file' }))
+    expect(onAction).toHaveBeenCalledWith('download-file', track('soft-signal'), 0)
+  })
+
+  it('hides Download file for on-demand tracks not on disk', async () => {
+    const { row } = renderRow('night-swimming-demo', { canDownloadFile: true })
+    await userEvent.click(within(row).getByRole('button', { name: 'More options for Night Swimming (Demo)' }))
+    expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Download file' })).toBeNull()
   })
 })

@@ -15,7 +15,7 @@ import type {
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { gridSizes, libraryViewLabels, type LibraryViewOption } from './gridLayout';
+import { libraryViewLabels, type LibraryViewOption } from './gridLayout';
 import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
@@ -75,12 +75,12 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
   </Host>;
 }
 
-/** A wide window's grid/list button, a menu of the grid's tile sizes and the list. It looks as `BrowseButton` does. */
-export function LibraryViewMenu({ value, onChange }: LibraryViewMenuProps) {
+/** The grid/list button, a menu of the grid's tile sizes and the list. It looks as `BrowseButton` does. */
+export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
   const colors = useColors();
   const checked = (option: LibraryViewOption) => option === value ? 'checkmark' : undefined;
   return <Host ignoreSafeArea="container" matchContents>
-    <ActionMenu trigger="tap" entries={gridSizes.map(size => ({ id: size, title: libraryViewLabels[size], icon: checked(size) }))}
+    <ActionMenu trigger="tap" entries={sizes.map(size => ({ id: size, title: libraryViewLabels[size], icon: checked(size) }))}
       onSelect={id => onChange(id as LibraryViewOption)}
       anchor={<Image systemName={value === 'list' ? 'list.bullet' : 'square.grid.2x2'} size={19} color={colors.text}
         modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
