@@ -1,7 +1,7 @@
 import { Button, Host, HStack, Image, Menu, ProgressView, Section, Text, Toggle } from '@expo/ui/swift-ui';
 import {
   accessibilityHidden, accessibilityLabel, background, buttonBorderShape, buttonStyle, clipShape, contentShape, controlSize, disabled as disabledModifier,
-  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, opacity, padding, progressViewStyle, shapes, tint,
+  dynamicTypeSize, font, foregroundStyle, frame, glassEffect, lineLimit, menuIndicator, opacity, padding, progressViewStyle, shapes, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
@@ -14,27 +14,39 @@ import { useBrowseBackLabel } from './links';
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
 
-export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, progress, failed }: AlbumNavProps) {
+/** What a nav button shows: a spinner while `busy`, else its symbol in the colour of its state. */
+function NavContent({ icon, busy, progress, failed, selected, side }: AlbumNavProps & { side: number }) {
+  const colors = useColors();
+  const size = frame({ width: side, height: side });
+  return busy
+    ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
+    // The button carries the label; left alone, the image would announce its symbol's name.
+    : <Image systemName={icon as SymbolName} size={progress === undefined ? 20 : 17}
+      color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
+}
+
+/** A menu's items: the button's actions, such as an album's ⋯, or its choices. */
+function navItems({ menu, choices }: AlbumNavProps) {
+  return menu
+    ? menu.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as SymbolName}
+      role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />)
+    : choices && <NavChoices choices={choices} />;
+}
+
+export function AlbumNavButton(props: AlbumNavProps) {
+  const { label, onPress, progress } = props;
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
-  // The glass adds its own padding around the content: 30 inside makes the button 44 across,
-  // the smallest target Apple recommends (26 made it 40).
-  const size = frame(glass ? { width: 30, height: 30 } : { width: 44, height: 44 });
   // The host is 44 square whatever the text size. Left to grow with it, the spinner and the
   // glass around it drew 57 across at the largest size, over the buttons beside it.
   const fixedSize = dynamicTypeSize({ max: 'large' });
   const look = glass
     ? [buttonStyle('glass'), buttonBorderShape('circle'), fixedSize, accessibilityLabel(label)]
     : [buttonStyle('plain'), background(colors.surface), clipShape('circle'), fixedSize, accessibilityLabel(label)];
-  const content = busy
-    ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
-    // The button carries the label; left alone, the image would announce its symbol's name.
-    : <Image systemName={icon as SymbolName} size={progress === undefined ? 20 : 17}
-      color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
-  const items = menu
-    ? menu.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as SymbolName}
-      role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />)
-    : choices && <NavChoices choices={choices} />;
+  // The glass adds its own padding around the content: 30 inside makes the button 44 across,
+  // the smallest target Apple recommends (26 made it 40).
+  const content = <NavContent {...props} side={glass ? 30 : 44} />;
+  const items = navItems(props);
   const button = (
     // Over the safe area on iPad, in the tab bar's row (`useFloatingNav`): the host must not move its button out of it.
     <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>
@@ -46,6 +58,35 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
   );
   // A download's ring goes over the button's edge, where it passes no touches on.
   return progress === undefined ? button : <View style={{ width: 44, height: 44 }}>{button}<NavProgress progress={progress} /></View>;
+}
+
+/**
+ * Nav buttons that belong together, such as an artist's heart and download, side by side in one
+ * capsule of glass, each 44 across.
+ */
+export function AlbumNavPill({ buttons }: { buttons: readonly AlbumNavProps[] }) {
+  const colors = useColors();
+  const width = buttons.length * 44;
+  const capsule = isLiquidGlassAvailable()
+    ? glassEffect({ glass: { variant: 'regular', interactive: true }, shape: 'capsule' })
+    : background(colors.surface);
+  return <View style={{ width, height: 44 }}>
+    <Host ignoreSafeArea="container" style={{ width, height: 44 }}>
+      <HStack spacing={0} modifiers={[dynamicTypeSize({ max: 'large' }), frame({ width, height: 44 }), capsule, clipShape('capsule')]}>
+        {buttons.map(button => {
+          const look = [buttonStyle('plain'), accessibilityLabel(button.label)];
+          const content = <NavContent {...button} side={44} />;
+          const items = navItems(button);
+          return items
+            ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden')]}>{items}</Menu>
+            : <Button key={button.label} onPress={button.onPress} modifiers={look}>{content}</Button>;
+        })}
+      </HStack>
+    </Host>
+    {/* A download's ring sits inside its segment, round the symbol, clear of the capsule's edge. */}
+    {buttons.map((button, index) => button.progress !== undefined && <View key={button.label} pointerEvents="none"
+      style={{ position: 'absolute', top: 0, left: index * 44, width: 44, height: 44 }}><NavProgress progress={button.progress} size={32} /></View>)}
+  </View>;
 }
 
 /**

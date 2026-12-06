@@ -26,10 +26,15 @@ export function ProgressRing({ progress, size, thickness, color, track, style }:
   </View>;
 }
 
-/** The ring around a 44-point nav button while its download runs, `progress` (0 to 1) of it filled. */
-export function NavProgress({ progress }: { progress: number }) {
+/**
+ * The ring around a 44-point nav button while its download runs, `progress` (0 to 1) of it
+ * filled. `size` draws it smaller, centred in the 44 points, as round a pill's segment.
+ */
+export function NavProgress({ progress, size = 44 }: { progress: number; size?: number }) {
   const colors = useColors();
-  return <ProgressRing progress={progress} size={44} thickness={2.5} color={colors.accent} track={colors.stroke} style={StyleSheet.absoluteFill} />;
+  const inset = (44 - size) / 2;
+  return <ProgressRing progress={progress} size={size} thickness={size < 44 ? 2 : 2.5} color={colors.accent} track={colors.stroke}
+    style={{ position: 'absolute', top: inset, left: inset }} />;
 }
 
 /**
