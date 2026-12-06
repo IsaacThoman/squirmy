@@ -380,7 +380,9 @@ app.play(results, from: index, context: .search(query))
 ```
 
 - Pass every song of the list, not just the one tapped: unplayable songs are skipped, and `from` is the index tapped.
-- Draw a row gray when `!app.canPlay(track)` (blocked, or catalog-only without request rights).
+- Draw a row gray when `!app.canPlay(track)`: its artist or the song blocked, explicit with explicit content off for
+  the account, or catalog-only without request rights. `app.grayReason(track)` says which, in the iPhone's words
+  ("Artist blocked", "Song blocked", "Explicit content is off", "Not available"). A gray row tapped says why and plays nothing.
 - `play` returns false and sets a notice when nothing can play.
 - With `settings.autoOpenNowPlaying`, it also sets `route = .nowPlaying`.
 

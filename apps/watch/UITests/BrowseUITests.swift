@@ -147,6 +147,67 @@ final class BrowseUITests: XCTestCase {
     XCTAssertTrue(find(album, play, turns: 8), "Play is out of reach")
   }
 
+  /**
+   * What an account can't play is gray and says why, in the iPhone's words: for an account with
+   * explicit content off, the explicit song ("Explicit content is off"); with the artist blocked,
+   * every song ("Artist blocked"). A gray song tapped tells why and plays nothing, not the next
+   * song in its place. Runs as a new account it makes and deletes, with the demo's "Technicolor
+   * Heart" by VELA (`TEST_RUNNER_SQUIRMY_EXPLICIT_ALBUM`, `_EXPLICIT_SONG`, `_EXPLICIT_ARTIST`).
+   */
+  @MainActor func testGraysWhatThisAccountCannotPlay() throws {
+    let server = try XCTUnwrap(TestServer.configured, "no server")
+    let admin = try server.token()
+    let username = "gray\(Int.random(in: 10000...99999))"
+    let password = "squirmy-\(username)-test"
+    let user = try server.send("/admin/users", ["username": username, "password": password, "explicitRestricted": true], token: admin)
+    let userId = try XCTUnwrap(user["id"] as? String, "no account made: \(user)")
+    addTeardownBlock { _ = try? server.send("/admin/users/\(userId)", nil, method: "DELETE", token: admin) }
+    let album = try server.albumId(titled: environment["SQUIRMY_EXPLICIT_ALBUM"] ?? "Technicolor Heart", token: admin)
+    let explicitSong = environment["SQUIRMY_EXPLICIT_SONG"] ?? "Glitter Tax"
+
+    let app = try signedIn(route: "album/\(album)", page: 1, as: (username, password))
+    XCTAssertTrue(app.buttons["track-0"].waitForExistence(timeout: 30), "no songs")
+    let explicit = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", explicitSong + ",")).firstMatch
+    XCTAssertTrue(find(app, explicit, turns: 12), "no \(explicitSong)")
+    // Up into full view: a slow, held drag stops where it ends.
+    for _ in 0..<4 where explicit.frame.maxY > app.frame.height - 24 {
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+      from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)), withVelocity: 250, thenHoldForDuration: 0.2)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+    }
+    XCTAssertTrue(explicit.label.hasSuffix("Explicit content is off"), explicit.label)
+    let other = app.buttons["track-1"]
+    XCTAssertTrue(other.exists && !other.label.contains("Explicit content is off"), "a clean song is gray: \(other.label)")
+    shot("gray-explicit-off")
+    explicit.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 5), "a gray song said nothing")
+    shot("gray-explicit-tapped")
+    XCTAssertFalse(app.buttons["playPause"].waitForExistence(timeout: 3), "tapping a gray song played something")
+    app.terminate()
+
+    let account = server.signedIn(as: username, password)
+    let artist = try server.artistId(named: environment["SQUIRMY_EXPLICIT_ARTIST"] ?? "VELA", token: admin)
+    try account.send("/me/blocked-artists/\(artist)", nil, method: "PUT", token: account.token())
+    let blocked = try signedIn(route: "album/\(album)", page: 1, as: (username, password))
+    let first = blocked.buttons["track-1"]
+    XCTAssertTrue(first.waitForExistence(timeout: 30) && find(blocked, first, turns: 12), "no songs")
+    XCTAssertTrue(waitUntil(10) { first.label.hasSuffix("Artist blocked") }, first.label)
+    shot("gray-artist-blocked")
+  }
+
+  /// A screenshot kept with the result, and saved to `TEST_RUNNER_SQUIRMY_SHOTS` when it is set.
+  @MainActor private func shot(_ name: String) {
+    let screen = XCUIScreen.main.screenshot()
+    let attachment = XCTAttachment(screenshot: screen)
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    if let folder = environment["SQUIRMY_SHOTS"] {
+      let prefix = environment["SQUIRMY_SHOTS_PREFIX"].map { "\($0)-" } ?? ""
+      try? screen.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(prefix)\(name).png"))
+    }
+  }
+
   /// Download from the album's songs page, see it finish, then find it in Downloads with its songs.
   @MainActor func testDownloadsAnAlbumFromItsPage() throws {
     let app = try signedIn(route: "album/\(try downloadAlbum())", page: 1)
@@ -268,10 +329,11 @@ final class BrowseUITests: XCTestCase {
   }
 
   /// Launches signed in through the DEBUG hooks, on `route`; `page` 1 opens a detail page on its songs.
-  @MainActor private func signedIn(route: String, page: Int? = nil, text: String? = nil) throws -> XCUIApplication {
-    guard let server = environment["SQUIRMY_SERVER"], let username = environment["SQUIRMY_USERNAME"], let password = environment["SQUIRMY_PASSWORD"] else {
+  @MainActor private func signedIn(route: String, page: Int? = nil, text: String? = nil, as other: (String, String)? = nil) throws -> XCUIApplication {
+    guard let server = environment["SQUIRMY_SERVER"], var username = environment["SQUIRMY_USERNAME"], var password = environment["SQUIRMY_PASSWORD"] else {
       throw XCTSkip("Set TEST_RUNNER_SQUIRMY_SERVER, _USERNAME and _PASSWORD to run against a server.")
     }
+    if let other { (username, password) = other }
     let app = XCUIApplication()
     app.launchEnvironment = ["SQUIRMY_SERVER": server, "SQUIRMY_USERNAME": username, "SQUIRMY_PASSWORD": password, "SQUIRMY_ROUTE": route]
     if let page { app.launchEnvironment["SQUIRMY_DETAIL_PAGE"] = String(page) }

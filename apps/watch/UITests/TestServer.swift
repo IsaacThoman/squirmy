@@ -11,6 +11,11 @@ struct TestServer {
   let username: String
   let password: String
 
+  /// The same server as another account.
+  func signedIn(as username: String, _ password: String) -> TestServer {
+    TestServer(base: base, username: username, password: password)
+  }
+
   /// The server and account the test runner was given; nil when they were not.
   static var configured: TestServer? {
     let environment = ProcessInfo.processInfo.environment
@@ -55,8 +60,9 @@ struct TestServer {
     return try XCTUnwrap(match?["id"] as? String, "no \(kind) named \(value)")
   }
 
-  /// POSTs `body` as JSON, or GETs when it is nil, and decodes the JSON answer.
-  func send(_ path: String, _ body: [String: String]?, token: String?) throws -> [String: Any] {
+  /// POSTs `body` as JSON, or GETs when it is nil (or uses `method`), and decodes the JSON answer.
+  @discardableResult
+  func send(_ path: String, _ body: [String: Any]?, method: String? = nil, token: String?) throws -> [String: Any] {
     var request = URLRequest(url: try XCTUnwrap(URL(string: base + path)))
     request.timeoutInterval = 15
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -65,6 +71,7 @@ struct TestServer {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
     }
+    if let method { request.httpMethod = method }
     let answer = Answer()
     URLSession.shared.dataTask(with: request) { data, _, error in
       answer.set(data.map { .success($0) } ?? .failure(error ?? URLError(.badServerResponse)))

@@ -96,7 +96,7 @@ struct SongRow: View {
     if track.explicit == true { parts.append("Explicit") }
     if isCurrent { parts.append(playing ? "Now playing" : "Paused") }
     if let download = app.downloadState(of: track).label { parts.append(download) }
-    if !playable { parts.append(track.blocked ? "Blocked" : "Unavailable") }
+    if !playable, let reason = app.grayReason(track) { parts.append(reason) }
     return parts.filter { !$0.isEmpty }.joined(separator: ", ")
   }
 }

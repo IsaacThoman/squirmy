@@ -360,9 +360,10 @@ struct LoadState: View {
 }
 
 extension AlbumSummary {
-  /// Gray in a list: nothing of it plays for this account.
+  /// Gray in a list: nothing of it plays for this account (or its artist is blocked).
   @MainActor func isFaded(_ app: AppModel) -> Bool {
-    switch availability {
+    if app.isArtistBlocked(artists) { return true }
+    return switch availability {
     case .none: true
     case .onDemand: !(app.user?.isRequester ?? false)
     case .partial, .full: false

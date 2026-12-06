@@ -156,7 +156,7 @@ struct QueueView: View {
   private func play(_ entry: QueueEntry, summary: TrackSummary?) {
     if let summary, !app.canPlay(summary) {
       Haptics.failure()
-      app.notice = Notice(summary.blocked ? "You blocked this song." : "This song isn’t available.", kind: .info, symbol: "nosign")
+      app.notice = Notice(app.grayReason(summary) ?? "Not available", kind: .info, symbol: "nosign")
       return
     }
     withAnimation(Motion.snappy(reduceMotion)) { app.jump(to: entry.id) }
@@ -379,7 +379,7 @@ struct QueueRow: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let playable = summary.map { app.canPlay($0) } ?? entry.isPlayable
+    let playable = entry.isPlayable && (summary.map { app.canPlay($0) } ?? true)
     // A long title takes a second line (a third at accessibility sizes) rather than losing letters.
     let lines = typeSize.isAccessibilitySize ? 3 : 2
     let gray = !playable || entry.state == .failed
@@ -438,7 +438,7 @@ struct QueueRow: View {
     if summary.explicit == true { parts.append("Explicit") }
     if current { parts.append(playing ? "Now playing" : "Paused") }
     if let download = app.downloadState(of: summary).label { parts.append(download) }
-    if gray { parts.append(summary.blocked ? "Blocked" : "Unavailable") }
+    if gray { parts.append(app.grayReason(summary) ?? (entry.blocked == true ? "Blocked" : "Not available")) }
     return parts.filter { !$0.isEmpty }.joined(separator: ", ")
   }
 }

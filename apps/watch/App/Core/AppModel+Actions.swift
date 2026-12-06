@@ -35,12 +35,19 @@ extension AppModel {
   }
 
   /**
-   * Plays `tracks` from `index`, with the list they came from as the context ("Playing from
-   * <album>"). Plays where the session plays now; on this watch when nothing plays elsewhere
-   * or `here` is set.
+   * Plays `tracks` from `index` (the row tapped; nil plays the list from its first song that
+   * plays), with the list they came from as the context ("Playing from <album>"). Plays where
+   * the session plays now; on this watch when nothing plays elsewhere or `here` is set.
    */
   @discardableResult
-  func play(_ tracks: [TrackSummary], from index: Int = 0, context: PlaybackContext?, shuffle: Bool = false, here: Bool? = nil) -> Bool {
+  func play(_ tracks: [TrackSummary], from index: Int? = nil, context: PlaybackContext?, shuffle: Bool = false, here: Bool? = nil) -> Bool {
+    // A gray song tapped in a list says why and plays nothing, rather than the next song in its place.
+    let picked = index.flatMap { tracks.indices.contains($0) ? tracks[$0] : nil } ?? (tracks.count == 1 ? tracks.first : nil)
+    if let picked, let reason = grayReason(picked) {
+      notice = Notice(reason, kind: .info, symbol: "nosign")
+      Haptics.failure()
+      return false
+    }
     let playable = tracks.enumerated().filter { canPlay($0.element) }
     guard !playable.isEmpty else {
       notice = Notice("None of these songs can play.", kind: .error)
@@ -48,8 +55,8 @@ extension AppModel {
       return false
     }
     self.tracks?.prime(tracks)
-    // The index into the playable songs of the one tapped (or the next playable one after it).
-    let start = playable.firstIndex { $0.offset >= index } ?? 0
+    // The index into the playable songs of the one tapped (or the first that plays).
+    let start = playable.firstIndex { $0.offset >= (index ?? 0) } ?? 0
     let seeds = playable.prefix(commandTrackLimit).map { QueueSeed(track: $0.element) }
     let playHere = here ?? shouldPlayHere
     let sent = session?.dispatch(.playTracks(
@@ -346,13 +353,29 @@ extension AppModel {
 }
 
 extension AppModel {
-  /// A song this account can play: on the server, or fetched on demand for an account that may request music. Blocked songs never play.
-  func canPlay(_ track: TrackSummary) -> Bool {
-    guard !track.blocked else { return false }
+  /// A song this account can play (see `grayReason(_:)`).
+  func canPlay(_ track: TrackSummary) -> Bool { grayReason(track) == nil }
+
+  /**
+   * Why a song is gray, in the words the iPhone and the web use (client-core's
+   * `unavailableLabel`), or nil when it plays: a blocked artist first, then the song blocked,
+   * an explicit song with explicit content off for this account, and music neither on the
+   * server nor fetched for an account that may request it. The server refuses all of these.
+   */
+  func grayReason(_ track: TrackSummary) -> String? {
+    if isArtistBlocked(track.artists) { return "Artist blocked" }
+    if track.blocked { return "Song blocked" }
+    if track.explicit == true, user?.allowsExplicit == false { return "Explicit content is off" }
     switch track.availability {
-    case .server: return true
-    case .onDemand: return user?.isRequester ?? false
-    case .none: return false
+    case .server: return nil
+    case .onDemand: return user?.isRequester == true ? nil : "Not available"
+    case .none: return "Not available"
     }
+  }
+
+  /// One of these artists is blocked by this account.
+  func isArtistBlocked(_ artists: [ArtistRef]) -> Bool {
+    guard let blocked = user?.blockedArtistIds, !blocked.isEmpty else { return false }
+    return artists.contains { blocked.contains($0.id) }
   }
 }
