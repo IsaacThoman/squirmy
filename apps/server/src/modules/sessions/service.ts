@@ -60,8 +60,11 @@ const DETACHED_KEEP_MS = 7 * 24 * 60 * 60_000
 /** Longest a sleep timer's wait is scheduled in one go; a longer one is scheduled again when this runs out. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 const HANDOFF_TIMEOUT_MS = 12_000
+const HANDOFF_COMMANDS = new Set<SessionCommand['type']>([
+  'play', 'pause', 'next', 'previous', 'seek', 'setRate', 'trackEnded', 'playTracks', 'continueFrom', 'playQueueEntry', 'transfer',
+])
 
-/** Schedules and cancels the grace and sleep timers. */
+/** Schedules and cancels the grace, sleep and handoff timers. */
 export type SessionTimers = { set: (callback: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
 
 const realTimers: SessionTimers = {
@@ -77,7 +80,15 @@ const graceTimers = new Map<string, unknown>()
 const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string }>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
 const sleepTimers = new Map<string, { endsAt: number; handle: unknown }>()
-type Handoff = { target: string; entryId: string; startedAt: number; deadlineAt: number; timer: unknown; ack: (reply: CommandAck) => void }
+type Handoff = {
+  target: string
+  entryId: string
+  startedAt: number
+  deadlineAt: number
+  sourceStalled: boolean
+  timer: unknown
+  ack: (reply: CommandAck) => void
+}
 const handoffs = new Map<string, Handoff>()
 /** The current entry whose tracks were last looked up again, by session key (see `refreshUpcoming`). */
 const refreshedFor = new Map<string, string>()
@@ -92,7 +103,7 @@ let io: RealtimeServer | null = null
  * Overrides timing for tests. `deviceGraceMs`: how long an active device may be gone
  * before `deviceLost`. `now`: the session clock (server epoch milliseconds), which
  * anchors positions, answers `serverTime` in hellos and times plays. `timers`: what
- * schedules the grace period and sleep timers, so a test can fire them instead of waiting;
+ * schedules the grace period, sleep and handoff timers, so a test can fire them instead of waiting;
  * `null` restores the real ones.
  */
 export function configureSessions(options: Partial<Omit<typeof settings, 'timers'>> & { timers?: SessionTimers | null }): void {
@@ -228,7 +239,12 @@ function entriesOf(session: Session): QueueEntry[] {
  * What a committed change touched. `base`: the queue half before it, while the queue
  * changed, with its `queueVersion`, for sending the change as operations.
  */
-type Change = { queue: boolean; devices: boolean; base: { queue: SessionQueue; queueVersion: number } | null }
+type Change = {
+  queue: boolean
+  devices: boolean
+  base: { queue: SessionQueue; queueVersion: number } | null
+  interrupted?: Handoff
+}
 
 /**
  * Makes `next` the session: bumps versions, follows the open play up to `now` (when the
@@ -240,6 +256,17 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   const previous = record.session
   next = withHost(record, next)
   if (next === previous) return null
+  // Sleep, catalog changes and the jam's host can change what the receiver was asked to play.
+  const moving = handoffs.get(record.key)
+  let interrupted: Handoff | undefined
+  if (moving && (next.activeDeviceId !== moving.target || next.current?.id !== moving.entryId
+    || next.current.state !== 'ready' || next.current.blocked || next.playing !== previous.playing
+    || (next.playing && !next.stalled && !followsJam(next))
+    || next.jam?.id !== previous.jam?.id || next.jam?.role !== previous.jam?.role)) {
+    if (next.activeDeviceId === moving.target) next = withHost(record, restoreHandoffSource(record, moving, next, now))
+    interrupted = moving
+    clearHandoff(record, moving)
+  }
   const queue = queueChanged(previous, next)
   const base = queue ? { queue: splitSession(previous).queue, queueVersion: record.queueVersion } : null
   record.version += 1
@@ -261,7 +288,7 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   const devices = record.deviceId === null
     ? previous.activeDeviceId !== next.activeDeviceId
     : JSON.stringify(ownSummary(previous)) !== JSON.stringify(ownSummary(next))
-  return { queue, devices, base }
+  return { queue, devices, base, interrupted }
 }
 
 /**
@@ -335,6 +362,11 @@ function closePlay(record: SessionRecord): void {
  * queue (`diffQueue`'s limits): then as the whole queue, a checkpoint.
  */
 function broadcast(record: SessionRecord, change: Change): void {
+  broadcastState(record, change)
+  change.interrupted?.ack({ ok: false, error: 'output_changed' })
+}
+
+function broadcastState(record: SessionRecord, change: Change): void {
   if (!io) return
   const room = sessionRoom(record)
   const { state, queue } = splitSession(record.session)
@@ -685,6 +717,11 @@ function cancelGrace(userId: string, deviceId: string): void {
  */
 async function discard(record: SessionRecord): Promise<void> {
   await discardOwn(record)
+  const moving = handoffs.get(record.key)
+  if (moving) {
+    clearHandoff(record, moving)
+    moving.ack({ ok: false, error: 'output_changed' })
+  }
   disarmSleepTimer(record.key)
   cancelGrace(record.userId, record.deviceId!)
   closePlay(record)
@@ -736,6 +773,8 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     const { own, ended } = returning ? await placeReturning(userId, device.id, hello.detached) : { own: loadedOwn(userId, device.id) }
     for (const held of [shared, own]) if (held) restartClock(held, device.id)
     const record = own ?? shared
+    const moving = handoffs.get(record.key)
+    if (moving?.target === device.id && !canTransferTo(record, device.id)) failHandoff(record, moving, 'receiver_failed')
     if (own) {
       own.lastSeenAt = settings.now()
       schedulePersist(own, report)
@@ -753,6 +792,7 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
  */
 export function leave(userId: string, socketId: string, deviceId: string): void {
   if (!leaveDevice(userId, socketId, deviceId)) return
+  const pending = handoffs.get(loadedOwn(userId, deviceId)?.key ?? sessionKey(userId))
   serial(userId, () => {
     const own = loadedOwn(userId, deviceId)
     // Even when another socket of the device took over meanwhile: it was seen until now.
@@ -760,11 +800,12 @@ export function leave(userId: string, socketId: string, deviceId: string): void 
       own.lastSeenAt = settings.now()
       schedulePersist(own, report)
     }
-    if (!connectedDevice(userId, deviceId)) {
-      for (const record of [loadedRecord(userId), own]) {
-        if (record && handoffs.get(record.key)?.target === deviceId) finishHandoff(record, 'receiver_disconnected')
-        if (record?.session.activeDeviceId === deviceId) startGrace(record, deviceId)
+    for (const record of [loadedRecord(userId), own]) {
+      if (!record) continue
+      if (pending?.target === deviceId && handoffs.get(record.key) === pending) {
+        failHandoff(record, pending, 'receiver_disconnected')
       }
+      if (!connectedDevice(userId, deviceId) && record.session.activeDeviceId === deviceId) startGrace(record, deviceId)
     }
     emitDevices(userId)
   }).catch(report)
@@ -878,7 +919,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
     const own = loadedOwn(userId, device.id)
     if (!own) return ack({ ok: true, ...helloAck(shared, device.id) })
     const bring = request.data.bringQueue === true
-    if (bring && handoffs.has(shared.key)) return ack({ ok: false, error: 'handoff_busy' })
+    if (handoffs.has(own.key) || (bring && handoffs.has(shared.key))) return ack({ ok: false, error: 'handoff_busy' })
     if (bring && !own.session.current && !queuedCount(own.session)) return ack({ ok: false, error: 'nothing_to_bring' })
 
     // The row goes first: if it cannot, nothing has changed.
@@ -957,20 +998,24 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     ack({ ok: false, error: 'invalid_command' })
     return Promise.resolve()
   }
-  const { commandId } = envelope.data
+  const { commandId, ifActiveEntryId } = envelope.data
   return serial(userId, async () => {
     const device = deviceId ? connectedDevice(userId, deviceId) : undefined
     if (!device) return ack({ ok: false, error: 'hello_required' })
     const record = await sessionOf(userId, device.id)
     if (record.commandIds.has(commandId)) return ack({ ok: true, version: record.version })
+    if (ifActiveEntryId !== undefined && (record.session.activeDeviceId !== device.id || record.session.current?.id !== ifActiveEntryId)) {
+      return ack({ ok: false, error: 'output_changed' })
+    }
     const requested = envelope.data.command
     const moving = handoffs.get(record.key)
-    if (moving && requested.type === 'pause' && device.id === moving.target) {
+    if (moving && requested.type === 'pause' && device.id === moving.target && record.session.playing) {
       // A receiver that cannot activate its audio route asks the session to pause.
-      finishHandoff(record, 'receiver_failed')
-      return ack({ ok: false, error: 'receiver_failed' })
+      const error = settings.now() >= moving.deadlineAt ? 'receiver_timeout' : 'receiver_failed'
+      failHandoff(record, moving, error)
+      return ack({ ok: false, error })
     }
-    if (moving && ['play', 'pause', 'next', 'previous', 'seek', 'trackEnded', 'playTracks', 'continueFrom', 'playQueueEntry', 'transfer'].includes(requested.type)) {
+    if (moving && HANDOFF_COMMANDS.has(requested.type)) {
       return ack({ ok: false, error: 'handoff_busy' })
     }
     if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
@@ -1031,68 +1076,74 @@ export function handoff(userId: string, source: string | null, raw: unknown, ack
     if (stopping) return ack({ ok: false, error: 'server_stopped' })
     if (!source || !connectedDevice(userId, source)) return ack({ ok: false, error: 'hello_required' })
     const record = await sessionOf(userId, source)
+    if (stopping) return ack({ ok: false, error: 'server_stopped' })
+    if (!connectedDevice(userId, source)) return ack({ ok: false, error: 'hello_required' })
     if (handoffs.has(record.key)) return ack({ ok: false, error: 'handoff_busy' })
+    if (following(record)) mirror(userId, record.session.jam!.id)
     const target = parsed.data.deviceId
-    const command = await checkCommand(record, source, { type: 'transfer', deviceId: target })
-    if (typeof command === 'string') return ack({ ok: false, error: command })
+    if (!canTransferTo(record, target)) return ack({ ok: false, error: 'device_unavailable' })
     const current = record.session.current
     if (record.session.activeDeviceId === target) return ack({ ok: false, error: 'already_selected' })
-    if (current && current.state !== 'ready') return ack({ ok: false, error: 'track_not_ready' })
+    if (current && (current.state !== 'ready' || current.blocked)) return ack({ ok: false, error: 'track_not_ready' })
     const now = settings.now()
     const deadlineAt = Math.min(now + HANDOFF_TIMEOUT_MS, parsed.data.deadlineAt)
     if (deadlineAt <= now) return ack({ ok: false, error: 'timeout' })
-    const next = reduceSession(record.session, { command, now, commandId: newId() })
-    if (current) {
-      const { activeDeviceId, playing, stalled } = record.session
-      record.handoffSource = { activeDeviceId, playing, stalled, positionMs: next.positionMs, anchorAt: now }
-      const move: Handoff = {
-        target, entryId: current.id, startedAt: now, deadlineAt, ack,
-        timer: settings.timers.set(() => {
-          void serial(userId, () => {
-            if (handoffs.get(record.key) === move) finishHandoff(record, 'receiver_timeout')
-          }).catch(report)
-        }, deadlineAt - now),
-      }
-      handoffs.set(record.key, move)
+    const next = reduceSession(record.session, { command: { type: 'transfer', deviceId: target }, now, commandId: newId() })
+    if (!current) {
+      const change = commit(record, next, now)
+      if (change) broadcast(record, change)
+      return ack({ ok: true, version: record.version })
     }
-    publishHandoff(record, current && next.playing && !following(record) ? { ...next, stalled: true } : next, now)
-    if (!current) ack({ ok: true, version: record.version })
+
+    const moving: Handoff = { target, entryId: current.id, startedAt: now, deadlineAt, sourceStalled: record.session.stalled, timer: null, ack }
+    armHandoffTimer(record, moving)
+    handoffs.set(record.key, moving)
+    record.handoffSource = { activeDeviceId: record.session.activeDeviceId }
+    const change = commit(record, { ...next, stalled: next.playing }, now)
+    if (change) broadcast(record, change)
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })
   })
 }
 
-function publishHandoff(record: SessionRecord, next: Session, at: number): void {
-  const change = commit(record, next, at)
-  if (change) broadcast(record, change)
+function armHandoffTimer(record: SessionRecord, moving: Handoff): void {
+  moving.timer = settings.timers.set(() => {
+    void serial(record.userId, () => {
+      if (handoffs.get(record.key) !== moving) return
+      if (settings.now() < moving.deadlineAt) return armHandoffTimer(record, moving)
+      failHandoff(record, moving, 'receiver_timeout')
+    }).catch(report)
+  }, Math.max(0, moving.deadlineAt - settings.now()))
 }
 
-function finishHandoff(record: SessionRecord, error?: string): void {
-  const moving = handoffs.get(record.key)
-  const source = record.handoffSource
-  if (!moving || !source) return
+function clearHandoff(record: SessionRecord, moving: Handoff): void {
   handoffs.delete(record.key)
   delete record.handoffSource
   settings.timers.clear(moving.timer)
-  const session = record.session
-  if (session.activeDeviceId !== moving.target || recordOf(record.key) !== record) {
-    moving.ack({ ok: false, error: 'output_changed' })
-    return
-  }
-  if (error) {
-    const deviceId = source.activeDeviceId
-    const available = deviceId && connectedDevice(record.userId, deviceId)?.canPlay && !loadedOwn(record.userId, deviceId)
-    const now = settings.now()
-    publishHandoff(record, {
-      ...session, activeDeviceId: available ? deviceId : null, playing: Boolean(available) && session.playing,
-      stalled: session.current?.state === 'preparing', positionMs: positionAt(session, now), anchorAt: now,
-    }, now)
-    moving.ack({ ok: false, error })
-  } else {
-    schedulePersist(record, report)
-    moving.ack({ ok: true, version: record.version })
-  }
+}
+
+function restoreHandoffSource(record: SessionRecord, moving: Handoff, session: Session, now: number): Session {
+  const source = record.handoffSource!.activeDeviceId
+  const activeDeviceId = source && canTransferTo(record, source) ? source : null
+  const playing = activeDeviceId !== null && session.playing
+  const stalled = session.current?.state === 'preparing'
+    || (playing && (session.current?.id === moving.entryId ? moving.sourceStalled : session.stalled))
+  return { ...session, activeDeviceId, playing, stalled, positionMs: positionAt(session, now), anchorAt: now }
+}
+
+function failHandoff(record: SessionRecord, moving: Handoff, error: string): void {
+  const now = settings.now()
+  const next = restoreHandoffSource(record, moving, record.session, now)
+  clearHandoff(record, moving)
+  const change = commit(record, next, now)
+  if (change) broadcast(record, change)
+  moving.ack({ ok: false, error })
+}
+
+function canTransferTo(record: SessionRecord, deviceId: string): boolean {
+  const inSession = record.deviceId === null ? !loadedOwn(record.userId, deviceId) : deviceId === record.deviceId
+  return inSession && connectedDevice(record.userId, deviceId)?.canPlay === true
 }
 
 /**
@@ -1115,11 +1166,8 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
   switch (command.type) {
     case 'trackEnded':
       return session.activeDeviceId === deviceId ? command : 'not_active_device'
-    case 'transfer': {
-      // A detached device's own session has room for that device alone, and the shared one has none for it.
-      const inSession = record.deviceId === null ? !loadedOwn(userId, command.deviceId) : command.deviceId === record.deviceId
-      return inSession && connectedDevice(userId, command.deviceId)?.canPlay ? command : 'device_unavailable'
-    }
+    case 'transfer':
+      return canTransferTo(record, command.deviceId) ? command : 'device_unavailable'
     case 'setVolume':
       return await isKnownDevice(userId, command.deviceId) ? command : 'unknown_device'
     case 'playTracks': {
@@ -1177,32 +1225,45 @@ export function applyReport(userId: string, deviceId: string | null, raw: unknow
   const engine = parsed.data
   return serial(userId, () => {
     const record = loadedOwn(userId, deviceId) ?? loadedRecord(userId)
-    const session = record?.session
-    if (!record || !session || session.activeDeviceId !== deviceId) return
+    if (!record || record.session.activeDeviceId !== deviceId) return
+    const moving = handoffs.get(record.key)
+    if (moving) return reportHandoff(record, moving, engine)
+    const session = record.session
+    // A member's device follows the jam's clock rather than setting it.
+    if (following(record) || session.current?.id !== engine.entryId || session.current.state !== 'ready') return
     const now = settings.now()
     const at = Math.min(engine.at, now)
-    const moving = handoffs.get(record.key)
-    if (moving && now >= moving.deadlineAt) return finishHandoff(record, 'receiver_timeout')
-    const receiving = moving?.target === deviceId && connectedDevice(userId, deviceId) &&
-      moving.entryId === engine.entryId && session.current?.id === engine.entryId && at >= moving.startedAt
-    if (receiving && engine.status === 'error') return finishHandoff(record, 'receiver_failed')
-    const ready = receiving && engine.status === (session.playing ? 'playing' : 'paused')
-    // A member's device follows the jam's clock rather than setting it.
-    if (following(record)) {
-      if (ready) finishHandoff(record)
-      return
-    }
-    if (session.current?.id !== engine.entryId || session.current.state !== 'ready') return
     // A report from before the last change, or one that has not caught up with play/pause yet.
     if (at < session.anchorAt || (engine.status !== 'paused') !== session.playing) return
     const stalled = engine.status === 'buffering' || engine.status === 'error'
     // A jam's members follow this clock, so it keeps closer to the host's audio.
     const threshold = session.jam ? JAM_DRIFT_MS : DRIFT_THRESHOLD_MS
-    if ((!moving || ready) && (stalled !== session.stalled || Math.abs(engine.positionMs - positionAt(session, at)) > threshold)) {
+    if (stalled !== session.stalled || Math.abs(engine.positionMs - positionAt(session, at)) > threshold) {
       applyServer(record, { type: 'syncPosition', entryId: engine.entryId, positionMs: engine.positionMs, stalled }, at)
     }
-    if (ready) finishHandoff(record)
   }).catch(report)
+}
+
+function reportHandoff(record: SessionRecord, moving: Handoff, engine: EngineReport): void {
+  const now = settings.now()
+  if (stopping) return failHandoff(record, moving, 'server_stopped')
+  if (!connectedDevice(record.userId, moving.target)) return failHandoff(record, moving, 'receiver_disconnected')
+  if (!canTransferTo(record, moving.target)) return failHandoff(record, moving, 'receiver_failed')
+  if (now >= moving.deadlineAt) return failHandoff(record, moving, 'receiver_timeout')
+  const at = Math.min(engine.at, now)
+  if (engine.entryId !== moving.entryId || at < moving.startedAt) return
+
+  // The host can have moved on even if the member's queued mirror hasn't run yet.
+  if (following(record)) {
+    mirror(record.userId, record.session.jam!.id)
+    if (handoffs.get(record.key) !== moving) return
+  }
+  if (engine.status === 'error') return failHandoff(record, moving, 'receiver_failed')
+  if (engine.status !== (record.session.playing ? 'playing' : 'paused')) return
+  clearHandoff(record, moving)
+  if (following(record)) schedulePersist(record, report)
+  else applyServer(record, { type: 'syncPosition', entryId: engine.entryId, positionMs: engine.positionMs, stalled: false }, at)
+  moving.ack({ ok: true, version: record.version })
 }
 
 /**
@@ -1328,6 +1389,7 @@ function toJam(record: SessionRecord, deviceId: string, commandId: string, comma
     const hostJam = host?.session.jam
     if (!host || hostJam?.id !== jam.id || !hostJam.members.some(member => member.userId === userId)) return 'not_in_jam'
     if (host.commandIds.has(commandId)) return null
+    if (handoffs.has(host.key) && HANDOFF_COMMANDS.has(command.type)) return 'handoff_busy'
     const checked = await jamCommand(host, userId, command)
     if (typeof checked === 'string') return checked
     if (!checked) return null
@@ -1560,6 +1622,7 @@ export function playingDevices() {
 export function controlPlayback(userId: string, command: PlaybackControl, deviceId?: string): Promise<SessionSnapshot> {
   return serial(userId, async () => {
     const record = (deviceId ? loadedOwn(userId, deviceId) : undefined) ?? await load(userId)
+    if (command.type !== 'volume' && handoffs.has(record.key)) throw conflict('Playback is moving to another device', 'handoff_busy')
     const active = record.session.activeDeviceId
     if (!active || (deviceId && active !== deviceId) || !connectedDevice(userId, active)?.canPlay) {
       throw conflict('There is no active playback device', 'device_unavailable')
@@ -1767,7 +1830,10 @@ export async function stopSessions(): Promise<void> {
 }
 
 async function finishSessions(): Promise<void> {
-  for (const record of loadedRecords()) finishHandoff(record, 'server_stopped')
+  await Promise.all([...loadedRecords()].filter(record => handoffs.has(record.key)).map(record => serial(record.userId, () => {
+    const moving = handoffs.get(record.key)
+    if (moving) failHandoff(record, moving, 'server_stopped')
+  })))
   for (const timer of graceTimers.values()) settings.timers.clear(timer)
   graceTimers.clear()
   for (const { handle } of sleepTimers.values()) settings.timers.clear(handle)

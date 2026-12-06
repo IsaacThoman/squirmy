@@ -833,12 +833,17 @@ export type JamPerson = z.infer<typeof JamPerson>
  * with the current version without applying it again. It passes `commandId` to the
  * reducer, which derives new entry ids from it.
  */
-export const CommandEnvelope = z.object({ commandId: z.string().min(1).max(64), command: SessionCommand })
+export const CommandEnvelope = z.object({
+  commandId: z.string().min(1).max(64),
+  command: SessionCommand,
+  /** For an automatic command about an engine failure. Refused if the sender or entry is no longer active. */
+  ifActiveEntryId: z.string().optional(),
+})
 export type CommandEnvelope = z.infer<typeof CommandEnvelope>
 
 /**
  * `version` is the session version that includes the command (the current version for a
- * no-op or a duplicate). The server acks before it broadcasts the resulting update, so a
+ * no-op or a duplicate). For `session:command`, the server acks before it broadcasts the resulting update, so a
  * client that receives `session:state` at version v has already received the ack of
  * every command of its own that v includes.
  */
@@ -848,6 +853,30 @@ export const CommandAck = z.union([
 ])
 export type CommandAck = z.infer<typeof CommandAck>
 
+/**
+ * Confirmed playback transfer. Any controller in the session may request it for another
+ * connected, playback-capable device in the same session (`device_unavailable` otherwise).
+ * The server selects the receiver provisionally and holds the clock while it loads. A jam
+ * member continues to follow the host's clock. With no current entry, selection is immediate.
+ *
+ * The receiver confirms with a fresh `session:report` for the current entry, reporting
+ * `playing` or `paused` to match the session. The server broadcasts the resulting state
+ * before acknowledging with its version. During the trial, transport commands and
+ * conflicting session moves get `handoff_busy`. A pause from a receiver trying to play
+ * signals that it could not start its audio route.
+ *
+ * `deadlineAt` is in estimated server epoch milliseconds. An expired request gets
+ * `timeout`. A receiver has until the earlier of that deadline and 12 seconds after the
+ * trial starts (`receiver_timeout`). An engine error or route failure gets `receiver_failed`
+ * and loss of the last receiver socket gets `receiver_disconnected`. A change that
+ * supersedes the trial (such as the jam moving on) gets `output_changed`. Shutdown gets
+ * `server_stopped`. When possible the server restores the previous output, preserving any
+ * intervening changes. If that output is gone, playback has no active device.
+ *
+ * Selecting the current output gets `already_selected`. A current entry that cannot
+ * play yet gets `track_not_ready`. A second handoff in the same session gets `handoff_busy`.
+ * Other request errors include `invalid_request`, `hello_required` and `rate_limited`.
+ */
 export const SessionHandoff = z.object({ deviceId: ClientDevice.shape.id, deadlineAt: z.number() })
 export type SessionHandoff = z.infer<typeof SessionHandoff>
 

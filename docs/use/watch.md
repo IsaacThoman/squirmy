@@ -44,7 +44,7 @@ The menu is not offered while the watch is signed in to another account: the wat
 
 ## Playing on the iPhone from the watch
 
-In **Playback Device**, choose a **Squirmy Connect** device to move the session there. The watch waits for the receiving player to get ready. If it drops out or takes too long, the session returns to the previous output when available and you can try again from the picker. Devices playing a separate session show as unavailable. Use **Bluetooth** on the same screen to choose headphones for this watch.
+In **Playback Device**, choose a **Squirmy Connect** device to move the session there. The watch waits for the receiving player to get ready. If it drops out or takes too long, the session returns to the previous output when available. If the previous output is gone, choose a connected device and press **Play**. Devices playing a separate session show as unavailable. Use **Bluetooth** on the same screen to choose headphones for this watch.
 
 The watch can offer your paired iPhone while Squirmy is closed on it. Choosing it wakes the iOS app and connects it to the session.
 

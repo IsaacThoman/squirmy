@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net'
-import { FakeEngine, SessionClient } from '@squirmy/client-core'
+import { ApiError, FakeEngine, SessionClient, type SessionPlayer } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { HEARTBEAT_TIMEOUT_MS, type PlaybackDescriptor, type QueueEntry, type SessionCommand } from '@squirmy/contracts'
 import type { FastifyInstance } from 'fastify'
@@ -96,14 +96,14 @@ describe('sessions end to end', () => {
     }
   }
 
-  async function device(id: string): Promise<Device> {
+  async function device(id: string, player?: Pick<SessionPlayer, 'resolvePlayback' | 'onLoadError'>): Promise<Device> {
     const socket: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false, auth: { token } })
     const engine = new FakeEngine(now)
     engine.durationMs = 200_000
     const client = new SessionClient({
       transport: createSocketTransport(socket),
       device: { id, name: id, kind: 'web' },
-      player: { engine, resolvePlayback: async (entry) => descriptor(entry), baseUrl: url, normalization: 'off' },
+      player: { engine, resolvePlayback: async (entry) => descriptor(entry), baseUrl: url, normalization: 'off', ...player },
       now,
       reportIntervalMs: 3_600_000,
     })
@@ -165,6 +165,39 @@ describe('sessions end to end', () => {
     await eventually(() => expect(engineState(b)).toMatchObject({ state: 'playing', positionMs: 10_000 }))
     time += 4000
     expect(engineState(b).positionMs).toBe(18_000)
+  })
+
+  it('reports a refused paused load and retries it when a new handoff selects the same receiver', async () => {
+    const a = await device('handoff-local')
+    let refused = true
+    const b = await device('handoff-receiver', {
+      resolvePlayback: async (entry) => {
+        if (refused) throw new ApiError(404, 'not_found', 'Stream unavailable')
+        return descriptor(entry)
+      },
+      onLoadError: (entry) => {
+        // Browser and mobile players can try to skip a track whose stream was refused.
+        if (entry.id === current(a)?.id) b.client.dispatch({ type: 'next' })
+      },
+    })
+    a.client.dispatch(playAlbum())
+    await settled()
+    a.client.dispatch({ type: 'pause' })
+    await settled()
+    await eventually(() => expect(engineState(a).state).toBe('paused'))
+    const entryId = current(a)!.id
+
+    expect(await a.socket.emitWithAck('session:handoff', { deviceId: b.id, deadlineAt: now() + 14_000 })).toEqual({ ok: false, error: 'receiver_failed' })
+    await settled()
+    expect(a.client.getSnapshot()).toMatchObject({ isActiveDevice: true, session: { current: { id: entryId }, playing: false } })
+    expect(engineState(b).state).toBe('idle')
+
+    refused = false
+    time += 1000
+    expect(await a.socket.emitWithAck('session:handoff', { deviceId: b.id, deadlineAt: now() + 14_000 })).toMatchObject({ ok: true })
+    await settled()
+    expect(b.client.getSnapshot().isActiveDevice).toBe(true)
+    expect(engineState(b)).toMatchObject({ state: 'paused', positionMs: 0 })
   })
 
   it('plays an album on one device while another follows and controls it', async () => {

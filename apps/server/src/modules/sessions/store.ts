@@ -37,8 +37,8 @@ export type SessionRecord = {
   /** The detached device whose own session this is; null for the user's shared session. */
   deviceId: string | null
   session: Session
-  /** Output to persist while a new receiver is still starting up. */
-  handoffSource?: Pick<Session, 'activeDeviceId' | 'positionMs' | 'anchorAt' | 'playing' | 'stalled'>
+  /** Last confirmed output while a new receiver is starting up. */
+  handoffSource?: Pick<Session, 'activeDeviceId'>
   version: number
   queueVersion: number
   /** Recently applied command ids, oldest first. */
@@ -285,7 +285,15 @@ export function schedulePersist(record: SessionRecord, onError: (error: unknown)
 /** Writes the session now, after any write already in flight. A discarded one is not written. */
 export function persist(record: SessionRecord): Promise<void> {
   if (record.discarded) return record.writing
-  const { state, queue } = splitSession(record.handoffSource ? { ...record.session, ...record.handoffSource } : record.session)
+  const { session, handoffSource } = record
+  // Keep the held clock through a restart. A fresh report from the source can restart it.
+  const stored = handoffSource ? {
+    ...session,
+    ...handoffSource,
+    playing: handoffSource.activeDeviceId !== null && session.playing,
+    stalled: handoffSource.activeDeviceId !== null && session.stalled,
+  } : session
+  const { state, queue } = splitSession(stored)
   const commandIds = [...record.commandIds].slice(-STORED_COMMANDS)
   const values = { state: { state, queue, play: record.play, commandIds }, version: record.version, queueVersion: record.queueVersion, updatedAt: new Date() }
   const { userId, deviceId } = record

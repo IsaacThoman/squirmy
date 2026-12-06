@@ -365,6 +365,8 @@ export class SessionClient {
   private unloaded: { entryId: string; anchorAt: number; anchorMs: number; startMs: number } | null = null
   /** The entry whose descriptor the server refused; not loaded again until play or a seek. */
   private refusedEntryId: string | null = null
+  /** The entry whose load error callback is running. */
+  private failedLoadEntryId: string | null = null
   private preloadTarget: string | null = null
   /** The entry `prepareTakeover` buffered while another device played. */
   private takeover: string | null = null
@@ -490,6 +492,12 @@ export class SessionClient {
     // The same for what only a jam's host may do, while this user follows someone's jam.
     if (followsJam(this.local) && !this.memberMay(parsed)) return null
     const commandId = this.newCommandId()
+    if (this.failedLoadEntryId && this.connection === 'online' && (parsed.type === 'pause' || parsed.type === 'next')) {
+      // An automatic skip or pause belongs to this output and entry. The error report
+      // may already have rolled a handoff back by the time the command arrives.
+      this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedLoadEntryId }, REQUEST_TIMEOUT_MS, () => {})
+      return commandId
+    }
     this.enqueue(parsed, commandId)
     this.recompute(parsed.type === 'seek')
     this.flush()
@@ -1209,6 +1217,7 @@ export class SessionClient {
     }
     this.loadToken += 1
     this.loadingEntryId = null
+    this.refusedEntryId = null
     this.preloadTarget = null
     this.preloadTrackId = null
     this.gain = null
@@ -1244,7 +1253,12 @@ export class SessionClient {
       } else {
         this.refusedEntryId = entry.id
       }
-      this.player!.onLoadError?.(entry, error, willRetry)
+      this.failedLoadEntryId = entry.id
+      try {
+        this.player!.onLoadError?.(entry, error, willRetry)
+      } finally {
+        this.failedLoadEntryId = null
+      }
       return
     }
     if (token !== this.loadToken) return
@@ -1480,16 +1494,17 @@ export class SessionClient {
   }
 
   /**
-   * Nothing is loaded for `entry`, so the engine has nothing to report: say it here, which
-   * stops the clock on the user's other devices instead of letting it run through a silent track.
+   * Report a silent load so the server can hold playback or roll back a handoff.
+   * A refused load may also be the result of trying to prepare a paused track.
    */
   private reportLoadFailure(entry: QueueEntry, status: 'buffering' | 'error'): void {
     const session = this.local
-    if (!this.isActive() || this.connection !== 'online' || session.current?.id !== entry.id || !session.playing) return
+    if (!this.isActive() || this.connection !== 'online' || session.current?.id !== entry.id || (!session.playing && status !== 'error')) return
     const key = `${entry.id}:${status}`
     if (key === this.lastReport) return
     this.lastReport = key
-    this.transport.report({ entryId: entry.id, status, positionMs: positionAt(session, this.serverNow()), at: this.serverNow() })
+    const at = this.serverNow()
+    this.transport.report({ entryId: entry.id, status, positionMs: positionAt(session, at), at })
   }
 
   private report(status: EngineStatus, periodic: boolean): void {
