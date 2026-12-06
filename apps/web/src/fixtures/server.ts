@@ -63,6 +63,7 @@ export const publicShare: PublicShare = {
 export const userSettings: UserSettings = {
   normalization: 'auto',
   normalizationTarget: -18,
+  dolbyAtmos: 'auto',
   qualityWifi: 'original',
   qualityCellular: 'high',
   adaptiveQuality: true,

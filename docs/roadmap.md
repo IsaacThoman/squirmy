@@ -87,7 +87,6 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] A personal library: the library is what you heart (uploads hearted for their uploader), the server's music on Home and On this server, an opt-in to include all of it; Your Uploads to manage uploaded music (web and iOS), and Admin → Uploads on the web
 - [x] Fingerprinting for untagged files
 - [x] Offline downloads on mobile, with lyrics and search over what the phone holds while offline
-- [x] Artist downloads on iOS that follow library changes
 - [x] Web PWA offline app shell, song, album and playlist downloads with lyrics, and offline storage management
 - [x] Several accounts on one phone or Apple TV: a switcher, and each account's downloads, streaming cache and saved library kept on the device for switching back
 - [x] iPhone CarPlay browsing, playback and Siri media requests ([iOS guide](./use/ios.md#carplay))

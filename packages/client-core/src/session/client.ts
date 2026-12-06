@@ -4,6 +4,8 @@ import {
   type DeviceInfo,
   type EntryFailure,
   type EngineReport,
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
   JAM_DRIFT_MS,
   type JamAck,
   type JamRequest,
@@ -207,6 +209,8 @@ const PLAYBACK_COMMANDS = new Set<SessionCommand['type']>([
   'play', 'pause', 'next', 'previous', 'seek', 'playTracks', 'playQueueEntry', 'transfer', 'trackEnded',
 ])
 const REQUEST_TIMEOUT_MS = 10_000
+/** Longer than the socket.io ping disconnect window so a half-open connection disconnects before dropping a user command. */
+const COMMAND_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS + 5_000
 /** How often the gain follows a sleep timer's fade while one is set and this device plays. */
 const FADE_TICK_MS = 200
 /**
@@ -362,7 +366,10 @@ export class SessionClient {
   private normalizationTarget: number
   private systemVolume: boolean
   private loadToken = 0
-  private loadingEntryId: string | null = null
+  private loadingTarget: { entryId: string; trackId: string } | null = null
+  private loadedTrack: { entryId: string; trackId: string } | null = null
+  /** An optimistic entry whose `resolvePlayback` got a 4xx before the server acked its command. */
+  private deferredRefusalEntryId: string | null = null
   /** The entry whose stream could not be had yet (offline), and where its first try would have started. */
   private unloaded: { entryId: string; anchorAt: number; anchorMs: number; startMs: number } | null = null
   /** The entry whose descriptor the server refused; not loaded again until play or a seek. */
@@ -981,7 +988,7 @@ export class SessionClient {
   private send(pending: Pending): void {
     const epoch = this.epoch
     pending.sentEpoch = epoch
-    this.transport.request('session:command', { commandId: pending.commandId, command: pending.command }, REQUEST_TIMEOUT_MS, (_error, ack) => {
+    this.transport.request('session:command', { commandId: pending.commandId, command: pending.command }, COMMAND_TIMEOUT_MS, (_error, ack) => {
       if (ack) return this.onAck(pending, ack)
       // Lost while still connected: give up on it. Lost to a disconnect: it is re-sent after the next hello.
       if (epoch === this.epoch && this.connection === 'online') this.drop(pending)
@@ -1192,17 +1199,21 @@ export class SessionClient {
 
     const status = engine.getStatus()
     this.applyRate()
-    if (status.entryId !== current.id) {
+    const trackChanged = this.loadedTrack !== null && this.loadedTrack.entryId === current.id && this.loadedTrack.trackId !== current.trackId
+    const alreadyLoading = this.loadingTarget?.entryId === current.id && this.loadingTarget.trackId === current.trackId
+    if (status.entryId !== current.id || trackChanged) {
+      if (this.deferredRefusalEntryId === current.id && this.connection === 'online' && this.isOptimisticEntry(current.id)) return
+      if (this.deferredRefusalEntryId === current.id) this.deferredRefusalEntryId = null
       // As for an engine error below: only play or a seek tries a refused entry again.
-      const retry = this.refusedEntryId !== current.id || forceSeek || (session.playing && !previous.playing)
-      if (retry && this.loadingEntryId !== current.id) void this.load(current)
+      const retry = this.refusedEntryId !== current.id || trackChanged || forceSeek || (session.playing && !previous.playing)
+      if (retry && !alreadyLoading) void this.load(current)
       return
     }
     if (status.state === 'error') {
       // The engine cannot recover a failed entry. Pressing play again or seeking retries it
       // with a fresh descriptor; other updates (such as the stall the error report causes) do not.
       const retry = forceSeek || (session.playing && !previous.playing)
-      if (retry && this.loadingEntryId !== current.id) void this.load(current)
+      if (retry && !alreadyLoading) void this.load(current)
       return
     }
     const moved = previous.current?.id !== current.id || previous.positionMs !== session.positionMs || previous.anchorAt !== session.anchorAt
@@ -1211,7 +1222,7 @@ export class SessionClient {
       if (forceSeek || Math.abs(expected - status.positionMs) > this.driftThresholdMs) engine.seek(expected)
     }
     const running = status.state === 'playing' || status.state === 'buffering' || status.state === 'loading'
-    if (session.playing && !running) engine.play()
+    if (session.playing && (!running || (status.state === 'loading' && !previous.playing))) engine.play()
     if (!session.playing && running) engine.pause()
     this.applyGain(current)
     this.preloadNext()
@@ -1232,7 +1243,9 @@ export class SessionClient {
       this.player.engine.preload(null)
     }
     this.loadToken += 1
-    this.loadingEntryId = null
+    this.loadingTarget = null
+    this.loadedTrack = null
+    this.deferredRefusalEntryId = null
     this.preloadTarget = null
     this.preloadTrackId = null
     this.gain = null
@@ -1241,11 +1254,17 @@ export class SessionClient {
     if (this.player.engine.getStatus().state !== 'idle') this.player.engine.stop()
   }
 
+  /** Whether `entryId` was synthesized optimistically by a command the server has not acked yet. */
+  private isOptimisticEntry(entryId: string): boolean {
+    return this.pending.some(item => item.ackVersion === null && entryId.startsWith(`${item.commandId}.`))
+  }
+
   private async load(entry: QueueEntry): Promise<void> {
     const { engine, baseUrl } = this.player!
     const token = ++this.loadToken
-    this.loadingEntryId = entry.id
+    this.loadingTarget = { entryId: entry.id, trackId: entry.trackId }
     this.refusedEntryId = null
+    this.deferredRefusalEntryId = null
     const asked = this.local
     const startMs = this.startPosition(asked)
     let descriptor: PlaybackDescriptor
@@ -1253,10 +1272,18 @@ export class SessionClient {
       descriptor = await this.describe(entry)
     } catch (error) {
       if (token !== this.loadToken) return
-      this.loadingEntryId = null
-      const willRetry = !isRefusal(error)
+      this.loadingTarget = null
+      const refused = isRefusal(error)
       // Whatever the engine still holds is the entry before this one; it must not go on playing.
       if (engine.getStatus().entryId !== entry.id && engine.getStatus().state !== 'idle') engine.stop()
+      if (refused && this.connection === 'online' && this.isOptimisticEntry(entry.id)) {
+        // Optimistic `playTracks` from stale availability cache can race the server's transition to
+        // `preparing` (on-demand acquisition). Wait for the server's ack/state instead of aborting.
+        this.deferredRefusalEntryId = entry.id
+        this.reportLoadFailure(entry, 'buffering')
+        return
+      }
+      const willRetry = !refused
       this.reportLoadFailure(entry, willRetry ? 'buffering' : 'error')
       if (willRetry && this.unloaded?.entryId !== entry.id) {
         this.unloaded = { entryId: entry.id, anchorAt: asked.anchorAt, anchorMs: asked.positionMs, startMs }
@@ -1272,9 +1299,9 @@ export class SessionClient {
       return
     }
     if (token !== this.loadToken) return
-    this.loadingEntryId = null
+    this.loadingTarget = null
     const session = this.local
-    if (session.current?.id !== entry.id) return
+    if (session.current?.id !== entry.id || session.current.trackId !== entry.trackId) return
     this.hold(entry.id, descriptor)
     this.gain = this.gainOf(entry, descriptor, session)
     // Time spent unable to load (offline) is not time played: a retry starts where the first
@@ -1284,14 +1311,23 @@ export class SessionClient {
     const waited = unloaded?.entryId === entry.id && unloaded.anchorAt === session.anchorAt && unloaded.anchorMs === session.positionMs
     // What the engine fades by carries over from whatever played before; this entry starts at today's.
     this.applyFade()
-    engine.load({
-      entryId: entry.id,
-      url: streamUrl(baseUrl, descriptor),
-      startMs: waited ? unloaded.startMs : this.startPosition(session),
-      autoplay: session.playing,
-      gain: this.gain,
-      media: mediaOf(descriptor),
-    })
+    try {
+      engine.load({
+        entryId: entry.id,
+        url: streamUrl(baseUrl, descriptor),
+        startMs: waited ? unloaded.startMs : this.startPosition(session),
+        autoplay: session.playing,
+        gain: this.gain,
+        media: mediaOf(descriptor),
+      })
+    } catch (error) {
+      this.loadedTrack = null
+      this.refusedEntryId = entry.id
+      this.reportLoadFailure(entry, 'error')
+      this.player!.onLoadError?.(entry, error, false)
+      return
+    }
+    this.loadedTrack = { entryId: entry.id, trackId: entry.trackId }
     this.preloadNext()
     // The signal path follows what the engine now holds.
     this.publish()
@@ -1324,7 +1360,7 @@ export class SessionClient {
     const next = predicted.playing && predicted.current && predicted.current.id !== current.id && predicted.current.state === 'ready' && !predicted.current.blocked
       ? predicted.current
       : null
-    if ((next?.id ?? null) === this.preloadTarget) return
+    if ((next?.id ?? null) === this.preloadTarget && (next?.trackId ?? null) === this.preloadTrackId) return
     this.preloadTarget = next?.id ?? null
     this.preloadTrackId = next?.trackId ?? null
     const token = ++this.preloadToken
@@ -1467,6 +1503,10 @@ export class SessionClient {
     switch (event.type) {
       case 'ended':
         if (this.isActive() && event.entryId === this.local.current?.id) {
+          const status = this.player!.engine.getStatus()
+          if (this.preloadTarget && this.preloadTrackId && status.entryId === this.preloadTarget) {
+            this.loadedTrack = { entryId: this.preloadTarget, trackId: this.preloadTrackId }
+          }
           this.enqueue({ type: 'trackEnded', entryId: event.entryId }, this.endCommandId(event.entryId))
           this.followStart(event.entryId)
           this.recompute()

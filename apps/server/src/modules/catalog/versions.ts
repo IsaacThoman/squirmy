@@ -14,20 +14,27 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { notFound } from '../../lib/errors.js'
 import { invalidate } from '../../realtime/index.js'
-import { codecFamily } from '../streaming/profiles.js'
+import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
 import { canonicalRelease, canonicalReleaseText } from './availability.js'
 import { resolveOne } from './redirects.js'
 import { uuidArray } from './sql.js'
 
-const tierRank: Record<AudioTier, number> = { hi_res_lossless: 0, lossless: 1, lossy: 2 }
+const tierRank: Record<AudioTier, number> = { hi_res_lossless: 0, lossless: 1, dolby_atmos: 2, lossy: 3 }
+
+/** SQL condition for multichannel Dolby Digital Plus on a `media_files` alias. */
+export function isDolbyAtmosFile(file: string): SQL {
+  return sql`(lower(${sql.raw(`${file}.codec`)}) in (${sql.join(dolbyDigitalPlusCodecs.map((codec) => sql`${codec}`), sql`, `)})
+    and coalesce(${sql.raw(`${file}.channels`)}, 0) > 2)`
+}
 
 /**
  * SQL for the tier of a `media_files` row (alias given): the line client-core's quality
  * badge draws, lossless above 48 kHz or 16 bits being hi-res.
  */
 export function tierOf(file: string): SQL {
-  return sql.raw(`(case when ${file}.lossless and (coalesce(${file}.sample_rate, 0) > 48000 or coalesce(${file}.bit_depth, 0) > 16) then 'hi_res_lossless'
-    when ${file}.lossless then 'lossless' else 'lossy' end)`)
+  const row = sql.raw(file)
+  return sql`(case when ${row}.lossless and (coalesce(${row}.sample_rate, 0) > 48000 or coalesce(${row}.bit_depth, 0) > 16) then 'hi_res_lossless'
+    when ${row}.lossless then 'lossless' when ${isDolbyAtmosFile(file)} then 'dolby_atmos' else 'lossy' end)`
 }
 
 /**

@@ -4,6 +4,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Ok, PlaybackDescriptor, UserSettings } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -13,6 +14,7 @@ import { fileMoves, mediaFiles, organizeBatches, recordings, releaseLoudness, so
 import { enqueue, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
+import { body } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
@@ -102,6 +104,50 @@ describe('streaming originals', () => {
     const missing = await call({ url: `/api/v1/tracks/${unowned}/playback`, headers: admin })
     expect(missing.statusCode).toBe(404)
     expect(missing.json().error.code).toBe('not_available')
+  })
+
+  it('streams Atmos unchanged for capable clients and honors settings and version picks', async () => {
+    const { albumId, releaseId, tracks } = await createAlbum({ owned: true, rootId, tracks: [{ title: 'Room Tone' }] })
+    const { recordingId, fileId } = tracks[0]!
+    const stereoPath = 'Room Tone/stereo.m4a'
+    const atmosPath = 'Room Tone/atmos.m4a'
+    const stereoBytes = await readFile(await makeTone(root, { path: stereoPath }))
+    const atmosBytes = await readFile(await makeTone(root, { path: atmosPath, eac3: true, layout: '5.1(side)', sampleRate: 48_000 }))
+    await db.update(mediaFiles).set({
+      relPath: stereoPath, container: 'mp4', codec: 'aac', lossless: false, channels: 2,
+      bitrate: 128_000, bitDepth: null, size: stereoBytes.length, durationMs: 2000,
+    }).where(eq(mediaFiles.id, fileId!))
+    const atmosId = newId()
+    await db.insert(mediaFiles).values({
+      id: atmosId, rootId, relPath: atmosPath, size: atmosBytes.length, mtime: new Date(), albumId, releaseId,
+      recordingId, container: 'mp4', codec: 'ec-3', channels: 6, durationMs: 2000, bitrate: 192_000,
+    })
+
+    const playback = async (codecs?: string) => body(await call({
+      url: `/api/v1/tracks/${recordingId}/playback?albumId=${albumId}${codecs ? `&containers=fmp4&engine=native&codecs=${codecs}` : ''}`,
+      headers: member,
+    }), PlaybackDescriptor)
+    const settings = '/api/v1/me/settings'
+    const native = 'eac3,aac,opus'
+    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('auto')
+    const playable = await playback(native)
+    expect(playable).toMatchObject({ fileId: atmosId, codec: 'eac3', profile: 'original', transcoded: false, mime: 'audio/mp4', source: { channels: 6 } })
+    const streamed = await call({ url: playable.url })
+    expect(streamed.statusCode).toBe(200)
+    expect(streamed.rawPayload).toEqual(atmosBytes)
+    expect(await playback()).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+    expect(await playback('aac,opus')).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+
+    const patch = await call({ method: 'PATCH', url: settings, headers: member, payload: { dolbyAtmos: 'off' } })
+    expect(body(patch, UserSettings).dolbyAtmos).toBe('off')
+    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('off')
+    expect(await playback(native)).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+
+    body(await call({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member, payload: { versionId: `${releaseId}:dolby_atmos` } }), Ok)
+    expect(await playback(native)).toMatchObject({ fileId: atmosId, profile: 'original' })
+    expect(await playback('aac,opus')).toMatchObject({ fileId: atmosId, profile: 'opus_mp4_192', transcoded: true })
+    body(await call({ method: 'PUT', url: `/api/v1/me/versions/track/${recordingId}`, headers: member, payload: { versionId: `${releaseId}:lossy` } }), Ok)
+    expect(await playback(native)).toMatchObject({ fileId, profile: 'original' })
   })
 
   it('gives the file timing from its sonic analysis, for crossfades', async () => {

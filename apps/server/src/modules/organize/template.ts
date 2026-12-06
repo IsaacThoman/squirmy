@@ -155,7 +155,7 @@ function render(nodes: Node[], values: TemplateValues, optional: boolean): strin
 }
 
 /** A rendered, sanitized target: folder names, then a file stem and extension kept apart so a suffix can go between them. */
-export type RenderedPath = { directories: string[]; stem: string; extension: string }
+export type RenderedPath = { directories: string[]; stem: string; extension: string; formatSuffix?: string }
 
 /** Renders a template for one file. Every component comes out sanitized. */
 export function renderTemplate(template: ParsedTemplate, values: TemplateValues): RenderedPath {
@@ -170,7 +170,7 @@ export function renderTemplate(template: ParsedTemplate, values: TemplateValues)
  * extension and survives truncation.
  */
 export function joinRendered(target: RenderedPath, suffix = ''): string {
-  return [...target.directories, fileName(target.stem, target.extension, suffix)].join('/')
+  return [...target.directories, fileName(target.stem, target.extension, (target.formatSuffix ?? '') + suffix)].join('/')
 }
 
 /** A file name from a stem and an extension, truncated so the suffix and extension always fit. */
