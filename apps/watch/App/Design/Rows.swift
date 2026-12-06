@@ -23,12 +23,17 @@ struct SongRow: View {
   var compact = false
 
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let playable = app.canPlay(track)
     let isCurrent = app.snapshot.session.current?.trackId == track.id
     let playing = isCurrent && app.snapshot.session.playing
-    HStack(spacing: 8) {
+    // At accessibility sizes on 40 and 41 mm a cover goes above the title, as the system's own
+    // lists put their icons, so the title has the row's whole width and a long word stays whole.
+    let stacked = leading == .artwork && typeSize.isAccessibilitySize && ScreenSize.isCompact
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+    layout {
       leadingView(isCurrent: isCurrent, playing: playing, faded: !playable)
       let line = showsSubtitle ? subtitle ?? (track.artistCredit.isEmpty ? nil : track.artistCredit) : nil
       VStack(alignment: .leading, spacing: 1) {

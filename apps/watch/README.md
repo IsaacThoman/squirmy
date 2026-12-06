@@ -240,7 +240,7 @@ toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondar
 | `ArtworkBackdrop(palette:animated:)` | the drifting cover mesh behind a page: `.containerBackground(for: .navigation) { ArtworkBackdrop(…) }` |
 | `.nowPlayingButton()` | the Now Playing toolbar button (bars in a progress ring); pushed screens already have it |
 | `TintedCard(artwork:title:subtitle:…menu:)` | Home's big card tinted from its cover, with its "…" |
-| `SongRow(track:leading:subtitle:)` | a song: cover or number (bars on the one playing), explicit badge, download glyph, gray when it can't play |
+| `SongRow(track:leading:subtitle:)` | a song: cover or number (bars on the one playing), explicit badge, download glyph, gray when it can't play; at accessibility sizes on 40 and 41 mm the cover goes above the title |
 | `NavigationRow(title:symbol:detail:)`, `SectionHeader`, `SeeAllButton` | list rows and headers |
 | `EqualizerBars(playing:)`, `ProgressRing(progress:)`, `ExplicitBadge()`, `DownloadGlyph(state:)` | indicators; `app.downloadState(of: track)` or `app.downloadState(kind, id)` gives the glyph's state |
 | `MarqueeText(text:explicit:)` | one line that scrolls when it does not fit (still with Reduce Motion and in Always On) |

@@ -390,7 +390,11 @@ struct QueueRow: View {
     // A long title takes a second line (a third at accessibility sizes) rather than losing letters.
     let lines = typeSize.isAccessibilitySize ? 3 : 2
     let gray = !playable || entry.state == .failed
-    HStack(spacing: 8) {
+    // At accessibility sizes on 40 and 41 mm the cover goes above the title, as the system's own
+    // lists put their icons, so the title has the row's whole width ("Timetable" stays whole).
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isCompact
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+    layout {
       CoverView(artwork: summary?.album?.artwork, points: 32, cornerRadius: Theme.thumbRadius, faded: gray)
         .frame(width: 32, height: 32)
         .overlay {
@@ -429,7 +433,7 @@ struct QueueRow: View {
         }
         .shimmering()
       }
-      Spacer(minLength: 2)
+      if !stacked { Spacer(minLength: 2) }
       if movable, !ScreenSize.isCompact {
         Image(systemName: "line.3.horizontal")
           .font(.system(size: 11, weight: .semibold))
