@@ -8,8 +8,8 @@ import type { AcquisitionOrigin, EntryFailure } from '@squirmy/contracts'
 import { AppError } from '../../lib/errors.js'
 import { requestTrack } from './jobs.js'
 import { announceOutcome, stillWorking, waitForRecording, type WaitResult } from './outcomes.js'
-import { activeProviders } from './providers.js'
-import { announceAvailability, coveredRecordings, type RecordingTarget } from './resolve.js'
+import { activeProviders, supportsDolbyAtmos } from './providers.js'
+import { announceAvailability, cachedOffers, coveredRecordings, FRESH_OFFER_MS, usableOffers, type RecordingTarget } from './resolve.js'
 
 export { queueAlbumResolve, resolveSearchRecordings } from './resolve.js'
 
@@ -33,6 +33,17 @@ export async function onDemandRecordings(recordingIds: readonly string[]): Promi
  */
 export async function albumCoveredWithoutTracks(): Promise<boolean> {
   return (await activeProviders()).some((provider) => provider.coverage === 'assume_available')
+}
+
+/** A fresh Atmos offer, or optimistic coverage from providers with outstanding answers. */
+export async function albumDolbyAtmosAvailable(trackIds: readonly string[]): Promise<boolean> {
+  if (trackIds.length === 0) return false
+  const providers = (await activeProviders()).filter(supportsDolbyAtmos)
+  if (providers.length === 0) return false
+  const ids = [...new Set(trackIds)]
+  const cached = await cachedOffers(providers.map((provider) => provider.id), ids, FRESH_OFFER_MS)
+  if (cached.some((row) => usableOffers(row.offers).some((offer) => offer.spatial === 'dolby_atmos'))) return true
+  return cached.length < ids.length * providers.length && providers.some((provider) => provider.coverage === 'assume_available')
 }
 
 /**

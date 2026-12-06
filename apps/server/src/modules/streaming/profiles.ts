@@ -119,6 +119,8 @@ export function parseCodecs(codecs: string | undefined): ReadonlySet<string> {
 
 const extensionOf = (file: Pick<MediaFile, 'relPath'>) => path.extname(file.relPath).slice(1).toLowerCase()
 
+export const dolbyDigitalPlusCodecs: readonly string[] = ['eac3', 'e-ac-3', 'ec-3', 'ec3']
+
 /**
  * The file's codec in the client vocabulary (mp3, aac, flac, alac, opus, vorbis, wav,
  * aiff…). Tag readers name codecs loosely ("MPEG 1 Layer 3", "Vorbis I", "PCM"), so this
@@ -126,6 +128,8 @@ const extensionOf = (file: Pick<MediaFile, 'relPath'>) => path.extname(file.relP
  */
 export function codecFamily(file: Pick<MediaFile, 'codec' | 'container' | 'relPath'>): string {
   const codec = file.codec.toLowerCase()
+  if (dolbyDigitalPlusCodecs.includes(codec)) return 'eac3'
+  if (codec === 'ac3' || codec === 'ac-3') return 'ac3'
   const extension = extensionOf(file)
   const named = ['flac', 'alac', 'opus', 'vorbis', 'aac', 'mp3', 'aiff', 'wav'].find((family) => codec.includes(family))
   if (named) return named
@@ -141,6 +145,8 @@ const mimeByExtension: Record<string, string> = {
   m4b: 'audio/mp4',
   mp4: 'audio/mp4',
   aac: 'audio/aac',
+  ac3: 'audio/ac3',
+  eac3: 'audio/eac3',
   flac: 'audio/flac',
   ogg: 'audio/ogg',
   oga: 'audio/ogg',

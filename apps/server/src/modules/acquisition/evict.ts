@@ -26,7 +26,7 @@
  * `discardUnrequested` uses the same deletion for delivered files that are not what the
  * job asked for (docs/provider-protocol.md, "Verification"): they are not kept for review.
  */
-import { queryKeys, type AcquisitionUsage, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse } from '@squirmy/contracts'
+import { queryKeys, type AcquisitionUsage, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type SpatialAudio } from '@squirmy/contracts'
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
@@ -36,6 +36,7 @@ import { invalidate } from '../../realtime/index.js'
 import { saversOf } from '../catalog/availability.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
+import { isDolbyAtmosFile } from '../catalog/versions.js'
 import { incomingFolder } from '../imports/service.js'
 import { deleteLibraryFile } from '../library/delete.js'
 import { isPinned, pinnedFile, playingRecordings, queuedRecordings, type PinPolicy } from '../userdata/pins.js'
@@ -297,7 +298,7 @@ async function announceDeleted(recordingIds: string[], albumIds: string[]) {
  * admin fixed the match of. Does nothing while the import is still running. Returns how
  * many files it deleted.
  */
-export async function discardUnrequested(job: { id?: string; recordingIds: string[]; importId: string | null }): Promise<number> {
+export async function discardUnrequested(job: { id?: string; recordingIds: string[]; importId: string | null; spatial?: SpatialAudio | null }): Promise<number> {
   if (!job.importId) return 0
   const [done] = await db.select({ status: imports.status, rootId: imports.targetRootId }).from(imports).where(eq(imports.id, job.importId))
   if (!done || (done.status !== 'completed' && done.status !== 'failed')) return 0
@@ -305,7 +306,8 @@ export async function discardUnrequested(job: { id?: string; recordingIds: strin
   // A range on the byte-ordered path index (`media_files_scan_order`), not a scan.
   const inFolder = done.rootId ? and(eq(mediaFiles.rootId, done.rootId),
     sql`${mediaFiles.relPath} collate "C" >= ${folder} and ${mediaFiles.relPath} collate "C" < ${`${folder.slice(0, -1)}0`}`) : undefined
-  const files = await db.select({ id: mediaFiles.id, recordingId: mediaFiles.recordingId }).from(mediaFiles).where(and(
+  const matchesFormat = job.spatial ? isDolbyAtmosFile('media_files') : sql`true`
+  const files = await db.select({ id: mediaFiles.id, recordingId: mediaFiles.recordingId, matchesFormat: sql<boolean>`${matchesFormat}` }).from(mediaFiles).where(and(
     eq(mediaFiles.cached, true), present, eq(mediaFiles.matchLocked, false),
     or(eq(mediaFiles.importId, job.importId), inFolder),
   ))
@@ -313,7 +315,7 @@ export async function discardUnrequested(job: { id?: string; recordingIds: strin
   const resolved = await resolveMerged('recordings', [...job.recordingIds, ...files.flatMap((file) => file.recordingId ? [file.recordingId] : [])])
   const target = (id: string) => resolved.get(id) ?? id
   const wanted = new Set(job.recordingIds.map(target))
-  const unwanted = files.filter((file) => !file.recordingId || !wanted.has(target(file.recordingId)))
+  const unwanted = files.filter((file) => !file.matchesFormat || !file.recordingId || !wanted.has(target(file.recordingId)))
   const recordings: string[] = []
   const albums: string[] = []
   let deleted = 0

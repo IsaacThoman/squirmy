@@ -27,6 +27,10 @@ export type ActiveProvider = ProviderEndpoint & {
   capabilities: ProviderCapabilities
 }
 
+export function supportsDolbyAtmos(provider: ActiveProvider): boolean {
+  return provider.capabilities.formats.some((format) => ['eac3', 'dolby_atmos'].includes(format.toLowerCase()))
+}
+
 const secretPurpose = 'acquisition-provider-secret'
 /** Different recordings that fail at a provider, with nothing delivered in between, before it is failing (health.ts). */
 export const FAILING_AFTER = 3

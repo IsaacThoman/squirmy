@@ -35,6 +35,7 @@ import type {
   HistoryImportSource,
   ShareKind,
   SmartPlaylistRules,
+  SpatialAudio,
 } from '@squirmy/contracts'
 
 const id = () => uuid('id').primaryKey()
@@ -1339,6 +1340,7 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
   recordingId: uuid('recording_id').references(() => recordings.id, { onDelete: 'set null' }),
   albumId: uuid('album_id').references(() => albums.id, { onDelete: 'set null' }),
   offer: jsonb('offer').$type<Record<string, unknown>>(),
+  spatial: text('spatial').$type<SpatialAudio>(),
   /**
    * The recordings the job is for: the requested one, or an album's tracks that were not
    * owned when it was requested. A delivery is checked against these.
