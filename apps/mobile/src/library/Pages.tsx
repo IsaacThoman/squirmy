@@ -1,15 +1,17 @@
 import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
-  Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue,
+  Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
+import { useArtworkImage } from '../data/artwork';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
@@ -25,7 +27,7 @@ import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, play
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
-import { ArtworkSurface, createThemedStyles, radii, useColors } from '../theme';
+import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
@@ -52,7 +54,7 @@ import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fo
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
 import { useFloatingNav } from '../tabChrome';
-import { artistFacts } from './artistFacts';
+import { artistFacts, releaseSummary } from './artistFacts';
 import { releasesId, songsId, splitId } from './pageIds';
 import { albumFooter, blockedArtistBody, blockedArtistTitle, discHeading } from './pageText';
 import { releaseTile } from './releaseTile';
@@ -144,6 +146,12 @@ type DetailProps = {
   backdrop?: Artwork | null;
   /** Lines under the facts, such as the format and the song count. With them the title block sits beside the cover. */
   details?: AlbumMetadataProps['details'];
+  /**
+   * An artist's page: the picture across the whole width, under the status bar and the buttons,
+   * with the name large over its foot and the facts under it. With no picture, the name alone,
+   * large, where the cover would be.
+   */
+  hero?: boolean;
 };
 
 /**
@@ -159,7 +167,7 @@ function DetailPage(props: DetailProps) {
 }
 
 function DetailPageContent({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, download,
+  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, download, hero,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
@@ -174,8 +182,11 @@ function DetailPageContent({
   const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
+  const banner = hero && Boolean(item.artwork);
+  const bannerHeight = heroBannerHeight(width);
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
-  const navSpace = inTabBar ? 0 : tablet ? navHeight : albumNavSize;
+  // Over a banner, how far the page scrolls before the banner's foot reaches the buttons.
+  const navSpace = banner ? bannerHeight - top - albumNavSize : inTabBar ? 0 : tablet ? navHeight : albumNavSize;
   // The push draws the cover, the titles and the buttons; what is under them follows on the frame
   // after the zoom has started, so it never holds the zoom back.
   const started = useTransitionStarted();
@@ -211,7 +222,19 @@ function DetailPageContent({
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
     details={download ? [...details ?? [], download] : details} />;
-  const header = <>
+  const header = hero ? <>
+    {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
+      fade={backdropColors.color} scrollOffset={scrollOffset} />
+      : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
+        style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
+    {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
+    <View style={styles.heroFacts}>
+      <AlbumMetadata info={info} beside details={download ? [...details ?? [], download] : details} />
+    </View>
+    {status && <View style={styles.heroStatus}>{status}</View>}
+    {started && children}
+    {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
+  </> : <>
     <View style={[styles.header, { paddingTop: top + navSpace + (beside ? 18 : 12) }]}>
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
       {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
@@ -257,6 +280,42 @@ function DetailPageContent({
         {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
       </View>}
     </View>
+  </View>;
+}
+
+/** A banner's height: nearly square on a phone, a wide strip on iPad. */
+function heroBannerHeight(width: number): number {
+  return Math.round(Math.min(width * 0.92, 460));
+}
+
+/**
+ * An artist's picture across the page, under the status bar and the floating buttons, with the
+ * name over its foot. Its top is tinted with the page's colour so the status bar and the buttons
+ * read over any picture, and its foot fades into the page. Pulled down past the top, the picture
+ * grows to fill the gap, its foot staying under the name. `dim`: faded as a blocked artist's tiles are.
+ */
+function HeroBanner({ artwork, dim, title, width, height, top, fade, scrollOffset }: {
+  artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; fade: string; scrollOffset: SharedValue<number>;
+}) {
+  const styles = useStyles();
+  const image = useArtworkImage(artwork, Math.max(width, height));
+  const stretch = useAnimatedStyle(() => {
+    const pull = Math.max(0, -scrollOffset.value);
+    return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
+  });
+  return <View style={{ width, height }}>
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch]}>
+      {/* The tile's picture zooms into the banner and back. */}
+      <ZoomTarget style={StyleSheet.absoluteFill}>
+        {image && <Image source={image.source} placeholder={image.placeholder} placeholderContentFit="cover" contentFit="cover"
+          // A portrait's face is usually above its middle.
+          contentPosition={{ top: '30%', left: '50%' }} cachePolicy="memory-disk" recyclingKey={artwork.id} transition={120}
+          accessible={false} style={[StyleSheet.absoluteFill, dim && { opacity: unavailableOpacity }]} />}
+      </ZoomTarget>
+      <LinearGradient colors={[`${fade}99`, `${fade}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
+      <LinearGradient colors={[`${fade}00`, fade]} locations={[0.4, 1]} style={StyleSheet.absoluteFill} />
+    </Animated.View>
+    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
   </View>;
 }
 
@@ -872,10 +931,14 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     onPress: toggleBlocked,
   }] : [];
 
+  const releases = placeholder ? null : releaseSummary(data);
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
-  return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={data.image?.color ?? null} title={data.name}
+  return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={null} title={data.name}
+    // The page is the picture's colour, flat (no blurred copy of the picture), so the banner's foot fades into it.
+    backdrop={data.image ? { ...data.image, thumbhash: null } : null} hero
+    details={[releases ? { text: releases } : null]}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
-    info={artistFacts(data, { blocked, placeholder, viewer, lead: true })}
+    info={artistFacts(data, { blocked, placeholder, viewer })}
     download={control.line}
     status={downloadError && !kept ? <FailureLine message={downloadError} /> : undefined}
     nav={[
@@ -1194,6 +1257,13 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
   section: { marginTop: 28 },
+  // The name as large as a tab's title, over the banner's foot or, with no picture, where it would be.
+  heroTitle: { color: colors.text, fontSize: 40, lineHeight: 44, letterSpacing: -1.2, fontWeight: '800' },
+  heroTitleOver: { position: 'absolute', left: gutter, right: gutter, bottom: 10 },
+  heroTitleAlone: { marginHorizontal: gutter },
+  heroScrim: { position: 'absolute', top: 0, left: 0, right: 0 },
+  heroFacts: { flexDirection: 'row', paddingHorizontal: gutter, marginTop: 6 },
+  heroStatus: { paddingHorizontal: gutter },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
   // On the grid's gutters already. A later section's heading keeps the gap a page's sections
