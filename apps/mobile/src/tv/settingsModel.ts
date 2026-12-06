@@ -1,7 +1,7 @@
-import type { NormalizationMode, NormalizationTarget, ScrobbleService, StreamQuality, UpdateUserSettings, UserSettings } from '@squirmy/contracts';
+import type { DolbyAtmosMode, NormalizationMode, NormalizationTarget, ScrobbleService, StreamQuality, UpdateUserSettings, UserSettings } from '@squirmy/contracts';
 
 /** A setting chosen from a list, opened on its own page as the system's Settings does. */
-export type Choice = 'normalization' | 'target' | 'quality';
+export type Choice = 'normalization' | 'target' | 'quality' | 'dolby-atmos';
 
 type Option<T> = { value: T; label: string };
 
@@ -25,6 +25,8 @@ export type ChoiceContent = {
   normalization: readonly Option<NormalizationMode>[];
   target: readonly Option<NormalizationTarget>[];
   quality: readonly Option<StreamQuality>[];
+  dolbyAtmos: readonly Option<DolbyAtmosMode>[];
+  dolbyAtmosNote: string;
   normalizationNote: string;
   targetNote: string;
 };
@@ -49,6 +51,15 @@ export function choiceSpec(choice: Choice, content: ChoiceContent): ChoiceSpec {
       change: value => ({ normalizationTarget: Number(value) as NormalizationTarget }),
     };
   }
+  if (choice === 'dolby-atmos') {
+    return {
+      title: 'Dolby Atmos',
+      note: content.dolbyAtmosNote,
+      options: content.dolbyAtmos,
+      current: settings => settings.dolbyAtmos ?? 'auto',
+      change: value => ({ dolbyAtmos: value as DolbyAtmosMode }),
+    };
+  }
   const quality = content.quality;
   return {
     title: 'Streaming Quality',
@@ -60,7 +71,7 @@ export function choiceSpec(choice: Choice, content: ChoiceContent): ChoiceSpec {
 }
 
 export function isChoice(value: unknown): value is Choice {
-  return value === 'normalization' || value === 'target' || value === 'quality';
+  return value === 'normalization' || value === 'target' || value === 'quality' || value === 'dolby-atmos';
 }
 
 /** A setting of this Apple TV's own, kept on it rather than in the account. */
