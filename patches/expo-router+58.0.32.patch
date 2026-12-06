@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
-index d4ea49f..0330f34 100644
+index d4ea49f..8ca6615 100644
 --- a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 +++ b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 @@ -14,6 +14,16 @@ class LinkSourceInfo {
@@ -33,37 +33,3 @@ index d4ea49f..0330f34 100644
    }
  
    func updateIdentifier(
-@@ -343,10 +356,9 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
-           }
-           return rect
-         }
--        // Only set up interactiveDismissShouldBegin when dismissalBoundsRect is set
--        // If dismissalBoundsRect is nil, don't set the callback - iOS uses default behavior
--        if let rect = self.dismissalBoundsRect {
--          options.interactiveDismissShouldBegin = { context in
-+        let dismissalBoundsRect = self.dismissalBoundsRect
-+        options.interactiveDismissShouldBegin = { [weak controller] context in
-+          if let rect = dismissalBoundsRect {
-             let location = context.location
-             // Check each optional bound independently
-             if let minX = rect.minX, location.x < minX { return false }
-@@ -355,6 +367,19 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
-             if let maxY = rect.maxY, location.y > maxY { return false }
-             return true
-           }
-+          // When scrolling back up from below, keep UIKit's pull-down dismissal from firing
-+          // while the scroll view is returning to the top or still inside its brief cooldown.
-+          if let controller,
-+            let stack = controller.navigationController?.view.superview as? RNSScreenStackView,
-+            !stack.zoomPullDownDismissAllowed
-+          {
-+            let isRTL = controller.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-+            let fromEdge = isRTL ? controller.view.bounds.width - context.location.x : context.location.x
-+            if fromEdge >= 24, context.velocity.dy > 0, context.velocity.dy > abs(context.velocity.dx) {
-+              return false
-+            }
-+          }
-+          return context.willBegin
-         }
-         controller.preferredTransition = .zoom(options: options) { [weak logger] _ in
-           let sourceInfo = sourceRepository?.getSource(
