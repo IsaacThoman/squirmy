@@ -1,92 +1,16 @@
-diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.h b/node_modules/react-native-screens/ios/RNSScreenStack.h
-index 9ae11c3..c5b8d21 100644
---- a/node_modules/react-native-screens/ios/RNSScreenStack.h
-+++ b/node_modules/react-native-screens/ios/RNSScreenStack.h
-@@ -45,6 +45,8 @@ NS_ASSUME_NONNULL_BEGIN
- 
- @property (nonatomic, strong, readonly, nullable) UIColor *nativeContainerBackgroundColor;
- 
-+@property (nonatomic, readonly) BOOL zoomPullDownDismissAllowed;
-+
- @end
- 
- #if defined(__cplusplus)
 diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.mm b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-index 5da1196..8f58771 100644
+index 5da1196..12ddbdc 100644
 --- a/node_modules/react-native-screens/ios/RNSScreenStack.mm
 +++ b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-@@ -1,4 +1,5 @@
- #import "RNSScreenStack.h"
-+#import <QuartzCore/QuartzCore.h>
- #import <React/RCTConversions.h>
- #import <React/RCTFabricComponentsPlugins.h>
- #import <React/RCTFabricSurface.h>
-@@ -251,6 +252,14 @@ @interface RNSPanGestureRecognizer : UIPanGestureRecognizer
- 
- @implementation RNSPanGestureRecognizer
- @end
-+
-+// Squirmy: fallback pull-down recognizer for zoomed pages when UIKit's own
-+// _UIContentSwipeDismissGestureRecognizer rejects fast or slightly angled thumb pulls.
-+@interface RNSZoomPullDownGestureRecognizer : UIPanGestureRecognizer
-+@end
-+
-+@implementation RNSZoomPullDownGestureRecognizer
-+@end
- #endif
- 
- @implementation RNSScreenStackView {
-@@ -258,6 +267,17 @@ @implementation RNSScreenStackView {
+@@ -258,6 +258,7 @@ @implementation RNSScreenStackView {
    NSMutableArray<RNSScreenView *> *_reactSubviews;
    BOOL _invalidated;
    BOOL _isFullWidthSwipingWithPanGesture; // used only for content swipe with RNSPanGestureRecognizer
-+  __weak UIViewController *_zoomSwipeScreen;
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+  __weak UIViewController *_zoomPullScreen;
-+  __weak UIScrollView *_zoomPullScrollView;
-+  __weak UIScrollView *_zoomPullTrackedScrollView;
-+  NSTimer *_zoomPullDecelTimer;
-+  CFTimeInterval _zoomPullReturnedToTopAt;
-+  BOOL _zoomPullScrollReturning;
-+  BOOL _zoomPullEligible;
-+  BOOL _zoomPullPopped;
-+#endif
++  BOOL _isPullDownDismissing;
    RNSPercentDrivenInteractiveTransition *_interactionController;
    __weak RNSScreenStackManager *_manager;
    BOOL _updateScheduled;
-@@ -292,6 +312,7 @@ - (void)initCommonProps
-   _controller.delegate = self;
-   _nativeContainerBackgroundColor = nil;
- #if !TARGET_OS_TV && !TARGET_OS_VISION
-+  _zoomPullEligible = YES;
-   [self setupGestureHandlers];
- #endif
-   // we have to initialize viewControllers with a non empty array for
-@@ -301,6 +322,23 @@ - (void)initCommonProps
-   [_controller setViewControllers:@[ [UIViewController new] ]];
- }
- 
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+- (void)dealloc
-+{
-+  [_zoomPullDecelTimer invalidate];
-+  _zoomPullDecelTimer = nil;
-+}
-+#endif
-+
-+- (BOOL)zoomPullDownDismissAllowed
-+{
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+  return _zoomPullEligible;
-+#else
-+  return YES;
-+#endif
-+}
-+
- #pragma mark - helper methods
- 
- - (BOOL)shouldCancelDismissFromView:(RNSScreenView *)fromView toView:(RNSScreenView *)toView
-@@ -662,6 +700,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -662,6 +663,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
    finish();
  }
  
@@ -117,7 +41,7 @@ index 5da1196..8f58771 100644
  - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  {
    // when there is no change we return immediately
-@@ -681,6 +743,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -681,6 +706,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
    if (_controller.transitionCoordinator != nil) {
@@ -128,14 +52,20 @@ index 5da1196..8f58771 100644
      if (!_updateScheduled) {
        _updateScheduled = YES;
        __weak RNSScreenStackView *weakSelf = self;
-@@ -884,20 +950,19 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
-   return YES;
+@@ -854,7 +883,9 @@ - (void)layoutSubviews
+       // otherwise the screen will be just popped immediately due to no animation
+       ((operation == UINavigationControllerOperationPop && shouldCancelDismiss) || _isFullWidthSwipingWithPanGesture ||
+        [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation] || _customAnimation)) {
+-    return [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    RNSScreenStackAnimator *animator = [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    animator.isPullDown = _isFullWidthSwipingWithPanGesture && _isPullDownDismissing;
++    return animator;
+   }
+   return nil;
+ }
+@@ -885,23 +916,34 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
  #else
  
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return _zoomPullEligible && [self isZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer];
-+  }
-+
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
 -    // On iOS < 26, we have a custom full screen swipe recognizer that functions similarily
 -    // to interactiveContentPopGestureRecognizer introduced in iOS 26.
@@ -144,82 +74,118 @@ index 5da1196..8f58771 100644
 -    // for this one case only.
 -    if (@available(iOS 26, *)) {
 -      if (!customAnimationOnSwipePropSetAndSelectedAnimationIsCustom) {
--        return NO;
--      }
 +    // Squirmy: this recognizer is the full screen back swipe on iOS 26 too (see shouldReceivePressOrTouchEvent).
-+    // It starts only for a swipe toward the back, away from the edge, and not over something that scrolls back.
-+    if (topScreen.swipeDirection != RNSScreenSwipeDirectionVertical &&
-+        ![self isBackSwipe:(UIPanGestureRecognizer *)gestureRecognizer]) {
++    // For non-zoomed pushed pages it handles both a back swipe away from the edge and a pull-down from the top.
++    if (@available(iOS 18, *)) {
++      if (_controller.topViewController.preferredTransition != nil) {
++        _isPullDownDismissing = NO;
++        return NO;
++      }
++    }
++    if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++      _isPullDownDismissing = NO;
 +      return NO;
++    }
++    BOOL isPullDown = NO;
++    if (topScreen.swipeDirection != RNSScreenSwipeDirectionVertical) {
++      BOOL isBack = [self isBackSwipe:(UIPanGestureRecognizer *)gestureRecognizer];
++      isPullDown = !isBack && [self isPullDownSwipe:(UIPanGestureRecognizer *)gestureRecognizer];
++      if (!isBack && !isPullDown) {
+         return NO;
+       }
      }
  
      if ([self isInGestureResponseDistance:gestureRecognizer topScreen:topScreen]) {
 -      _isFullWidthSwipingWithPanGesture = YES;
++      _isPullDownDismissing = isPullDown;
        [self cancelTouchesInParent];
        return YES;
      }
-@@ -967,6 +1032,17 @@ - (void)setupGestureHandlers
-                                                                                     action:@selector(handleSwipe:)];
-   panRecognizer.delegate = self;
-   [self addGestureRecognizer:panRecognizer];
-+
-+  // Squirmy: UIKit's zoom dismissal gesture rejects fast flicks and thumb arcs past ~23 deg off vertical,
-+  // leaving the scroll view to rubber-band instead. This passive pan runs alongside it and pops with the
-+  // zoom transition only when the gesture began settled at the top and UIKit did not take over.
-+  RNSZoomPullDownGestureRecognizer *zoomPullDownRecognizer =
-+      [[RNSZoomPullDownGestureRecognizer alloc] initWithTarget:self action:@selector(handleZoomPullDown:)];
-+  zoomPullDownRecognizer.delegate = self;
-+  zoomPullDownRecognizer.cancelsTouchesInView = NO;
-+  zoomPullDownRecognizer.delaysTouchesBegan = NO;
-+  zoomPullDownRecognizer.delaysTouchesEnded = NO;
-+  [self addGestureRecognizer:zoomPullDownRecognizer];
- }
  
- - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
-@@ -997,6 +1073,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
++    _isPullDownDismissing = NO;
+     return NO;
+   }
+ 
+@@ -975,7 +1017,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+   float translation;
+   float velocity;
+   float distance;
+-  if (topScreen.swipeDirection == RNSScreenSwipeDirectionVertical) {
++  BOOL isPullDown = _isPullDownDismissing && [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]];
++  if (topScreen.swipeDirection == RNSScreenSwipeDirectionVertical || isPullDown) {
+     translation = [gestureRecognizer translationInView:gestureRecognizer.view].y;
+     velocity = [gestureRecognizer velocityInView:gestureRecognizer.view].y;
+     distance = gestureRecognizer.view.bounds.size.height;
+@@ -990,13 +1033,29 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+     }
+   }
+ 
+-  bool isInverted = topScreen.stackAnimation == RNSScreenStackAnimationSlideFromLeft;
++  bool isInverted = !isPullDown && topScreen.stackAnimation == RNSScreenStackAnimationSlideFromLeft;
+ 
+   float transitionProgress = (translation / distance);
+   transitionProgress = isInverted ? transitionProgress * -1 : transitionProgress;
++  if (isPullDown) {
++    transitionProgress = fmaxf(0.0f, fminf(1.0f, transitionProgress));
++  }
  
    switch (gestureRecognizer.state) {
      case UIGestureRecognizerStateBegan: {
-+      // Squirmy: UIKit drives its own interactive zoom at the edge and on pull-down.
-+      // For our full-screen pan, wait for a committed swipe and let UIKit animate the zoom back.
-+      UIViewController *top = _controller.topViewController;
 +      if (@available(iOS 18, *)) {
-+        if (top.preferredTransition != nil) {
-+          _zoomSwipeScreen = top;
++        if (_controller.topViewController.preferredTransition != nil) {
++          _isFullWidthSwipingWithPanGesture = NO;
++          _isPullDownDismissing = NO;
 +          break;
 +        }
++      }
++      if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++        _isFullWidthSwipingWithPanGesture = NO;
++        _isPullDownDismissing = NO;
++        break;
 +      }
 +      _isFullWidthSwipingWithPanGesture = [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]];
        _interactionController = [RNSPercentDrivenInteractiveTransition new];
        [_controller popViewControllerAnimated:YES];
        break;
-@@ -1008,7 +1094,10 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
-     }
+@@ -1009,13 +1068,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
  
      case UIGestureRecognizerStateCancelled: {
-+      _zoomSwipeScreen = nil;
        [_interactionController cancelInteractiveTransition];
 +      _interactionController = nil;
 +      _isFullWidthSwipingWithPanGesture = NO;
++      _isPullDownDismissing = NO;
        break;
      }
  
-@@ -1019,6 +1108,14 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+     case UIGestureRecognizerStateEnded: {
+       // values taken from
+       // https://github.com/react-navigation/react-navigation/blob/54739828598d7072c1bf7b369659e3682db3edc5/packages/stack/src/views/Stack/Card.tsx#L316
+-      float snapPoint = distance / 2;
++      float snapPoint = isPullDown ? distance * 0.35f : distance / 2;
        float gestureDistance = translation + velocity * 0.3;
        gestureDistance = isInverted ? gestureDistance * -1 : gestureDistance;
        BOOL shouldFinishTransition = gestureDistance > snapPoint;
-+      if (UIViewController *zoomScreen = _zoomSwipeScreen) {
-+        _zoomSwipeScreen = nil;
-+        // The screen may already have closed or another screen may have opened during the drag.
-+        if (shouldFinishTransition && _controller.topViewController == zoomScreen) {
-+          [_controller popViewControllerAnimated:YES];
-+        }
-+        break;
-+      }
-       if (shouldFinishTransition) {
-         [_interactionController finishInteractiveTransition];
-       } else {
-@@ -1142,6 +1239,232 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+@@ -1026,6 +1088,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+       }
+       _interactionController = nil;
+       _isFullWidthSwipingWithPanGesture = NO;
++      _isPullDownDismissing = NO;
+     }
+     default: {
+       break;
+@@ -1037,6 +1100,11 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+                          interactionControllerForAnimationController:
+                              (id<UIViewControllerAnimatedTransitioning>)animationController
+ {
++  // Squirmy: RNSPercentDrivenInteractiveTransition only drives RNSScreenStackAnimator.
++  // Handing it to a UIKit transition animator (such as _UIZoomTransitionController) traps in _startInterruptibleTransition:.
++  if (![animationController isKindOfClass:[RNSScreenStackAnimator class]]) {
++    return nil;
++  }
+   RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];
+   RNSScreenView *toView = [_controller.transitionCoordinator viewForKey:UITransitionContextToViewKey];
+   // we can intercept clicking back button here, we check reactSuperview since this method also fires when
+@@ -1142,6 +1210,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
  
  #if !TARGET_OS_TV && !TARGET_OS_VISION
  
@@ -277,12 +243,6 @@ index 5da1196..8f58771 100644
 +  return NO;
 +}
 +
-+static const CGFloat RNSZoomPullDownMinTranslation = 110;
-+static const CGFloat RNSZoomPullDownMinOverscroll = 48;
-+static const CGFloat RNSZoomPullDownFlickMinTranslation = 28;
-+static const CGFloat RNSZoomPullDownFlickSnapDistance = 140;
-+static const CFTimeInterval RNSZoomPullDownReturnCooldown = 0.25;
-+
 +// Squirmy: innermost vertically scrollable scroll view containing `point`, skipping horizontal-only rails.
 +- (nullable UIScrollView *)verticalScrollViewAtPoint:(CGPoint)point
 +{
@@ -303,59 +263,9 @@ index 5da1196..8f58771 100644
 +  return nil;
 +}
 +
-+- (BOOL)isScrollViewAtTop:(UIScrollView *)scrollView
-+{
-+  return scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 0.5;
-+}
-+
-+- (BOOL)isScrollViewSettledAtTop:(UIScrollView *)scrollView
-+{
-+  return fabs(scrollView.contentOffset.y - (-scrollView.adjustedContentInset.top)) <= 0.5;
-+}
-+
-+// Squirmy: keep pull-down dismissal disarmed while a scroll view that was scrolled down coasts or rebounds
-+// back to the top, then apply a brief cooldown once it rests at the top so rapid flicks back up never close.
-+- (void)watchZoomPullReturnToTop:(UIScrollView *)scrollView
-+{
-+  _zoomPullTrackedScrollView = scrollView;
-+  _zoomPullScrollReturning = YES;
-+  [_zoomPullDecelTimer invalidate];
-+  __weak RNSScreenStackView *weakSelf = self;
-+  _zoomPullDecelTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
-+                                                        repeats:YES
-+                                                          block:^(NSTimer *timer) {
-+                                                            RNSScreenStackView *strongSelf = weakSelf;
-+                                                            if (strongSelf == nil) {
-+                                                              [timer invalidate];
-+                                                              return;
-+                                                            }
-+                                                            UIScrollView *tracked = strongSelf->_zoomPullTrackedScrollView;
-+                                                            if (tracked == nil) {
-+                                                              [timer invalidate];
-+                                                              strongSelf->_zoomPullDecelTimer = nil;
-+                                                              strongSelf->_zoomPullScrollReturning = NO;
-+                                                              return;
-+                                                            }
-+                                                            if (!tracked.isDragging && !tracked.isDecelerating) {
-+                                                              if ([strongSelf isScrollViewSettledAtTop:tracked]) {
-+                                                                strongSelf->_zoomPullReturnedToTopAt = CACurrentMediaTime();
-+                                                                strongSelf->_zoomPullScrollReturning = NO;
-+                                                                [timer invalidate];
-+                                                                strongSelf->_zoomPullDecelTimer = nil;
-+                                                              } else if (![strongSelf isScrollViewAtTop:tracked]) {
-+                                                                // Came to rest still scrolled down; a subsequent drag
-+                                                                // starts below the top and re-arms this, while a status-bar
-+                                                                // scroll-to-top will not stay permanently blocked.
-+                                                                strongSelf->_zoomPullScrollReturning = NO;
-+                                                                [timer invalidate];
-+                                                                strongSelf->_zoomPullDecelTimer = nil;
-+                                                              }
-+                                                            }
-+                                                          }];
-+  [[NSRunLoop mainRunLoop] addTimer:_zoomPullDecelTimer forMode:NSRunLoopCommonModes];
-+}
-+
-+- (BOOL)isZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer
++// Squirmy: a pull-down dismissal on a non-zoomed pushed page moves down more than sideways,
++// starts away from the edge, and begins at the top of any vertical scroll view under the touch.
++- (BOOL)isPullDownSwipe:(UIPanGestureRecognizer *)gestureRecognizer
 +{
 +  UIView *view = gestureRecognizer.view;
 +  BOOL isRTL = _controller.view.semanticContentAttribute == UISemanticContentAttributeForceRightToLeft;
@@ -370,94 +280,50 @@ index 5da1196..8f58771 100644
 +  if (fromEdge < RNSBackSwipeEdgeWidth) {
 +    return NO;
 +  }
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    if ([self showsSwipeActions:scrollView depth:3]) {
++  UIScrollView *scrollView = [self verticalScrollViewAtPoint:start];
++  if (scrollView != nil) {
++    if (scrollView.refreshControl != nil || [self showsSwipeActions:scrollView depth:3]) {
++      return NO;
++    }
++    CGFloat topOffset = -scrollView.adjustedContentInset.top;
++    if (scrollView.contentOffset.y > topOffset + 0.5) {
++      return NO;
++    }
++    // Skip while a fast upward fling is actively rebounding from the top bounce so rapid scroll-up flicks don't close.
++    if (scrollView.isDecelerating && scrollView.contentOffset.y < topOffset - 0.5) {
 +      return NO;
 +    }
 +  }
 +  return YES;
 +}
 +
-+- (BOOL)canTriggerZoomPullDownPopForScreen:(UIViewController *)top
-+{
-+  id<UIViewControllerTransitionCoordinator> coordinator = _controller.transitionCoordinator;
-+  // Do not pop again if UIKit's native interactive zoom dismissal already started for `top`.
-+  // A push spring tail has `top` as the `to` controller, so pulling down right after opening still works.
-+  if (coordinator != nil &&
-+      [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey] == top) {
-+    return NO;
-+  }
-+  return _controller.topViewController == top;
-+}
-+
-+- (void)triggerZoomPullDownPopForScreen:(UIViewController *)top
-+{
-+  _zoomPullPopped = YES;
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    // Stop the scroll view's rubber-band drag cleanly before UIKit snapshots and animates the zoom back.
-+    scrollView.panGestureRecognizer.enabled = NO;
-+    scrollView.panGestureRecognizer.enabled = YES;
-+  }
-+  [_controller popViewControllerAnimated:YES];
-+}
-+
-+- (void)handleZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer
-+{
-+  CGPoint translation = [gestureRecognizer translationInView:self];
-+  CGPoint velocity = [gestureRecognizer velocityInView:self];
-+
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    if (scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 2.0) {
-+      _zoomPullEligible = NO;
-+      [self watchZoomPullReturnToTop:scrollView];
-+    }
-+  }
-+
-+  switch (gestureRecognizer.state) {
-+    case UIGestureRecognizerStateBegan:
-+      _zoomPullPopped = NO;
-+      break;
-+    case UIGestureRecognizerStateChanged: {
-+      UIViewController *top = _zoomPullScreen;
-+      if (!_zoomPullEligible || _zoomPullPopped || top == nil || ![self canTriggerZoomPullDownPopForScreen:top]) {
-+        return;
-+      }
-+      if (translation.y <= 0 || translation.y <= fabs(translation.x)) {
-+        return;
-+      }
-+      UIScrollView *scrollView = _zoomPullScrollView;
-+      CGFloat overscroll = scrollView != nil ? (-scrollView.adjustedContentInset.top) - scrollView.contentOffset.y
-+                                             : translation.y;
-+      if (translation.y >= RNSZoomPullDownMinTranslation && overscroll >= RNSZoomPullDownMinOverscroll) {
-+        [self triggerZoomPullDownPopForScreen:top];
-+      }
-+      break;
-+    }
-+    case UIGestureRecognizerStateEnded: {
-+      UIViewController *top = _zoomPullScreen;
-+      if (!_zoomPullEligible || _zoomPullPopped || top == nil || ![self canTriggerZoomPullDownPopForScreen:top]) {
-+        return;
-+      }
-+      if (translation.y >= RNSZoomPullDownFlickMinTranslation && translation.y > fabs(translation.x) &&
-+          (translation.y + velocity.y * 0.2) >= RNSZoomPullDownFlickSnapDistance) {
-+        [self triggerZoomPullDownPopForScreen:top];
-+      }
-+      break;
-+    }
-+    default:
-+      break;
-+  }
-+}
-+
  - (BOOL)isScrollViewPanGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  {
    // NOTE: This hack is required to restore native behavior of edge swipe (interactive pop gesture)
-@@ -1192,13 +1515,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+@@ -1187,18 +1363,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+   BOOL customAnimationOnSwipePropSetAndSelectedAnimationIsCustom =
+       topScreen.customAnimationOnSwipe && [RNSScreenStackAnimator isCustomAnimation:topScreen.stackAnimation];
+ 
++  // Squirmy: a page that zoomed open closes interactively with UIKit's own zoom gestures
++  // (edge swipe, full-screen right swipe, and pull-down from the top). Check both the JS top screen
++  // and UIKit's topViewController so a brief lag between them never lets RNSPanGestureRecognizer pop a zoomed page.
++  if (@available(iOS 18, *)) {
++    BOOL hasZoom = topScreen.controller.preferredTransition != nil ||
++        _controller.topViewController.preferredTransition != nil;
++    if (hasZoom &&
++        (gestureRecognizer == _controller.interactivePopGestureRecognizer ||
++         [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]])) {
++      return NO;
++    }
++  }
++
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(26_0)
+   if (@available(iOS 26, *)) {
      // On iOS 26, depending on whether custom animations are on, we select
      // either interactiveContentPopGestureRecognizer or RNSPanGestureRecognizer,
      // then we allow them to proceed iff full screen swipe is enabled.
-+    // Squirmy: use our full-screen pan so zoomed pages can close from the content area and
-+    // horizontal scroll views can hand off the back swipe when scrolled all the way back.
++    // Squirmy: use our full-screen pan for non-zoomed pushed pages so horizontal scroll views
++    // can hand off the back swipe when scrolled all the way back, and pull-down closes from the top.
      if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
 -      return customAnimationOnSwipePropSetAndSelectedAnimationIsCustom ? topScreen.isFullScreenSwipeEffectivelyEnabled
 -                                                                       : NO;
@@ -470,93 +336,18 @@ index 5da1196..8f58771 100644
      }
    } else {
      // We want to pass events to RNSPanGestureRecognizer iff full screen swipe is enabled.
-@@ -1213,23 +1536,85 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
-   }
- #endif // check for iOS >= 26
- 
-+  // Squirmy: a page that zoomed open closes from the edge with the zoom's own interactive dismissal.
-+  if (@available(iOS 18, *)) {
-+    if (gestureRecognizer == _controller.interactivePopGestureRecognizer &&
-+        topScreen.controller.preferredTransition != nil) {
-+      return NO;
-+    }
-+  }
-+
-   // RNSScreenEdgeGestureRecognizer || _UIParallaxTransitionPanGestureRecognizer
-   return YES;
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceivePress:(UIPress *)press;
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return NO;
-+  }
-   return [self gestureRecognizer:gestureRecognizer shouldReceivePressOrTouchEvent:press];
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch;
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    RNSScreenView *topScreen = _reactSubviews.lastObject;
-+    for (RNSScreenView *s in _reactSubviews.reverseObjectEnumerator) {
-+      if (s.activityState == RNSActivityStateOnTop) {
-+        topScreen = s;
-+        break;
-+      }
-+    }
-+    if (![topScreen isKindOfClass:[RNSScreenView class]] || !topScreen.gestureEnabled || _disableSwipeBack ||
-+        _controller.viewControllers.count < 2 || [topScreen isModal]) {
-+      _zoomPullEligible = NO;
-+      return NO;
-+    }
-+    if (@available(iOS 18, *)) {
-+      UIViewController *top = _controller.topViewController;
-+      if (top == nil || top.preferredTransition == nil) {
-+        _zoomPullEligible = YES;
-+        return NO;
-+      }
-+      UIScrollView *scrollView = [self verticalScrollViewAtPoint:[touch locationInView:self]];
-+      _zoomPullScreen = top;
-+      _zoomPullScrollView = scrollView;
-+      _zoomPullPopped = NO;
-+      if (scrollView != nil) {
-+        if (_zoomPullTrackedScrollView != scrollView) {
-+          [_zoomPullDecelTimer invalidate];
-+          _zoomPullDecelTimer = nil;
-+          _zoomPullTrackedScrollView = scrollView;
-+          _zoomPullScrollReturning = NO;
-+          _zoomPullReturnedToTopAt = 0;
-+        }
-+        CFTimeInterval now = CACurrentMediaTime();
-+        BOOL atTop = [self isScrollViewAtTop:scrollView];
-+        BOOL recentlyReturned =
-+            _zoomPullReturnedToTopAt > 0 && (now - _zoomPullReturnedToTopAt) < RNSZoomPullDownReturnCooldown;
-+        BOOL hasRefresh = scrollView.refreshControl != nil;
-+        if (!atTop) {
-+          [self watchZoomPullReturnToTop:scrollView];
-+        }
-+        _zoomPullEligible = atTop && !_zoomPullScrollReturning && !recentlyReturned && !hasRefresh;
-+      } else {
-+        _zoomPullEligible = YES;
-+      }
-+      return _zoomPullEligible;
-+    }
-+    _zoomPullEligible = YES;
-+    return NO;
-+  }
-   return [self gestureRecognizer:gestureRecognizer shouldReceivePressOrTouchEvent:touch];
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return YES;
-+  }
+@@ -1233,8 +1422,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]] &&
        [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
      RNSPanGestureRecognizer *panGestureRecognizer = (RNSPanGestureRecognizer *)gestureRecognizer;
-@@ -1251,6 +1636,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+-    BOOL isBackGesture = [panGestureRecognizer translationInView:panGestureRecognizer.view].x > 0 &&
+-        _controller.viewControllers.count > 1;
++    CGPoint t = [panGestureRecognizer translationInView:panGestureRecognizer.view];
++    BOOL isBackGesture = (t.x > 0 || t.y > 0) && _controller.viewControllers.count > 1;
+ 
+     if (otherGestureRecognizer.state == UIGestureRecognizerStateBegan ||
+         gestureRecognizer.state == UIGestureRecognizerStateBegan || isBackGesture) {
+@@ -1251,6 +1440,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
      shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
  {
@@ -568,7 +359,7 @@ index 5da1196..8f58771 100644
    if (@available(iOS 26, *)) {
      if (gestureRecognizer == _controller.interactiveContentPopGestureRecognizer &&
          [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
-@@ -1280,6 +1670,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1280,6 +1474,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    }
  #endif // check for iOS >= 26
  
@@ -582,6 +373,94 @@ index 5da1196..8f58771 100644
    // edge swipe to dismiss should take precedence over scrolling (both horizontally and vertically)
    return isEdgeSwipeGestureRecognizer && [self isScrollViewPanGestureRecognizer:otherGestureRecognizer];
  }
+diff --git a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
+index 0870f8d..b11320c 100644
+--- a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
++++ b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
+@@ -7,6 +7,9 @@
+ /// This property is filled whenever there is an ongoing animation and cleared on animation end.
+ @property (nonatomic, strong, nullable, readonly) UIViewPropertyAnimator *inFlightAnimator;
+ 
++/// Squirmy: whether this interactive pop slides the screen downward instead of sideways.
++@property (nonatomic) BOOL isPullDown;
++
+ - (nonnull instancetype)initWithOperation:(UINavigationControllerOperation)operation;
+ 
+ /// In case of interactive / interruptible transition (e.g. swipe back gesture) this method should return
+diff --git a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
+index 90792c3..c28023e 100644
+--- a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
++++ b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
+@@ -87,6 +87,11 @@ - (void)animateTransition:(id<UIViewControllerContextTransitioning>)transitionCo
+     if ([screen.reactSuperview isKindOfClass:[RNSScreenStackView class]] &&
+         ((RNSScreenStackView *)(screen.reactSuperview)).customAnimation) {
+       [self animateWithNoAnimation:transitionContext toVC:toViewController fromVC:fromViewController];
++    } else if (_operation == UINavigationControllerOperationPop && _isPullDown && transitionContext.isInteractive) {
++      [self animatePullDownWithShadowEnabled:screen.fullScreenSwipeShadowEnabled
++                           transitionContext:transitionContext
++                                        toVC:toViewController
++                                      fromVC:fromViewController];
+     } else if (screen.isFullScreenSwipeEffectivelyEnabled && transitionContext.isInteractive) {
+       // we are swiping with full width gesture
+       if (screen.customAnimationOnSwipe) {
+@@ -121,6 +126,57 @@ - (void)animationEnded:(BOOL)transitionCompleted
+ 
+ #pragma mark - Animation implementations
+ 
++- (void)animatePullDownWithShadowEnabled:(BOOL)shadowEnabled
++                       transitionContext:(id<UIViewControllerContextTransitioning>)transitionContext
++                                    toVC:(UIViewController *)toViewController
++                                  fromVC:(UIViewController *)fromViewController
++{
++  CGFloat containerHeight = transitionContext.containerView.bounds.size.height;
++  CGAffineTransform downTransform = CGAffineTransformMakeTranslation(0, containerHeight);
++
++  UIView *shadowView;
++  if (shadowEnabled) {
++    shadowView = [[UIView alloc] initWithFrame:fromViewController.view.frame];
++    shadowView.backgroundColor = [UIColor blackColor];
++  }
++
++  CGFloat priorCornerRadius = fromViewController.view.layer.cornerRadius;
++  CALayerCornerCurve priorCornerCurve = fromViewController.view.layer.cornerCurve;
++  BOOL priorClipsToBounds = fromViewController.view.clipsToBounds;
++  fromViewController.view.layer.cornerRadius = 34.0;
++  fromViewController.view.layer.cornerCurve = kCACornerCurveContinuous;
++  fromViewController.view.clipsToBounds = YES;
++
++  [[transitionContext containerView] insertSubview:toViewController.view belowSubview:fromViewController.view];
++  if (shadowView) {
++    [[transitionContext containerView] insertSubview:shadowView belowSubview:fromViewController.view];
++    shadowView.alpha = RNSShadowViewMaxAlpha;
++  }
++
++  UIViewPropertyAnimator *animator =
++      [[UIViewPropertyAnimator alloc] initWithDuration:[self transitionDuration:transitionContext]
++                                                 curve:UIViewAnimationCurveLinear
++                                            animations:^{
++                                              fromViewController.view.transform = downTransform;
++                                              if (shadowView) {
++                                                shadowView.alpha = 0.0;
++                                              }
++                                            }];
++
++  [animator addCompletion:^(UIViewAnimatingPosition finalPosition) {
++    if (shadowView) {
++      [shadowView removeFromSuperview];
++    }
++    fromViewController.view.transform = CGAffineTransformIdentity;
++    fromViewController.view.layer.cornerRadius = priorCornerRadius;
++    fromViewController.view.layer.cornerCurve = priorCornerCurve;
++    fromViewController.view.clipsToBounds = priorClipsToBounds;
++    [transitionContext completeTransition:![transitionContext transitionWasCancelled]];
++  }];
++  [animator setUserInteractionEnabled:YES];
++  _inFlightAnimator = animator;
++}
++
+ - (void)animateSimplePushWithShadowEnabled:(BOOL)shadowEnabled
+                          transitionContext:(id<UIViewControllerContextTransitioning>)transitionContext
+                                       toVC:(UIViewController *)toViewController
 diff --git a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm b/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm
 index b806d38..422dc3f 100644
 --- a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm

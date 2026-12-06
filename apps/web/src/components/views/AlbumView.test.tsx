@@ -1,5 +1,5 @@
 import { ApiError, songCountLabel } from '@squirmy/client-core'
-import type { AcquireResponse, AlbumDetail } from '@squirmy/contracts'
+import type { AcquirableFormat, AcquireResponse, AlbumAcquirableFormats, AlbumDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -33,6 +33,18 @@ const lp = {
 const remaster = {
   ...lp, id: '00000000-0000-4000-8000-000000000102:lossy', disambiguation: '2026 remaster', releaseDate: '2026-01-10', format: 'Digital Media',
   catalogNumber: null, ownedTrackCount: 4, quality: { tier: 'lossy' as const, codec: 'mp3', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
+}
+const acquireAction = 'Get another format…'
+const aac: AcquirableFormat = {
+  tier: 'lossy', quality: { tier: 'lossy', codec: 'aac', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
+  trackCount: 5, ownedTrackCount: 0, missingTrackCount: 5, inFlight: false,
+}
+const atmos: AcquirableFormat = {
+  ...aac, tier: 'dolby_atmos', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null },
+}
+const openFormats = async () => {
+  await userEvent.click(await albumMenuItem(acquireAction))
+  return within(await screen.findByRole('dialog', { name: 'Get another format' }))
 }
 
 describe('album page', () => {
@@ -104,53 +116,115 @@ describe('album page', () => {
     await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[1]!.id))
   })
 
-  describe('versions', () => {
-    it('requests Dolby Atmos from Versions and reloads the album', async () => {
+  describe('additional album formats', () => {
+    it('checks providers on demand and requests stereo for an Atmos-only album', async () => {
       const { services, api } = fakeServices()
-      const available = { ...blueHour, ownedVersions: [lp, remaster], dolbyAtmosAvailable: true }
-      api.catalog.album.mockResolvedValue(available)
+      const atmosphere = { ...atmos, ownedTrackCount: 5, missingTrackCount: 0 }
+      const lossless = {
+        ...aac, tier: 'lossless' as const, label: 'CD-quality FLAC', ownedTrackCount: 1, missingTrackCount: 4, inFlight: true,
+        quality: { tier: 'lossless' as const, codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null },
+      }
+      api.catalog.album.mockResolvedValue({
+        ...blueHour, ownedVersions: [{ ...lp, id: lp.id.replace('hi_res_lossless', 'dolby_atmos'), quality: atmos.quality }], canAcquireFormats: true,
+      })
+      let listFormats!: (response: AlbumAcquirableFormats) => void
+      api.acquisition.albumFormats.mockReturnValueOnce(new Promise(resolve => { listFormats = resolve }))
+      const items = [aac, atmosphere, lossless]
+      api.acquisition.albumFormats.mockResolvedValue({ albumId: blueHour.id, items: [{ ...aac, inFlight: true }, atmosphere, lossless] })
       let finish!: (response: AcquireResponse) => void
       api.acquisition.acquireAlbum.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
-      const action = screen.getByRole('menuitem', { name: 'Get Dolby Atmos' })
-      expect(Array.from(screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(action)
-      await userEvent.click(action)
-      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', spatial: 'dolby_atmos' })
-      expect(await screen.findByText('Fetching Dolby Atmos…')).toBeInTheDocument()
+      await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+      const dialog = await openFormats()
+      expect(dialog.getByRole('status')).toHaveTextContent('Checking available formats…')
+      expect(api.acquisition.albumFormats).toHaveBeenCalledWith(blueHour.id)
+      listFormats({ albumId: blueHour.id, items })
+      const stereo = await dialog.findByRole('button', { name: 'AAC · 320 kbps 5 songs' })
+      expect(dialog.getByRole('button', { name: 'Dolby Atmos · E-AC-3 On server' })).toBeDisabled()
+      expect(dialog.getByRole('button', { name: 'CD-quality FLAC Fetching…' })).toBeDisabled()
+      expect(api.acquisition.acquireAlbum).not.toHaveBeenCalled()
+      await userEvent.click(stereo)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', tier: 'lossy' })
+      expect(await screen.findByText('Fetching AAC · 320 kbps…')).toHaveAttribute('role', 'status')
 
-      api.catalog.album.mockResolvedValue({ ...available, dolbyAtmosAvailable: false })
+      const pending = await openFormats()
+      expect(pending.getByRole('button', { name: 'AAC · 320 kbps 5 songs' })).toBeDisabled()
       finish({ items: [] })
-      expect(await screen.findByText('Dolby Atmos requested.')).toBeInTheDocument()
       await waitFor(() => expect(api.catalog.album).toHaveBeenCalledTimes(2))
-      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
-      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+      expect(await pending.findByRole('button', { name: 'AAC · 320 kbps Fetching…' })).toBeDisabled()
+      expect(api.acquisition.albumFormats).toHaveBeenCalledTimes(2)
+      await userEvent.click(pending.getByRole('button', { name: 'Close' }))
+      expect(await screen.findByText('AAC · 320 kbps requested.')).toHaveAttribute('role', 'status')
+    })
+
+    it('requests Dolby Atmos from the bottom of Versions', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], canAcquireFormats: true })
+      api.acquisition.albumFormats.mockResolvedValue({ albumId: blueHour.id, items: [{ ...atmos, ownedTrackCount: 1, missingTrackCount: 4 }] })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
+      const action = screen.getByRole('menuitem', { name: acquireAction })
+      expect(Array.from(screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(action)
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+      await userEvent.click(action)
+      await userEvent.click(await screen.findByRole('button', { name: 'Dolby Atmos · E-AC-3 4 songs to fetch' }))
+      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', tier: 'dolby_atmos' })
+      expect(await screen.findByText('Dolby Atmos · E-AC-3 requested.')).toHaveAttribute('role', 'status')
+    })
+
+    it('lets the user retry a failed lookup and explains when no formats are offered', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, canAcquireFormats: true })
+      api.acquisition.albumFormats.mockRejectedValueOnce(new Error('Lookup failed'))
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      const dialog = await openFormats()
+      expect(await dialog.findByRole('alert')).toHaveTextContent('Couldn’t check available formats.')
+      await userEvent.click(dialog.getByRole('button', { name: 'Retry' }))
+      expect(await dialog.findByText('No additional formats are available from your providers for this album.')).toBeInTheDocument()
+      expect(api.acquisition.albumFormats).toHaveBeenCalledTimes(2)
+      expect(api.acquisition.acquireAlbum).not.toHaveBeenCalled()
     })
 
     it.each([
-      [404, 'not_available', 'Dolby Atmos isn’t available for this album.'],
-      [409, 'already_available', 'Dolby Atmos is already on the server.'],
-    ])('reports %s %s after requesting Dolby Atmos from the overflow menu', async (status, code, message) => {
+      [404, 'not_available', 'AAC · 320 kbps isn’t available for this album.'],
+      [409, 'already_available', 'AAC · 320 kbps is already on the server.'],
+      [500, 'acquisition_failed', 'Couldn’t fetch AAC · 320 kbps. Server response'],
+    ])('reports %s %s after requesting a format', async (status, code, message) => {
       const { services, api } = fakeServices()
-      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], dolbyAtmosAvailable: true })
+      api.catalog.album.mockResolvedValue({ ...blueHour, canAcquireFormats: true })
+      api.acquisition.albumFormats.mockResolvedValue({ albumId: blueHour.id, items: [aac] })
       api.acquisition.acquireAlbum.mockRejectedValueOnce(new ApiError(status, code, 'Server response'))
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      await userEvent.click(await albumMenuItem('Get Dolby Atmos'))
-      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', spatial: 'dolby_atmos' })
+      const dialog = await openFormats()
+      await userEvent.click(await dialog.findByRole('button', { name: /AAC · 320 kbps/ }))
       expect(await screen.findByText(message)).toHaveAttribute('role', 'status')
     })
 
-    it('hides Dolby Atmos requests from viewers who cannot fetch', async () => {
+    it('hides the action in both menus for viewers who cannot fetch', async () => {
       const { services, api } = fakeServices({ user: robin })
-      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], dolbyAtmosAvailable: true })
+      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], canAcquireFormats: true })
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
-      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: acquireAction })).not.toBeInTheDocument()
       await userEvent.keyboard('{Escape}')
       await userEvent.click(screen.getByRole('button', { name: 'More options' }))
-      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: acquireAction })).not.toBeInTheDocument()
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
     })
 
+    it.each([false, undefined])('requires the format capability (%s)', async canAcquireFormats => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, canAcquireFormats, dolbyAtmosAvailable: true })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+      expect(screen.queryByRole('menuitem', { name: acquireAction })).not.toBeInTheDocument()
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('versions', () => {
     it('shows no Versions control for one copy', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })

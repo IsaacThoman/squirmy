@@ -276,17 +276,29 @@ describe('providers admin', () => {
     expect(within(requests).getByText('Failed')).toBeInTheDocument()
   })
 
-  it('saves the Dolby Atmos policy and labels spatial requests', async () => {
-    const props = renderProviders({ jobs: [job, { ...job, id: id(4), spatial: 'dolby_atmos' }] })
+  it('saves the Dolby Atmos policy', async () => {
+    const props = renderProviders()
     const toggle = screen.getByRole('switch', { name: 'Also fetch Dolby Atmos' })
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     expect(props.onSavePolicy).toHaveBeenCalledWith({ fetchDolbyAtmos: true })
+  })
 
+  it('labels requests by tier and supports older job records', () => {
+    renderProviders({ jobs: [
+      job,
+      { ...job, id: id(4), tier: 'dolby_atmos' },
+      { ...job, id: id(5), tier: 'lossless' },
+      { ...job, id: id(6), tier: 'lossy' },
+      { ...job, id: id(7), tier: 'hi_res_lossless' },
+      { ...job, id: id(8), tier: null, spatial: 'dolby_atmos' },
+    ] })
     const requests = screen.getByRole('list', { name: 'Requests' })
-    const [stereo, spatial] = within(requests).getAllByRole('listitem')
-    expect(stereo).not.toHaveTextContent('Dolby Atmos')
-    expect(spatial).toHaveTextContent('Dolby Atmos')
+    const rows = within(requests).getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('Song · Shelf')
+    for (const [index, label] of ['Dolby Atmos', 'Lossless', 'Lossy', 'Hi-Res Lossless', 'Dolby Atmos'].entries()) {
+      expect(rows[index + 1]).toHaveTextContent(`Song · ${label} · Shelf`)
+    }
   })
 
   it('saves the delivery address, and empties it back to automatic', async () => {
