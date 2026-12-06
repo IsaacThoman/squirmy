@@ -11,6 +11,7 @@ struct BrowseDestination: View {
     case .artistSongs(let id): ArtistSongsView(id: id)
     case .artistReleases(let id, let key): ArtistReleasesView(id: id, key: key)
     case .similarArtists(let id): SimilarArtistsView(id: id)
+    case .similarSongs(let seed, let id): MixView(source: .similar(seed, id))
     case .downloadedSongs: DownloadedSongsView()
     }
   }
