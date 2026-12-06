@@ -3,7 +3,7 @@ import type { StreamQuality } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import { Alert } from 'react-native';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
-import { albumCollection, artistCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
+import { albumCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
 import { usePageLinks } from '../library/links';
 import { tapFeedback } from '../library/shared';
 import { useDownloadActions, useDownloadManager, useDownloadsSummary } from './DownloadsProvider';
@@ -57,9 +57,8 @@ export function useDownloadsScreen() {
     const download = manager?.collection(row.id);
     if (!download) return null;
     const collection = row.kind === 'album' && row.album ? albumCollection({ ...row.album }, link)
-      : row.kind === 'artist' && row.artist ? artistCollection({ ...row.artist, id: row.id.slice('artist:'.length) }, link)
       : row.kind === 'playlist' && row.playlist ? playlistCollection(row.playlist, link) : likedCollection(link);
-    const detail = row.kind === 'artist' && !download.total ? 'No songs available' : download.state === 'done' ? `${count(download.total)} · ${formatBytes(download.bytes)}` : downloadStatus(download).text;
+    const detail = download.state === 'done' ? `${count(download.total)} · ${formatBytes(download.bytes)}` : downloadStatus(download).text;
     return {
       id: row.id, collection, title: row.title, failed: download.state === 'failed',
       subtitle: [row.kind === 'album' ? row.subtitle : null, row.gone ? 'No longer on the server' : null, detail].filter(Boolean).join(' · '),
@@ -110,7 +109,6 @@ export function useDownloadsScreen() {
     device,
     status,
     albums: items(['album']),
-    artists: items(['artist']),
     playlists: items(['liked', 'playlist']),
     songs,
     settings,
