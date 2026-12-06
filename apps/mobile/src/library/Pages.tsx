@@ -16,15 +16,15 @@ import { useArtworkImage } from '../data/artwork';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
-import { appearsOnKey, artistPlaceholder, isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
+import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
 import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
 import {
-  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedArtist, useDownloadedLikes, useDownloadedPlaylist,
+  useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist,
 } from '../downloads/DownloadsProvider';
-import { albumCollectionId, artistCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
+import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
@@ -893,35 +893,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const { offline, viewer } = useAvailabilityFlags();
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
-  const starts = useStartGuard();
-  const kept = useDownloadedArtist(id);
-  const download = useDownloadActions();
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const saved = kept && (!artist.data || artist.isPlaceholderData || offline);
-  const data = saved ? { ...artistPlaceholder(kept.artist), liked: kept.artist.liked ?? false, ...artist.data, topTracks: kept.tracks } : artist.data;
-  const title = data?.name ?? '';
+  const data = artist.data;
   const liked = useLiked('artist', id, data?.liked);
-  const placeholder = artist.isPlaceholderData && !saved;
+  const placeholder = artist.isPlaceholderData;
   const blocked = Boolean(data?.blocked) || isArtistBlocked(id, viewer);
-  const startDownload = () => {
-    setDownloadError(null);
-    starts.run('download', () => download.artist(id).then(started => {
-      if (!started) {
-        const message = 'No songs by this artist are available to download.';
-        setDownloadError(message);
-        announce(message);
-      }
-    }, () => {
-      const message = 'Couldn’t load songs to download. Try again.';
-      setDownloadError(message);
-      announce(message);
-    }));
-  };
-  const hasOwnedMusic = Boolean(!placeholder && !blocked && data && (data.inLibrary || data.ownedReleaseCount
-    || data.topTracks.some(track => track.availability === 'server')
-    || data.sections.some(section => section.key === appearsOnKey && (section.total > section.items.length || section.items.some(album => album.ownedTrackCount > 0)))));
-  const control = useDownloadControl(artistCollectionId(id), title, hasOwnedMusic, startDownload, { removeOnFailure: true });
-  const startingDownload = starts.pending('download');
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
   const top = data.topTracks;
   const context: PlaybackContext = { type: 'artist', id: data.id, title: data.name };
@@ -945,10 +920,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     details={[releases ? { text: releases } : null]}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
     info={artistFacts(data, { blocked, placeholder, viewer })}
-    download={control.line}
-    status={downloadError && !kept ? <FailureLine message={downloadError} /> : undefined}
     nav={[
-      !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
       // The heart saves (follows) the artist, which puts it in the library. The placeholder
       // does not know whether the artist is saved.
       !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
@@ -956,14 +928,9 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     ]}
     onBack={onBack} onScrollBegin={scrolled ? undefined : () => setScrolled(true)} bottomInset={bottomInset}>
     {blocked && <BlockedArtistBanner name={data.name} onUnblock={() => void setArtistBlocked(data.id, false, data.name)} />}
-    {kept && !saved && kept.tracks.length > 0 && <TrackSection title="Downloaded Songs"
-      onSeeAll={kept.tracks.length > songLimit ? () => onOpen(link('songs', `downloaded-artist~${id}`)) : undefined}>
-      <SongList tracks={kept.tracks.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} onTrackMenu={track => onTrackMenu(track)}
-        context={context} onPlay={start => actions.playTracks(kept.tracks, { start, context })} onContinue={start => actions.continueFrom(kept.tracks, start, context)} />
-    </TrackSection>}
     {/* Opened from a tile, the header is the tile's; rows stand in for the top songs until the page loads. */}
     {placeholder ? <TrackSection title="Top Songs"><SkeletonRows count={songLimit} /></TrackSection>
-      : <ArtistBody artist={data} blocked={blocked} downloadedId={saved ? id : undefined} settled={settled} link={link} onOpen={onOpen}
+      : <ArtistBody artist={data} blocked={blocked} settled={settled} link={link} onOpen={onOpen}
         context={context} onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
   </DetailPage>;
 }
@@ -973,8 +940,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
  * artists, then About. Each rail stops at `railLimit` tiles, with "See all" for the rest: a
  * long discography (thousands of releases for a composer) mounted in full froze the app.
  */
-function ArtistBody({ artist, blocked, downloadedId, settled, link, onOpen, context, onPlay, onTrackMenu }: {
-  downloadedId?: string; artist: ArtistDetail; blocked: boolean; context: PlaybackContext; onPlay: (start: number) => void;
+function ArtistBody({ artist, blocked, settled, link, onOpen, context, onPlay, onTrackMenu }: {
+  artist: ArtistDetail; blocked: boolean; context: PlaybackContext; onPlay: (start: number) => void;
   /**
    * The push has landed: until then only the top songs and the first rail (the first screen) are
    * drawn, and the other rails, similar artists and About follow.
@@ -987,8 +954,8 @@ function ArtistBody({ artist, blocked, downloadedId, settled, link, onOpen, cont
   const groups = useMemo(() => releaseGroups(artist), [artist]);
   const prefetchVisible = useVisiblePrefetch(settled);
   return <>
-    {top.length > 0 && <TrackSection title={downloadedId ? 'Downloaded Songs' : 'Top Songs'}
-      onSeeAll={top.length > songLimit ? () => onOpen(link('songs', downloadedId ? `downloaded-artist~${downloadedId}` : songsId('top', artist.id))) : undefined}>
+    {top.length > 0 && <TrackSection title="Top Songs"
+      onSeeAll={top.length > songLimit ? () => onOpen(link('songs', songsId('top', artist.id))) : undefined}>
       <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} context={context} onPlay={onPlay}
         onContinue={start => actions.continueFrom(top, start, context)} onTrackMenu={track => onTrackMenu(track)} />
     </TrackSection>}
@@ -1084,21 +1051,10 @@ export function ReleasesScreen({ id, onBack, link, bottomInset = 155 }: PageProp
 /** Every song of a section that shows only its first few (an artist's top songs, or a Home row), or a mix's. */
 export function SongsScreen(props: PageProps) {
   const [source, ref] = splitId(props.id);
-  if (source === 'downloaded-artist') return <DownloadedArtistSongs artistId={ref} props={props} />;
   if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixScreen seed={seed} props={props} />;
   return source === 'home' ? <HomeSongsScreen sectionId={ref} props={props} /> : <TopSongsScreen artistId={ref} props={props} />;
-}
-
-function DownloadedArtistSongs({ artistId, props }: { artistId: string; props: PageProps }) {
-  const kept = useDownloadedArtist(artistId);
-  if (!kept) return <CollectionGridPage title="Downloaded Songs" sections={[]} onBack={props.onBack} bottomInset={props.bottomInset ?? 155}
-    header={<EmptyState icon="arrow.down.circle" title="No songs downloaded" description="Download the artist again to keep their songs on this device." />} />;
-  const { artist, tracks } = kept;
-  return <TrackListPage item={artistCollection(artist, props.link)} title="Downloaded Songs" info={artist.name} tracks={tracks}
-    context={{ type: 'artist', id: artist.id, title: artist.name }} loadMore={noop} loadingMore={false}
-    empty={{ title: 'No songs downloaded', description: 'Songs show up here as they download.' }} props={props} />;
 }
 
 function SavedMixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
