@@ -15,7 +15,7 @@ const provider: AcquisitionProvider = {
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0,
 }
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, fetchDolbyAtmos: false, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
   status: 'failed', error: 'The provider failed: gone', importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
@@ -274,6 +274,19 @@ describe('providers admin', () => {
     const requests = screen.getByRole('list', { name: 'Requests' })
     expect(within(requests).getByText('The provider failed: gone')).toBeInTheDocument()
     expect(within(requests).getByText('Failed')).toBeInTheDocument()
+  })
+
+  it('saves the Dolby Atmos policy and labels spatial requests', async () => {
+    const props = renderProviders({ jobs: [job, { ...job, id: id(4), spatial: 'dolby_atmos' }] })
+    const toggle = screen.getByRole('switch', { name: 'Also fetch Dolby Atmos' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ fetchDolbyAtmos: true })
+
+    const requests = screen.getByRole('list', { name: 'Requests' })
+    const [stereo, spatial] = within(requests).getAllByRole('listitem')
+    expect(stereo).not.toHaveTextContent('Dolby Atmos')
+    expect(spatial).toHaveTextContent('Dolby Atmos')
   })
 
   it('saves the delivery address, and empties it back to automatic', async () => {
