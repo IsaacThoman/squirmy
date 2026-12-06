@@ -1142,7 +1142,7 @@ export const mixes = pgTable('mixes', {
 export const similarMixes = pgTable('similar_mixes', {
   id: id(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  seedType: text('seed_type').$type<'track' | 'album'>().notNull(),
+  seedType: text('seed_type').$type<'track' | 'album' | 'artist'>().notNull(),
   seedId: uuid('seed_id').notNull(),
   artistIds: uuid('artist_ids').array().notNull(),
   tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
