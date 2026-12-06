@@ -1,4 +1,4 @@
-import { albumTypeLabel, isArtistBlocked, plural } from '@squirmy/client-core';
+import { albumTypeLabel, canFetch, isArtistBlocked, plural } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -31,6 +31,7 @@ import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from '../../library/pageIds';
 import { releaseTile } from '../../library/releaseTile';
+import { similarSongsId } from '../../library/similarSongs';
 import { SeeAllTile } from './SeeAllTile';
 
 /** Where the name sits over the artist's picture, as the system's music app sets it. */
@@ -96,6 +97,9 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
           {playable && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" onPress={() => play(true)} />}
           {!placeholder && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined}
             accessibilityLabel={heart.label} onPress={() => setLiked('artist', artist.id, !liked, artist.name)} />}
+          {!placeholder && !offline && !blocked && (playable || artist.ownedReleaseCount > 0 || (canFetch(viewer) && artist.releaseCount > 0)) && (
+            <SystemButton icon="waveform" accessibilityLabel="Similar songs" onPress={() => open('songs', similarSongsId('artist', artist.id))} />
+          )}
           {!placeholder && !offline && !blocked && (
             <SystemButton icon="nosign" accessibilityLabel={`Block ${artist.name}`} onPress={() => void setArtistBlocked(artist.id, true, artist.name)} />
           )}

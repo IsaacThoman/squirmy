@@ -93,7 +93,7 @@ export function HomeScreen() {
             return <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
           }} />;
       }
-      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} onSeeAll={seeAll} />;
+      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} mix={section.mix} onSeeAll={seeAll} />;
       return null;
     })}
     {home.isFetching && !home.isLoading ? null : <View style={styles.end} />}
@@ -101,11 +101,12 @@ export function HomeScreen() {
 }
 
 /** Songs as covers: choosing one plays the shelf from it. A long one ends with See all, its page with Play and Shuffle. */
-function SongShelf({ title, id, tracks, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; onSeeAll?: () => void }) {
+function SongShelf({ title, id, tracks, mix, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; mix?: Extract<HomeSection, { kind: 'tracks' }>['mix']; onSeeAll?: () => void }) {
   const actions = usePlaybackActions();
+  const context = mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title };
   return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={track => track?.id ?? 'see-all'}
     render={(track, index) => track
-      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context: { type: 'other', id, title } })} />
+      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />} />;
 }
 

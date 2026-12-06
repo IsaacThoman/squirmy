@@ -63,7 +63,8 @@ export function albumCollection(album: AlbumSummary, link: Link, subtitle = albu
 /** An artist as a tile. Never gray online: an artist's page lists their music whether or not it is in the library. */
 export function artistCollection(artist: ArtistSummary, link: Link): Collection {
   return {
-    key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id), artwork: artist.image, round: true,
+    key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id),
+    similarSongsHref: link('songs', similarSongsId('artist', artist.id)), artwork: artist.image, round: true,
     preview: { kind: 'artist', summary: artist },
   };
 }

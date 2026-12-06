@@ -19,7 +19,9 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
   const actions = usePlaybackActions();
   const items = useMemo(() => homeRailItems(section, link), [link, section]);
   const tracks = useMemo(() => section.kind === 'tracks' ? section.tracks.slice(0, homeSongLimit) : [], [section]);
-  const context = { type: 'other' as const, id: section.id, title: section.title };
+  const context = section.kind === 'tracks' && section.mix
+    ? { type: 'mix' as const, id: section.mix.id, title: section.mix.name }
+    : { type: 'other' as const, id: section.id, title: section.title };
   return <View style={styles.homeSection}>
     {homeSectionTitled(section) && <SectionTitle title={section.title} onPress={homeSeeAllPress(section, { link, onOpen }, tapFeedback)} />}
     {section.kind !== 'tracks' && <CollectionRail items={items} size={homeRailSize(section)} />}

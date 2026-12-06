@@ -9,7 +9,7 @@ import { splitId } from '../library/pageIds';
 import { usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
-  radio: { trackMix: vi.fn(), albumMix: vi.fn() },
+  radio: { trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
   catalog: { lyrics: vi.fn(), album: vi.fn() },
   prime: vi.fn(),
 }));
@@ -40,7 +40,7 @@ function renderMix(client: QueryClient, seed: MixSeed) {
 describe('useSimilarMix', () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it.each([['track', 't1', 'trackMix'], ['album', 'a1', 'albumMix']] as const)(
+  it.each([['track', 't1', 'trackMix'], ['album', 'a1', 'albumMix'], ['artist', 'ar1', 'artistMix']] as const)(
     'loads a %s seed and caches its mix by both seed and playback id',
     async (type, id, endpoint) => {
       const client = new QueryClient();
