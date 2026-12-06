@@ -2,9 +2,10 @@ import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixD
 import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
+import MaskedViewClass from '@react-native-masked-view/masked-view';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from 'react';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View, type ViewProps } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue,
 } from 'react-native-reanimated';
@@ -69,6 +70,9 @@ import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled, useTransitionStarted } from './useSettled';
+
+/** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
+const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
 
 const albumNavSize = 44;
 const navActionGap = 10;
@@ -224,7 +228,7 @@ function DetailPageContent({
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      fade={backdropColors.color} scrollOffset={scrollOffset} />
+      scrim={backdropColors.top} scrollOffset={scrollOffset} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
@@ -283,19 +287,24 @@ function DetailPageContent({
   </View>;
 }
 
-/** A banner's height: nearly square on a phone, a wide strip on iPad. */
+/** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */
 function heroBannerHeight(width: number): number {
-  return Math.round(Math.min(width * 0.92, 460));
+  return Math.round(Math.min(width * 1.12, 480));
 }
+
+/** The banner's picture fades out over its lower part, onto the page's blurred colours. */
+const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'], locations: [0, 0.52, 0.8, 1] } as const;
 
 /**
  * An artist's picture across the page, under the status bar and the floating buttons, with the
- * name over its foot. Its top is tinted with the page's colour so the status bar and the buttons
- * read over any picture, and its foot fades into the page. Pulled down past the top, the picture
- * grows to fill the gap, its foot staying under the name. `dim`: faded as a blocked artist's tiles are.
+ * name over its foot. Its top is tinted with `scrim`, the colour along the top of the page's
+ * backdrop, so the status bar and the buttons read over any picture. Its foot fades out (a mask,
+ * not a colour), so the page's blurred colours (`ArtworkBackdrop`, as an album page's) show
+ * through under the name. Pulled down past the top, the picture grows to fill the gap, its foot
+ * staying under the name. `dim`: faded as a blocked artist's tiles are.
  */
-function HeroBanner({ artwork, dim, title, width, height, top, fade, scrollOffset }: {
-  artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; fade: string; scrollOffset: SharedValue<number>;
+function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset }: {
+  artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; scrim: string; scrollOffset: SharedValue<number>;
 }) {
   const styles = useStyles();
   const image = useArtworkImage(artwork, Math.max(width, height));
@@ -305,15 +314,17 @@ function HeroBanner({ artwork, dim, title, width, height, top, fade, scrollOffse
   });
   return <View style={{ width, height }}>
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch]}>
-      {/* The tile's picture zooms into the banner and back. */}
-      <ZoomTarget style={StyleSheet.absoluteFill}>
-        {image && <Image source={image.source} placeholder={image.placeholder} placeholderContentFit="cover" contentFit="cover"
-          // A portrait's face is usually above its middle.
-          contentPosition={{ top: '30%', left: '50%' }} cachePolicy="memory-disk" recyclingKey={artwork.id} transition={120}
-          accessible={false} style={[StyleSheet.absoluteFill, dim && { opacity: unavailableOpacity }]} />}
-      </ZoomTarget>
-      <LinearGradient colors={[`${fade}99`, `${fade}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
-      <LinearGradient colors={[`${fade}00`, fade]} locations={[0.4, 1]} style={StyleSheet.absoluteFill} />
+      <MaskedView style={StyleSheet.absoluteFill}
+        maskElement={<LinearGradient colors={bannerFade.colors} locations={bannerFade.locations} style={StyleSheet.absoluteFill} />}>
+        {/* The tile's picture zooms into the banner and back. */}
+        <ZoomTarget style={StyleSheet.absoluteFill}>
+          {image && <Image source={image.source} placeholder={image.placeholder} placeholderContentFit="cover" contentFit="cover"
+            // A portrait's face is usually above its middle.
+            contentPosition={{ top: '30%', left: '50%' }} cachePolicy="memory-disk" recyclingKey={artwork.id} transition={120}
+            accessible={false} style={[StyleSheet.absoluteFill, dim && { opacity: unavailableOpacity }]} />}
+        </ZoomTarget>
+        <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
+      </MaskedView>
     </Animated.View>
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
   </View>;
@@ -934,8 +945,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const releases = placeholder ? null : releaseSummary(data);
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
   return <DetailPage item={{ ...artistCollection(data, link), dim: blocked }} tint={null} title={data.name}
-    // The page is the picture's colour, flat (no blurred copy of the picture), so the banner's foot fades into it.
-    backdrop={data.image ? { ...data.image, thumbhash: null } : null} hero
+    // On the picture's blurred colours, as an album page is on its cover's; the banner's foot fades into them.
+    backdrop={data.image ?? null} hero
     details={[releases ? { text: releases } : null]}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
     info={artistFacts(data, { blocked, placeholder, viewer })}
