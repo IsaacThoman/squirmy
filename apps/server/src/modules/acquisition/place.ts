@@ -411,7 +411,7 @@ export async function placeDelivery(job: Job, options: PlaceOptions = {}): Promi
         }
         if (holding.length === 0) return null
         const extraFileIds = albumId === home ? extras.filter((id) => now.some((row) => row.id === id && mine(row) && row.matchSource !== 'request')) : []
-        return placeFiles(tx, { albumId, files: holding, extraFileIds, redirect: options.redirect, sameAlbumIds: replaced.get(albumId) })
+        return placeFiles(tx, { albumId, files: holding, extraFileIds, redirect: options.redirect ?? true, sameAlbumIds: replaced.get(albumId) })
       })
       if (!result) continue
       outcome.placed.push(...result.changedFileIds)
