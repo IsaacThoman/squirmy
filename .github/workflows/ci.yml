@@ -154,24 +154,6 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
-  # Coolify deploys every push to main without waiting for this workflow, so a red main is
-  # already running on the test environment. Say so where the owner gets notified.
-  deployed-red:
-    name: Report a failing main
-    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [checks, test, image]
-    runs-on: ubuntu-24.04
-    permissions:
-      issues: write
-    steps:
-      - name: Open an issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "CI failed on main at ${GITHUB_SHA::7}, which the test environment already runs" \
-            --body "CI failed for ${GITHUB_SHA} on main: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Coolify deploys main on push, so this commit is live on the test environment. Fix it on dev and promote again, or revert the merge on main (see the Git section of docs/architecture.md)."
-
   release:
     name: Semantic release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

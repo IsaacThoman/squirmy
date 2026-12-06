@@ -1,6 +1,6 @@
-import { blockedLabel, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, followsJam, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
-  DeviceInfo, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
+  DeviceInfo, PlaybackContext, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
 } from '@squirmy/contracts';
 import { unavailableReason } from '../downloads/model';
@@ -305,4 +305,28 @@ export function queuePlacementEntries({ index, total }: Pick<QueuePosition, 'ind
 /** The placement a `queuePlacementEntries` id names, or null for any other id. */
 export function queuePlacement(id: string): QueuePlacement | null {
   return id === 'queue:up' || id === 'queue:down' || id === 'queue:remove' ? id.slice(6) as QueuePlacement : null;
+}
+
+/**
+ * What tapping the row of `trackId` (in `context`, when the list has one) does when it is
+ * already the session's current song: `'restart'` seeks to 0 while playing, `'restart-and-play'`
+ * seeks to 0 and starts playback (when paused, or when another device playing went away), and
+ * `null` falls through to playing the list from that row (a different track, a failed entry,
+ * another list than the session plays from, or someone else's jam).
+ */
+export function currentRowRestart(
+  snapshot: Pick<SessionClientSnapshot, 'away'> & {
+    session: Pick<SessionState, 'current' | 'playing' | 'context' | 'jam' | 'activeDeviceId'>;
+  },
+  deviceId: string | undefined,
+  trackId: string,
+  context?: PlaybackContext,
+): 'restart' | 'restart-and-play' | null {
+  const { session, away } = snapshot;
+  const { current } = session;
+  if (current?.trackId !== trackId || current.state === 'failed') return null;
+  if (isOtherContext(context, session.context)) return null;
+  if (followsJam(session)) return null;
+  if (!session.playing || (away !== null && session.activeDeviceId !== deviceId)) return 'restart-and-play';
+  return 'restart';
 }
