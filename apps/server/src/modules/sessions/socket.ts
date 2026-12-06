@@ -34,6 +34,7 @@ export function registerSessionSockets(realtime: Realtime): void {
     const signals = tokenBucket(budgets.signal)
     const hellos = tokenBucket(budgets.hello)
     const moves = tokenBucket(budgets.move)
+    const cancels = tokenBucket(budgets.move)
     const jams = tokenBucket(budgets.jam)
     const syncs = tokenBucket(budgets.sync)
 
@@ -61,7 +62,7 @@ export function registerSessionSockets(realtime: Realtime): void {
       void handoff(userId, deviceId, socket.id, raw, ack)
     })
     socket.on('session:handoffCancel', (raw) => {
-      if (moves.take()) void cancelHandoff(userId, deviceId, socket.id, raw)
+      if (cancels.take()) void cancelHandoff(userId, deviceId, socket.id, raw)
     })
     // A dropped report costs nothing: the next one carries the same information.
     socket.on('session:report', (raw) => {

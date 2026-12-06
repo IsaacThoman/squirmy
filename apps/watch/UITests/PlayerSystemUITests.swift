@@ -254,9 +254,12 @@ final class PlayerSystemUITests: XCTestCase {
     let there = back.descendants(matching: .any)["devices-current"]
     XCTAssertTrue(there.waitForExistence(timeout: 20))
     XCTAssertTrue(waitUntil(10) { there.label == "Playing on \(name)" }, there.label)
-    // The device's volume shows while it plays.
-    XCTAssertTrue(back.descendants(matching: .any)["devices-volume"].exists, "no volume for \(name)")
+    // The volume sits below the device cards on small watches.
+    let volume = back.descendants(matching: .any)["devices-volume"].firstMatch
+    for _ in 0..<6 where !volume.isHittable { nudge(back, up: true) }
+    XCTAssertTrue(volume.isHittable, "no volume for \(name)")
 
+    for _ in 0..<6 where !back.buttons["device-This Watch"].isHittable { nudge(back, up: false) }
     move(back, to: "This Watch")
     let again = signedIn(route: "devices")
     let here = again.descendants(matching: .any)["devices-current"]

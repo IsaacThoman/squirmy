@@ -773,7 +773,7 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     for (const held of [shared, own]) if (held) restartClock(held, device.id)
     const record = own ?? shared
     const moving = handoffs.get(record.key)
-    if (moving?.receiverSocket === socketId && !hello.prepareHandoff) failHandoff(record, moving, 'receiver_failed')
+    if (moving?.receiverSocket === socketId && (!canPlay || !hello.prepareHandoff)) failHandoff(record, moving, 'receiver_failed')
     if (own) {
       own.lastSeenAt = settings.now()
       schedulePersist(own, report)
@@ -1064,7 +1064,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
 }
 
 /** Prepares the receiver while the session stays with its current output. */
-export function handoff(userId: string, source: string | null, requesterSocket: string, raw: unknown, ack: (reply: CommandAck) => void): Promise<void> {
+export function handoff(userId: string, requester: string | null, requesterSocket: string, raw: unknown, ack: (reply: CommandAck) => void): Promise<void> {
   const parsed = SessionHandoff.safeParse(raw)
   if (!parsed.success) {
     ack({ ok: false, error: 'invalid_request' })
@@ -1072,10 +1072,10 @@ export function handoff(userId: string, source: string | null, requesterSocket: 
   }
   return serial(userId, async () => {
     if (stopping) return ack({ ok: false, error: 'server_stopped' })
-    if (!source || !connectedDevice(userId, source)) return ack({ ok: false, error: 'hello_required' })
-    const record = await sessionOf(userId, source)
+    if (!requester || !connectedDevice(userId, requester)) return ack({ ok: false, error: 'hello_required' })
+    const record = await sessionOf(userId, requester)
     if (stopping) return ack({ ok: false, error: 'server_stopped' })
-    if (!connectedDevice(userId, source)) return ack({ ok: false, error: 'hello_required' })
+    if (!connectedDevice(userId, requester)) return ack({ ok: false, error: 'hello_required' })
     if (handoffs.has(record.key)) return ack({ ok: false, error: 'handoff_busy' })
     if (following(record)) mirror(userId, record.session.jam!.id)
     const target = parsed.data.deviceId

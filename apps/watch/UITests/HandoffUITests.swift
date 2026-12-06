@@ -40,6 +40,29 @@ final class HandoffUITests: XCTestCase {
     try assertSourcePlaying(since: before)
   }
 
+  @MainActor func testRemoteVolumeUsesTheCrown() throws {
+    guard environment["SQUIRMY_TEST_CROWN"] == "1" else {
+      throw XCTSkip("Set TEST_RUNNER_SQUIRMY_TEST_CROWN=1 with a single remote output playing.")
+    }
+    let (app, _, _) = try launchPicker()
+    let volume = app.descendants(matching: .any)["devices-volume"].firstMatch
+    reveal(volume)
+    // Start near the middle and give the slider crown focus.
+    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    let starting = try percent(volume)
+    XCTAssertTrue((35...65).contains(starting), "Slider center read \(starting)%")
+    XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+    let ending = try percent(volume)
+    print("Connect crown: half turn from \(starting)% to \(ending)%")
+    XCTAssertGreaterThan(ending - starting, 20)
+    shot("remote-volume")
+  }
+
+  @MainActor private func percent(_ element: XCUIElement) throws -> Int {
+    let value = try XCTUnwrap(element.value as? String)
+    return try XCTUnwrap(Int(value.split(separator: " ").first ?? ""))
+  }
+
   @MainActor func testDisconnectedOutputRequiresAnExplicitChoice() throws {
     guard let drop = environment["SQUIRMY_HANDOFF_DROP_FILE"] else {
       throw XCTSkip("Set TEST_RUNNER_SQUIRMY_HANDOFF_DROP_FILE for the playing source fixture.")
@@ -97,7 +120,7 @@ final class HandoffUITests: XCTestCase {
       XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
       let during = try confirmedPlayback(server, token: token)
       XCTAssertEqual(during.output, before.output)
-      XCTAssertGreaterThan(during.position, before.position)
+      assertAdvancing(during, since: before)
       try assertSourcePlaying(since: engine)
       shot("connect-in-progress")
     }
@@ -108,7 +131,7 @@ final class HandoffUITests: XCTestCase {
     XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
     let after = try confirmedPlayback(server, token: token)
     XCTAssertEqual(after.output, before.output)
-    XCTAssertGreaterThan(after.position, before.position)
+    assertAdvancing(after, since: before)
     try assertSourcePlaying(since: engine)
     shot(target.replacingOccurrences(of: " ", with: "-").lowercased())
     if captureProgress {
@@ -150,7 +173,21 @@ final class HandoffUITests: XCTestCase {
     XCTAssertTrue(receiver.isHittable)
   }
 
-  private func confirmedPlayback(_ server: TestServer, token: String) throws -> (output: String, position: Double) {
+  private struct ConfirmedPlayback {
+    let output: String
+    let entry: String
+    let duration: Double
+    let position: Double
+  }
+
+  private func assertAdvancing(_ playback: ConfirmedPlayback, since before: ConfirmedPlayback) {
+    let progressed = playback.entry == before.entry
+      ? playback.position - before.position
+      : before.duration - before.position + playback.position
+    XCTAssertGreaterThan(progressed, 0, "The confirmed clock stopped")
+  }
+
+  private func confirmedPlayback(_ server: TestServer, token: String) throws -> ConfirmedPlayback {
     let snapshot = try server.send("/me/session", nil, token: token)
     let state = try XCTUnwrap(snapshot["state"] as? [String: Any])
     XCTAssertEqual(state["playing"] as? Bool, true)
@@ -159,7 +196,11 @@ final class HandoffUITests: XCTestCase {
     let anchorAt = try XCTUnwrap(state["anchorAt"] as? Double)
     let position = try XCTUnwrap(state["positionMs"] as? Double)
     let rate = state["rate"] as? Double ?? 1
-    return (output, position + max(0, Date().timeIntervalSince1970 * 1000 - anchorAt) * rate)
+    let current = try XCTUnwrap(state["current"] as? [String: Any])
+    let entry = try XCTUnwrap(current["id"] as? String)
+    let duration = try XCTUnwrap(current["durationMs"] as? Double)
+    let elapsed = max(0, Date().timeIntervalSince1970 * 1000 - anchorAt) * rate
+    return ConfirmedPlayback(output: output, entry: entry, duration: duration, position: min(duration, position + elapsed))
   }
 
   private struct SourceSample: Decodable {

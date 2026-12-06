@@ -180,6 +180,7 @@ struct LiveTests {
     let album = try await api.call(.album(try #require(albums.items.first?.id)))
     let seeds = album.tracks.prefix(3).map(QueueSeed.init(track:))
     client.dispatch(.clearQueue)
+    client.dispatch(.setRepeat(.off))
     let commandId = client.dispatch(.playTracks(tracks: seeds, startIndex: 0, seed: 7, context: .album(album.summary), startedFrom: .collection, playHere: true))
     #expect(commandId != nil)
     #expect(client.snapshot.isActiveDevice)

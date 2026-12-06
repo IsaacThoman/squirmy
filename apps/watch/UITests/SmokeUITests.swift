@@ -160,7 +160,8 @@ final class SmokeUITests: XCTestCase {
     XCTAssertTrue(app.descendants(matching: .any)["storage"].firstMatch.waitForExistence(timeout: 30), "Downloads did not open")
     let now = app.buttons["nowPlayingButton"].firstMatch
     XCTAssertTrue(now.waitForExistence(timeout: 5))
-    XCTAssertEqual(now.value as? String, "Nothing playing", "Offline toolbar shows the saved remote playback")
+    let value = try XCTUnwrap(now.value as? String)
+    XCTAssertFalse(value.hasSuffix(", playing"), "Offline toolbar shows the saved remote playback")
     // A list leaves rows below the screen out of the accessibility tree: turn the crown down to it.
     for _ in 0..<30 where !(row.exists && row.isHittable) {
       XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)

@@ -100,8 +100,9 @@ runner as `TEST_RUNNER_SQUIRMY_HANDOFF_TRACE`. Start the TV playing before the r
 output, run `testDisconnectedOutputRequiresAnExplicitChoice` by itself with `SQUIRMY_HANDOFF_DROP_FILE` on the source
 and `TEST_RUNNER_SQUIRMY_HANDOFF_DROP_FILE` pointing at the same nonexistent file. The test creates it after seeing
 the source playing, and the fixture disconnects. Delete the file before restarting the fixture.
-Run the kit's live handoff tests
-with `SQUIRMY_TEST_HANDOFF=1`. Run the suites separately and restart the disconnect fixture between them.
+Use `TEST_RUNNER_SQUIRMY_TEST_CROWN=1` to measure the volume after a half turn, with only the source fixture
+serving. Run the kit's live handoff tests with `SQUIRMY_TEST_HANDOFF=1`. Run the suites separately and restart the
+disconnect fixture between them.
 
 ### Testing with a paired iPhone
 
