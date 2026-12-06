@@ -25,7 +25,6 @@ export function useLocalSearch(text: string, scope: 'all' | 'library', enabled: 
     const downloads: KeptDownloads = {
       tracks: manager?.tracks() ?? [],
       albums: collections.flatMap(row => row.album ?? []),
-      artists: collections.flatMap(row => row.artist ? [{ ...row.artist, id: row.id.slice('artist:'.length) }] : []),
       playlists: collections.flatMap(row => row.playlist ?? []),
     };
     const queries = queryClient.getQueryCache().getAll().map(query => ({ queryKey: query.queryKey, data: query.state.data }));
