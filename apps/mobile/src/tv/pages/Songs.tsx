@@ -70,10 +70,24 @@ function TopSongs({ artistId }: { artistId: string }) {
 function HomeSongs({ sectionId }: { sectionId: string }) {
   const home = useHome();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
-  const context = useMemo((): PlaybackContext | null => (section ? { type: 'other', id: section.id, title: section.title } : null), [section]);
+  const mix = section?.mix;
+  const liked = useLiked('mix', mix?.id, mix?.liked);
+  const likeFailure = useLikeFailure('mix', mix?.id);
+  const { setLiked } = useLibraryActions();
+  const context = useMemo((): PlaybackContext | null => {
+    if (!section) return null;
+    return mix ? { type: 'mix', id: mix.id, title: mix.name } : { type: 'other', id: section.id, title: section.title };
+  }, [mix, section]);
   if (!section || !context) {
     // Home no longer has the section: it says so as the phone does, with nothing to try again.
     return home.data ? <PageState title="Not available" message="Go back to browse your library." /> : <QueryPageState query={home} what="these songs" />;
+  }
+  if (mix) {
+    const heart = heartButton(liked, mix.name, likeFailure);
+    return <SongList title={mix.name} credit={mix.description} tracks={section.tracks} context={context} empty={emptyHomeSongs}
+      extraButtons={<SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
+        onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
+      art={<CollectionArt artworks={mix.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
   }
   const artworks = section.tracks.slice(0, 8).map(track => track.album?.artwork);
   return <SongList title={section.title} credit="From Home" tracks={section.tracks} context={context} empty={emptyHomeSongs}

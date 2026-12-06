@@ -1,5 +1,5 @@
 import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, isArtistBlocked, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
@@ -912,11 +912,19 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     actions.playTracks(top, { start, shuffle, context });
   };
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
-  const moreMenu = !offline ? [{
-    title: blocked ? 'Unblock artist' : 'Block artist',
-    icon: 'nosign',
-    onPress: toggleBlocked,
-  }] : [];
+  const playable = !blocked && (top.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
+  const moreMenu = !offline ? [
+    ...!placeholder && playable ? [{
+      title: 'Similar songs',
+      icon: 'waveform',
+      onPress: () => onOpen(link('songs', similarSongsId('artist', data.id))),
+    }] : [],
+    {
+      title: blocked ? 'Unblock artist' : 'Block artist',
+      icon: 'nosign',
+      onPress: toggleBlocked,
+    },
+  ] : [];
 
   const releases = placeholder ? null : releaseSummary(data);
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
@@ -1096,7 +1104,17 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {
   const home = useHome();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
+  const mix = section?.mix;
+  const liked = useLiked('mix', mix?.id, mix?.liked);
+  const likeFailure = useLikeFailure('mix', mix?.id);
+  const { setLiked } = useLibraryActions();
   if (!section) return <PageFallback query={home} what="these songs" onBack={props.onBack} />;
+  if (mix) {
+    return <TrackListPage item={mixCollection(mix, props.link)} title={mix.name} info={mix.description} tracks={section.tracks}
+      nav={[{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      context={{ type: 'mix', id: mix.id, title: mix.name }} loadMore={noop} loadingMore={false}
+      empty={emptyHomeSongs} props={props} />;
+  }
   const item: Collection = { key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id) };
   return <TrackListPage item={item} title={section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}
