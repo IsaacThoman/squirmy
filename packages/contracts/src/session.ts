@@ -615,6 +615,7 @@ export const SignalReport = z.object({
     bitrate: z.number().int().nullable(),
     sampleRate: z.number().int().nullable(),
     bitDepth: z.number().int().nullable(),
+    channels: z.number().int().nullable().optional(),
     /** Why it is a transcode; null when it is not. */
     reason: TranscodeReason.nullable(),
     /** Played from a copy on the device (a download, or the streaming cache) rather than streamed. */
