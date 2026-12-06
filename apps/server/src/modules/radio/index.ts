@@ -4,7 +4,7 @@ import { radioRoutes } from './routes.js'
 import { pruneSimilarMixes } from './similar-mixes.js'
 
 export { becauseYouListened } from './because.js'
-export { listMixes, makeMixes, mixSummaries, saveMixes } from './mixes.js'
+export { listMixes, makeMixes, mixSummaries, savedMixCollectionRows, savedMixTrackRefs, saveMixes, storedMixDetails, userMixExists } from './mixes.js'
 export { isRequester } from './ranking.js'
 export { similarArtists } from './similar.js'
 

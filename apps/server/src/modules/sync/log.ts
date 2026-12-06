@@ -4,7 +4,7 @@ import { db } from '../../database/client.js'
 import type { RealtimeTarget } from '../../realtime/types.js'
 import { uuidArray } from '../catalog/sql.js'
 
-type Entity = 'album' | 'artist' | 'track' | 'playlist'
+type Entity = 'album' | 'artist' | 'track' | 'playlist' | 'mix'
 type Scope = 'library' | 'likes' | 'playlists' | 'resync'
 export type SyncEntry = { entity: Entity; id: string } | { entity: Scope; id?: undefined }
 

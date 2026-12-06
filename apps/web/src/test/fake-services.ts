@@ -360,7 +360,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     userdata: {
       settings: vi.fn(async () => userSettings),
       updateSettings: vi.fn(async (patch: object) => ({ ...userSettings, ...patch })),
-      likes: vi.fn(async () => list(likedTracks)),
+      likes: vi.fn(async (type: string = 'track') => list(type === 'mix' ? [] : likedTracks)),
       like: vi.fn(async () => ok),
       unlike: vi.fn(async (): Promise<{ ok: true; savedAt: string | null }> => ({ ok: true, savedAt: null })),
       playlists: vi.fn(async () => list(playlistSummaries.map(playlist => ({ ...playlist, ownerId: currentUser.id })))),

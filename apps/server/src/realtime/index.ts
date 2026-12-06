@@ -146,6 +146,7 @@ export function changeKeys(changes: readonly EntityChange[]): QueryKey[] {
     } else {
       for (const id of change.ids) add(changedEntityKey(change.entity, id))
       if (change.entity === 'playlist') add(['playlists'])
+      if (change.entity === 'mix') add(['library'])
     }
   }
   return [...keys.values()]
