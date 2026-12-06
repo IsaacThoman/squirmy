@@ -44,53 +44,6 @@ extension Color {
   }
 }
 
-extension RGB {
-  /// The colour mixed toward white by `amount` (0–1), in sRGB.
-  func lightened(_ amount: Double) -> RGB {
-    func mix(_ value: UInt8) -> UInt8 { UInt8(min(255, Double(value) + (255 - Double(value)) * amount).rounded()) }
-    return RGB(mix(r), mix(g), mix(b))
-  }
-
-  /// The colour mixed toward black by `amount` (0–1).
-  func darkened(_ amount: Double) -> RGB {
-    func mix(_ value: UInt8) -> UInt8 { UInt8((Double(value) * (1 - amount)).rounded()) }
-    return RGB(mix(r), mix(g), mix(b))
-  }
-
-  /// Hue, saturation and brightness, 0–1 each.
-  var hsb: (hue: Double, saturation: Double, brightness: Double) {
-    let (red, green, blue) = unit
-    let high = max(red, green, blue)
-    let low = min(red, green, blue)
-    let delta = high - low
-    var hue = 0.0
-    if delta > 0 {
-      if high == red { hue = ((green - blue) / delta).truncatingRemainder(dividingBy: 6) }
-      else if high == green { hue = (blue - red) / delta + 2 }
-      else { hue = (red - green) / delta + 4 }
-      hue /= 6
-      if hue < 0 { hue += 1 }
-    }
-    return (hue, high == 0 ? 0 : delta / high, high)
-  }
-
-  init(hue: Double, saturation: Double, brightness: Double) {
-    let h = (hue - hue.rounded(.down)) * 6
-    let c = brightness * saturation
-    let x = c * (1 - abs(h.truncatingRemainder(dividingBy: 2) - 1))
-    let m = brightness - c
-    let (r, g, b): (Double, Double, Double) = switch Int(h) {
-    case 0: (c, x, 0)
-    case 1: (x, c, 0)
-    case 2: (0, c, x)
-    case 3: (0, x, c)
-    case 4: (x, 0, c)
-    default: (c, 0, x)
-    }
-    self.init(UInt8(((r + m) * 255).rounded()), UInt8(((g + m) * 255).rounded()), UInt8(((b + m) * 255).rounded()))
-  }
-}
-
 /// The screen's size class, for the few layouts that change between 40 mm and 49 mm.
 enum ScreenSize {
   /// The width of this watch's screen in points (162 on 40 mm, 205 on 49 mm).
