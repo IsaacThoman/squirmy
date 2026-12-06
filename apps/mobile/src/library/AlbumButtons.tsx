@@ -1,4 +1,4 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import type { RowAction } from './BrowseControls';
 import { NavProgress } from '../downloads/DownloadMarkIcon';
 import { useMenuSheet } from '../MenuSheet';
@@ -30,6 +30,9 @@ export type AlbumNavProps = {
   failed?: boolean;
 };
 
+/** A nav button, or buttons that belong together drawn as one pill (`AlbumNavPill`). Left out where false. */
+export type AlbumNavItem = AlbumNavProps | { group: readonly (AlbumNavProps | false)[] };
+
 /** The buttons under a collection's title. The first is the prominent one. */
 export type AlbumPlaybackProps = {
   title: string;
@@ -42,7 +45,23 @@ export type AlbumPlaybackProps = {
   actions: readonly { label: string; symbol: string; onPress: () => void; busy?: boolean; disabled?: boolean; failed?: boolean; spoken?: string }[];
 };
 
-export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, progress, failed }: AlbumNavProps) {
+export function AlbumNavButton(props: AlbumNavProps) {
+  const styles = useStyles();
+  return <NavPressable {...props} style={styles.nav} />;
+}
+
+/**
+ * Nav buttons that belong together, such as an artist's heart and download, side by side in one
+ * pill, each 44 across.
+ */
+export function AlbumNavPill({ buttons }: { buttons: readonly AlbumNavProps[] }) {
+  const styles = useStyles();
+  return <View style={styles.pill}>
+    {buttons.map(button => <NavPressable key={button.label} {...button} style={styles.segment} ring={32} />)}
+  </View>;
+}
+
+function NavPressable({ icon, label, onPress, menu, choices, selected, busy, progress, failed, style, ring }: AlbumNavProps & { style: ViewStyle; ring?: number }) {
   const colors = useColors();
   const styles = useStyles();
   const sheet = useMenuSheet();
@@ -53,10 +72,10 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
     }))), choices.find(group => group.heading)?.heading)
       : onPress;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={selected === undefined ? { busy } : { selected, busy }}
-    style={({ pressed }) => [styles.nav, pressed && styles.pressed]} onPress={open}>
+    style={({ pressed }) => [style, pressed && styles.pressed]} onPress={open}>
     {busy ? <ActivityIndicator color={colors.text} />
       : <Icon name={icon} size={progress === undefined ? 20 : 17} color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} />}
-    {progress !== undefined && <NavProgress progress={progress} />}
+    {progress !== undefined && <NavProgress progress={progress} size={ring} />}
     {sheet.sheet}
   </Pressable>;
 }
@@ -91,6 +110,8 @@ export function AlbumPlaybackButtons({ title, actions }: AlbumPlaybackProps) {
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   nav: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  pill: { flexDirection: 'row', height: 44, borderRadius: 22, backgroundColor: colors.surface },
+  segment: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   back: { width: 'auto', maxWidth: 112, flexDirection: 'row', gap: 4, paddingHorizontal: 10 },
   backText: { color: colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 },
   pressed: { opacity: 0.72 },
