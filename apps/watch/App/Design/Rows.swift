@@ -19,8 +19,11 @@ struct SongRow: View {
   /// The line under the title; the artists by default.
   var subtitle: String?
   var showsSubtitle = true
+  /// One line for the title and a smaller cover, where many results should fit (Search).
+  var compact = false
 
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let playable = app.canPlay(track)
@@ -33,7 +36,7 @@ struct SongRow: View {
         title
           .font(.body)
           .foregroundStyle(playable ? (isCurrent ? Theme.accent : Theme.text) : Theme.quiet)
-          .lineLimit(2)
+          .lineLimit(compact && !typeSize.isAccessibilitySize ? 1 : 2)
           .frame(maxWidth: .infinity, alignment: .leading)
         if let line {
           // The download glyph ends this line, so the title has the row's whole width and a long
@@ -50,7 +53,7 @@ struct SongRow: View {
       }
       if line == nil { DownloadGlyph(state: app.downloadState(of: track)) }
     }
-    .padding(.vertical, 2)
+    .padding(.vertical, compact ? 0 : 2)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText(playable: playable, isCurrent: isCurrent, playing: playing))
     .accessibilityAddTraits(.isButton)
@@ -66,8 +69,8 @@ struct SongRow: View {
   @ViewBuilder private func leadingView(isCurrent: Bool, playing: Bool, faded: Bool) -> some View {
     switch leading {
     case .artwork:
-      CoverView(artwork: track.album?.artwork, points: 34, cornerRadius: Theme.thumbRadius, faded: faded)
-        .frame(width: 34, height: 34)
+      CoverView(artwork: track.album?.artwork, points: compact ? 32 : 34, cornerRadius: Theme.thumbRadius, faded: faded)
+        .frame(width: compact ? 32 : 34, height: compact ? 32 : 34)
         .overlay {
           if isCurrent {
             RoundedRectangle(cornerRadius: Theme.thumbRadius).fill(.black.opacity(0.45))

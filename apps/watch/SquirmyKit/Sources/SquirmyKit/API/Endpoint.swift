@@ -209,9 +209,14 @@ extension Endpoint where Response == Lyrics {
 }
 
 extension Endpoint where Response == SearchResponse {
-  /// Searches the library and the catalog. `limit` is per kind (at most 50).
-  public static func search(_ q: String, limit count: Int = 10, scope: String? = nil) -> Self {
-    Endpoint("/search", query: ["q": q, "limit": String(count), "scope": scope])
+  /// Searches the library and the catalog. `limit` is per kind (at most 50). `type` asks for one
+  /// kind only (`track`, `album`, `artist`, `playlist`), `offset` skips that many of it (the next
+  /// page, up to 450); `catalog: false` leaves the online catalog out (a library-only search).
+  public static func search(_ q: String, limit count: Int = 10, scope: String? = nil, type: String? = nil, offset: Int = 0, catalog: Bool? = nil) -> Self {
+    Endpoint("/search", query: [
+      "q": q, "limit": String(count), "scope": scope, "type": type, "offset": offset > 0 ? String(offset) : nil,
+      "catalog": catalog.map { $0 ? "true" : "false" },
+    ])
   }
 }
 
