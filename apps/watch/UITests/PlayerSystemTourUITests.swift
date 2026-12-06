@@ -41,6 +41,10 @@ final class PlayerSystemTourUITests: XCTestCase {
       pause(2)
       shot("queue-scrolled")
       let row = app.buttons["queue-upNext-1"]
+      // Into full view (rows are taller on 40 mm and at accessibility sizes), so the swipe shows.
+      for _ in 0..<6 where !(row.exists && row.frame.maxY < app.frame.maxY - 8) {
+        nudge(app)
+      }
       if row.waitForExistence(timeout: 5) {
         let remove = app.buttons["Remove"]
         row.swipeLeft()
@@ -233,6 +237,14 @@ final class PlayerSystemTourUITests: XCTestCase {
 
   private func pause(_ seconds: TimeInterval) {
     RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+  }
+
+  /// Scrolls a little further down: slowly and held at the end, so the list stops where the finger does.
+  @MainActor private func nudge(_ app: XCUIApplication) {
+    let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+    let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+    from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
+    pause(0.8)
   }
 
   private var server: TestServer { TestServer.configured! }

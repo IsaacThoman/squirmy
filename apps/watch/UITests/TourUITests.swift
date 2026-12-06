@@ -178,6 +178,13 @@ final class TourUITests: XCTestCase {
 
   @MainActor private func openMenu(_ app: XCUIApplication) {
     let more = app.buttons["nowPlayingMore"].firstMatch
+    // At rest the player hides its controls (and the "…") until a tap wakes it: on the cover's
+    // lower half, as the middle of the screen can be the device chip and the system keeps the top
+    // (the clock's band) to itself.
+    if !more.waitForExistence(timeout: 4) {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.33)).tap()
+      pause(0.8)
+    }
     guard more.waitForExistence(timeout: 30) else { return }
     if !more.isHittable { app.tap(); pause(0.6) }
     more.tap()
