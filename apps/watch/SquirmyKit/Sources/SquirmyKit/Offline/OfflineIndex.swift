@@ -11,6 +11,33 @@ public func downloadFits(bytes: Int64, free: Int64, incoming: [Int64]) -> Bool {
   return bytes <= available
 }
 
+/// A download that would not fit, said before it starts (`DownloadService.add`).
+public struct DownloadWontFit: Error, Equatable, Sendable {
+  /// About how much the songs still to fetch take.
+  public var needed: Int64
+  /// What the watch has free.
+  public var free: Int64
+
+  public init(needed: Int64, free: Int64) {
+    self.needed = needed
+    self.free = free
+  }
+}
+
+/**
+ * About how many bytes `durationMs` of music takes at `quality`, to warn before a download that
+ * would not fit. High is AAC at 256 kbps and Data Saver MP3 at 192; an original is lossless
+ * for the most part, which the server sends as it is (about 800 kbps is the usual FLAC).
+ */
+public func estimatedDownloadBytes(durationMs: Int, quality: StreamQuality) -> Int64 {
+  let bytesPerSecond: Double = switch quality {
+  case .dataSaver: 24_000
+  case .high: 32_000
+  case .original: 100_000
+  }
+  return Int64(Double(max(0, durationMs)) / 1000 * bytesPerSecond)
+}
+
 public enum DownloadPauseReason: Equatable, Sendable {
   case offline, cellular, storage
 

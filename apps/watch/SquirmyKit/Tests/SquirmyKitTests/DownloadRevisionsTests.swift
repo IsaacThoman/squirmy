@@ -42,4 +42,23 @@ struct DownloadRevisionsTests {
     #expect(!downloadFits(bytes: 0, free: 15_000_000, incoming: []))
     #expect(!downloadFits(bytes: 1, free: 24_000_000, incoming: [.max, .max]))
   }
+
+  @Test func estimatesWhatADownloadTakesFromItsLengthAndQuality() {
+    // An hour of AAC 256 is about 115 MB, of MP3 192 about 86 MB; an original is lossless and several times more.
+    #expect(estimatedDownloadBytes(durationMs: 3_600_000, quality: .high) == 115_200_000)
+    #expect(estimatedDownloadBytes(durationMs: 3_600_000, quality: .dataSaver) == 86_400_000)
+    #expect(estimatedDownloadBytes(durationMs: 3_600_000, quality: .original) > 3 * estimatedDownloadBytes(durationMs: 3_600_000, quality: .high))
+    #expect(estimatedDownloadBytes(durationMs: -5, quality: .high) == 0)
+  }
+
+  @Test func saysWhichListsAreAnotherContextThanTheSessionsOwn() {
+    let album = PlaybackContext(type: .album, id: "a", title: "A")
+    #expect(!PlaybackContext.isOther(album, than: PlaybackContext(type: .album, id: "a", title: "Renamed")))
+    #expect(PlaybackContext.isOther(album, than: PlaybackContext(type: .album, id: "b", title: "B")))
+    #expect(PlaybackContext.isOther(album, than: PlaybackContext(type: .liked, id: nil, title: "Liked Songs")))
+    #expect(PlaybackContext.isOther(.liked, than: nil))
+    #expect(!PlaybackContext.isOther(.liked, than: .liked))
+    // A list without a context is never another one.
+    #expect(!PlaybackContext.isOther(nil, than: album))
+  }
 }
