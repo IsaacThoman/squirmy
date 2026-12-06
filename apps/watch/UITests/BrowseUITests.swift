@@ -111,10 +111,21 @@ final class BrowseUITests: XCTestCase {
     XCTAssertTrue(title.waitForExistence(timeout: 30), "the mix did not open")
     XCTAssertTrue(app.buttons["playAlbum"].waitForExistence(timeout: 10))
 
-    // Under the album's songs: the first of them, with See All.
+    // Under the album's songs, last: the first of them, then See All, which opens the mix.
     let page = try signedIn(route: "album/\(id)", page: 1)
     XCTAssertTrue(page.buttons["track-0"].waitForExistence(timeout: 30))
-    XCTAssertTrue(find(page, page.buttons["similar-0"], turns: 40), "no Similar Songs under the album")
+    let seeAll = page.buttons["seeAll-similar"]
+    XCTAssertTrue(find(page, seeAll, turns: 16, delta: 0.7), "no Similar Songs under the album")
+    XCTAssertTrue(page.buttons["similar-2"].exists, "See All without the songs above it")
+    seeAll.tap()
+    // The hook opens the mix on its songs too: the crown turns back up to its cover page.
+    XCTAssertTrue(waitUntil(30) { !seeAll.exists || !seeAll.isHittable }, "See All did not open the mix")
+    let mixTitle = page.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch
+    for _ in 0..<8 where !mixTitle.exists {
+      XCUIDevice.shared.rotateDigitalCrown(delta: -1)
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+    XCTAssertTrue(mixTitle.waitForExistence(timeout: 10), "the mix's page is not Similar to …")
   }
 
   /// At accessibility text sizes a long title is never cut: a list's goes into the list, and an
@@ -240,10 +251,10 @@ final class BrowseUITests: XCTestCase {
   // MARK: Helpers
 
   /// Turns the crown a little at a time until `element` is on screen; false after `turns` turns without it.
-  @MainActor private func find(_ app: XCUIApplication, _ element: XCUIElement, turns: Int = 30) -> Bool {
+  @MainActor private func find(_ app: XCUIApplication, _ element: XCUIElement, turns: Int = 30, delta: CGFloat = 0.25) -> Bool {
     for _ in 0..<turns {
       if element.exists && element.isHittable { return true }
-      XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)
+      XCUIDevice.shared.rotateDigitalCrown(delta: delta)
       RunLoop.current.run(until: Date().addingTimeInterval(0.6))
     }
     return element.exists && element.isHittable
