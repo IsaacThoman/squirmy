@@ -44,8 +44,9 @@ struct SearchView: View {
       .listSectionSpacing(.compact)
       .environment(\.defaultMinListRowHeight, 30)
       .searchable(text: $query, prompt: "Search")
-      .navigationTitle("Search")
-      // The large title and the field are the way in; with results they make room for them.
+      // The large title and the field are the way in; with results they make room for them,
+      // and the bar keeps the query in sight (the field, a turn of the crown up, edits it).
+      .navigationTitle(searched.isEmpty ? "Search" : "“\(searched)”")
       .toolbarTitleDisplayMode(searched.isEmpty ? .large : .inline)
       .toolbarForegroundStyle(Theme.text, for: .navigationBar)
       .onChange(of: searched) { _, text in

@@ -112,9 +112,8 @@ struct CollectionRow: View {
   var faded = false
   var pinned = false
   var art: CollectionArt
-  /// One line for the title and a smaller cover, where many results should fit (Search).
+  /// A smaller cover and tighter padding, where many results should fit (Search).
   var compact = false
-  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let side: CGFloat = compact ? 32 : 38
@@ -127,7 +126,7 @@ struct CollectionRow: View {
         titleText
           .font(.body)
           .foregroundStyle(faded ? Theme.quiet : Theme.text)
-          .lineLimit(compact && !typeSize.isAccessibilitySize ? 1 : 2)
+          .lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
         if let subtitle, !subtitle.isEmpty {
           // The pin and download glyphs end the subtitle's line, so the title has the row's whole

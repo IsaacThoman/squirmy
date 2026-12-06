@@ -19,11 +19,10 @@ struct SongRow: View {
   /// The line under the title; the artists by default.
   var subtitle: String?
   var showsSubtitle = true
-  /// One line for the title and a smaller cover, where many results should fit (Search).
+  /// A smaller cover and tighter padding, where many results should fit (Search).
   var compact = false
 
   @Environment(AppModel.self) private var app
-  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let playable = app.canPlay(track)
@@ -36,7 +35,7 @@ struct SongRow: View {
         title
           .font(.body)
           .foregroundStyle(playable ? (isCurrent ? Theme.accent : Theme.text) : Theme.quiet)
-          .lineLimit(compact && !typeSize.isAccessibilitySize ? 1 : 2)
+          .lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
         if let line {
           // The download glyph ends this line, so the title has the row's whole width and a long
