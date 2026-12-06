@@ -159,14 +159,18 @@ final class RendererOutput: AudioOutput {
   }
 
   func currentFrame() -> Double {
-    synchronizer.currentTime().seconds * sampleRate
+    let time = synchronizer.currentTime()
+    return time.isNumeric ? time.seconds * sampleRate : 0
   }
 
   // The synchronizer's timebase, which is safe to read from any thread.
   var clock: () -> Double {
     let timebase = synchronizer.timebase
     let rate = sampleRate
-    return { CMTimebaseGetTime(timebase).seconds * rate }
+    return {
+      let time = CMTimebaseGetTime(timebase)
+      return time.isNumeric ? time.seconds * rate : 0
+    }
   }
 
   var rate: Float { synchronizer.rate }

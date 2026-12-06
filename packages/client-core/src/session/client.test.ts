@@ -81,6 +81,11 @@ class FakeServer implements Held {
     this.replace(held, reduceSession(held.session, { command, now, commandId, deviceId }))
   }
 
+  /** Test helper: replaces the shared session and broadcasts state/queue updates. */
+  replaceSession(next: Session): void {
+    this.replace(this, next)
+  }
+
   /** Makes `next` the session and tells the sockets in it. */
   private replace(held: Held, next: Session): void {
     const previous = held.session
@@ -469,8 +474,23 @@ describe('SessionClient sync', () => {
     const { client, settle } = setup({ canPlay: false })
     await settle()
     client.dispatch({ type: 'setRepeat', value: 'all' })
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(15_000)
+    // Still pending past the heartbeat disconnect window so a half-open socket disconnects first.
+    expect(client.getSnapshot().session.repeat).toBe('all')
+    await vi.advanceTimersByTimeAsync(5_000)
     expect(client.getSnapshot().session.repeat).toBe('off')
+  })
+
+  it('replays a command if a half-open connection disconnects after 15 s', async () => {
+    const { server, client, transport, settle } = setup({ canPlay: false })
+    await settle()
+    client.dispatch({ type: 'setRepeat', value: 'all' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    transport.disconnect()
+    transport.connect()
+    await settle()
+    expect(server.session.repeat).toBe('all')
+    expect(client.getSnapshot().session.repeat).toBe('all')
   })
 
   it('throws on an invalid command', () => {
@@ -2129,5 +2149,70 @@ describe('SessionClient crossfade', () => {
     expect(await preloaded({ type: 'playTracks', tracks: fromAlbum(1, 2, 3), seed: 1, context: albumContext }, [
       { type: 'enqueue', tracks: fromAlbum(3), placement: 'next' },
     ])).toMatchObject({ continuesAlbum: false })
+  })
+})
+
+describe('SessionClient playback reliability', () => {
+  it('defers a 404 on an optimistic playTracks until the server acks, allowing on-demand preparing', async () => {
+    const onLoadError = vi.fn()
+    const { server, client, transport, resolvePlayback, settle } = setup({ onLoadError })
+    await settle()
+    resolvePlayback.mockRejectedValue(new ApiError(404, 'not_available', 'not available'))
+
+    // Dispatch playTracks optimistically marked ready (stale client cache) before server responds.
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolvePlayback).toHaveBeenCalledTimes(1)
+    // Must not abort playback yet because the command is still unacknowledged.
+    expect(onLoadError).not.toHaveBeenCalled()
+
+    // Now the server handles it and transitions the track to preparing (on-demand acquisition).
+    transport.flushToServer()
+    server.replaceSession({
+      ...server.session,
+      current: { ...server.session.current!, state: 'preparing' },
+    })
+    transport.flush()
+    await Promise.resolve()
+    expect(client.getSnapshot().session.current?.state).toBe('preparing')
+    expect(onLoadError).not.toHaveBeenCalled()
+  })
+
+  it('reloads when the server substitutes a different trackId for the same entryId', async () => {
+    const { server, client, transport, calls, settle } = setup()
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    await settle()
+    const entryId = client.getSnapshot().session.current!.id
+    expect(calls('load')).toHaveLength(1)
+
+    // Server replaces trackId while keeping the same entryId (e.g. trustSeeds clean substitution).
+    server.replaceSession({
+      ...server.session,
+      current: { ...server.session.current!, trackId: track(2) },
+    })
+    transport.flush()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(calls('load')).toHaveLength(2)
+    expect(calls('load')[1]![1]).toMatchObject({ entryId, url: expect.stringContaining(track(2)) })
+  })
+
+  it('calls engine.play() when play arrives while the engine is still loading paused', async () => {
+    const { server, client, engine, calls, settle } = setup()
+    await settle()
+    // Start a paused session on the server and hold the engine in `loading` while paused.
+    engine.holdLoads = true
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
+    server.apply({ type: 'pause' }, PHONE)
+    await settle()
+    expect(client.getSnapshot().session.playing).toBe(false)
+    expect(engine.getStatus().state).toBe('loading')
+    const playsBefore = calls('play').length
+
+    client.dispatch({ type: 'play' })
+    expect(calls('play')).toHaveLength(playsBefore + 1)
   })
 })
