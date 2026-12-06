@@ -180,6 +180,7 @@ extension AppModel {
     if type == .track { tracks?.setLiked(id, liked) }
     do {
       if liked { _ = try await api.call(.like(type, id)) } else { _ = try await api.call(.unlike(type, id)) }
+      if type != .track { likeChanges["\(type.rawValue):\(id)"] = liked }
       await cache?.invalidate(prefixes: ["/me/likes/\(type.rawValue)", "/library/", "/home"] + cachePrefixes(forEntity: type.rawValue, id: id))
       if liked { Haptics.success() }
       if type == .track, downloads.isDownloaded(.liked, likedSongsId) { Task { await downloads.sync(force: true) } }

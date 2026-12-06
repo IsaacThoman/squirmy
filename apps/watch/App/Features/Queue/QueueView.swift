@@ -109,7 +109,7 @@ struct QueueView: View {
         }
         if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
           Button { playNext(entry, summary: summary, part: part) } label: {
-            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
           }
           .tint(Theme.accent)
         }
@@ -120,11 +120,11 @@ struct QueueView: View {
       }
       .accessibilityActions {
         if part.isMovable, let summary, app.canPlay(summary) {
-          Button("Play Next") { playNext(entry, summary: summary, part: part) }
+          Button("Play next") { playNext(entry, summary: summary, part: part) }
         }
-        if part.isMovable { Button("Remove from Queue") { remove(entry, summary: summary) } }
-        if movable, index > 0 { Button("Move Up") { app.moveInQueue(entry.id, to: index - 1) } }
-        if movable, index < entries.count - 1 { Button("Move Down") { app.moveInQueue(entry.id, to: index + 1) } }
+        if part.isMovable { Button("Remove from queue") { remove(entry, summary: summary) } }
+        if movable, index > 0 { Button("Move up") { app.moveInQueue(entry.id, to: index - 1) } }
+        if movable, index < entries.count - 1 { Button("Move down") { app.moveInQueue(entry.id, to: index + 1) } }
         if let summary { Button("More") { navigator.showMenu(.track(summary)) } }
       }
     }
@@ -496,14 +496,15 @@ extension AppModel {
   func removeFromQueueOfferingUndo(_ entryId: String, title: String?) {
     guard let commandId = session?.dispatch(.removeFromQueue(entryId: entryId)) else { return }
     Haptics.tap()
-    notice = Notice(title.map { "Removed “\($0)”" } ?? "Removed", kind: .success, symbol: "minus.circle", action: undoAction(commandId))
+    // The iPhone's words, with the song on a quieter line where there is room for it.
+    notice = Notice("Removed from queue", kind: .success, symbol: "minus.circle", action: undoAction(commandId), short: "Removed", detail: title)
   }
 
   /// Empties Next in queue; the toast can bring the songs back.
   func clearQueueOfferingUndo() {
     guard let commandId = session?.dispatch(.clearQueue) else { return }
     Haptics.success()
-    notice = Notice("Queue cleared", kind: .success, symbol: "xmark.circle", action: undoAction(commandId))
+    notice = Notice("Queue cleared", kind: .success, symbol: "xmark.circle", action: undoAction(commandId), short: "Cleared")
   }
 
   /// Undo for a queue edit the session keeps (`undo` names it by its command's id); nil when it can't.
