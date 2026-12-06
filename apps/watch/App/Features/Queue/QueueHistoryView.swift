@@ -2,13 +2,15 @@ import SwiftUI
 
 /**
  * What already played, newest first: what lies behind the song playing in this list
- * ("Previous from: <it>"), then the rest of the history. A tap plays a song again; Clear
+ * ("Previous from: <it>"), then the rest of the history. A tap plays a song again and goes back
+ * to Now Playing; Clear
  * forgets the history, after asking. Pushed from Playing Next's clock button.
  */
 struct QueueHistoryView: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dismiss) private var dismiss
   @State private var confirmClear = false
 
   var body: some View {
@@ -63,15 +65,16 @@ struct QueueHistoryView: View {
   private func rows(_ entries: [QueueEntry], part: QueuePart) -> some View {
     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
       let summary = app.summary(of: entry)
-      Button {
+      TapRow(action: {
         guard summary.map({ app.canPlay($0) }) ?? entry.isPlayable else { return Haptics.failure() }
         app.jump(to: entry.id)
         Haptics.start()
-        navigator.dismissSheet()
-      } label: {
+        // Back from History to Now Playing, which plays it.
+        dismiss()
+        navigator.showNowPlaying()
+      }) {
         QueueRow(entry: entry, summary: summary, current: false, playing: false)
       }
-      .buttonStyle(PlainRowStyle())
       .listRowBackground(QueueRowBackground(current: false))
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
       .accessibilityHint("Plays it again")

@@ -87,13 +87,54 @@ struct HoldableButtonStyle: PrimitiveButtonStyle {
   }
 }
 
-/// A list row's look for content that is a `Button`: the row highlights itself.
-struct PlainRowStyle: ButtonStyle {
+/**
+ * A list row that does something on a tap and nothing on a swipe to the side. A `Button` takes a
+ * sideways swipe that lifts inside the row for a tap, and where the list offers nothing on that
+ * side (Up next keeps its row actions on a swipe to the left) a swipe to the right would play the
+ * song. A tap gesture fails once the finger travels. VoiceOver activates it as a button.
+ */
+struct TapRow<Label: View>: View {
+  let action: () -> Void
+  @ViewBuilder var label: () -> Label
+
+  var body: some View {
+    label()
+      .contentShape(Rectangle())
+      .onTapGesture(perform: action)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction(.default, action)
+  }
+}
+
+/**
+ * The body of the button styles below: it fires on a tap and on nothing else. A `Button` takes a
+ * sideways swipe that lifts inside it for a tap, so a swipe to the right across a pill in the "…"
+ * menu or a device on the output page chose it. A tap gesture fails once the finger travels, and
+ * the pressed look comes from a press that ends when it does. VoiceOver activates the button as
+ * before, and `.disabled` still holds.
+ */
+private struct TapOnlyBody<Content: View>: View {
+  let configuration: PrimitiveButtonStyleConfiguration
+  @ViewBuilder let content: (_ pressed: Bool) -> Content
+  @State private var pressed = false
+
+  var body: some View {
+    content(pressed)
+      .contentShape(Rectangle())
+      .onTapGesture { configuration.trigger() }
+      .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 10, perform: {}) { pressed = $0 }
+  }
+}
+
+/// A list row's look for content that is a `Button`: the row highlights itself. Taps only.
+struct PlainRowStyle: PrimitiveButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .opacity(configuration.isPressed ? 0.7 : 1)
-      .scaleEffect(configuration.isPressed ? 0.98 : 1)
-      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    TapOnlyBody(configuration: configuration) { pressed in
+      configuration.label
+        .opacity(pressed ? 0.7 : 1)
+        .scaleEffect(pressed ? 0.98 : 1)
+        .animation(.snappy(duration: 0.15), value: pressed)
+    }
   }
 }
 
@@ -112,14 +153,16 @@ struct CoverPlatter: ShapeStyle {
   }
 }
 
-/// A row over a cover's colours that is a button: the platter, brighter and a little smaller under the finger.
-struct CoverPlatterStyle: ButtonStyle {
+/// A row over a cover's colours that is a button: the platter, brighter and a little smaller under the finger. Taps only.
+struct CoverPlatterStyle: PrimitiveButtonStyle {
   var cornerRadius: CGFloat = Theme.rowRadius
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .background(CoverPlatter(raised: configuration.isPressed), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-      .scaleEffect(configuration.isPressed ? 0.97 : 1)
-      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+    TapOnlyBody(configuration: configuration) { pressed in
+      configuration.label
+        .background(CoverPlatter(raised: pressed), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .scaleEffect(pressed ? 0.97 : 1)
+        .animation(.snappy(duration: 0.15), value: pressed)
+    }
   }
 }

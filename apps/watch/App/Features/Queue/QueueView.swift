@@ -5,8 +5,8 @@ import SwiftUI
  * Shuffle, Repeat and Autoplay as three wide pills over the song playing, then Next in queue
  * (the songs queued by hand, with Clear), Next from <what plays> and the Autoplay suggestions.
  * What already played is a page of its own, behind the clock button by the clock
- * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing; a swipe to the left
- * offers Remove (with Undo on the toast; a full swipe removes), Play Next and the song's menu;
+ * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing (a swipe to the right
+ * does nothing: `TapRow`); a swipe to the left offers Remove (with Undo on the toast; a full swipe removes), Play Next and the song's menu;
  * the grip says a row can move, and holding it picks it up. It is the page below Now Playing
  * (`navigator.openPlayer(.queue)`).
  */
@@ -70,13 +70,10 @@ struct QueueView: View {
   // MARK: Rows
 
   private func currentRow(_ entry: QueueEntry, playing: Bool) -> some View {
-    Button {
-      // The song playing is Now Playing: back to it.
-      navigator.showNowPlaying()
-    } label: {
+    // The song playing is Now Playing: back to it.
+    TapRow(action: { navigator.showNowPlaying() }) {
       QueueRow(entry: entry, summary: app.summary(of: entry), current: true, playing: playing)
     }
-    .buttonStyle(PlainRowStyle())
     .listRowBackground(QueueRowBackground(current: true))
     .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
     .accessibilityHint("Shows Now Playing")
@@ -89,12 +86,9 @@ struct QueueView: View {
     let movable = part.isMovable && entries.count > 1 && !app.snapshot.session.shuffle
     ForEach(Array(entries.prefix(shown).enumerated()), id: \.element.id) { index, entry in
       let summary = app.summary(of: entry)
-      Button {
-        play(entry, summary: summary)
-      } label: {
+      TapRow(action: { play(entry, summary: summary) }) {
         QueueRow(entry: entry, summary: summary, current: false, playing: false, faded: part == .history || part == .previous, movable: movable)
       }
-      .buttonStyle(PlainRowStyle())
       .listRowBackground(QueueRowBackground(current: false))
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
       .accessibilityIdentifier("queue-\(part.rawValue)-\(index)")

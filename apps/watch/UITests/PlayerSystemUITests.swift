@@ -52,6 +52,78 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(10) { slot.exists && slot.label == removed }, "Undo did not put \(removed) back")
   }
 
+  /// A swipe to the right on a row is not a tap: the row's actions are on a swipe to the left, and
+  /// the player stays on Up next with the same song playing.
+  @MainActor func testSwipingRightDoesNotPlayARow() throws {
+    let album = try firstAlbum()
+    let app = signedIn(route: "queue", intent: "play:album:\(album)")
+    XCTAssertTrue(app.buttons["queue-current"].waitForExistence(timeout: 30), "no current song")
+    pauseFromNowPlaying(app)
+    let playing = app.buttons["queue-current"].label
+    let target = row(app, "upNext", 1)
+    XCTAssertTrue(target.exists, "no second song")
+    let label = target.label
+    target.swipeRight()
+    RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+    XCTAssertFalse(app.buttons["playPause"].exists && app.buttons["playPause"].isHittable, "a swipe to the right turned to Now Playing")
+    XCTAssertEqual(app.buttons["queue-upNext-1"].label, label, "a swipe to the right played the row")
+    for _ in 0..<6 where !app.buttons["queue-current"].isHittable && !app.buttons["queue-output"].isHittable {
+      nudge(app, up: false)
+    }
+    XCTAssertEqual(app.buttons["queue-current"].label, playing, "the song playing changed")
+  }
+
+  /// Nor on the "…" menu's pills or the output page's devices: a swipe to the right leaves them be.
+  @MainActor func testSwipingRightDoesNotChooseAMenuItemOrDevice() throws {
+    let app = signedIn(route: "now-playing")
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    if !more.isHittable { app.tap() }
+    more.tap()
+    let queue = app.buttons["menu-queue"]
+    XCTAssertTrue(queue.waitForExistence(timeout: 10), "no menu")
+    queue.swipeRight()
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    XCTAssertTrue(queue.exists && queue.isHittable, "a swipe to the right chose Up next")
+    let output = app.buttons["menu-output"]
+    output.tap()
+    let watch = app.buttons["device-This Apple Watch"]
+    let current = app.descendants(matching: .any)["devices-current"]
+    XCTAssertTrue(current.waitForExistence(timeout: 10), "no output page")
+    let before = current.label
+    let device = watch.exists ? watch : app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'device-'")).firstMatch
+    guard device.waitForExistence(timeout: 5) else { return }
+    device.swipeRight()
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    XCTAssertFalse(app.descendants(matching: .any)["devices-moving"].exists, "a swipe to the right started a move")
+    XCTAssertEqual(current.label, before, "a swipe to the right moved playback")
+  }
+
+  /// A song in History plays again from its row, and the player turns back to Now Playing.
+  @MainActor func testPlaysASongAgainFromHistory() throws {
+    let album = try firstAlbum()
+    let app = signedIn(route: "queue", intent: "play:album:\(album)")
+    XCTAssertTrue(app.buttons["queue-current"].waitForExistence(timeout: 30), "no current song")
+    pauseFromNowPlaying(app)
+    // Skip ahead in the album, so the songs before lie behind the one playing.
+    let ahead = row(app, "upNext", 1)
+    XCTAssertTrue(ahead.exists, "no third song")
+    ahead.tap()
+    let play = app.buttons["playPause"]
+    XCTAssertTrue(waitUntil(10) { play.exists && play.isHittable }, "a row's tap did not turn to Now Playing")
+    app.swipeUp()
+    // The toolbar may list its button twice while the page settles.
+    let history = app.buttons["queue-history"].firstMatch
+    XCTAssertTrue(waitUntil(10) { history.exists && history.isHittable }, "no History button")
+    history.tap()
+    let earlier = app.buttons["queue-previous-0"].waitForExistence(timeout: 10) ? app.buttons["queue-previous-0"] : app.buttons["queue-history-0"]
+    XCTAssertTrue(earlier.waitForExistence(timeout: 10), "nothing in History")
+    let title = earlier.label.components(separatedBy: ",").first ?? earlier.label
+    earlier.tap()
+    XCTAssertTrue(waitUntil(10) { play.exists && play.isHittable }, "History stayed")
+    XCTAssertTrue(waitUntil(15) { app.staticTexts["nowPlayingTitle"].label == title }, "playing \(app.staticTexts["nowPlayingTitle"].label), not \(title)")
+  }
+
   /// The Now Playing menu pins the playing song's album when it is in the Library, and unpins it.
   @MainActor func testPinsThePlayingAlbum() throws {
     // In the demo library.
@@ -61,13 +133,15 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(more.waitForExistence(timeout: 30))
     var labels: [String] = []
     for round in 0..<2 {
-      more.tap()
       let pin = app.buttons["menu-pin"]
-      // Below the song's actions: the menu asks the Library for its pins as it opens.
+      more.tap()
+      // Once in seven runs a tap as the toast left did not open the menu: tap again rather than fail on it.
+      if !app.buttons["menu-output"].waitForExistence(timeout: 6) { more.tap() }
       XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
-      for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.maxY < app.frame.maxY - 20) {
-        XCUIDevice.shared.rotateDigitalCrown(delta: 0.3)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+      // Short drags: the simulator turns the crown seconds late.
+      // Clear of the close button and the clock, whose bar takes taps over it.
+      for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.minY > 50 && pin.frame.maxY < app.frame.maxY - 20) {
+        nudge(app, up: !pin.exists || pin.frame.minY > app.frame.midY)
       }
       XCTAssertTrue(pin.exists && pin.isHittable, "no Pin on the menu")
       labels.append(pin.label)
@@ -299,15 +373,14 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(20) { !app.descendants(matching: .any)["devices"].exists }, "never arrived on \(name)")
   }
 
-  /// Scrolls with the crown until `element` is clear of the toolbar and the screen's foot.
+  /// Scrolls with short drags until `element` is clear of the toolbar and the screen's foot.
   @MainActor private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
     for _ in 0..<8 {
       let frame = element.frame
       if frame.minY > 56 && frame.maxY < app.frame.height - 8 { return }
-      // Never up past the top of Up next: the crown would turn the player back to Now Playing.
+      // Never up past the top of Up next: a drag there turns the player back to Now Playing.
       if frame.minY <= 56 && app.buttons["queue-output"].isHittable { return }
-      XCUIDevice.shared.rotateDigitalCrown(delta: frame.minY <= 56 ? -0.15 : 0.15)
-      RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+      nudge(app, up: frame.minY > 56)
     }
   }
 
@@ -326,29 +399,56 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "a swipe up did not come back to Up next")
   }
 
+  /// Scrolls a little with a short drag (a third of the screen), up the list or back down it.
+  @MainActor private func nudge(_ app: XCUIApplication, up: Bool) {
+    let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.4))
+    let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.7))
+    // Slowly, and held at the end, so the list stops where the finger does instead of flinging past.
+    from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+  }
+
   /// Waits out a toast (one with Undo stays four and a half seconds).
   @MainActor private func toastGone(_ app: XCUIApplication) {
     let toast = app.descendants(matching: .any)["toast"].firstMatch
     XCTAssertTrue(waitUntil(10) { !toast.exists }, "the toast stayed")
   }
 
-  /// A queue row, scrolled into the middle of the screen with the crown.
+  /// The queue's parts, top to bottom.
+  private static let queueParts = ["current", "manual", "upNext", "autoplay"]
+
+  /// A queue row, scrolled into the upper middle of the screen with short drags.
   @MainActor private func row(_ app: XCUIApplication, _ part: String, _ index: Int) -> XCUIElement {
     let row = app.buttons["queue-\(part)-\(index)"]
-    let screen = app.frame.height
-    if row.exists && row.isHittable && row.frame.minY > 50 && row.frame.maxY < screen - 10 { return row }
-    // The list draws rows near the screen only: look above first (the parts higher up), then
-    // below. Not past the top: there the crown turns the player back to Now Playing.
-    for _ in 0..<6 where !row.exists && !app.buttons["queue-output"].isHittable {
-      XCUIDevice.shared.rotateDigitalCrown(delta: -0.4)
-    }
-    for _ in 0..<10 {
-      if row.exists && row.isHittable && row.frame.midY < app.frame.height * 0.75 && row.frame.minY > 50 { break }
-      let down = !row.exists || row.frame.midY >= app.frame.height * 0.75
-      XCUIDevice.shared.rotateDigitalCrown(delta: down ? 0.2 : -0.2)
-      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    let place = (Self.queueParts.firstIndex(of: part) ?? 0, index)
+    for _ in 0..<14 {
+      if row.exists && row.isHittable && row.frame.minY > 50 && row.frame.midY < app.frame.height * 0.75 { return row }
+      let above: Bool
+      if row.exists {
+        above = row.frame.minY <= 50
+      } else {
+        // The list draws rows near the screen only: the row is above when every row drawn comes after it.
+        let drawn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'queue-'")).allElementsBoundByIndex
+          .compactMap { Self.queuePlace($0.identifier) }
+        above = drawn.min(by: <).map { $0 > place } ?? false
+      }
+      if above {
+        // Not past the top: there a drag turns the player back to Now Playing.
+        if app.buttons["queue-output"].isHittable { break }
+        nudge(app, up: false)
+      } else {
+        nudge(app, up: true)
+      }
     }
     return row
+  }
+
+  /// A queue row's place from its identifier (`queue-upNext-3`), or nil for anything else.
+  private static func queuePlace(_ identifier: String) -> (Int, Int)? {
+    let parts = identifier.split(separator: "-").map(String.init)
+    if parts == ["queue", "current"] { return (0, 0) }
+    guard parts.count == 3, let part = queueParts.firstIndex(of: parts[1]), let index = Int(parts[2]) else { return nil }
+    return (part, index)
   }
 
   /// Launches signed in through the DEBUG hooks, on `route`, running an intent first when given.
