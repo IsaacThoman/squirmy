@@ -17,11 +17,19 @@ Open Squirmy on the watch. It offers three ways in:
 
 - **With your iPhone.** While the iOS app is signed in on the paired iPhone, the watch offers that account: tap it, and the iPhone approves the sign-in for you. The iPhone doesn't have to be unlocked or have Squirmy open. If the iPhone is signed in to several accounts, the watch offers the one in use.
 - **With a code.** The watch shows an eight-character code. Approve it on any device signed in to your account: in the iOS app, **Account → Sign in a Device…**; on the web, the **Sign in a device** page at `/pair` on your server. This works without the iOS app.
-- **With your password.** Enter the server's address, your username and your password, and a code from your authenticator app if [two-factor authentication](../server/authentication.md#two-factor-authentication) is on.
+- **Manually.** Choose **Sign in manually**, pick your server from the list (or enter its address), then enter your username and your password, and a code from your authenticator app if [two-factor authentication](../server/authentication.md#two-factor-authentication) is on.
 
 Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings → Security → Where you're signed in** on the web, where you can end it. A watch signed in with your iPhone signs out of that account when the iPhone does.
 
-The code and password screens suggest the iPhone’s current server or the last server you signed in to on the watch. You can change the address before signing in.
+The code and manual screens list the servers you can pick instead of typing an address: the one your paired iPhone is signed in to, any Squirmy server found on your local network (a server shows up there when [LAN discovery](../server/authentication.md#lan-discovery) is on), and the last few you signed in to on the watch. You can change the address before signing in.
+
+## Downloading on the watch
+
+A download starts from an album's, playlist's or mix's ⋯ menu. While it downloads, the page's header shows its progress ("3 of 12", or why it waits: "Wi-Fi needed", "No room"). **Downloads** shows how much the downloads take against the watch's real free space, and warns when less than a gigabyte is left. Before a download starts, the watch checks that it will fit; if not, nothing starts and a notice offers **Free up space**, which opens Downloads.
+
+## Continuing from a list
+
+While a song plays from one list (an album, say), the same song in another list (Search, a playlist, Liked Songs) has **Continue from here** at the top of its ⋯ menu. It makes that list play after the song, without interrupting it.
 
 ## Downloading from your iPhone
 

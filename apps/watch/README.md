@@ -147,6 +147,8 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
 | `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
 | `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says if it failed, then `SQUIRMY_ROUTE` comes back on top |
+| `SQUIRMY_HOLD_DOWNLOADS=1` | songs wait as if for Wi-Fi, so a download's progress stays on screen ("Wi-Fi needed" in the page's header) |
+| `SQUIRMY_FREE_BYTES=<bytes>` | the free space the watch reports (Downloads' storage bar, the room a download needs), for showing the low-space warning |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
 | `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
 
@@ -265,11 +267,14 @@ sizes; beside it on 40 and 41 mm, the message drops its symbol to keep the room.
 | `.browseTitle(_:inContent:)`, `.pageTitle(_:)`, `ContentTitle(_:)` | a screen's large white title, as Apple's "Music"; with `inContent` (and `pageTitle`, for a menu's pickers) the title moves out of the bar at accessibility text sizes and the screen's `ContentTitle` row shows it whole |
 | `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections. From the xxxLarge text size the first page stacks and scrolls: Play, the art (sized from what the measured title leaves) and the "…" in a row, then the whole title and subtitle |
 | `MixView(source:)`, `SimilarSongsSection(seed:id:)` | a mix page, for a mix or Similar songs; the first of a song's or album's similar songs under its page |
-| `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details |
+| `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details (Liked Songs, whose list is long, puts Play, Shuffle and Download first) |
+| `ContinueList`, `app.tapSong(_:at:context:)`, `.actionMenu(.track(_:in:at:context:shownOn:))` | a song row in a list: tapping the playing song of the same list pauses or resumes it, tapping another starts the list from it; while another list plays, the song's menu begins with "Continue from here" (the rest of this list plays after the current song, `.continueFrom` in the session) |
+| `RecentResults.shared` | what Search's first screen lists as Recently viewed: the last results opened or played, per account (`SearchResult`, twelve kept) |
 | `CollectionRow(title:subtitle:…art:)`, `CollectionArt` | an album, artist (round), playlist (mosaic) or Liked Songs row; gray when it can't play |
 | `PagedLoader { .endpoint(cursor: $0) }`, `LoadMoreRow(loader:)` | a cursor-paged list that loads its next page as the crown nears its end; `reset` re-sorts |
 | `LoadState(isLoading:error:isEmpty:empty:retry:)`, `EmptyStateView.loadFailed(_:retry:)` | a list's skeleton, empty and failed states ("Can't reach your server" when the server does not answer) |
-| `BrowseHeader`, `SeeAllLink(route:subject:)`, `.platter()` | section headers, the See All capsule, a list platter for rows outside a `List` |
+| `BrowseHeader`, `SeeAllLink(route:subject:)`, `.platter()` | section headers, the See all capsule, a list platter for rows outside a `List` |
+| `HeroPage(download:)` | while the collection downloads, the page's subtitle gives way to its progress ("3 of 12", "Waiting", "Wi-Fi needed", "No room"), so no toast covers the title |
 | `PageActionButton`, `HeartButton`, `DownloadButton`, `DownloadStatusRow`, `PlayShuffleButtons` | a page's action row and its download progress (`shuffle`, `heart`, `download`/`downloading`/`downloaded`, `downloadState`, `playAll`) |
 
 ## Architecture for UI
@@ -294,7 +299,7 @@ never make clients of their own.
 | `signIn` | the sign-in screen's state (below) |
 | `notice` | a toast to show (`message`, `kind` info/success/error, optional SF Symbol); the top layer shows it and sets it back to nil |
 | `route` | a screen to open (above) |
-| `settings` | `WatchSettings`: `streamQuality`, `cellularQuality`, `downloadQuality`, `streamOnCellular`, `downloadOnCellular`, `autoOpenNowPlaying`, `normalization`, `recentSearches`; changes save themselves |
+| `settings` | `WatchSettings`: `streamQuality`, `cellularQuality`, `downloadQuality`, `streamOnCellular`, `downloadOnCellular`, `autoOpenNowPlaying`, `normalization`; changes save themselves |
 | `network` | `NetworkMonitor`: `isOnline`, `isCellular`, `path` |
 | `downloads` | `DownloadService` (see Downloads) |
 | `phone` | `PhoneLink`: `isReachable`, `isCompanionInstalled`, `context` (what the phone said about itself) |
@@ -319,6 +324,11 @@ Actions:
 - `cancelSignIn()`, `signOut()`.
 
 `AppModel.serverURL(_:)` accepts `music.example.com` and adds `https://`.
+
+The manual sign-in lists the servers to pick instead of typing (`ServerChoices`): the paired iPhone's, those found on the local
+network, then the last three used (`OnboardingMemory`). `ServerDiscovery` browses `_squirmy._tcp` with Network.framework (`NetService`
+is not on watchOS); a server advertises it when `SQUIRMY_LAN_DISCOVERY` is on, and the instance name `Name (machine:port)` says
+where it is. `Info.plist` lists the Bonjour service and says why the local network is used.
 
 ### A screen's data
 
@@ -531,10 +541,13 @@ Rows that can move show a grip; holding one lifts it.
 | `isDownloaded(kind, id)` | every song is on the watch |
 | `index.orderedCollections` | the Downloads list (`title`, `kind`, `entityId`, `artwork`); `index.progress(of: collection.id)` |
 | `storageBytes` | space used (`formatBytes`) |
-| `pausedReason` | `.offline` or `.cellular` (downloads wait for Wi-Fi unless `settings.downloadOnCellular`) |
+| `pausedReason` | `.offline`, `.cellular` or `.storage` (downloads wait for Wi-Fi unless `settings.downloadOnCellular`; `.storage` when no room is left) |
+| `freeBytes`, `DeviceStorage` | the watch's real free space; `Downloads` shows a bar of the whole storage, Squirmy's share and what is free, and warns below 1 GB |
 
 Actions:
-- `await app.download(kind, id, title:)` and `app.removeDownload(kind, id)`.
+- `await app.download(kind, id, title:)` and `app.removeDownload(kind, id)`. Before it starts, the songs not already saved are
+  estimated from their length and the download quality (`estimatedDownloadBytes`); if they would not fit in the free space (less a
+  16 MB reserve), nothing starts, and a toast says how much is needed and offers "Free up space" (opens Downloads).
 - `app.downloads.removeAll()`, `retryFailed()`, `await sync(force:)`.
 
 Playlists, mixes and Liked Songs stay in sync by themselves: on launch, on the foreground, and when the server says

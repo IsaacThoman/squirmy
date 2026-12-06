@@ -382,7 +382,7 @@ final class FlowUITests: XCTestCase {
   @MainActor private func signInFlow() throws {
     let app = XCUIApplication()
     app.launchEnvironment = ["SQUIRMY_RESET": "1"]
-    app.launchArguments = ["-onboarding.server", environment["SQUIRMY_SERVER"]!]
+    app.launchArguments = ["-onboarding.servers", "(\"\(environment["SQUIRMY_SERVER"]!)\")"]
     app.launch()
     let useCode = app.buttons["signInWithCode"]
     XCTAssertTrue(useCode.waitForExistence(timeout: 30))

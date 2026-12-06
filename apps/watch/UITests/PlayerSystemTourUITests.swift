@@ -173,7 +173,7 @@ final class PlayerSystemTourUITests: XCTestCase {
     if wants("onboarding") {
       let app = XCUIApplication()
       app.launchEnvironment = ["SQUIRMY_RESET": "1"]
-      app.launchArguments = textSize + ["-onboarding.server", environment["SQUIRMY_SERVER"] ?? ""]
+      app.launchArguments = textSize + ["-onboarding.servers", "(\"\(environment["SQUIRMY_SERVER"] ?? "")\")"]
       app.launch()
       _ = app.buttons["signInWithCode"].waitForExistence(timeout: 30)
       pause(2)
@@ -192,7 +192,7 @@ final class PlayerSystemTourUITests: XCTestCase {
         shot("onboarding-code-foot")
       }
       let manual = XCUIApplication()
-      manual.launchArguments = textSize + ["-onboarding.server", environment["SQUIRMY_SERVER"] ?? ""]
+      manual.launchArguments = textSize + ["-onboarding.servers", "(\"\(environment["SQUIRMY_SERVER"] ?? "")\")"]
       manual.launch()
       let manually = manual.buttons["signInManually"]
       for _ in 0..<3 where !(manually.waitForExistence(timeout: 10) && manually.isHittable) { manual.swipeUp() }

@@ -35,7 +35,7 @@ The [Apple Watch app](../use/watch.md) pairs the same way too. Its iPhone approv
 
 ### LAN discovery
 
-Set `SQUIRMY_LAN_DISCOVERY=true` and restart the API server to advertise its direct HTTP port as `_squirmy._tcp` over Bonjour. The default is off. Enable it only when the direct port is reachable on a trusted LAN. It is independent of `PUBLIC_URL`, so the TV can connect over the LAN while the phone opens the QR at your HTTPS address. For an HTTPS connection on the TV, enter the HTTPS address manually.
+Set `SQUIRMY_LAN_DISCOVERY=true` and restart the API server to advertise its direct HTTP port as `_squirmy._tcp` over Bonjour, which the Apple TV app and the Apple Watch app's manual sign-in list. The default is off. Enable it only when the direct port is reachable on a trusted LAN. It is independent of `PUBLIC_URL`, so the TV can connect over the LAN while the phone opens the QR at your HTTPS address. For an HTTPS connection on the TV, enter the HTTPS address manually.
 
 The TV and server need to be on a network that passes multicast DNS. A bridged Docker network usually keeps these announcements inside the container. Use a directly reachable host network where supported or enter the server address manually.
 
