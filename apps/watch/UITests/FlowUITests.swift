@@ -308,6 +308,8 @@ final class FlowUITests: XCTestCase {
     pause(1.5)
     field.tap()
     pause(1.5)
+    // Type once the system's text input is up: before, nothing has the keyboard's focus.
+    _ = app.buttons.matching(NSPredicate(format: "label IN {'Search', 'Done'}")).firstMatch.waitForExistence(timeout: 8)
     shot("search-keyboard")
     app.typeText("Pale")
     pause(1)

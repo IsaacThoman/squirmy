@@ -60,9 +60,11 @@ final class BrowseUITests: XCTestCase {
     let field = app.textFields["Search"]
     XCTAssertTrue(field.waitForExistence(timeout: 30), "no search field")
     field.tap()
-    app.typeText(query)
+    // Type once the system's text input is up: before, nothing has the keyboard's focus.
     let submit = app.buttons.matching(NSPredicate(format: "label IN {'Search', 'Done'}")).firstMatch
-    XCTAssertTrue(submit.waitForExistence(timeout: 5), "no Search button on the keyboard")
+    if !submit.waitForExistence(timeout: 8) { field.tap() }
+    XCTAssertTrue(submit.waitForExistence(timeout: 8), "no Search button on the keyboard")
+    app.typeText(query)
     submit.tap()
     XCTAssertTrue(app.buttons["topResult-0"].waitForExistence(timeout: 30), "no Top Results")
     let song = app.buttons["songs-0"]
