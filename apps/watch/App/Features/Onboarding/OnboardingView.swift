@@ -436,16 +436,17 @@ private struct ServerChoices: View {
         ForEach(Array(choices)) { choice in
           let chosen = OnboardingMemory.sameServer(current, choice.address)
           Button { pick(choice.address) } label: {
-            HStack(spacing: 8) {
-              Image(systemName: choice.symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 18)
+            HStack(spacing: 6) {
+              Image(systemName: choice.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 16)
               VStack(alignment: .leading, spacing: 0) {
-                Text(choice.title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                Text(choice.detail).font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
+                // The address is cut in its middle, if at all, and the line under it shrinks a little before it is cut.
+                Text(choice.title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+                Text(choice.detail).font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1).minimumScaleFactor(0.8)
               }
               Spacer(minLength: 0)
-              if chosen { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.accent) }
+              if chosen { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.accent) }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, ScreenSize.isCompact ? 8 : 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

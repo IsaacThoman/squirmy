@@ -111,8 +111,18 @@ What simulators do not do as devices do:
   system believes suspended, and `filecoordinationd` kills it (`launchd_sim` logs who sent the signal). The next
   message from the watch launches it again in the background. To keep it running there, have it playing.
 
+`UITests/BrowsePagesUITests.swift` (the same three variables) covers the finer points of browsing: Search opening on
+recents or suggestions and listing three results on the first screen of the larger watches, what Search remembers
+and Clear, Continue from here (offered for the song playing from another list, not in the list that plays it),
+Play and Shuffle on Liked Songs, an artist's latest release, one shape for the Library's tiles, a download's progress
+in the page's header and no toast over the title (`SQUIRMY_HOLD_DOWNLOADS`), a download that would not fit
+(`SQUIRMY_FREE_BYTES`) and the storage warning, and the manual sign-in's full-size button and server choices.
+
 `UITests/TourUITests.swift` screenshots every screen and state for design review, only when
-`TEST_RUNNER_SQUIRMY_SHOTS=<folder>` is set (see the file for its other variables). Toolbar buttons with a lone
+`TEST_RUNNER_SQUIRMY_SHOTS=<folder>` is set (see the file for its other variables). Its `browse`, `dl` and `widgets`
+parts take the Library, Search, Liked Songs, artist and Downloads screens, a download's progress and the DEBUG
+widget gallery (Settings › Widget gallery, every complication family in its states, the inline one included); `shortcuts`
+scrolls the watch's Shortcuts app, which lists Squirmy's App Shortcuts. Toolbar buttons with a lone
 symbol (the close buttons) take the symbol's name as their identifier on watchOS, so tests find those by label
 ("Close").
 

@@ -34,6 +34,13 @@ struct DownloadsView: View {
       if index.orderedCollections.isEmpty {
         EmptyStateView(title: "Nothing downloaded", message: "Download albums and playlists from their “…” menu, or from Squirmy on your iPhone.")
           .listRowBackground(Color.clear)
+        // Before anything is saved: what room there is for it.
+        if let free = DeviceStorage.freeBytes {
+          FreeSpaceLine(free: free, total: DeviceStorage.totalBytes)
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
+            .accessibilityIdentifier("storage")
+        }
       } else {
         StorageSummary(bytes: downloads.storageBytes, songs: songs.count)
         if !songs.isEmpty {
@@ -122,13 +129,7 @@ private struct StorageSummary: View {
           }
           .frame(height: 5)
         }
-        Label {
-          Text(low ? "Low on space · \(formatBytes(free)) free" : "\(formatBytes(free)) free" + (total.map { " of \(formatBytes($0))" } ?? ""))
-        } icon: {
-          if low { Image(systemName: "exclamationmark.triangle.fill") }
-        }
-        .font(.footnote)
-        .foregroundStyle(low ? Theme.danger : Theme.secondary)
+        FreeSpaceLine(free: free, total: total)
       }
     }
     .padding(.vertical, 4)
@@ -234,5 +235,22 @@ extension DownloadCollection {
     case .mix: .cover(artwork, symbol: "sparkles")
     case .album, .track: .cover(artwork)
     }
+  }
+}
+
+/// What is free on the watch, in the warning's red below a gigabyte.
+private struct FreeSpaceLine: View {
+  let free: Int64
+  let total: Int64?
+
+  var body: some View {
+    let low = free < StorageSummary.lowBytes
+    Label {
+      Text(low ? "Low on space · \(formatBytes(free)) free" : "\(formatBytes(free)) free" + (total.map { " of \(formatBytes($0))" } ?? ""))
+    } icon: {
+      if low { Image(systemName: "exclamationmark.triangle.fill") }
+    }
+    .font(.footnote)
+    .foregroundStyle(low ? Theme.danger : Theme.secondary)
   }
 }

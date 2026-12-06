@@ -183,13 +183,19 @@ private struct ArtistSections: View {
 private struct LatestReleaseCard: View {
   let album: AlbumSummary
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let palette = ArtworkPalette.of(album.artwork)
+    // On the smallest watches a smaller cover leaves the kind and year room to be read whole; at
+    // accessibility sizes there it goes above the title, so a long word stays whole, as in song rows.
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isCompact
+    let side: CGFloat = stacked ? 44 : ScreenSize.isCompact ? 50 : 64
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: ScreenSize.isCompact ? 8 : 10))
     NavigationLink(value: Route.album(album.id)) {
-      HStack(spacing: 10) {
-        CoverView(artwork: album.artwork, points: 64, cornerRadius: 9, symbol: "square.stack")
-          .frame(width: 64, height: 64)
+      layout {
+        CoverView(artwork: album.artwork, points: side, cornerRadius: 9, symbol: "square.stack")
+          .frame(width: side, height: side)
           .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
           .opacity(album.isFaded(app) ? Theme.fadedOpacity : 1)
         VStack(alignment: .leading, spacing: 2) {
@@ -199,7 +205,7 @@ private struct LatestReleaseCard: View {
             .lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
           HStack(spacing: 4) {
-            Text(album.kindAndYear).font(.footnote).foregroundStyle(palette.tint).lineLimit(1)
+            Text(album.kindAndYear).font(.footnote).foregroundStyle(palette.tint).lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 0)
             DownloadGlyph(state: app.downloadState(.album, album.id), color: .white.opacity(0.55))
           }

@@ -211,6 +211,30 @@ final class TourUITests: XCTestCase {
         }
       }
     }
+    if wants("shortcuts") {
+      // The watch's Shortcuts app, scrolled through: Squirmy's phrases are App Shortcuts, which it lists.
+      let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts.watch")
+      shortcuts.launch()
+      pause(4)
+      shot("shortcuts-0")
+      for step in 1...5 {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+        pause(1)
+        shot("shortcuts-\(step)")
+      }
+      // Every shortcut, with what the apps offer.
+      let all = shortcuts.buttons["See All"].firstMatch
+      if all.waitForExistence(timeout: 5) || shortcuts.staticTexts["See All"].waitForExistence(timeout: 2) {
+        (all.exists ? all : shortcuts.staticTexts["See All"]).tap()
+        pause(2)
+        shot("shortcuts-all-0")
+        for step in 1...10 {
+          XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+          pause(1)
+          shot("shortcuts-all-\(step)")
+        }
+      }
+    }
     if wants("long"), let server = TestServer.configured,
        let song = try? server.songId(titled: environment["SQUIRMY_SHOTS_LONG_SONG"] ?? "The Train Timetable We Kept on the Refrigerator for Eleven Consecutive Years"),
        let album = try? server.albumId(titled: environment["SQUIRMY_SHOTS_LONG_ALBUM"] ?? "An Exhaustively Detailed Map of Every Place We Ever Meant to Visit Together"),
