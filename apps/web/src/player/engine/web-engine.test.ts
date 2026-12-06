@@ -428,6 +428,15 @@ describe('WebPlayerEngine', () => {
     engine.play()
     expect(engine.getStatus().state).toBe('idle')
   })
+
+  it('honors play() called while loading so playback starts once metadata arrives', async () => {
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: false, gain: 1 })
+    expect(engine.getStatus().state).toBe('loading')
+    engine.play()
+    ready('/a')
+    await flush()
+    expect(engine.getStatus().state).toBe('playing')
+  })
 })
 
 describe('engine errors', () => {
