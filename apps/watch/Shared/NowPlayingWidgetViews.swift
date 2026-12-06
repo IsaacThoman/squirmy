@@ -118,6 +118,8 @@ private struct NowPlayingRectangular: View {
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
           WidgetCover(artwork: entry.artwork, color: song.color, size: 38, dimmed: false)
+            .privacySensitive()
+          // What is playing is the wearer's own: hidden when the watch is locked, as the player's is.
           VStack(alignment: .leading, spacing: 0) {
             Text(song.title)
               .font(.headline)
@@ -128,6 +130,7 @@ private struct NowPlayingRectangular: View {
               .foregroundStyle(.secondary)
               .lineLimit(1)
           }
+          .privacySensitive()
           Spacer(minLength: 0)
         }
         HStack(spacing: 8) {

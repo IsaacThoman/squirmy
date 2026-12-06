@@ -76,6 +76,8 @@ struct HeroPage<Art: View>: View {
 
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// A toast at the foot: it takes the bottom row's place while it shows, so it never lies over the title.
+  @Environment(\.toastInset) private var toastInset
   /// The cover grows into place as the page arrives (watchOS pushes slide; this is the zoom's
   /// feel without replacing the system's navigation).
   @State private var arrived = false
@@ -109,6 +111,9 @@ struct HeroPage<Art: View>: View {
             .padding(.top, metrics.artTop)
             .accessibilityHidden(true)
           bottomRow(metrics)
+            .opacity(toastInset > 0 ? 0 : 1)
+            .allowsHitTesting(toastInset == 0)
+            .animation(.easeInOut(duration: 0.2), value: toastInset > 0)
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -126,7 +131,8 @@ struct HeroPage<Art: View>: View {
       let width = proxy.size.width
       let button: CGFloat = width < 180 ? 32 : 36
       let beside = width - 2 * button - 20
-      let side = min(beside, max(width * 0.33, proxy.size.height - textHeight - 14))
+      // A toast at the foot: the art gives it room, so the title moves up clear of it.
+      let side = min(beside, max(width * 0.33, proxy.size.height - textHeight - 14 - toastInset))
       ScrollView {
         VStack(spacing: 6) {
           HStack(spacing: 6) {
@@ -171,6 +177,7 @@ struct HeroPage<Art: View>: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 2)
         .padding(.bottom, 6)
+        .animation(Motion.arrive(reduceMotion), value: toastInset)
       }
       .scrollIndicators(.hidden)
     }
