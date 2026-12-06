@@ -10,7 +10,7 @@ import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Se
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
-import { homeQuery, itemsOf, useLikedTracks, usePlaylists } from '@/api/queries'
+import { homeQuery, itemsOf, useLikedMixes, useLikedTracks, usePlaylists } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
@@ -124,13 +124,16 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
   const search = useMergedSearch(query, { playlists: library.ownPlaylists })
   const close = () => onOpenChange(false)
   const commands = usePaletteCommands(shell)
-  // Today's mixes (Home's Made for you, as it was last loaded; it is loaded again only when there
-  // is none): a mix is made each morning and Home refreshes them itself. Mixes in Jump back in
-  // may be an earlier day's, so only these are offered.
+  // Today's mixes (Home's Made for you) plus any mixes the user saved to their library.
   const home = useQuery({ ...homeQuery(api), staleTime: Infinity })
-  const mixes = useMemo(() => (home.data?.sections ?? []).flatMap(section => (
-    section.kind === 'items' && section.id === 'made-for-you' ? section.items.flatMap(item => item.kind === 'mix' ? [item.mix] : []) : []
-  )), [home.data])
+  const savedMixes = useLikedMixes()
+  const mixes = useMemo(() => {
+    const made = (home.data?.sections ?? []).flatMap(section => (
+      section.kind === 'items' && section.id === 'made-for-you' ? section.items.flatMap(item => item.kind === 'mix' ? [item.mix] : []) : []
+    ))
+    const seen = new Set(made.map(mix => mix.id))
+    return [...made, ...(savedMixes.data?.items ?? []).filter(mix => !seen.has(mix.id))]
+  }, [home.data, savedMixes.data])
   const destinations = useMemo<SearchDestination[]>(() => [
     { label: 'Home', to: '/', icon: House },
     { label: 'Search and browse genres', to: '/search', icon: Search },
@@ -139,6 +142,7 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
     { label: 'Artists', to: '/library?filter=artists', icon: MicVocal },
     { label: 'Songs', to: '/library?filter=songs', icon: Music2 },
     { label: 'Playlists', to: '/library?filter=playlists', icon: ListMusic },
+    { label: 'Mixes', to: '/library?filter=mixes', icon: Sparkles },
     { label: 'Liked Songs', to: '/liked', icon: Heart },
     ...mixes.map(mix => ({ label: mix.name, to: `/mix/${mix.id}`, icon: Sparkles })),
     ...(wantlistEnabled ? [{ label: 'Wantlist', to: '/wantlist', icon: Bookmark }] : []),

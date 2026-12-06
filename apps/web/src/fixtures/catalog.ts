@@ -400,12 +400,12 @@ export const home: HomeResponse = {
   ],
 }
 
-function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = null): MixDetail {
+function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = null, liked = false): MixDetail {
   const tracks = slugs.map(track)
   const artistNames = [...new Set(tracks.map(item => item.artistCredit))]
   const artworks = [...new Map(tracks.flatMap(item => (item.album?.artwork ? [[item.album.id, item.album.artwork] as const] : []))).values()].slice(0, 4)
   return {
-    id: uuid(6, n), name, seed,
+    id: uuid(6, n), name, seed, liked,
     description: artistNames.length > 3 ? `${artistNames.slice(0, 3).join(', ')} and more` : artistNames.join(', '),
     artworks, trackCount: tracks.length, durationMs: tracks.reduce((sum, item) => sum + item.durationMs, 0), generatedAt: '2026-11-28T05:00:00.000Z', tracks,
   }
