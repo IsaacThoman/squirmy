@@ -152,7 +152,7 @@ async function cleanUp(tx: Transaction, albumId: string, before: FileRow[], plac
   const formerRecordings = [...new Set(before.flatMap((file) => (file.recordingId ? [file.recordingId] : [])))]
   const freedArtists: string[] = []
 
-  const [album] = await tx.select({ canonicalReleaseId: albums.canonicalReleaseId }).from(albums).where(eq(albums.id, albumId))
+  const [album] = await tx.select({ canonicalReleaseId: albums.canonicalReleaseId, year: albums.year, releaseDate: albums.releaseDate }).from(albums).where(eq(albums.id, albumId))
   const local = formerAlbums.length === 0 ? [] : await tx.execute<{ id: string; kept: boolean }>(sql`
     select a.id,
       (exists (select 1 from likes where entity_type = 'album' and entity_id = a.id)
@@ -163,6 +163,7 @@ async function cleanUp(tx: Transaction, albumId: string, before: FileRow[], plac
     from albums a
     where a.id in ${formerAlbums} and a.mbid is null and a.merged_into_id is null
       and not exists (select 1 from media_files f where f.album_id = a.id)`)
+  let keepYear = true
   for (const former of local) {
     // The cover the files brought is better than none.
     await tx.execute(sql`
@@ -170,6 +171,7 @@ async function cleanUp(tx: Transaction, albumId: string, before: FileRow[], plac
       from albums f where a.id = ${albumId} and f.id = ${former.id} and a.artwork_asset_id is null and f.artwork_asset_id is not null`)
     // Another row of this album was shown as an album of its own (search, jobs): it redirects.
     if (!redirect && !former.kept && !same.includes(former.id)) continue
+    if (former.kept || same.includes(former.id)) keepYear = false
     await mergeAlbum(former.id, albumId, tx)
     // A redirect needs no credits, and artists only it credited should not outlive it.
     const credited = await tx.delete(albumArtists).where(eq(albumArtists.albumId, former.id)).returning({ artistId: albumArtists.artistId })
@@ -196,10 +198,16 @@ async function cleanUp(tx: Transaction, albumId: string, before: FileRow[], plac
     select id from releases where id in ${formerReleases} and album_id not in ${releasesOfOthers}`)).map((row) => row.id)
   await removeOrphans(tx, { albumIds: formerAlbums, releaseIds: ownReleases, recordingIds: formerRecordings, artistIds: freedArtists })
   // A merge hands an album without a canonical release the loser's, which is gone now.
+  // Redirecting an unkept tags-built delivery album must also leave the target's year alone.
   await tx.execute(sql`
-    update albums set canonical_release_id = ${album?.canonicalReleaseId ?? null}
-    where id = ${albumId} and canonical_release_id is distinct from ${album?.canonicalReleaseId ?? null}
-      and (${album?.canonicalReleaseId ?? null}::uuid is null or exists (select 1 from releases where id = ${album?.canonicalReleaseId ?? null}))`)
+    update albums set
+      canonical_release_id = case
+        when ${album?.canonicalReleaseId ?? null}::uuid is null or exists (select 1 from releases where id = ${album?.canonicalReleaseId ?? null})
+          then ${album?.canonicalReleaseId ?? null}
+        else canonical_release_id end,
+      year = case when ${keepYear} then ${album?.year ?? null} else year end,
+      release_date = case when ${keepYear} then ${album?.releaseDate ?? null} else release_date end
+    where id = ${albumId}`)
 }
 
 /**

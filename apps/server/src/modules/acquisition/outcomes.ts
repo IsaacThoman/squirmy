@@ -13,7 +13,7 @@
  * Ready may come before the job ends: `acquisition.finish` announces recordings as soon as
  * a delivered file is usable, while the import is still identifying.
  */
-import type { EntryFailure } from '@squirmy/contracts'
+import type { EntryFailure, SpatialAudio } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, getSql, type Executor, type Transaction } from '../../database/client.js'
@@ -155,9 +155,9 @@ export async function recentOutcomes(now = Date.now()): Promise<Outcome[]> {
   const rows = await db.execute<{ id: string; working: boolean }>(sql`
     with recent as (
       select distinct unnest(recording_ids) as id from acquisition_jobs
-      where completed_at > ${new Date(now - timing.windowMs).toISOString()}
+      where spatial is null and completed_at > ${new Date(now - timing.windowMs).toISOString()}
     )
-    select recent.id, exists (select 1 from acquisition_jobs j where j.completed_at is null and j.recording_ids @> array[recent.id]) as working
+    select recent.id, exists (select 1 from acquisition_jobs j where j.completed_at is null and j.spatial is null and j.recording_ids @> array[recent.id]) as working
     from recent`)
   const owned = await ownedRecordings(rows.map((row) => row.id))
   const failed = rows.filter((row) => !owned.has(row.id) && !row.working).map((row) => row.id)
@@ -195,10 +195,11 @@ export async function stopOutcomes() {
 }
 
 /** Ids among `ids` that some unfinished job (other than `exceptJobId`) is still working on. */
-export async function stillWorking(ids: readonly string[], exceptJobId?: string, executor: Executor = db): Promise<Set<string>> {
+export async function stillWorking(ids: readonly string[], exceptJobId?: string, executor: Executor = db, spatial: SpatialAudio | null = null): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
   const rows = await executor.execute<{ id: string }>(sql`
     select distinct unnest(recording_ids) as id from acquisition_jobs
-    where completed_at is null and recording_ids && ${uuidArray(ids)} ${exceptJobId ? sql`and id <> ${exceptJobId}` : sql``}`)
+    where completed_at is null and spatial is not distinct from ${spatial} and recording_ids && ${uuidArray(ids)}
+      ${exceptJobId ? sql`and id <> ${exceptJobId}` : sql``}`)
   return new Set(rows.map((row) => row.id).filter((id) => ids.includes(id)))
 }

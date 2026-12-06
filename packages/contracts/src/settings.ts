@@ -4,10 +4,15 @@ import { Id } from './common.js'
 import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import { SharePlayback } from './share.js'
 
+/** Whether Dolby Atmos copies play automatically on devices that decode them natively. */
+export const DolbyAtmosMode = z.enum(['auto', 'off'])
+export type DolbyAtmosMode = z.infer<typeof DolbyAtmosMode>
+
 /** Per-user preferences, stored on the user row. */
 export const UserSettings = z.object({
   normalization: NormalizationMode.default('auto'),
   normalizationTarget: NormalizationTarget.default(-18),
+  dolbyAtmos: DolbyAtmosMode.default('auto'),
   qualityWifi: StreamQuality.default('original'),
   qualityCellular: StreamQuality.default('high'),
   adaptiveQuality: z.boolean().default(true),
@@ -46,6 +51,7 @@ export type UserSettings = z.infer<typeof UserSettings>
 export const UpdateUserSettings = z.object({
   normalization: NormalizationMode,
   normalizationTarget: NormalizationTarget,
+  dolbyAtmos: DolbyAtmosMode,
   qualityWifi: StreamQuality,
   qualityCellular: StreamQuality,
   adaptiveQuality: z.boolean(),
