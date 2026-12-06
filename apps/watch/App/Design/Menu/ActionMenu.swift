@@ -310,13 +310,17 @@ struct MenuRow: View {
           }
         }
         Spacer(minLength: 4)
-        Group {
-          if !item.symbol.isEmpty {
-            Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
+        // At accessibility sizes on 40 and 41 mm the label takes the glyph's room too, so a
+        // one-word label ("Download") stays whole instead of breaking over two lines.
+        if !(typeSize.isAccessibilitySize && ScreenSize.isCompact) {
+          Group {
+            if !item.symbol.isEmpty {
+              Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
+            }
           }
+          .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
+          .frame(width: 22)
         }
-        .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
-        .frame(width: 22)
       }
       .padding(.leading, 14)
       .padding(.trailing, 12)

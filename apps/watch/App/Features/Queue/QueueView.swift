@@ -374,7 +374,8 @@ struct QueueRow: View {
   let current: Bool
   let playing: Bool
   var faded = false
-  /// Holding it moves it: a grip at the trailing edge says so.
+  /// Holding it moves it: a grip at the trailing edge says so. Not on 40 and 41 mm, where the grip's
+  /// width would break a one-word title over two lines ("Hypna-gogia"); holding still moves the row.
   var movable = false
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -420,7 +421,7 @@ struct QueueRow: View {
       if let summary {
         DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
       }
-      if movable {
+      if movable, !ScreenSize.isCompact {
         Image(systemName: "line.3.horizontal")
           .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(.white.opacity(0.42))

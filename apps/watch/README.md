@@ -253,7 +253,8 @@ toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondar
 
 Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol: "text.badge.plus")`; the top
 layer shows it as a pill for two seconds and VoiceOver reads it. With `action: Notice.Action(title: "Undo") { … }` it
-carries a button (`toastAction`) and stays for four and a half.
+carries a button (`toastAction`) and stays for four and a half. The button goes under the message at accessibility
+sizes; beside it on 40 and 41 mm, the message drops its symbol to keep the room.
 
 ### Browsing pieces
 

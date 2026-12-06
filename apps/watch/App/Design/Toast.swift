@@ -61,6 +61,7 @@ struct ToastOverlay: View {
 struct ToastPill: View {
   let notice: Notice
   var dismiss: () -> Void = {}
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var symbol: String {
     if let symbol = notice.symbol { return symbol }
@@ -72,15 +73,24 @@ struct ToastPill: View {
   }
 
   var body: some View {
-    HStack(spacing: 6) {
-      Image(systemName: symbol)
-        .foregroundStyle(notice.kind == .error ? Theme.danger : .white)
-        .symbolEffect(.bounce, value: notice.id)
-      Text(notice.message)
-        .lineLimit(3)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: notice.action == nil ? nil : .infinity, alignment: .leading)
+    // At accessibility sizes the button goes under the message, which then has the pill's width.
+    let stacked = notice.action != nil && typeSize.isAccessibilitySize
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+    layout {
+      HStack(spacing: 6) {
+        // On 40 and 41 mm a button beside the message leaves it too little room to keep its symbol
+        // as well: "Removed" would break as "Re-moved".
+        if notice.action == nil || stacked || !ScreenSize.isCompact {
+          Image(systemName: symbol)
+            .foregroundStyle(notice.kind == .error ? Theme.danger : .white)
+            .symbolEffect(.bounce, value: notice.id)
+        }
+        Text(notice.message)
+          .lineLimit(stacked ? 4 : 3)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: notice.action == nil ? nil : .infinity, alignment: .leading)
+      }
       if let action = notice.action {
         Button {
           action.perform()
@@ -92,6 +102,7 @@ struct ToastPill: View {
             .foregroundStyle(Theme.onAccent)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
+            .frame(maxWidth: stacked ? .infinity : nil)
             .background(Theme.accent, in: Capsule())
         }
         .buttonStyle(PlainRowStyle())
@@ -102,8 +113,8 @@ struct ToastPill: View {
     .foregroundStyle(.white)
     // Tighter on the small watches, where a short message then stays on one line.
     .padding(.leading, ScreenSize.isCompact ? 10 : 14)
-    .padding(.trailing, notice.action == nil ? (ScreenSize.isCompact ? 10 : 14) : 6)
-    .padding(.vertical, notice.action == nil ? 10 : 6)
+    .padding(.trailing, notice.action == nil || stacked ? (ScreenSize.isCompact ? 10 : 14) : 6)
+    .padding(.vertical, notice.action == nil || stacked ? 10 : 6)
     // A capsule on one line, a rounded card when the message wraps.
     .glassEffect(.regular.tint(.black.opacity(0.5)), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
     // With a button, VoiceOver reaches it on its own; without, the pill reads as one line.
