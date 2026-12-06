@@ -219,7 +219,16 @@ struct ActionMenuView: View {
     .animation(.easeOut(duration: 0.2), value: pins)
     .task {
       guard subject.looksUpPins else { return }
-      pins = await app.libraryPins()
+      // What the watch already knows shows with the menu; an album's page and the server's
+      // Library page follow.
+      var inLibrary: Bool?
+      pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
+      if let album = app.menuAlbumId(subject) {
+        inLibrary = await app.albumInLibrary(album)
+        pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
+      }
+      await app.refreshPinBook()
+      pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
     }
   }
 

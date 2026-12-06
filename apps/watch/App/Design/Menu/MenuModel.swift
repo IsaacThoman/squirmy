@@ -16,7 +16,7 @@ enum MenuSubject: Hashable {
   case liked(pinned: Bool? = nil)
 
   /// A menu whose screen does not say whether its subject is pinned: the menu looks it up
-  /// (`AppModel.libraryPins()`) and offers Pin or Unpin once it knows.
+  /// (`AppModel.menuPins(for:albumInLibrary:)`) and offers Pin or Unpin once it knows.
   var looksUpPins: Bool {
     switch self {
     case .nowPlaying, .album(_, nil), .playlist(_, nil), .artist(_, nil), .liked(nil): true
@@ -68,8 +68,8 @@ struct MenuBuilder {
   let app: AppModel
   /// Where the sound goes now (the menu's first row on Now Playing).
   var output: (name: String, symbol: String)?
-  /// What is in the Library and whether it is pinned (`AppModel.libraryPins()`), for menus
-  /// whose screen does not say.
+  /// What is in the Library and whether it is pinned (`AppModel.menuPins(for:albumInLibrary:)`),
+  /// for menus whose screen does not say.
   var pins: [String: Bool] = [:]
 
   func items(for subject: MenuSubject) -> [MenuItem] {
@@ -215,7 +215,7 @@ struct MenuBuilder {
     }
   }
 
-  static func pinKey(_ kind: LibraryPinKind, _ id: String) -> String { "\(kind.rawValue):\(id)" }
+  nonisolated static func pinKey(_ kind: LibraryPinKind, _ id: String) -> String { "\(kind.rawValue):\(id)" }
 
   private func pinItem(_ kind: LibraryPinKind, _ id: String, pinned: Bool?) -> MenuItem? {
     guard let pinned = pinned ?? pins[Self.pinKey(kind, id)], online else { return nil }
@@ -300,19 +300,86 @@ struct MenuBuilder {
   }
 }
 
+/**
+ * What a menu knows of the Library's pins. The first page of the Library's All starts with every
+ * pin whatever its limit, so once that page has answered `pinned` is whole; `members` are the
+ * other items it holds. An item further down the Library is a member too: the menu learns that
+ * from the item itself (`AppModel.menuPins(for:albumInLibrary:)`).
+ */
+struct LibraryPinBook: Equatable {
+  var pinned: Set<String> = []
+  var members: Set<String> = []
+
+  init(_ items: [LibraryItem]) {
+    for item in items {
+      let key = MenuBuilder.pinKey(item.pinTarget.kind, item.pinTarget.id)
+      if item.pinned { pinned.insert(key) } else { members.insert(key) }
+    }
+  }
+
+  /// `MenuBuilder.pinKey` → pinned, for every item it knows is in the Library.
+  func pins(adding member: String? = nil) -> [String: Bool] {
+    var pins = Dictionary(uniqueKeysWithValues: members.map { ($0, false) })
+    for key in pinned { pins[key] = true }
+    if let member, pins[member] == nil { pins[member] = false }
+    return pins
+  }
+
+  /// After this watch pinned or unpinned an item, before the server's page says so.
+  mutating func set(_ key: String, pinned isPinned: Bool) {
+    if isPinned { pinned.insert(key); members.remove(key) } else { pinned.remove(key); members.insert(key) }
+  }
+}
+
 extension AppModel {
   /**
-   * What the Library's first page holds, pins first, as `MenuBuilder.pinKey` → pinned: what a
-   * menu needs to offer Pin or Unpin where its screen does not know. It shares the Library
-   * screen's cached page, and says nothing (no toast) when it cannot load. A pin change marks
-   * that page stale: the server's answer, which follows the kept one, is the one that counts.
+   * Reads the Library's first page (the kept copy, then the server's) into `pinBook`, which
+   * menus show Pin or Unpin from at once. It shares the Library screen's cached page and says
+   * nothing (no toast) when it cannot load.
    */
-  func libraryPins() async -> [String: Bool] {
-    guard !isOffline else { return [:] }
-    var found: [String: Bool] = [:]
+  func refreshPinBook() async {
+    guard !isOffline, cache != nil else { return }
     do {
-      for try await page in load(LibraryView.endpoint) {
-        found = Dictionary(page.value.items.map { (MenuBuilder.pinKey($0.pinTarget.kind, $0.pinTarget.id), $0.pinned) }) { first, _ in first }
+      for try await page in load(LibraryView.endpoint) { pinBook = LibraryPinBook(page.value.items) }
+    } catch {}
+  }
+
+  /**
+   * What a menu about `subject` offers to pin or unpin, as `MenuBuilder.pinKey` → pinned: nothing
+   * until the pins are known. The subject itself is added when it is in the Library although the
+   * first page does not hold it: a playlist the user sees and Liked Songs always are, an artist
+   * says so, and an album's page says so (`albumInLibrary`).
+   */
+  func menuPins(for subject: MenuSubject, albumInLibrary: Bool?) -> [String: Bool] {
+    guard let pinBook, !isOffline else { return [:] }
+    let member: String? = switch subject {
+    case .playlist(let playlist, nil): MenuBuilder.pinKey(.playlist, playlist.id)
+    case .liked(nil): MenuBuilder.pinKey(.liked, likedSongsId)
+    case .artist(let artist, nil) where artist.inLibrary || artist.liked == true: MenuBuilder.pinKey(.artist, artist.id)
+    case .album(let album, nil) where album.liked == true || albumInLibrary == true: MenuBuilder.pinKey(.album, album.id)
+    case .nowPlaying where albumInLibrary == true: menuAlbumId(subject).map { MenuBuilder.pinKey(.album, $0) }
+    default: nil
+    }
+    return pinBook.pins(adding: member)
+  }
+
+  /// The album whose pin a menu offers: the album's own, or the playing song's on Now Playing.
+  func menuAlbumId(_ subject: MenuSubject) -> String? {
+    switch subject {
+    case .album(let album, nil): album.id
+    case .nowPlaying: snapshot.session.current.flatMap { summary(of: $0) }?.album?.id
+    default: nil
+    }
+  }
+
+  /// Whether an album is in the Library, from its page (the kept copy first); nil when unknown.
+  func albumInLibrary(_ id: String) async -> Bool? {
+    guard cache != nil else { return nil }
+    var found: Bool?
+    do {
+      for try await page in load(.album(id), maxAge: 300) {
+        found = page.value.library != nil || page.value.liked
+        break
       }
     } catch {}
     return found

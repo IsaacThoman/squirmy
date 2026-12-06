@@ -190,6 +190,7 @@ extension AppModel {
     guard let api else { return false }
     do {
       _ = try await api.call(pinned ? .pin(kind, id) : .unpin(kind, id))
+      pinBook?.set(MenuBuilder.pinKey(kind, id), pinned: pinned)
       await cache?.invalidate(prefixes: ["/library/items"])
       return true
     } catch {

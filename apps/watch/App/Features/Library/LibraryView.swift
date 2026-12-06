@@ -9,7 +9,7 @@ struct LibraryView: View {
   @Environment(AppModel.self) private var app
   @State private var items = Loader<Page<LibraryItem>>()
 
-  /// The Library's first page; menus elsewhere read their pins from it (`AppModel.libraryPins()`).
+  /// The Library's first page, which starts with every pin; menus read them from it (`AppModel.refreshPinBook()`).
   static let endpoint: Endpoint<Page<LibraryItem>> = .libraryItems(sort: .recent, limit: 40)
   private var endpoint: Endpoint<Page<LibraryItem>> { Self.endpoint }
 

@@ -39,6 +39,8 @@ final class AppModel {
   var signIn: SignInState = .idle
   /// A short message for a toast; screens clear it once shown.
   var notice: Notice?
+  /// The Library's pins, which menus offer Pin or Unpin from (`refreshPinBook()`).
+  var pinBook: LibraryPinBook?
   /// A screen to open (a deep link, `SQUIRMY_ROUTE`, a notification); the root navigates and clears it.
   var route: Route? {
     // A screen asked for at launch (a deep link, a complication) wins over opening Now Playing.
@@ -451,6 +453,8 @@ final class AppModel {
         self.settings.adopt(settings)
         self.session?.setNormalization(self.settings.normalization)
       }
+      // Menus offer Pin from the first moment they show.
+      if self.accountGeneration == generation { await self.refreshPinBook() }
       if self.accountGeneration == generation { await self.downloads.sync() }
     }
   }
@@ -491,6 +495,7 @@ final class AppModel {
     socket = nil
     account = nil
     user = nil
+    pinBook = nil
     sessionConfirmed = false
     serverLostTask?.cancel()
     serverLostTask = nil

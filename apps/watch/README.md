@@ -213,8 +213,9 @@ rather than a fixed delay. Don't present sheets of your own for these; use the n
 
 `MenuSubject` says what the menu is about: `.nowPlaying`, `.track(track, shownOn:)`, `.album(album, pinned:)`,
 `.playlist(playlist, pinned:)`, `.mix(mix)`, `.artist(artist, pinned:)`, `.liked(pinned:)`. Pass `pinned` when the
-screen knows it (Library items do); otherwise the menu looks it up in the Library's first page
-(`app.libraryPins()`) and offers Pin or Unpin once it knows (Now Playing offers to pin the song's album). Pass
+screen knows it (Library items do); otherwise the menu offers Pin or Unpin from `app.pinBook`, every pin as the
+Library's first page lists them (read at sign-in and again as each menu opens), and whether the item is in the
+Library from the item itself (an album from its page). Now Playing offers to pin the song's album. Pass
 `shownOn` on an album or artist page so the menu leaves out "Go to" that page.
 
 - `MenuButton(subject)`: the round "…" button (cards, bottom bars, page headers).
