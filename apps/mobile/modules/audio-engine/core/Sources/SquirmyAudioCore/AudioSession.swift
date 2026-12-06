@@ -37,6 +37,9 @@ final class AudioSessionController: EngineSession {
         // The long-form policy allows no category options, which matches the classic
         // engine's `doNotMix`.
         try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        if #available(iOS 15.0, tvOS 15.0, *) {
+          try? session.setSupportsMultichannelContent(true)
+        }
         configured = true
       }
       try session.setActive(true)

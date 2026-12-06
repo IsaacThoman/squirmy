@@ -25,6 +25,7 @@ describe('version labels', () => {
   it('says how good the files are and how many songs it has', () => {
     expect(versionQuality(lp.quality)).toBe('Hi-Res Lossless · FLAC 24-bit/96 kHz')
     expect(versionQuality({ tier: 'lossless', codec: 'alac', sampleRate: 44_100, bitDepth: 16, bitrate: 800_000 })).toBe('Lossless · Apple Lossless 16-bit/44.1 kHz')
+    expect(versionQuality({ tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: 16, bitrate: 768_000 })).toBe('Dolby Atmos · E-AC-3 · 768 kbps')
     expect(versionQuality(remaster.quality)).toBe('MP3 · 320 kbps')
     expect(versionSongs(lp)).toBe('10 songs')
     expect(versionSongs(remaster)).toBe('9 of 10 songs')
@@ -41,7 +42,7 @@ describe('version labels', () => {
 describe('albumFormat', () => {
   const version = (id: string, tier: AudioTier, owned = 10, bitrate: number | null = null): AlbumVersion => ({
     ...lp, id: `00000000-0000-4000-8000-00000000000${id}:${tier}`, trackCount: 10, ownedTrackCount: owned,
-    quality: { tier, codec: tier === 'lossy' ? 'mp3' : 'flac', sampleRate: 44_100, bitDepth: 16, bitrate },
+    quality: { tier, codec: tier === 'dolby_atmos' ? 'eac3' : tier === 'lossy' ? 'mp3' : 'flac', sampleRate: 44_100, bitDepth: 16, bitrate },
   })
   const label = (album: Parameters<typeof albumFormat>[0]) => albumFormat(album)?.label ?? null
 
@@ -58,6 +59,12 @@ describe('albumFormat', () => {
   it('says the picked version', () => {
     const lossy = version('2', 'lossy', 10, 256_000)
     expect(albumFormat({ ownedVersions: [version('1', 'lossless'), lossy], versionId: lossy.id })).toEqual({ label: 'MP3 256kbps', accessibilityLabel: 'MP3, 256 kilobits per second' })
+  })
+
+  it('says Dolby Atmos for a picked or best Atmos version', () => {
+    const atmos = version('2', 'dolby_atmos', 10, 768_000)
+    expect(albumFormat({ ownedVersions: [version('1', 'lossless'), atmos], versionId: atmos.id })).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
+    expect(label({ ownedVersions: [atmos], versionId: null })).toBe('Dolby Atmos')
   })
 
   it('says the codec alone without a bitrate, and nothing for an album without versions', () => {

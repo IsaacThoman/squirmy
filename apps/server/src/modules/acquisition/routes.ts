@@ -72,6 +72,7 @@ async function selectJobs(where: SQL | undefined, limit: number): Promise<Acquis
     error: job.error,
     importId: job.importId,
     origin: job.origin,
+    spatial: job.spatial ?? null,
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
     completedAt: job.completedAt?.toISOString() ?? null,
@@ -202,8 +203,8 @@ export async function acquisitionRoutes(app: FastifyInstance) {
 
   app.post('/tracks/:id/acquire', { preHandler: limitAcquires }, async (request, reply): Promise<AcquireResponse> => {
     const user = requireUser(request)
-    const { albumId, origin } = AcquireQuery.parse(request.query)
-    const job = await requestTrack(user.id, IdParams.parse(request.params).id, albumId ?? null, origin ?? 'library')
+    const { albumId, origin, spatial } = AcquireQuery.parse(request.query)
+    const job = await requestTrack(user.id, IdParams.parse(request.params).id, albumId ?? null, origin ?? 'library', undefined, spatial)
     reply.code(202)
     return { items: await jobsById([job.id]) }
   })
@@ -214,8 +215,8 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // Fetching never adds to a library: only the heart does (`PUT /me/likes/album/:id`, which
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
-    const { origin = 'library' } = AcquireQuery.parse(request.query)
-    const jobs = await requestAlbum(user.id, albumId, origin)
+    const { origin = 'library', spatial } = AcquireQuery.parse(request.query)
+    const jobs = await requestAlbum(user.id, albumId, origin, spatial)
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }
   })

@@ -175,18 +175,23 @@ export const AlbumDisc = z.object({
 })
 export type AlbumDisc = z.infer<typeof AlbumDisc>
 
+/** Spatial audio format of a file or acquisition offer. */
+export const SpatialAudio = z.enum(['dolby_atmos'])
+export type SpatialAudio = z.infer<typeof SpatialAudio>
+
 /**
  * How good a held copy is, where music apps draw the line: `hi_res_lossless` is lossless
- * above 48 kHz or 16 bits, `lossless` any other lossless file, `lossy` the rest.
+ * above 48 kHz or 16 bits, `lossless` any other lossless file, `dolby_atmos` a multichannel
+ * Dolby Digital Plus (E-AC-3) copy, and `lossy` the rest.
  */
-export const AudioTier = z.enum(['hi_res_lossless', 'lossless', 'lossy'])
+export const AudioTier = z.enum(['hi_res_lossless', 'lossless', 'dolby_atmos', 'lossy'])
 export type AudioTier = z.infer<typeof AudioTier>
 
 /**
  * A version's id: an edition (release) and a tier, `<release id>:<tier>`. Opaque to
  * clients, which only send it back.
  */
-export const VersionId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(hi_res_lossless|lossless|lossy)$/)
+export const VersionId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(hi_res_lossless|lossless|dolby_atmos|lossy)$/)
 export type VersionId = z.infer<typeof VersionId>
 
 /** The files of a version: their tier, the most common codec, sample rate and bit depth, and the mean bitrate. */
@@ -327,6 +332,12 @@ export const AlbumDetail = AlbumSummary.extend({
    * edition is listed and each song plays from its best copy.
    */
   versionId: VersionId.nullable(),
+  /**
+   * True when the viewer may trigger acquisition, the album does not already hold a complete
+   * Dolby Atmos version, and an enabled acquisition provider can supply Dolby Atmos for it.
+   * Absent or false otherwise.
+   */
+  dolbyAtmosAvailable: z.boolean().optional(),
 })
 export type AlbumDetail = z.infer<typeof AlbumDetail>
 

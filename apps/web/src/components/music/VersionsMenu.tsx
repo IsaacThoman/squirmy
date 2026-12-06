@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, Layers } from 'lucide-react'
 import { useApi } from '@/api/services'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { DropdownMenu, type MenuEntry, type MenuItem } from '@/components/ui/menu'
 import { usePlayerControls } from '@/player/player-context'
 
 /**
@@ -14,7 +14,10 @@ import { usePlayerControls } from '@/player/player-context'
  * changes the songs listed when the editions differ, and what plays from the next song on.
  * Only for albums the server holds two versions of.
  */
-export function VersionsMenu({ album }: { album: Pick<AlbumDetail, 'id' | 'title' | 'ownedVersions' | 'versionId'> }) {
+export function VersionsMenu({ album, acquireAtmos }: {
+  album: Pick<AlbumDetail, 'id' | 'title' | 'ownedVersions' | 'versionId'>
+  acquireAtmos?: MenuItem
+}) {
   const api = useApi()
   const queryClient = useQueryClient()
   const controls = usePlayerControls()
@@ -39,6 +42,7 @@ export function VersionsMenu({ album }: { album: Pick<AlbumDetail, 'id' | 'title
       onSelect: () => choose(version.id),
     })),
   ]
+  if (acquireAtmos) entries.push({ kind: 'separator' }, acquireAtmos)
   return (
     <DropdownMenu
       align="start"

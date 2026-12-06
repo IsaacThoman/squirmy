@@ -9,7 +9,7 @@ import { isNotFound, loadFailure } from '../data/errors';
 import { useTrackStore } from '../data/library';
 import { useAlbum, useArtist, useHome, useLibraryItems, useLikedTracks, useMix, usePlaylist } from '../data/queries';
 import { useAvailability, useDownloadManager } from '../downloads/DownloadsProvider';
-import { albumCollectionId, artistCollectionId, likedId, playlistCollectionId, type CollectionRow } from '../downloads/model';
+import { albumCollectionId, likedId, playlistCollectionId, type CollectionRow } from '../downloads/model';
 import { loadRest, uniqueTracks } from '../library/loadAll';
 import { useStreamingCache } from '../streamingCache/context';
 import {
@@ -61,7 +61,6 @@ function queryMessage(header: Pick<BrowsePage['list'], 'id' | 'title' | 'tabIcon
 function downloadedCollection(row: CollectionRow, count: number): DownloadCollection[] {
   let route: DownloadCollection['route'];
   if (row.kind === 'album' && row.album) route = { type: 'album', id: row.album.id, title: row.title, downloaded: true };
-  else if (row.kind === 'artist' && row.artist) route = { type: 'artist', id: row.artist.id, title: row.title, downloaded: true };
   else if (row.kind === 'playlist' && row.playlist) route = { type: 'playlist', id: row.playlist.id, title: row.title, downloaded: true };
   else if (row.kind === 'liked') route = { type: 'liked', title: row.title, downloaded: true };
   else return [];
@@ -88,7 +87,7 @@ export function useCarPlayBrowse({
   const home = useHome(online);
   const library = useLibraryItems('played', online);
   const albums = useAlbum(route?.type === 'album' ? route.id : '', { enabled: online && route?.type === 'album' && !downloaded, background: true });
-  const artist = useArtist(route?.type === 'artist' ? route.id : '', { enabled: online && route?.type === 'artist' && !downloaded, background: true });
+  const artist = useArtist(route?.type === 'artist' ? route.id : '', { enabled: online && route?.type === 'artist', background: true });
   const playlist = usePlaylist(route?.type === 'playlist' ? route.id : '', online && route?.type === 'playlist' && !downloaded);
   const mix = useMix(route?.type === 'mix' ? route.id : '', online && route?.type === 'mix');
   const likes = useLikedTracks(online && route?.type === 'liked' && !downloaded);
@@ -202,13 +201,6 @@ export function useCarPlayBrowse({
         { offset: detailOffset, onPage }, { subtitle: album?.artistCredit ?? localAlbum?.artistCredit, artwork: album?.artwork ?? localAlbum?.artwork ?? songs[0]?.album?.artwork }));
     }
     case 'artist': {
-      const localArtist = manager?.collectionRow(artistCollectionId(route.id))?.artist;
-      if (downloaded) {
-        const songs = kept(artistCollectionId(route.id)).filter(isDownloaded);
-        const title = localArtist?.name ?? route.title;
-        return result(songsPage({ ...route, title }, songs, { type: 'artist', id: route.id, title }, ui,
-          { offset: detailOffset, onPage }, { artwork: localArtist?.image }));
-      }
       const data = artist.isPlaceholderData ? undefined : artist.data;
       const localTracks = local.keptTracks.filter(track => track.artists.some(artist => artist.id === route.id));
       if (!data && !localTracks.length) return result(queryMessage(header, offline, artist.error, artist.refetch));

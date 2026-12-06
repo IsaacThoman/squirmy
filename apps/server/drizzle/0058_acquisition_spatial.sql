@@ -1,0 +1,1 @@
+ALTER TABLE "acquisition_jobs" ADD COLUMN "spatial" text;

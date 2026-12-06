@@ -198,17 +198,23 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     });
     next.io.on('ping', heard);
 
+    // Keep the socket open whenever CarPlay is connected (even while Maps or Siri covers the
+    // CarPlay screen), so brief interruptions do not park and disconnect playback controls.
     let releaseCarPlay: (() => void) | undefined;
+    let wasCarPlayActive = false;
     const followCarPlay = () => {
-      const active = getCarPlayState().active;
-      if (Boolean(releaseCarPlay) === active) return;
+      const { connected, active } = getCarPlayState();
       const wasParked = parking.parked;
-      if (active) releaseCarPlay = parking.hold();
-      else {
-        releaseCarPlay?.();
+      const becameConnected = connected && !releaseCarPlay;
+      const becameActive = active && !wasCarPlayActive;
+      wasCarPlayActive = active;
+      if (connected && !releaseCarPlay) {
+        releaseCarPlay = parking.hold();
+      } else if (!connected && releaseCarPlay) {
+        releaseCarPlay();
         releaseCarPlay = undefined;
       }
-      if (!active || wasParked) return;
+      if ((!becameConnected && !becameActive) || wasParked) return;
       if (!next.connected) next.connect();
       else if (Date.now() - lastHeard > staleAfterMs) renew();
     };

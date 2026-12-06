@@ -1,6 +1,6 @@
 import { ApiError, blockedLabel, EXPLICIT_OFF_LABEL, explicitBlocked, isTrackBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
-  AcquisitionJob, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
+  AcquisitionJob, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 
 /**
@@ -49,11 +49,11 @@ export type DownloadRow = {
   lyrics?: Lyrics | null;
 };
 
-export type CollectionKind = 'album' | 'artist' | 'playlist' | 'liked' | 'songs';
+export type CollectionKind = 'album' | 'playlist' | 'liked' | 'songs';
 
-/** Something downloaded as a whole: an album, artist, playlist, Liked Songs, or the songs downloaded one by one. */
+/** Something downloaded as a whole: an album, playlist, Liked Songs, or the songs downloaded one by one. */
 export type CollectionRow = {
-  /** `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked` or `songs`. */
+  /** `album:<id>`, `playlist:<id>`, `liked` or `songs`. */
   id: string;
   kind: CollectionKind;
   title: string;
@@ -62,7 +62,6 @@ export type CollectionRow = {
   /** The collection as last seen, so its page opens with no connection. */
   album: Omit<AlbumDetail, 'discs'> | null;
   playlist: PlaylistSummary | null;
-  artist?: ArtistSummary;
   /**
    * All of its tracks in order, also those that will not download (the server has no file
    * and will not get one for this user), so its status counts every song.
@@ -84,7 +83,6 @@ export type NetworkKind = 'wifi' | 'cellular' | 'other' | 'none';
 export const songsId = 'songs';
 export const likedId = 'liked';
 export const albumCollectionId = (id: string) => `album:${id}`;
-export const artistCollectionId = (id: string) => `artist:${id}`;
 export const playlistCollectionId = (id: string) => `playlist:${id}`;
 
 /** Downloads running at once. */
@@ -458,7 +456,6 @@ export function collectionMark(download: CollectionDownload | undefined): Downlo
 export function tileDownloadId(kind: string, key: string): string | null {
   switch (kind) {
     case 'album': return albumCollectionId(key);
-    case 'artist': return artistCollectionId(key);
     case 'playlist': return playlistCollectionId(key);
     case 'liked': return likedId;
     default: return null;

@@ -14,6 +14,7 @@ const flac = { codec: 'FLAC', container: 'FLAC', relPath: 'a/01.flac', lossless:
 const mp3 = (kbps: number) => ({ codec: 'MPEG 1 Layer 3', container: 'MPEG', relPath: 'a/01.mp3', lossless: false, bitrate: kbps * 1000 })
 const vorbis = (kbps: number) => ({ codec: 'Vorbis I', container: 'Ogg', relPath: 'a/01.ogg', lossless: false, bitrate: kbps * 1000 })
 const alac = { codec: 'ALAC', container: 'M4A/isom', relPath: 'a/01.m4a', lossless: true, bitrate: 800_000 }
+const atmos = { codec: 'ec-3', container: 'mp4', relPath: 'a/01.m4a', lossless: false, bitrate: 768_000 }
 
 describe('profile decisions', () => {
   const browser = parseCodecs(undefined)
@@ -58,22 +59,36 @@ describe('profile decisions', () => {
     expect(chooseProfile({ ...vorbis(96), codec: 'Opus' }, 'original', parseCodecs('aac,opus'), { containers, engine: 'mse' })).toBe('aac_mp4_256')
   })
 
-  it('always encodes E-AC-3, which no client lists, rather than serving or remuxing it', () => {
+  it('encodes Dolby Digital for clients that do not advertise it', () => {
     const native = parseCodecs('aac,alac,flac,mp3,opus,wav,aiff')
     for (const codec of ['eac3', 'E-AC-3', 'ac3', 'AC-3']) {
       for (const kbps of [192, 768]) {
-        const atmos = { codec, container: 'mp4', relPath: 'a/01.m4a', lossless: false, bitrate: kbps * 1000 }
-        expect(codecFamily(atmos)).not.toBe('aac')
+        const source = { ...atmos, codec, bitrate: kbps * 1000 }
         for (const quality of ['original', 'high', 'data_saver'] as const) {
-          for (const codecs of [browser, avPlayer, legacy]) expect(chooseProfile(atmos, quality, codecs)).not.toBe('original')
+          for (const codecs of [browser, avPlayer, legacy]) expect(chooseProfile(source, quality, codecs)).not.toBe('original')
           for (const delivery of [{ engine: 'native' as const }, { engine: 'mse' as const }, {}]) {
             for (const codecs of [native, avPlayer, parseCodecs('aac,flac,mp3_mp4')]) {
-              expect(chooseProfile(atmos, quality, codecs, { containers: 'fmp4', ...delivery })).not.toMatch(/^(original|copy_mp4)$/)
+              expect(chooseProfile(source, quality, codecs, { containers: 'fmp4', ...delivery })).not.toMatch(/^(original|copy_mp4)$/)
             }
           }
         }
       }
     }
+  })
+
+  it.each([['e-ac-3', 'eac3'], ['ec-3', 'eac3'], ['eac3', 'eac3'], ['EC3', 'eac3'], ['AC-3', 'ac3'], ['ac3', 'ac3']])('normalizes %s to %s', (codec, family) => {
+    expect(codecFamily({ ...atmos, codec })).toBe(family)
+  })
+
+  it('serves native E-AC-3 directly at original quality', () => {
+    const codecs = parseCodecs('eac3,aac,opus')
+    const native = { containers: 'fmp4', engine: 'native' } as const
+    expect(chooseProfile(atmos, 'original', codecs)).toBe('original')
+    expect(chooseProfile(atmos, 'original', codecs, native)).toBe('original')
+    expect(chooseProfile(atmos, 'original', parseCodecs('eac3'), { containers: 'fmp4' })).toBe('original')
+    expect(chooseProfile(atmos, 'original', codecs, { ...native, engine: 'mse' })).toBe('aac_mp4_256')
+    expect(chooseProfile(atmos, 'high', codecs, native)).toBe('opus_mp4_192')
+    expect(chooseProfile(atmos, 'data_saver', codecs, native)).toBe('opus_mp4_96')
   })
 
   it('names codecs and content types', () => {
@@ -141,5 +156,19 @@ describe('file selection', () => {
     const descriptor = await buildPlaybackDescriptor(newId(), recordingId, { quality: 'original', albumId: stale })
     expect(descriptor.fileId).toBe(onCompilation)
     expect(descriptor.albumId).toBe(compilation.albumId)
+  })
+
+  it('keeps the requested album ahead of the automatic Atmos preference', async () => {
+    const root = await createLibraryRoot()
+    const stereo = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Nightfall' }] })
+    const other = await createAlbum({ tracks: [{ title: 'Nightfall' }] })
+    const { recordingId, fileId } = stereo.tracks[0]!
+    const atmosId = newId()
+    await db.insert(mediaFiles).values({
+      ...atmos, id: atmosId, rootId: root.id, size: 1, mtime: new Date(), recordingId, albumId: other.albumId, channels: 6,
+    })
+    const options = { quality: 'original', codecs: 'eac3,flac' } as const
+    expect(await selectFile(recordingId, options)).toMatchObject({ file: { id: atmosId }, profile: 'original' })
+    expect(await selectFile(recordingId, { ...options, albumId: stereo.albumId })).toMatchObject({ file: { id: fileId } })
   })
 })

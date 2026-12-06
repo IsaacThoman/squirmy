@@ -37,7 +37,7 @@ export function DownloadsScreen() {
     <VStack spacing={0}>
     <SheetFormHeader title="Downloads" onClose={() => closeSheet(router)} />
     <Form modifiers={[scrollContentBackground('hidden'), tint(colors.accent)]}>
-      <Section footer={empty ? <Text>Tap the download button on an album, an artist, a playlist or Liked Songs, or choose Download in a song’s menu, to keep it on this {screen.device} and play it without a connection.</Text> : undefined}>
+      <Section footer={empty ? <Text>Tap the download button on an album, a playlist or Liked Songs, or choose Download in a song’s menu, to keep it on this {screen.device} and play it without a connection.</Text> : undefined}>
         {/* The system's secondary color for a value is about 3:1 on these rows; the app's muted text is over 4.5:1. */}
         <LabeledContent label="Downloaded"><Text modifiers={[value]}>{empty ? 'Nothing yet' : screen.used}</Text></LabeledContent>
         <LabeledContent label={`Available on ${screen.device}`}><Text modifiers={[value]}>{screen.free}</Text></LabeledContent>
@@ -48,7 +48,6 @@ export function DownloadsScreen() {
         </HStack>}
       </Section>
       {screen.albums.length > 0 && <Items title="Albums" items={screen.albums} onOpen={open} />}
-      {screen.artists.length > 0 && <Items title="Artists" items={screen.artists} onOpen={open} />}
       {screen.playlists.length > 0 && <Items title="Playlists" items={screen.playlists} onOpen={open} />}
       {screen.songs.length > 0 && <Items title="Songs" items={screen.songs} onOpen={open} />}
       {settings && <>
