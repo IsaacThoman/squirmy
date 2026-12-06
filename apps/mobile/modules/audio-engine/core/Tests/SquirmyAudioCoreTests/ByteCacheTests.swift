@@ -62,6 +62,31 @@ final class ByteCacheTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("b.flac")), data)
   }
 
+  func testATruncatedDownloadResumesInsteadOfDeadlocking() throws {
+    let url = Fixtures.pair("flac", "flac").b
+    let data = try Data(contentsOf: url)
+    let loader = FakeLoader(data: data)
+    loader.truncateAt = Int64(data.count / 2)
+    let bytes = try cache(loader, "truncated.flac")
+    let decoded = try decodeAll(try FileDecoder(source: bytes))
+    XCTAssertEqual(decoded, decodeFile(url))
+    XCTAssertTrue(loader.requests.contains { $0.from >= Int64(data.count / 2) && $0.to == nil }, "did not resume after clean truncation")
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("truncated.flac")), data)
+  }
+
+  func testATransientServerErrorRetriesInsteadOfFailingPermanently() throws {
+    let url = Fixtures.pair("flac", "flac").b
+    let data = try Data(contentsOf: url)
+    let loader = FakeLoader(data: data)
+    loader.transientStatuses = [503]
+    let bytes = try cache(loader, "retry-503.flac")
+    let decoded = try decodeAll(try FileDecoder(source: bytes))
+    XCTAssertEqual(decoded, decodeFile(url))
+    XCTAssertGreaterThanOrEqual(loader.requests.count, 2)
+    XCTAssertTrue(bytes.isComplete)
+  }
+
   func testARefusalFailsTheReadWithTheServersStatus() throws {
     let loader = FakeLoader(data: Data(count: 1000))
     loader.status = 404
