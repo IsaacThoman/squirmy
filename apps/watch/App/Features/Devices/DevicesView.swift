@@ -135,9 +135,8 @@ struct DevicesView: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(device.id == app.deviceId ? "This Watch" : device.name)
           .font(.footnote.weight(.semibold))
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-          .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.82)
-          .truncationMode(.middle)
+          // A long name wraps to a second line at the size of the others, as the menu's labels do.
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           .fixedSize(horizontal: false, vertical: true)
         if let detail {
           Text(detail)
@@ -239,9 +238,8 @@ private struct CurrentOutputRow: View {
       VStack(alignment: .leading, spacing: 0) {
         Text(name)
           .font(.footnote.weight(.semibold))
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-          .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.82)
-          .truncationMode(.middle)
+          // A long name wraps to a second line at the size of the others, as the menu's labels do.
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           .fixedSize(horizontal: false, vertical: true)
         Text(state).font(.caption2).foregroundStyle(Theme.secondary)
       }
