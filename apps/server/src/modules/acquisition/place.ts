@@ -46,7 +46,7 @@
  * from the repair (repair.ts). Every run re-checks under the catalog lock, and running it
  * again changes nothing.
  */
-import { INCOMING_FOLDER } from '@squirmy/contracts'
+import { INCOMING_FOLDER, type SpatialAudio } from '@squirmy/contracts'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
@@ -93,7 +93,7 @@ export type PlaceOutcome = {
   deferred: string[]
 }
 
-type Job = Pick<JobRow, 'recordingIds' | 'albumId' | 'importId'>
+type Job = Pick<JobRow, 'recordingIds' | 'albumId' | 'importId'> & { spatial?: SpatialAudio | null }
 type Row = Awaited<ReturnType<typeof deliveredFiles>>[number]
 
 function report(error: unknown) {
@@ -340,7 +340,7 @@ export async function placeDelivery(job: Job, options: PlaceOptions = {}): Promi
   if (!job.importId) return outcome
   const [delivery] = await db.select({ stats: imports.stats }).from(imports).where(eq(imports.id, job.importId))
   if (options.early && (delivery?.stats?.audioFiles ?? 0) !== 1) return outcome
-  const delivered = await deliveredFiles(job.importId, options.early ?? false)
+  const delivered = await deliveredFiles(job.importId, options.early ?? false, job.spatial)
   const open = delivered.filter(({ file }) => !file.matchLocked && !options.seen?.has(file.id)
     // The matcher's own confident answer stands, and so does a placement unless asked to look again.
     && (file.matchSource === 'request' ? options.again === true && file.matchStatus === 'matched' : file.matchStatus !== 'matched'))

@@ -110,6 +110,7 @@ describe('download rules', () => {
   it('names files so AVPlayer recognises them', () => {
     expect(extensionFor({ mime: 'audio/flac', codec: 'flac', transcoded: false })).toBe('flac');
     expect(extensionFor({ mime: 'audio/mp4', codec: 'alac', transcoded: false })).toBe('m4a');
+    expect(extensionFor({ mime: 'audio/mp4', codec: 'eac3', transcoded: false })).toBe('m4a');
     expect(extensionFor({ mime: 'audio/aac', codec: 'aac', transcoded: true })).toBe('aac');
     expect(extensionFor({ mime: 'audio/mpeg', codec: 'mp3', transcoded: true })).toBe('mp3');
     expect(extensionFor({ mime: 'application/octet-stream', codec: 'wav', transcoded: false })).toBe('wav');

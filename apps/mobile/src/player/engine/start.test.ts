@@ -4,7 +4,7 @@ const fake = vi.hoisted(() => ({
   native: {
     start: vi.fn(async () => {}),
     getStatus: vi.fn(() => ({ entryId: null, state: 'idle', playing: false, positionMs: 0 })),
-    probeCodecs: vi.fn(() => ['flac', 'aac']),
+    probeCodecs: vi.fn(() => ['flac', 'aac', 'eac3']),
     addListener: () => ({ remove: () => undefined }),
   },
   module: null as object | null,
@@ -28,7 +28,7 @@ describe('starting the engine', () => {
     expect(fake.native.start).toHaveBeenCalledOnce();
     expect(fake.native.getStatus).not.toHaveBeenCalled();
     expect(createPlayerEngine()).toBeInstanceOf(NativeEngine);
-    expect(playbackRequest()).toEqual({ codecs: 'flac,aac', containers: 'fmp4', engine: 'native' });
+    expect(playbackRequest()).toEqual({ codecs: 'flac,aac,eac3', containers: 'fmp4', engine: 'native' });
   });
 
   it('reports failure when the native engine fails to start', async () => {

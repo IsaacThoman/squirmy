@@ -146,6 +146,11 @@ describe('qualityFor', () => {
     expect(playbackRequestFor('ios', () => ['flac', 'aac'])).toEqual({ codecs: 'flac,aac', containers: 'fmp4', engine: 'native' });
     expect(playbackRequestFor('ios')).toEqual({ codecs: codecsFor('ios') });
   });
+
+  it('advertises Dolby Digital Plus only when the native engine reports it', () => {
+    expect(playbackRequestFor('ios', () => ['flac', 'aac', 'eac3'])).toEqual({ codecs: 'flac,aac,eac3', containers: 'fmp4', engine: 'native' });
+    expect(playbackRequestFor('ios').codecs?.split(',')).not.toContain('eac3');
+  });
 });
 
 describe('availability', () => {
