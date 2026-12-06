@@ -8,6 +8,7 @@ import {
 import { badRequest, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
+import { isDolbyAtmosFile } from '../catalog/versions.js'
 import { readdirOrEmpty } from './files.js'
 import { assertManaged, type BatchOptions } from './journal.js'
 import {
@@ -91,6 +92,7 @@ export async function planOrganize(options: PlanOptions): Promise<string> {
     matchStatus: mediaFiles.matchStatus,
     matchLocked: mediaFiles.matchLocked,
     cached: mediaFiles.cached,
+    atmos: sql<boolean>`${isDolbyAtmosFile('media_files')}`,
     releaseId: releaseTracks.releaseId,
     disc: releaseTracks.disc,
     position: releaseTracks.position,
@@ -157,6 +159,8 @@ export async function planOrganize(options: PlanOptions): Promise<string> {
       ? catalogValues(file as CatalogFile, shapes.get(file.releaseId!) ?? { discs: 1, positions: 1 }, extension)
       : tagValues(file.tags, file.relPath, extension)
     const rendered = renderTemplate(template, values)
+    // Separate imports can file stereo and Atmos copies of the same track at the same time.
+    if (file.cached && file.atmos) rendered.formatSuffix = ' (Dolby Atmos)'
     if (options.refileCredits && (!trusted || !creditsChanged(file.relPath, rendered, credited))) {
       unchanged.push(file.relPath)
       continue
@@ -165,13 +169,13 @@ export async function planOrganize(options: PlanOptions): Promise<string> {
     // inside, so the root's top-level folders hold only music someone brought.
     if (file.cached) rendered.directories = [FETCHED_FOLDER, ...rendered.directories]
     const directory = await canonicalDirectories(rendered.directories)
-    const name = fileName(rendered.stem, rendered.extension)
-    const to = directory ? `${directory}/${name}` : name
+    rendered.directories = directory ? directory.split('/') : []
+    const to = joinRendered(rendered)
     if (to === file.relPath && !options.writeTags) {
       unchanged.push(to)
       continue
     }
-    audio.push({ fileId: file.id, kind: 'audio', from: file.relPath, to, rendered: { ...rendered, directories: directory ? directory.split('/') : [] }, status: 'planned', reason: null })
+    audio.push({ fileId: file.id, kind: 'audio', from: file.relPath, to, rendered, status: 'planned', reason: null })
   }
 
   const ordered = await resolveCollisions(audio, unchanged, inRoot, disk)
@@ -204,7 +208,7 @@ export async function planOrganize(options: PlanOptions): Promise<string> {
  */
 function creditsChanged(relPath: string, rendered: RenderedPath, credited: boolean[]): boolean {
   const current = relPath.split('/').slice(1)
-  const planned = [...rendered.directories, fileName(rendered.stem, rendered.extension)]
+  const planned = joinRendered(rendered).split('/')
   if (current.length !== planned.length) return false
   return planned.some((component, index) => credited[index] && foldPath(component) !== foldPath(current[index]!))
 }

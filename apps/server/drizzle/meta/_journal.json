@@ -407,6 +407,13 @@
       "when": 1796500059141,
       "tag": "0057_cache_pins",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796576327572,
+      "tag": "0058_acquisition_spatial",
+      "breakpoints": true
     }
   ]
 }

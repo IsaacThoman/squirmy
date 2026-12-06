@@ -338,6 +338,37 @@ describe('album editions and versions', () => {
     expect((await playback(track!.recordingId, 'quality=high&codecs=alac,aac,mp3')).fileId).toBe(track!.fileId)
   })
 
+  it('lists multichannel Dolby Digital Plus as an Atmos version of the same release', async () => {
+    const { albumId, releaseId, tracks } = await createAlbum({ owned: true, rootId, tracks: [{ title: 'Quiet Room' }, { title: 'The Hall' }] })
+    const [first, second] = tracks
+    const copies = [
+      { recordingId: first!.recordingId, codec: 'EAC3', channels: 6 },
+      { recordingId: second!.recordingId, codec: 'ec-3', channels: 6 },
+      { recordingId: first!.recordingId, codec: 'eac3', channels: 2 },
+      { recordingId: second!.recordingId, codec: 'aac', channels: 2 },
+    ]
+    await db.insert(mediaFiles).values(copies.map((copy, index) => ({
+      ...copy, id: newId(), rootId, releaseId, albumId, relPath: `Versions/Quiet Room/${index}.m4a`, container: 'mp4',
+      mtime: new Date(), size: 1, lossless: false,
+    })))
+    const atmosId = `${releaseId}:dolby_atmos`
+    const detail = await page(albumId)
+    expect(detail.ownedVersions?.map(({ id, quality, trackCount, ownedTrackCount }) => [id, quality.codec, trackCount, ownedTrackCount])).toEqual([
+      [`${releaseId}:lossless`, 'flac', 2, 2],
+      [atmosId, 'eac3', 2, 2],
+      [`${releaseId}:lossy`, 'eac3', 2, 2],
+    ])
+    const versions = body(await get(`/tracks/${first!.recordingId}/versions?albumId=${albumId}`), TrackVersions)
+    expect(versions.versions.map(({ quality }) => [quality.tier, quality.codec])).toEqual([
+      ['lossless', 'flac'], ['dolby_atmos', 'eac3'], ['lossy', 'eac3'],
+    ])
+    body(await pick('album', albumId, atmosId), Ok)
+    expect((await page(albumId)).versionId).toBe(atmosId)
+    expect((await playback(first!.recordingId)).source?.versionId).toBe(atmosId)
+    body(await pick('track', first!.recordingId, `${releaseId}:lossy`), Ok)
+    expect((await playback(first!.recordingId)).source).toMatchObject({ codec: 'eac3', channels: 2, versionId: `${releaseId}:lossy` })
+  })
+
   it('moves picks with merges, keeping the later one', async () => {
     const a = await createAlbum({ owned: true })
     const b = await createAlbum({ owned: true })

@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
-import { queueAlbumResolve } from '../acquisition/coverage.js'
+import { albumDolbyAtmosAvailable, queueAlbumResolve } from '../acquisition/coverage.js'
 import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
@@ -217,11 +217,12 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
     summaries,
     db.execute<{
       releaseDate: string | null; genres: string[]; description: string | null; label: string | null; liked: boolean; wanted: boolean
-      library: 'collection' | 'saved' | null
+      library: 'collection' | 'saved' | null; mayAcquire: boolean
     }>(sql`
       select coalesce(rl.release_date, a.release_date) as "releaseDate", a.genres, a.description, rl.label,
         exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = a.id) as liked,
         exists (select 1 from wants w where w.user_id = ${userId} and w.entity_type = 'album' and w.entity_id = a.id and w.fulfilled_at is null) as wanted,
+        exists (select 1 from users u where u.id = ${userId} and (u.role = 'admin' or u.can_acquire)) as "mayAcquire",
         -- A collection album is in the library of everyone the collection counts for; the
         -- heart (liked) shows the viewer's own save.
         case
@@ -239,6 +240,10 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
       : { versions: [], moreBy: null },
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
+  const { mayAcquire, ...details } = extra
+  const hasCompleteAtmos = shown.versions.some((version) => version.quality.tier === 'dolby_atmos'
+    && version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
+  const dolbyAtmosAvailable = online && mayAcquire && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
   // Its other versions are a tap away.
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 
@@ -261,8 +266,9 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   const durationMs = discs.reduce((total, disc) => total + disc.tracks.reduce((sum, track) => sum + track.durationMs, 0), 0)
   // A switched-off wantlist keeps its rows but marks nothing as wanted.
   return {
-    ...summary, ...extra, wanted: wantlistEnabled && extra.wanted, durationMs, discs, ...related,
+    ...summary, ...details, wanted: wantlistEnabled && details.wanted, durationMs, discs, ...related,
     ownedVersions: shown.versions, versionId: shown.pickedId,
+    ...(dolbyAtmosAvailable ? { dolbyAtmosAvailable } : {}),
     ...(settled ? {} : { detailPending: true as const }),
   }
 }

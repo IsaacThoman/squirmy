@@ -42,9 +42,10 @@ export async function unavailableCounts(): Promise<Map<string, number>> {
 
 /**
  * Remembers that a provider cannot supply these, so they turn gray for a day, and drops
- * any cached offers for them. The miss is recorded at the provider's epoch as it is now.
+ * cached offers unless the miss came from a resolve whose answer also describes spatial
+ * coverage. The miss is recorded at the provider's epoch as it is now.
  */
-export async function recordMisses(executor: Pick<typeof db, 'insert' | 'delete'>, providerId: string, entityType: 'recording' | 'album', ids: readonly string[], reason: string) {
+export async function recordMisses(executor: Pick<typeof db, 'insert' | 'delete'>, providerId: string, entityType: 'recording' | 'album', ids: readonly string[], reason: string, { keepOffers = false } = {}) {
   if (ids.length === 0) return
   const providerEpoch = sql<number>`coalesce((select miss_epoch from acquisition_providers where id = ${providerId}), 0)`
   const providerIdentity = sql<string | null>`(select identity from acquisition_providers where id = ${providerId})`
@@ -57,7 +58,7 @@ export async function recordMisses(executor: Pick<typeof db, 'insert' | 'delete'
       providerEpoch: sql`excluded.provider_epoch`, providerIdentity: sql`excluded.provider_identity`,
     },
   })
-  if (entityType === 'recording') {
+  if (entityType === 'recording' && !keepOffers) {
     await executor.delete(acquisitionOffers).where(and(eq(acquisitionOffers.providerId, providerId), inArray(acquisitionOffers.recordingId, [...ids])))
   }
 }
