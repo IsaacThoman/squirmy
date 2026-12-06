@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.mm b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-index 5da1196..bfd1658 100644
+index 5da1196..12ddbdc 100644
 --- a/node_modules/react-native-screens/ios/RNSScreenStack.mm
 +++ b/node_modules/react-native-screens/ios/RNSScreenStack.mm
 @@ -258,6 +258,7 @@ @implementation RNSScreenStackView {
@@ -63,7 +63,7 @@ index 5da1196..bfd1658 100644
    }
    return nil;
  }
-@@ -885,23 +916,24 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
+@@ -885,23 +916,34 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
  #else
  
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
@@ -76,6 +76,16 @@ index 5da1196..bfd1658 100644
 -      if (!customAnimationOnSwipePropSetAndSelectedAnimationIsCustom) {
 +    // Squirmy: this recognizer is the full screen back swipe on iOS 26 too (see shouldReceivePressOrTouchEvent).
 +    // For non-zoomed pushed pages it handles both a back swipe away from the edge and a pull-down from the top.
++    if (@available(iOS 18, *)) {
++      if (_controller.topViewController.preferredTransition != nil) {
++        _isPullDownDismissing = NO;
++        return NO;
++      }
++    }
++    if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++      _isPullDownDismissing = NO;
++      return NO;
++    }
 +    BOOL isPullDown = NO;
 +    if (topScreen.swipeDirection != RNSScreenSwipeDirectionVertical) {
 +      BOOL isBack = [self isBackSwipe:(UIPanGestureRecognizer *)gestureRecognizer];
@@ -96,7 +106,7 @@ index 5da1196..bfd1658 100644
      return NO;
    }
  
-@@ -975,7 +1007,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -975,7 +1017,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
    float translation;
    float velocity;
    float distance;
@@ -106,7 +116,7 @@ index 5da1196..bfd1658 100644
      translation = [gestureRecognizer translationInView:gestureRecognizer.view].y;
      velocity = [gestureRecognizer velocityInView:gestureRecognizer.view].y;
      distance = gestureRecognizer.view.bounds.size.height;
-@@ -990,13 +1023,17 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -990,13 +1033,29 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
      }
    }
  
@@ -121,11 +131,23 @@ index 5da1196..bfd1658 100644
  
    switch (gestureRecognizer.state) {
      case UIGestureRecognizerStateBegan: {
++      if (@available(iOS 18, *)) {
++        if (_controller.topViewController.preferredTransition != nil) {
++          _isFullWidthSwipingWithPanGesture = NO;
++          _isPullDownDismissing = NO;
++          break;
++        }
++      }
++      if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++        _isFullWidthSwipingWithPanGesture = NO;
++        _isPullDownDismissing = NO;
++        break;
++      }
 +      _isFullWidthSwipingWithPanGesture = [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]];
        _interactionController = [RNSPercentDrivenInteractiveTransition new];
        [_controller popViewControllerAnimated:YES];
        break;
-@@ -1009,13 +1046,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -1009,13 +1068,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
  
      case UIGestureRecognizerStateCancelled: {
        [_interactionController cancelInteractiveTransition];
@@ -143,7 +165,7 @@ index 5da1196..bfd1658 100644
        float gestureDistance = translation + velocity * 0.3;
        gestureDistance = isInverted ? gestureDistance * -1 : gestureDistance;
        BOOL shouldFinishTransition = gestureDistance > snapPoint;
-@@ -1026,6 +1066,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -1026,6 +1088,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
        }
        _interactionController = nil;
        _isFullWidthSwipingWithPanGesture = NO;
@@ -151,7 +173,19 @@ index 5da1196..bfd1658 100644
      }
      default: {
        break;
-@@ -1142,6 +1183,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+@@ -1037,6 +1100,11 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+                          interactionControllerForAnimationController:
+                              (id<UIViewControllerAnimatedTransitioning>)animationController
+ {
++  // Squirmy: RNSPercentDrivenInteractiveTransition only drives RNSScreenStackAnimator.
++  // Handing it to a UIKit transition animator (such as _UIZoomTransitionController) traps in _startInterruptibleTransition:.
++  if (![animationController isKindOfClass:[RNSScreenStackAnimator class]]) {
++    return nil;
++  }
+   RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];
+   RNSScreenView *toView = [_controller.transitionCoordinator viewForKey:UITransitionContextToViewKey];
+   // we can intercept clicking back button here, we check reactSuperview since this method also fires when
+@@ -1142,6 +1210,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
  
  #if !TARGET_OS_TV && !TARGET_OS_VISION
  
@@ -266,14 +300,17 @@ index 5da1196..bfd1658 100644
  - (BOOL)isScrollViewPanGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  {
    // NOTE: This hack is required to restore native behavior of edge swipe (interactive pop gesture)
-@@ -1187,18 +1336,28 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+@@ -1187,18 +1363,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
    BOOL customAnimationOnSwipePropSetAndSelectedAnimationIsCustom =
        topScreen.customAnimationOnSwipe && [RNSScreenStackAnimator isCustomAnimation:topScreen.stackAnimation];
  
 +  // Squirmy: a page that zoomed open closes interactively with UIKit's own zoom gestures
-+  // (edge swipe, full-screen right swipe, and pull-down from the top).
++  // (edge swipe, full-screen right swipe, and pull-down from the top). Check both the JS top screen
++  // and UIKit's topViewController so a brief lag between them never lets RNSPanGestureRecognizer pop a zoomed page.
 +  if (@available(iOS 18, *)) {
-+    if (topScreen.controller.preferredTransition != nil &&
++    BOOL hasZoom = topScreen.controller.preferredTransition != nil ||
++        _controller.topViewController.preferredTransition != nil;
++    if (hasZoom &&
 +        (gestureRecognizer == _controller.interactivePopGestureRecognizer ||
 +         [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]])) {
 +      return NO;
@@ -299,7 +336,7 @@ index 5da1196..bfd1658 100644
      }
    } else {
      // We want to pass events to RNSPanGestureRecognizer iff full screen swipe is enabled.
-@@ -1233,8 +1392,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1233,8 +1422,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]] &&
        [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
      RNSPanGestureRecognizer *panGestureRecognizer = (RNSPanGestureRecognizer *)gestureRecognizer;
@@ -310,7 +347,7 @@ index 5da1196..bfd1658 100644
  
      if (otherGestureRecognizer.state == UIGestureRecognizerStateBegan ||
          gestureRecognizer.state == UIGestureRecognizerStateBegan || isBackGesture) {
-@@ -1251,6 +1410,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1251,6 +1440,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
      shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
  {
@@ -322,7 +359,7 @@ index 5da1196..bfd1658 100644
    if (@available(iOS 26, *)) {
      if (gestureRecognizer == _controller.interactiveContentPopGestureRecognizer &&
          [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
-@@ -1280,6 +1444,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1280,6 +1474,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    }
  #endif // check for iOS >= 26
  
