@@ -17,7 +17,7 @@ import { db } from '../../database/client.js'
 import { homePicks } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { becauseYouListened, makeMixes, saveMixes } from '../radio/index.js'
+import { becauseYouListened, homeMixId, makeMixes, saveMixes } from '../radio/index.js'
 import { completedPlay, placeholderArtist, playArtist } from './sql.js'
 
 export type HomePicksJob = { userId: string }
@@ -113,8 +113,12 @@ export async function makeHomePicks(userId: string) {
     hourly,
   }
   await db.insert(homePicks).values({ userId, ...values }).onConflictDoUpdate({ target: homePicks.userId, set: values })
+  const rediscoverId = homeMixId(userId, 'rediscover')
+  const [savedRediscover] = await db.execute<{ found: boolean }>(sql`
+    select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${rediscoverId}) as found`)
+  const updatedIds = savedRediscover?.found ? [...savedUpdatedIds, rediscoverId] : savedUpdatedIds
   const mixChanges: EntityChange[] = [
-    ...(savedUpdatedIds.length > 0 ? [{ kind: 'updated' as const, entity: 'mix' as const, ids: savedUpdatedIds }] : []),
+    ...(updatedIds.length > 0 ? [{ kind: 'updated' as const, entity: 'mix' as const, ids: updatedIds }] : []),
     ...(savedDeletedIds.length > 0 ? [{ kind: 'deleted' as const, entity: 'mix' as const, ids: savedDeletedIds }] : []),
   ]
   if (mixChanges.length > 0) await publishChanges({ user: userId }, mixChanges)
