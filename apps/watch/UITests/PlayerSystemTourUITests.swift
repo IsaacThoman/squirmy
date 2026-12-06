@@ -65,8 +65,8 @@ final class PlayerSystemTourUITests: XCTestCase {
         }
         pause(0.8)
       }
-      XCUIDevice.shared.rotateDigitalCrown(delta: -2)
-      pause(1.5)
+      // The toolbar's clock button, wherever the list is: turning the crown back up past the top
+      // would turn the player back to Now Playing, the page above.
       let history = app.buttons["queue-history"].firstMatch
       if history.waitForExistence(timeout: 5) {
         history.tap()
