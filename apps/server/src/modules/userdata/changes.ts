@@ -11,7 +11,7 @@ import { db } from '../../database/client.js'
 import { likes } from '../../database/schema.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { membership } from '../catalog/availability.js'
-import { storedType } from './entities.js'
+import { likeStoredType } from './entities.js'
 
 /**
  * Tells the user's devices what a heart or its removal changed about the entity (already
@@ -20,8 +20,13 @@ import { storedType } from './entities.js'
  */
 export async function announceUserChange(userId: string, type: LikeEntityType, id: string) {
   const [row] = await db.select({ id: likes.entityId }).from(likes)
-    .where(and(eq(likes.userId, userId), eq(likes.entityType, storedType[type]), eq(likes.entityId, id)))
+    .where(and(eq(likes.userId, userId), eq(likes.entityType, likeStoredType[type]), eq(likes.entityId, id)))
   const fields: EntityFields = { liked: Boolean(row) }
+  if (type === 'mix') {
+    await publishChanges({ user: userId }, [{ kind: 'patch', entity: 'mix', id, fields }])
+    await invalidate({ user: userId }, [queryKeys.likes(), queryKeys.library(), queryKeys.home()])
+    return
+  }
   const changes: EntityChange[] = []
   // An album's save also puts its songs (those with a file) in the library. Not its artists:
   // only an artist's own heart does.
