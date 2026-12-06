@@ -47,8 +47,18 @@ final class PlayerSystemTourUITests: XCTestCase {
         if !remove.waitForExistence(timeout: 2) { row.swipeLeft() }
         pause(1)
         shot("queue-swipe")
-        // A tap on the row closes its actions; one elsewhere could play another song.
-        if remove.exists, row.exists { row.tap() }
+        if remove.exists {
+          // Removing offers Undo on a toast; taking it puts the song back.
+          remove.tap()
+          let undo = app.buttons["toastAction"]
+          if undo.waitForExistence(timeout: 3) {
+            pause(0.4)
+            shot("queue-undo")
+            undo.tap()
+            pause(1.2)
+            shot("queue-undone")
+          }
+        }
         pause(0.8)
       }
       XCUIDevice.shared.rotateDigitalCrown(delta: -2)

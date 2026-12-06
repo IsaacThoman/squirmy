@@ -128,10 +128,18 @@ final class SmokeUITests: XCTestCase {
     if download.exists { download.tap() }
     // Its progress shows under the button.
     XCTAssertTrue(waitUntil(30) { !download.exists })
-    // A little at a time, back up when the crown went past it into Similar Songs (the page's end).
-    for _ in 0..<16 where !(state.exists && state.isHittable) {
-      let past = app.buttons["similar-0"].exists || app.buttons["seeAll-similar"].exists || (state.exists && state.frame.maxY < 0)
-      XCUIDevice.shared.rotateDigitalCrown(delta: past ? -0.12 : 0.12)
+    // Bring it on screen a little at a time, steering by where it is. Past it (Similar Songs, at
+    // the page's end, is showing), keep backing up; above it (the buttons show but not the row),
+    // go down. A list leaves rows off the screen out of the accessibility tree, and on the
+    // 49 mm watch a turn much under 0.2 does not scroll it.
+    let screen = app.frame
+    let onScreen = { state.exists && screen.contains(CGPoint(x: state.frame.midX, y: state.frame.midY)) }
+    var step = 0.2
+    for _ in 0..<24 where !onScreen() {
+      if state.exists { step = state.frame.midY < screen.midY ? -0.2 : 0.2 }
+      else if app.buttons["similar-0"].exists || app.buttons["seeAll-similar"].exists { step = -0.2 }
+      else if app.buttons["shuffle"].exists { step = 0.2 }
+      XCUIDevice.shared.rotateDigitalCrown(delta: step)
       RunLoop.current.run(until: Date().addingTimeInterval(0.5))
     }
     XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
