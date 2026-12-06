@@ -63,7 +63,10 @@ final class SmokeUITests: XCTestCase {
     if play.label == "Play" { play.tap() }
     XCTAssertTrue(waitUntil { play.label == "Pause" }, "never played")
 
-    // Holding Next scrubs forward; letting go seeks there.
+    // Holding Next scrubs forward; letting go seeks there. From the song's start, so the scrub
+    // can't run past its end into the next song (each run leaves the song further along).
+    app.buttons["previous"].tap()
+    XCTAssertTrue(waitUntil(5) { self.seconds(play.value as? String) < 5 }, "previous did not restart the song")
     let before = seconds(play.value as? String)
     app.buttons["next"].press(forDuration: 2.5)
     XCTAssertTrue(waitUntil(5) { self.seconds(play.value as? String) >= before + 10 }, "scrub did not move: \(play.value ?? "")")
