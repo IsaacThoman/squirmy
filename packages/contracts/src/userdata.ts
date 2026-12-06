@@ -243,23 +243,25 @@ export type PlaylistDetail = z.infer<typeof PlaylistDetail>
 export const PlaylistPage = page(PlaylistSummary)
 export type PlaylistPage = z.infer<typeof PlaylistPage>
 
-/** The song or album a Similar songs mix was made from. */
-export const MixSeed = z.object({ type: z.enum(['track', 'album']), id: Id })
+/** The song, album or artist a Similar songs mix was made from. */
+export const MixSeed = z.object({ type: z.enum(['track', 'album', 'artist']), id: Id })
 export type MixSeed = z.infer<typeof MixSeed>
 
 /**
- * A mix made for the user. Two kinds share this shape and `GET /mixes/:id`:
+ * A mix made for the user. Three kinds share this shape and `GET /mixes/:id`:
  *
  * - Home's Made for you: a few artists they play who belong together, by the artists' genres,
  *   similar-artist data and what the user plays side by side, with songs they love and songs
  *   like them. Its id is a slot ("Mix 1").
- * - Similar songs, from a song (`GET /mixes/track/:id`) or an album (`GET /mixes/album/:id`):
- *   the song (or the album's best-known song), then songs that sound like it and share its
- *   genres. Its id belongs to the user and the seed.
+ * - Home's live song lists (Most played, Rediscover): built-in per-user mixes whose ids stay
+ *   fixed while their songs follow the user's listening.
+ * - Similar songs, from a song (`GET /mixes/track/:id`), an album (`GET /mixes/album/:id`)
+ *   or an artist (`GET /mixes/artist/:id`): an opener, then songs that sound like the seed and
+ *   share its genres. Its id belongs to the user and the seed.
  *
- * Either is made at most once a (UTC) day, so it stays the same all day; its id stays the same
- * from day to day while its songs change. Hearting a mix (`PUT /me/likes/mix/:id`) saves it to
- * the user's library.
+ * Daily mixes and Similar songs are made at most once a (UTC) day, so they stay the same all
+ * day while their ids stay fixed from day to day. Hearting a mix (`PUT /me/likes/mix/:id`)
+ * saves it to the user's library.
  */
 export const MixSummary = z.object({
   id: Id,
@@ -290,13 +292,13 @@ export type MixPage = z.infer<typeof MixPage>
 /**
  * `GET /mixes/:id`: the mix with its songs in play order, only those the user can play now.
  * Play it with `playTracks` and the context `{ type: 'mix', id, title: name }`. Another
- * user's mix, or one gone since, is 404. A song's mix last made on an earlier day is made
- * again first.
+ * user's mix, or one gone since, is 404. A Similar songs mix last made on an earlier day is
+ * made again first.
  *
- * `GET /mixes/track/:id`, `GET /mixes/album/:id`: the user's Similar songs mix of a track or
- * an album, made on the first open of the day and stored. 404 for an unknown one; 409
- * `not_playable` for a track the user cannot start (the rule a radio applies), or an album with
- * no track they can.
+ * `GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`: the user's Similar
+ * songs mix of a track, album or artist, made on the first open of the day and stored. 404
+ * for an unknown one; 409 `not_playable` for a track the user cannot start or an album or
+ * artist with no track they can (or a blocked artist).
  */
 export const MixDetail = MixSummary.extend({ tracks: z.array(TrackSummary) })
 export type MixDetail = z.infer<typeof MixDetail>
@@ -430,7 +432,7 @@ export type HomeItem = z.infer<typeof HomeItem>
 export const HomeSection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('albums'), id: z.string(), title: z.string(), albums: z.array(AlbumSummary) }),
   z.object({ kind: z.literal('artists'), id: z.string(), title: z.string(), artists: z.array(ArtistSummary) }),
-  z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary) }),
+  z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary), mix: MixSummary.optional() }),
   z.object({ kind: z.literal('playlists'), id: z.string(), title: z.string(), playlists: z.array(PlaylistSummary) }),
   z.object({ kind: z.literal('items'), id: z.string(), title: z.string(), items: z.array(HomeItem) }),
 ])
