@@ -79,7 +79,8 @@ For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the
 `TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
 
 `UITests/PlayerSystemUITests.swift` takes the same server variables and covers Playing Next (shuffle, repeat,
-autoplay, Remove, Play Next, Clear, jumping to a row, Undo on a removal's toast), lyrics (a line, tapping one, the Now button), settings
+autoplay, Remove, Play Next, Clear, jumping to a row, Undo on a removal's toast), pinning the playing album from the
+Now Playing menu (`TEST_RUNNER_SQUIRMY_LIBRARY_ALBUM`, default Pale Fruit), lyrics (a line, tapping one, the Now button), settings
 (a switch, signing out) and signing in with a pairing code that the test approves over the API. With
 `TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
 through `SQUIRMY_INTENT` (below), which is also how they exercise the Siri intents.

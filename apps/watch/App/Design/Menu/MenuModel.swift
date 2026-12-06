@@ -304,15 +304,15 @@ extension AppModel {
   /**
    * What the Library's first page holds, pins first, as `MenuBuilder.pinKey` → pinned: what a
    * menu needs to offer Pin or Unpin where its screen does not know. It shares the Library
-   * screen's cached page, and says nothing (no toast) when it cannot load.
+   * screen's cached page, and says nothing (no toast) when it cannot load. A pin change marks
+   * that page stale: the server's answer, which follows the kept one, is the one that counts.
    */
   func libraryPins() async -> [String: Bool] {
     guard !isOffline else { return [:] }
     var found: [String: Bool] = [:]
     do {
       for try await page in load(LibraryView.endpoint) {
-        for item in page.value.items { found[MenuBuilder.pinKey(item.pinTarget.kind, item.pinTarget.id)] = item.pinned }
-        break
+        found = Dictionary(page.value.items.map { (MenuBuilder.pinKey($0.pinTarget.kind, $0.pinTarget.id), $0.pinned) }) { first, _ in first }
       }
     } catch {}
     return found

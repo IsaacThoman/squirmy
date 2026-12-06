@@ -52,6 +52,39 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(10) { slot.exists && slot.label == removed }, "Undo did not put \(removed) back")
   }
 
+  /// The Now Playing menu pins the playing song's album when it is in the Library, and unpins it.
+  @MainActor func testPinsThePlayingAlbum() throws {
+    // In the demo library.
+    let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
+    let app = signedIn(route: "now-playing", intent: "play:album:\(album)")
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    var labels: [String] = []
+    for round in 0..<2 {
+      more.tap()
+      let pin = app.buttons["menu-pin"]
+      // Below the song's actions: the menu asks the Library for its pins as it opens.
+      XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
+      for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.maxY < app.frame.maxY - 20) {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+      }
+      XCTAssertTrue(pin.exists && pin.isHittable, "no Pin on the menu")
+      labels.append(pin.label)
+      if round == 0 {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "menu-pin"
+        shot.lifetime = .keepAlways
+        add(shot)
+      }
+      pin.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 10), "no toast")
+      toastGone(app)
+    }
+    // The second round undid the first.
+    XCTAssertNotEqual(labels[0].hasPrefix("Unpin"), labels[1].hasPrefix("Unpin"), "\(labels)")
+  }
+
   /// The toggles, playing a song next, clearing the queue, removing a song and jumping to one.
   @MainActor func testQueue() throws {
     let album = try firstAlbum()
