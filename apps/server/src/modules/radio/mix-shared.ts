@@ -178,16 +178,19 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
 /** Current titles of Similar songs seeds, by seed id; a merged one goes by the row it became. */
 async function seedTitles(rows: SimilarMixRow[]): Promise<Map<string, string>> {
   const idsOf = (type: SimilarMixRow['seedType']) => [...new Set(rows.flatMap((row) => (row.seedType === type ? [row.seedId] : [])))]
-  const [tracks, albums] = [idsOf('track'), idsOf('album')]
-  const [trackTitles, albumTitles] = await Promise.all([
+  const [tracks, albums, artists] = [idsOf('track'), idsOf('album'), idsOf('artist')]
+  const [trackTitles, albumTitles, artistTitles] = await Promise.all([
     tracks.length ? db.execute<{ id: string; title: string }>(sql`
       select requested.id, coalesce(merged.title, r.title) as title from unnest(${uuidArray(tracks)}) requested(id)
       join recordings r on r.id = requested.id left join recordings merged on merged.id = r.merged_into_id`) : [],
     albums.length ? db.execute<{ id: string; title: string }>(sql`
       select requested.id, coalesce(merged.title, al.title) as title from unnest(${uuidArray(albums)}) requested(id)
       join albums al on al.id = requested.id left join albums merged on merged.id = al.merged_into_id`) : [],
+    artists.length ? db.execute<{ id: string; title: string }>(sql`
+      select requested.id, coalesce(merged.name, ar.name) as title from unnest(${uuidArray(artists)}) requested(id)
+      join artists ar on ar.id = requested.id left join artists merged on merged.id = ar.merged_into_id`) : [],
   ])
-  return new Map([...trackTitles, ...albumTitles].map((row) => [row.id, row.title]))
+  return new Map([...trackTitles, ...albumTitles, ...artistTitles].map((row) => [row.id, row.title]))
 }
 
 /**

@@ -38,8 +38,9 @@ import { seedSound } from './sonic.js'
 
 /** Suggestions asked for: enough that the theme filter still leaves a full mix. */
 const SUGGESTIONS = 70
-/** Most of an album's songs that seed its suggestions. */
+/** Most of an album's or artist's songs that seed its suggestions. */
 const ALBUM_SEEDS = 10
+const ARTIST_CANDIDATES = 50
 /** Fewest suggestions a mix keeps; below it, ones the theme filter left out come back. */
 const MIN_KEPT = 10
 /** Artists in a mix's description, the seed's first. */
@@ -65,7 +66,7 @@ type Seed = {
 /** The (UTC) day mixes are made for. */
 const today = () => new Date().toISOString().slice(0, 10)
 const dayOf = (at: Date) => at.toISOString().slice(0, 10)
-const tableOf = (type: SeedKey['type']) => (type === 'track' ? 'recordings' : 'albums')
+const tableOf = (type: SeedKey['type']) => (type === 'track' ? 'recordings' : type === 'album' ? 'albums' : 'artists')
 
 const notPlayable = () => new AppError(409, 'not_playable', 'Nothing here can be played')
 
@@ -149,7 +150,52 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
   }
 }
 
-const seedOf = (userId: string, key: SeedKey) => (key.type === 'track' ? trackSeed(userId, key.id) : albumSeed(userId, key.id))
+/**
+ * An artist's songs the user can start, best known first: the user's most played, then the
+ * most popular. 409 `not_playable` when the artist is blocked or has no track the user can
+ * start. The opener stays first; other songs by the artist remain eligible under radio's
+ * variety rules.
+ */
+async function artistSeed(userId: string, artistId: string): Promise<Seed> {
+  const [[artist], listed, requester, allowsExplicit] = await Promise.all([
+    db.execute<{ blocked: boolean }>(sql`
+      select exists (
+        select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id
+      ) as blocked from artists a where a.id = ${artistId}`),
+    db.execute<{ id: string }>(sql`
+      select r.id from recordings r
+      where r.merged_into_id is null
+        and (r.primary_artist_id = ${artistId} or exists (
+          select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = ${artistId}
+        ))
+      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${completedPlay('p')}) desc,
+        r.popularity desc nulls last, r.id
+      limit ${ARTIST_CANDIDATES}`),
+    isRequester(userId),
+    explicitAllowed(userId),
+  ])
+  if (!artist || artist.blocked) throw notPlayable()
+  const ids = listed.map((row) => row.id)
+  if (ids.length === 0) throw notPlayable()
+  const [tracks, blocked] = await Promise.all([trackSummaries(userId, ids.map((id) => ({ id }))), blockedRecordingsFor(userId, ids)])
+  const startable = tracks.filter((track) => !blocked.has(track.id) && playable(track, requester, allowsExplicit))
+  if (startable.length === 0) throw notPlayable()
+  const picked = startable.slice(0, ALBUM_SEEDS)
+  const albumIds = [...new Set(picked.flatMap((track) => (track.album ? [track.album.id] : [])))]
+  return {
+    opener: startable[0]!,
+    seeds: picked.map((track) => track.id).toReversed(),
+    exclude: [startable[0]!.id],
+    albumId: null,
+    artistIds: [artistId],
+    theme: await themeOf(albumIds, [artistId]),
+  }
+}
+
+const seedOf = (userId: string, key: SeedKey) =>
+  key.type === 'track' ? trackSeed(userId, key.id)
+    : key.type === 'album' ? albumSeed(userId, key.id)
+      : artistSeed(userId, key.id)
 
 /** The artists with the most songs in the list (by each song's lead), the seed's lead first. */
 function leadingArtists(tracks: readonly TrackSummary[], lead: string | undefined): string[] {
@@ -226,13 +272,13 @@ function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<
 }
 
 /**
- * The user's Similar songs mix of a song or an album (`GET /mixes/track/:id`,
- * `/mixes/album/:id`): today's when there is one, else made now. 404 for an unknown seed,
- * 409 `not_playable` for one the user cannot start.
+ * The user's Similar songs mix of a song, album or artist (`GET /mixes/track/:id`,
+ * `/mixes/album/:id`, `/mixes/artist/:id`): today's when there is one, else made now. 404
+ * for an unknown seed, 409 `not_playable` for one the user cannot start.
  */
 export async function openSimilarMix(userId: string, type: SeedKey['type'], seedId: string): Promise<MixDetail> {
   const id = await resolveOne(tableOf(type), seedId)
-  if (!id) throw notFound(type === 'track' ? 'No such track' : 'No such album')
+  if (!id) throw notFound(type === 'track' ? 'No such track' : type === 'album' ? 'No such album' : 'No such artist')
   const key = { type, id }
   const seed = await seedOf(userId, key)
   const day = today()

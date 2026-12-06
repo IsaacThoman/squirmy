@@ -3,23 +3,21 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { isRequester, listMixes, mixSummaries } from '../radio/index.js'
+import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
-import { albumByBlockedArtist } from './blocked.js'
+import { albumByBlockedArtist, blockedArtistIds } from './blocked.js'
 import { explicitAllowed, withoutExplicit } from './explicit.js'
 import { homePicksOf, queueHomePicksWhenDue } from './home-picks.js'
 import { listLibraryAlbums } from './library.js'
-import { completedPlay } from './sql.js'
+import { uuidArray } from './sql.js'
 import { albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const RAIL = 20
 /** Cards in Jump back in, and how many places are read to fill them past ones that cannot be played now. */
 const JUMP_BACK_IN = 12
 const JUMP_BACK_IN_READ = 30
-/** Days of listening behind Most played. */
-const MOST_PLAYED_DAYS = 90
 /** Fewest artists for Your top artists to show. */
 const MIN_TOP_ARTISTS = 3
 /** Plays at this time of day, over the 90 days the picks' profile covers, before Home is ordered by them. */
@@ -61,7 +59,17 @@ const MIN_ARTIST_PLAYS = 3
 export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
   const { wantlistEnabled } = await getServerSettings()
   if (wantlistEnabled) await refreshWants(userId)
-  const [picks, mixes, requester, allowsExplicit] = await Promise.all([homePicksOf(userId), listMixes(userId), isRequester(userId), explicitAllowed(userId)])
+  const [picks, mixes, requester, allowsExplicit, blockedArtists, savedHomeMixes] = await Promise.all([
+    homePicksOf(userId),
+    listMixes(userId),
+    isRequester(userId),
+    explicitAllowed(userId),
+    blockedArtistIds(userId).then((list) => new Set(list)),
+    db.execute<{ id: string }>(sql`
+      select entity_id as id from likes
+      where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(homeMixIds(userId))})`),
+  ])
+  const likedHomeMixIds = new Set(savedHomeMixes.map((row) => row.id))
   const playable = (track: TrackSummary) =>
     (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
   const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
@@ -70,7 +78,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     picks?.becauseArtistId ? artistSummaries([picks.becauseArtistId], userId).then((found) => found[0]) : undefined,
     picks ? artistSummaries(picks.topArtistIds, userId) : [],
     picks ? trackSummaries(userId, picks.rediscover).then((tracks) => tracks.filter(playable).slice(0, RAIL)) : [],
-    mostPlayedTracks(userId),
+    mostPlayedTracks(userId, allowsExplicit),
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
@@ -83,6 +91,14 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const eachArtist = (ids: string[]) => ids.map((id) => [id])
   const orderedMixes = byTimeOfDay(mixes, (one) => fit(eachArtist(one.artistIds))).map((one) => one.mix)
   const becauseArtists = becauseSeed ? because : []
+  const rediscoverMix = homeMixSummaryOf({
+    userId, slug: 'rediscover', tracks: rediscover, generatedAt: picks?.generatedAt ?? new Date(0),
+    liked: likedHomeMixIds.has(homeMixId(userId, 'rediscover')), blockedArtists,
+  })
+  const mostPlayedMix = homeMixSummaryOf({
+    userId, slug: 'most-played', tracks: mostPlayed.tracks, generatedAt: mostPlayed.generatedAt,
+    liked: likedHomeMixIds.has(homeMixId(userId, 'most-played')), blockedArtists,
+  })
   const personal: { section: HomeSection; cards: string[][] }[] = [
     { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: mixes.map((one) => one.artistIds) },
     {
@@ -93,8 +109,8 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
       section: { kind: 'artists', id: 'top-artists', title: 'Your top artists', artists: topArtists.length >= MIN_TOP_ARTISTS ? topArtists : [] },
       cards: eachArtist(topArtists.map((artist) => artist.id)),
     },
-    { section: { kind: 'tracks', id: 'rediscover', title: 'Rediscover', tracks: rediscover }, cards: rediscover.map(trackArtists) },
-    { section: { kind: 'tracks', id: 'most-played', title: 'Most played', tracks: mostPlayed }, cards: mostPlayed.map(trackArtists) },
+    { section: { kind: 'tracks', id: 'rediscover', title: 'Rediscover', tracks: rediscover, mix: rediscoverMix }, cards: rediscover.map(trackArtists) },
+    { section: { kind: 'tracks', id: 'most-played', title: 'Most played', tracks: mostPlayed.tracks, mix: mostPlayedMix }, cards: mostPlayed.tracks.map(trackArtists) },
   ]
   const sections: HomeSection[] = [
     { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: jump },
@@ -110,14 +126,18 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
 const trackArtists = (track: TrackSummary) => track.artists.map((artist) => artist.id)
 const mixItem = (mix: MixSummary): HomeItem => ({ kind: 'mix', mix })
 
-export const mostPlayedQuery = (userId: string) => sql`
-  select recording_id as id, (array_agg(album_id order by started_at desc))[1] as "albumId"
-  from plays p where user_id = ${userId} and ${completedPlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
-  group by recording_id order by count(*) desc, max(started_at) desc limit ${RAIL}`
+export const mostPlayedQuery = homeMostPlayedQuery
 
-async function mostPlayedTracks(userId: string): Promise<TrackSummary[]> {
-  const [rows, allowed] = await Promise.all([db.execute<{ id: string; albumId: string | null }>(mostPlayedQuery(userId)), explicitAllowed(userId)])
-  return withoutExplicit(await trackSummaries(userId, rows), allowed)
+async function mostPlayedTracks(userId: string, allowed: boolean): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
+  const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId))
+  const latest = rows.reduce((max, row) => {
+    const time = new Date(row.lastPlayed).getTime()
+    return time > max ? time : max
+  }, 0)
+  return {
+    tracks: withoutExplicit(await trackSummaries(userId, rows), allowed),
+    generatedAt: latest > 0 ? new Date(latest) : new Date(0),
+  }
 }
 
 type Place = { kind: 'album' | 'artist' | 'playlist' | 'liked' | 'mix'; id: string }
@@ -136,8 +156,7 @@ function opens(userId: string): SQL {
       and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = p.entity_id)
     when 'playlist' then exists (select 1 from playlists pl where pl.id = p.entity_id and ${playlistVisibleTo(userId, 'pl')})
     when 'liked' then true
-    when 'mix' then exists (select 1 from mixes m where m.id = p.entity_id and m.user_id = ${userId})
-      or exists (select 1 from similar_mixes sm where sm.id = p.entity_id and sm.user_id = ${userId})
+    when 'mix' then ${mixOwnedByUser(sql`p.entity_id`, userId)}
     else false
   end`
 }

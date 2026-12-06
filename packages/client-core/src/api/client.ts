@@ -681,12 +681,14 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
+      /** A mix made for the user: Home's Made for you, Home's live song mixes, or Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */
       trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
       albumMix: (albumId: string) => get(`/mixes/album/${id(albumId)}`, MixDetail),
+      /** An artist's Similar songs mix: their best-known song and songs like them, made at most once a day. */
+      artistMix: (artistId: string) => get(`/mixes/artist/${id(artistId)}`, MixDetail),
     },
     imports: {
       /** Your own imports, or every import for an admin, newest first. */

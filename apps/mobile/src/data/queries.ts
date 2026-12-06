@@ -140,12 +140,12 @@ export function useMix(id: string, enabled = true) {
   return query;
 }
 
-/** The request behind a song's or album's Similar songs mix, shared by its page and by `usePagePrefetch`. */
+/** The request behind a song's, album's or artist's Similar songs mix, shared by its page and by `usePagePrefetch`. */
 function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
   return {
     queryKey: queryKeys.similarMix(type, id),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id));
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : type === 'album' ? api.radio.albumMix(id) : api.radio.artistMix(id));
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);

@@ -190,6 +190,7 @@ export const apiRoutes = {
   'radio.mix': 'GET /mixes/:id',
   'radio.trackMix': 'GET /mixes/track/:id',
   'radio.albumMix': 'GET /mixes/album/:id',
+  'radio.artistMix': 'GET /mixes/artist/:id',
 
   'imports.list': 'GET /imports',
   'imports.options': 'GET /imports/options',

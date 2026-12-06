@@ -100,6 +100,7 @@ export function AppRoutes() {
               <Route path="mix/:id" element={<MixPage />} />
               <Route path="similar/track/:id" element={<SimilarMixPage type="track" />} />
               <Route path="similar/album/:id" element={<SimilarMixPage type="album" />} />
+              <Route path="similar/artist/:id" element={<SimilarMixPage type="artist" />} />
               <Route path="settings" element={<SettingsRoute />} />
               <Route path="settings/:section" element={<SettingsRoute />} />
               <Route path="imports" element={<Loading><ImportsPage /></Loading>} />

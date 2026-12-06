@@ -136,6 +136,27 @@ describe('Home song rows', () => {
     expect(await screen.findByRole('button', { name: 'Back to Most played' })).toBeInTheDocument()
   })
 
+  it('saves a Home song list backed by a live mix to the library', async () => {
+    const fake = fakeServices()
+    const homeMix = {
+      id: '00000000-0000-5000-8000-000000000001',
+      name: 'Most played',
+      description: 'Mira Vale and North Index',
+      artworks: [],
+      trackCount: songs.length,
+      durationMs: songs.reduce((sum, track) => sum + track.durationMs, 0),
+      generatedAt: '2026-11-28T05:00:00.000Z',
+      seed: null,
+      liked: false,
+    }
+    fake.api.catalog.home.mockResolvedValue({ sections: [{ ...mostPlayed, mix: homeMix }] })
+    renderWithApp(<AppRoutes />, '/home/most-played', fake.services)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Most played' })).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Save to library' }))
+    await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', homeMix.id))
+    expect(await screen.findByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+  })
+
   it('says a row Home no longer has is not here', async () => {
     const fake = fakeServices()
     fake.api.catalog.home.mockResolvedValue({ sections: [mostPlayed] })
@@ -188,6 +209,7 @@ describe('mix page', () => {
   it.each([
     { type: 'track', id: track('night-swimming').id, endpoint: 'trackMix' },
     { type: 'album', id: album('blue-hour').id, endpoint: 'albumMix' },
+    { type: 'artist', id: artists[0]!.id, endpoint: 'artistMix' },
   ] as const)('loads and plays a $type mix by its stable mix id', async ({ type, id, endpoint }) => {
     const { api, services, socket } = fakeServices()
     const mix = similarMixDetail(type, id)!

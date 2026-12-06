@@ -7,6 +7,7 @@ import { artistIsMember, libraryAlbumIds } from '../catalog/library.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { isoTime } from '../catalog/sql.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
+import { mixOwnedByUser } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { currentSeq } from './log.js'
 import { syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylist, uniqueTracks } from './rows.js'
@@ -64,8 +65,7 @@ function savedMixIds(userId: string, position: string | null, limit: number) {
   return db.execute<{ id: string }>(sql`
     select l.entity_id as id from likes l
     where l.user_id = ${userId} and l.entity_type = 'mix'
-      and (exists (select 1 from mixes m where m.id = l.entity_id and m.user_id = ${userId})
-        or exists (select 1 from similar_mixes sm where sm.id = l.entity_id and sm.user_id = ${userId}))
+      and ${mixOwnedByUser(sql`l.entity_id`, userId)}
       and (${position}::uuid is null or l.entity_id > ${position})
     order by l.entity_id limit ${limit}`)
 }
@@ -80,8 +80,7 @@ async function nextPhase(userId: string, seq: string, start: number): Promise<st
       union all
       select 2, 'mixes' where ${start} <= 2 and exists (
         select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'mix'
-          and (exists (select 1 from mixes m where m.id = l.entity_id and m.user_id = ${userId})
-            or exists (select 1 from similar_mixes sm where sm.id = l.entity_id and sm.user_id = ${userId})))
+          and ${mixOwnedByUser(sql`l.entity_id`, userId)})
       union all
       select 3, 'likes' where ${start} <= 3 and exists (select 1 from likes where user_id = ${userId} and entity_type = 'recording')
     ) available order by n limit 1`)

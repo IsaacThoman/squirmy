@@ -1,14 +1,16 @@
 import { emitWebhook } from '../integrations/webhooks.js'
 import { positionAt, type Session } from '@squirmy/client-core'
 import { PlaybackContext, queryKeys } from '@squirmy/contracts'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { plays } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
-import { invalidate } from '../../realtime/index.js'
+import { invalidate, publishChanges } from '../../realtime/index.js'
 import { recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
+import { homeMixId } from '../radio/index.js'
 
 /**
  * Play accounting. A play opens when an entry is current and running on the active
@@ -158,8 +160,14 @@ export async function insertPlay({ id = newId(), ...values }: Omit<typeof plays.
     target: plays.id,
     set: { recordingId: values.recordingId, albumId: values.albumId, msPlayed: values.msPlayed, completed: values.completed, skipped: values.skipped },
   })
-  if (values.completed) await emitWebhook('scrobble', {
-    playId: id, trackId: values.recordingId, albumId: values.albumId, startedAt: values.startedAt, msPlayed: values.msPlayed,
-  }, values.userId, id)
+  if (values.completed) {
+    await emitWebhook('scrobble', {
+      playId: id, trackId: values.recordingId, albumId: values.albumId, startedAt: values.startedAt, msPlayed: values.msPlayed,
+    }, values.userId, id)
+    const mostPlayedId = homeMixId(values.userId, 'most-played')
+    const [saved] = await db.execute<{ found: boolean }>(sql`
+      select exists (select 1 from likes where user_id = ${values.userId} and entity_type = 'mix' and entity_id = ${mostPlayedId}) as found`)
+    if (saved?.found) await publishChanges({ user: values.userId }, [{ kind: 'updated', entity: 'mix', ids: [mostPlayedId] }])
+  }
   if (!values.skipped) await invalidate({ user: values.userId }, [queryKeys.history(), queryKeys.home()])
 }
