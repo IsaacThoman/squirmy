@@ -107,6 +107,30 @@ final class TourUITests: XCTestCase {
         shot("screen-\(route)")
       }
     }
+    if wants("long"), let server = TestServer.configured,
+       let song = try? server.songId(titled: environment["SQUIRMY_SHOTS_LONG_SONG"] ?? "The Train Timetable We Kept on the Refrigerator for Eleven Consecutive Years"),
+       let album = try? server.albumId(titled: environment["SQUIRMY_SHOTS_LONG_ALBUM"] ?? "An Exhaustively Detailed Map of Every Place We Ever Meant to Visit Together"),
+       let japanese = try? server.albumId(titled: environment["SQUIRMY_SHOTS_CJK_ALBUM"] ?? "夜明けの庭") {
+      // The demo's longest names, and one in Japanese: Now Playing, its menu, Up next and the album pages.
+      let app = launch("now-playing", intent: "play:song:\(song)")
+      ensurePlaying(app)
+      pause(2)
+      shot("long-player")
+      pause(2.5)
+      shot("long-player-scrolled")
+      openMenu(app)
+      shot("long-menu")
+      let player = launch("queue")
+      _ = player.buttons["queue-current"].waitForExistence(timeout: 20)
+      pause(1.5)
+      shot("long-queue")
+      _ = launch("album/\(album)")
+      pause(4)
+      shot("long-album")
+      _ = launch("album/\(japanese)")
+      pause(4)
+      shot("cjk-album")
+    }
     if wants("album"), let album = try? TestServer.configured?.albumId(titled: environment["SQUIRMY_SHOTS_ALBUM"] ?? "Pale Fruit") {
       let app = launch("album/\(album)")
       pause(4)
@@ -129,12 +153,13 @@ final class TourUITests: XCTestCase {
     return only.split(separator: ",").contains { $0 == part }
   }
 
-  @MainActor private func launch(_ route: String) -> XCUIApplication {
+  @MainActor private func launch(_ route: String, intent: String? = nil) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment = [
       "SQUIRMY_SERVER": environment["SQUIRMY_SERVER"] ?? "", "SQUIRMY_USERNAME": environment["SQUIRMY_USERNAME"] ?? "",
       "SQUIRMY_PASSWORD": environment["SQUIRMY_PASSWORD"] ?? "", "SQUIRMY_ROUTE": route,
     ]
+    if let intent { app.launchEnvironment["SQUIRMY_INTENT"] = intent }
     if let text = environment["SQUIRMY_SHOTS_TEXT"] {
       app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
     }
@@ -156,6 +181,11 @@ final class TourUITests: XCTestCase {
     guard more.waitForExistence(timeout: 30) else { return }
     if !more.isHittable { app.tap(); pause(0.6) }
     more.tap()
+    // At rest the first tap only wakes the player.
+    if !app.buttons["menu-output"].waitForExistence(timeout: 5) {
+      if !more.isHittable { app.tap(); pause(0.6) }
+      more.tap()
+    }
     _ = app.buttons["menu-output"].waitForExistence(timeout: 10)
     pause(1)
   }
