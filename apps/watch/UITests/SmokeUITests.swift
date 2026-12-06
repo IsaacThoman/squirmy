@@ -128,7 +128,12 @@ final class SmokeUITests: XCTestCase {
     if download.exists { download.tap() }
     // Its progress shows under the button.
     XCTAssertTrue(waitUntil(30) { !download.exists })
-    XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+    // A little at a time, back up when the crown went past it into Similar Songs (the page's end).
+    for _ in 0..<16 where !(state.exists && state.isHittable) {
+      let past = app.buttons["similar-0"].exists || app.buttons["seeAll-similar"].exists || (state.exists && state.frame.maxY < 0)
+      XCUIDevice.shared.rotateDigitalCrown(delta: past ? -0.12 : 0.12)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
     XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
     // The downloads index is written a moment after a change: let it land before the next launch.
     RunLoop.current.run(until: Date().addingTimeInterval(2))

@@ -48,7 +48,7 @@ final class PlayerSystemTourUITests: XCTestCase {
         pause(1)
         shot("queue-swipe")
         // A tap on the row closes its actions; one elsewhere could play another song.
-        if remove.exists { row.tap() }
+        if remove.exists, row.exists { row.tap() }
         pause(0.8)
       }
       XCUIDevice.shared.rotateDigitalCrown(delta: -2)
