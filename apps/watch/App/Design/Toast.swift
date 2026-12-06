@@ -36,8 +36,10 @@ struct ToastOverlay: View {
 
   private var transition: AnyTransition {
     if reduceMotion { return .opacity }
-    let from: Edge = edge == .top ? .top : .bottom
-    return .move(edge: from).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: edge == .top ? .top : .bottom))
+    // At the top it grows in place: sliding from the screen's edge would carry it over Now
+    // Playing's X and "…", and a tap meant for them would dismiss the toast instead.
+    if edge == .top { return .opacity.combined(with: .scale(scale: 0.8, anchor: .top)) }
+    return .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: .bottom))
   }
 
   private func show(_ notice: Notice) {
