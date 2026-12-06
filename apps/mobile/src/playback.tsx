@@ -26,7 +26,7 @@ import { followOutputSettings } from './player/engine/output';
 import { activeLine, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
-  deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
+  currentRowRestart, deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
@@ -683,15 +683,15 @@ function createActions(
       if (seeds.length) send({ type: 'continueFrom', tracks: seeds, index: startIndex, seed: randomSeed(), context });
     },
     /**
-     * Pauses or resumes `trackId` when it is the current song, as tapping it again in a list
-     * does on the web; false when it is not (or it failed), so the tap plays it instead. A row
+     * Restarts `trackId` from the beginning when it is the current song (playing or paused),
+     * keeping the queue; false when it is not (or it failed), so the tap plays it instead. A row
      * of another list than the one playing (`context`) plays that list from the song instead.
      */
-    toggleIfCurrent: (trackId: string, context?: PlaybackContext) => {
-      const current = session().current;
-      if (current?.trackId !== trackId || current.state === 'failed') return false;
-      if (isOtherContext(context, session().context)) return false;
-      send({ type: session().playing ? 'pause' : 'play' });
+    restartIfCurrent: (trackId: string, context?: PlaybackContext) => {
+      const action = currentRowRestart(runtime?.client.getSnapshot() ?? idle, runtime?.device.id, trackId, context);
+      if (!action) return false;
+      runtime?.seeks.seek(0);
+      if (action === 'restart-and-play') send({ type: 'play' });
       return true;
     },
   };
@@ -1031,7 +1031,7 @@ export function useCurrentTrackState(trackId: string | undefined): 'playing' | '
 /**
  * Whether `trackId` is the current song and `context`, the list its row is in, is another one
  * than the session plays from (client-core's `isOtherContext`): its row then starts that list
- * rather than pausing, and offers "Continue from here".
+ * rather than restarting, and offers "Continue from here".
  */
 export function useCurrentElsewhere(trackId: string | undefined, context: PlaybackContext | undefined): boolean {
   return useSessionValue(({ session }) => Boolean(trackId) && session.current?.trackId === trackId && isOtherContext(context, session.context));
