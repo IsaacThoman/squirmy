@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, recordings, similarMixes } from '../../database/schema.js'
+import { albums, blockedArtists, likes, recordings, similarMixes } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -185,16 +185,17 @@ describe('similar songs', () => {
     expect((await app.inject({ url: `/api/v1/mixes/track/${rock[0]!.tracks[0]!.recordingId}` })).statusCode).toBe(401)
   })
 
-  it('deletes mixes not opened in 30 days, every day', async () => {
+  it('deletes mixes not opened in 30 days, every day, sparing saved ones', async () => {
     const user = await signIn()
     const row = (days: number) => ({
       id: newId(), userId: user.id, seedType: 'track' as const, seedId: newId(), artistIds: [], tracks: [],
       openedAt: new Date(Date.now() - days * 86_400_000),
     })
-    const [old, recent] = [row(31), row(29)]
-    await db.insert(similarMixes).values([old, recent])
+    const [old, savedOld, recent] = [row(31), row(31), row(29)]
+    await db.insert(similarMixes).values([old, savedOld, recent])
+    await db.insert(likes).values({ userId: user.id, entityType: 'mix', entityId: savedOld.id })
     await enqueue('radio.similar-mixes-prune', {})
     await drainJobs()
-    expect((await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).map((one) => one.id)).toEqual([recent.id])
+    expect((await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).map((one) => one.id).sort()).toEqual([savedOld.id, recent.id].sort())
   })
 })

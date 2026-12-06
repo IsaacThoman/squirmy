@@ -5,11 +5,12 @@ import { explicitAllowed } from '../catalog/explicit.js'
 import { albumIsMember } from '../catalog/library.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
 import { trackSummaries, type TrackRef } from '../catalog/summaries.js'
+import { savedMixTrackRefs } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { playlistTrackRefs } from '../userdata/playlists.js'
 import { currentSeq } from './log.js'
 import { changeLimit, readLog } from './read.js'
-import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncPlaylist, uniqueTracks } from './rows.js'
+import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylist, uniqueTracks } from './rows.js'
 
 type Entry = NonNullable<Awaited<ReturnType<typeof readLog>>['entries']>[number]
 
@@ -116,18 +117,19 @@ async function changedTracks(userId: string, entries: Entry[], alreadyRead: stri
   const likes: SyncChanges['likes'] = []
   if (ids.length === 0) return { albums: [], other: [], likes }
 
-  const [saved, playlistRefs, albums] = await Promise.all([
+  const [saved, playlistRefs, mixRefs, albums] = await Promise.all([
     db.execute<{ id: string; at: string }>(sql`
       select entity_id as id, ${isoTime('created_at')} as at from likes
       where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${uuidArray(ids)})`),
     playlistContexts(userId, ids, changed.flatMap(({ id, userTargeted }) => userTargeted ? [id!] : [])),
+    savedMixTrackRefs(userId, ids),
     albumContexts(userId, ids, alreadyRead),
   ])
   const liked = new Map(saved.map(({ id, at }) => [id, at]))
   const userRows = changed.filter(({ userTargeted }) => userTargeted)
-  const [defaultTracks, playlistTracks] = await Promise.all([
+  const [defaultTracks, collectionTracks] = await Promise.all([
     trackSummaries(userId, [...new Set([...liked.keys(), ...userRows.map(({ id }) => id!)])].map((id) => ({ id }))),
-    trackSummaries(userId, playlistRefs),
+    trackSummaries(userId, [...playlistRefs, ...mixRefs]),
   ])
   const noContext = new Map(defaultTracks.map((track) => [track.id, track]))
   for (const { id } of userRows) {
@@ -135,13 +137,13 @@ async function changedTracks(userId: string, entries: Entry[], alreadyRead: stri
     // A recording that no longer exists is not in Liked Songs, whatever its like says.
     likes.push({ id: id!, key: track ? syncTrackKey(track) : `${id}|`, likedAt: track ? liked.get(id!) ?? null : null })
   }
-  return { albums, other: [...defaultTracks.filter((track) => liked.has(track.id)), ...playlistTracks], likes }
+  return { albums, other: [...defaultTracks.filter((track) => liked.has(track.id)), ...collectionTracks], likes }
 }
 
 function emptyChanges(seq: string, resync: boolean): SyncChanges {
   return {
     seq, resync, albums: [], removedAlbums: [], artists: [], removedArtists: [],
-    playlists: [], removedPlaylists: [], tracks: [], likes: [], liked: null, library: null,
+    playlists: [], removedPlaylists: [], mixes: [], removedMixes: [], tracks: [], likes: [], liked: null, library: null,
   }
 }
 
@@ -154,12 +156,17 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
   const otherCount = entries.filter(({ entity, id }) => id !== null && entity !== 'playlist').length
   if (playlistIds.size + otherCount > changeLimit) return emptyChanges(await currentSeq(), true)
 
-  const [albumMembers, artistMembers] = await Promise.all([
+  const mixIds = entries.filter(({ entity, id }) => entity === 'mix' && id !== null).map(({ id }) => id!)
+  const [albumMembers, artistMembers, mixRows] = await Promise.all([
     changedMembers(userId, 'album', entries),
     changedMembers(userId, 'artist', entries),
+    syncMixes(userId, mixIds),
   ])
   response.removedAlbums = albumMembers.removed
   response.removedArtists = artistMembers.removed
+  const presentMixIds = new Set(mixRows.mixes.map(({ id }) => id))
+  response.mixes = mixRows.mixes
+  response.removedMixes = mixIds.filter((id) => !presentMixIds.has(id))
   const [albumRows, artistRows] = await Promise.all([
     syncAlbums(userId, albumMembers.ids),
     syncArtists(userId, artistMembers.ids),
@@ -167,7 +174,7 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
   const trackRows = await changedTracks(userId, entries, albumRows.albums.map(({ id }) => id))
   response.albums = albumRows.albums
   response.artists = artistRows
-  response.tracks = uniqueTracks([...albumRows.tracks, ...trackRows.albums, ...trackRows.other])
+  response.tracks = uniqueTracks([...albumRows.tracks, ...mixRows.tracks, ...trackRows.albums, ...trackRows.other])
   response.likes = trackRows.likes
 
   for (const id of playlistIds) {
@@ -177,7 +184,7 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
   }
 
   if (entries.some(({ entity }) => entity === 'library')
-    || response.removedAlbums.length || response.removedArtists.length || response.removedPlaylists.length) {
+    || response.removedAlbums.length || response.removedArtists.length || response.removedPlaylists.length || response.removedMixes.length) {
     response.library = libraryChange(await syncLibrary(userId), query.library)
   }
   if (entries.some(({ entity }) => entity === 'likes')) response.liked = await likedSummary(userId)
