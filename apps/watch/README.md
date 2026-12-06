@@ -85,6 +85,9 @@ Now Playing menu (`TEST_RUNNER_SQUIRMY_LIBRARY_ALBUM`, default Pale Fruit), lyri
 `TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
 through `SQUIRMY_INTENT` (below), which is also how they exercise the Siri intents.
 
+For offline relaunch tests, build the simulator app with `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=`
+so it has its Keychain entitlements. Download an album on the same simulator before taking the server offline.
+
 For transfer failures, run the demo stack's `second-device.mjs` with `--serve` on your own demo server. Start a normal TV playing an album, then start one receiver for each row below. From the repository root, prefix the fixture command with `SQUIRMY_REPO="$PWD" SQUIRMY_HANDOFF_FIXTURE=<mode>` and run `node --import ./apps/watch/scripts/handoff-fixture.mjs <stack>/second-device.mjs --instance <instance> --serve --name '<name>'`.
 
 | Mode | Receiver name |
@@ -433,6 +436,8 @@ commands applied.
 - The device picker uses `DeviceIdentity.localName` for **This Watch** and shows the current song and cover for each
   output that has one. Task cancellation sends `session:handoffCancel` while the receiver is preparing.
   Confirmed handoff plays the receiver at zero gain until the new output is committed.
+- Use `AppModel.remoteCrownVolumeStep` with low sensitivity and haptics enabled for the remote crown. A turn
+  covers roughly the full volume range.
 
 **Controls**
 - `app.togglePlay()`, `next()`, `previous()` (restart, or go back near the start), `seek(to:)`.

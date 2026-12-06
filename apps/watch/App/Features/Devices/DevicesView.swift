@@ -366,7 +366,7 @@ private struct DeviceVolume: View {
     .animation(Motion.fade, value: crown)
     .focusable()
     .focused($crown)
-    .digitalCrownRotation(Binding(get: { level }, set: set), from: 0, through: 1, by: 0.01, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+    .digitalCrownRotation(Binding(get: { level }, set: set), from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Volume of \(device.name)")
     .accessibilityValue("\(Int((level * 100).rounded())) percent")
@@ -404,7 +404,7 @@ private struct DeviceVolume: View {
   }
 
   private func set(_ value: Double) {
-    let next = min(1, max(0, (value * 100).rounded() / 100))
+    let next = min(1, max(0, value))
     guard next != level else { return }
     withAnimation(Motion.snappy(reduceMotion)) { level = next }
     app.setVolume(next, of: device.id)

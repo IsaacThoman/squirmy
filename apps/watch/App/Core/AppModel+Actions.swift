@@ -144,6 +144,9 @@ extension AppModel {
 
   // MARK: Devices and volume
 
+  /// A turn covers roughly the remote volume range at low sensitivity.
+  static let remoteCrownVolumeStep = 1.0 / 64
+
   /// Moves playback to a device (this watch: `deviceId`). Keeps playing or paused as it was.
   func transfer(to deviceId: String) async -> SessionMoveResult {
     guard let session else { return .failed("offline") }

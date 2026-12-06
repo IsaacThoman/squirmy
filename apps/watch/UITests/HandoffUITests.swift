@@ -47,14 +47,14 @@ final class HandoffUITests: XCTestCase {
     let (app, _, _) = try launchPicker()
     let volume = app.descendants(matching: .any)["devices-volume"].firstMatch
     reveal(volume)
-    // Start near the middle and give the slider crown focus.
-    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    // Start low enough to measure a half turn without hitting the upper limit.
+    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
     let starting = try percent(volume)
-    XCTAssertTrue((35...65).contains(starting), "Slider center read \(starting)%")
+    XCTAssertTrue((10...40).contains(starting), "Slider read \(starting)%")
     XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
     let ending = try percent(volume)
     print("Connect crown: half turn from \(starting)% to \(ending)%")
-    XCTAssertGreaterThan(ending - starting, 20)
+    XCTAssertTrue((38...65).contains(ending - starting), "Expected about half the range")
     shot("remote-volume")
   }
 
