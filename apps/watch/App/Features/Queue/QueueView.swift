@@ -5,10 +5,10 @@ import SwiftUI
  * Shuffle, Repeat and Autoplay as three wide pills over the song playing, then Next in queue
  * (the songs queued by hand, with Clear), Next from <what plays> and the Autoplay suggestions.
  * What already played is a page of its own, behind the clock button by the clock
- * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing; a swipe from the
- * leading edge plays it next, from the trailing edge removes it (with Undo on the toast) or
- * opens its menu; the grip says a row can move, and holding it picks it up. It is the page
- * below Now Playing (`navigator.openPlayer(.queue)`).
+ * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing; a swipe to the left
+ * offers Remove (with Undo on the toast; a full swipe removes), Play Next and the song's menu;
+ * the grip says a row can move, and holding it picks it up. It is the page below Now Playing
+ * (`navigator.openPlayer(.queue)`).
  */
 struct QueueView: View {
   @Environment(AppModel.self) private var app
@@ -99,20 +99,20 @@ struct QueueView: View {
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
       .accessibilityIdentifier("queue-\(part.rawValue)-\(index)")
       .accessibilityHint(movable ? "Hold, then drag to move it" : "")
-      .swipeActions(edge: .leading, allowsFullSwipe: true) {
-        if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
-          Button { playNext(entry, summary: summary, part: part) } label: {
-            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-          }
-          .tint(Theme.accent)
-        }
-      }
+      // All on the trailing edge: in the player's pager watchOS does not hand a rightward swipe
+      // to a row. A full swipe removes.
       .swipeActions(edge: .trailing, allowsFullSwipe: part.isMovable) {
         if part.isMovable {
           Button(role: .destructive) { remove(entry, summary: summary) } label: {
             Label("Remove", systemImage: "minus.circle")
           }
           .tint(Theme.danger)
+        }
+        if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
+          Button { playNext(entry, summary: summary, part: part) } label: {
+            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+          }
+          .tint(Theme.accent)
         }
         if let summary {
           Button { navigator.showMenu(.track(summary)) } label: { Label("More", systemImage: "ellipsis") }
@@ -235,6 +235,8 @@ struct QueueOutputRow: View {
     let remote = app.remoteDevice
     let name = remote?.name ?? output.name
     let symbol = remote.map { deviceKindSymbol($0.kind) } ?? output.symbol
+    // Says Paused when it is: the row names where the music is, not that it sounds.
+    let state = "\(app.playingNow ? "Playing" : "Paused") on\(remote == nil ? "" : " another device")"
     Button { navigator.show(.devices) } label: {
       HStack(spacing: 8) {
         Image(systemName: symbol)
@@ -242,7 +244,7 @@ struct QueueOutputRow: View {
           .foregroundStyle(remote == nil ? .white : app.playerPalette.tint)
           .frame(width: 22)
         VStack(alignment: .leading, spacing: 0) {
-          Text(remote == nil ? "Playing on" : "Playing on another device")
+          Text(state)
             .font(.caption2)
             .foregroundStyle(app.playerPalette.secondary)
           Text(name)
@@ -263,7 +265,8 @@ struct QueueOutputRow: View {
     }
     .buttonStyle(PlainRowStyle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Playback device, \(name)")
+    .accessibilityLabel("\(state), \(name)")
+    .accessibilityHint("Shows the playback devices")
     .accessibilityAddTraits(.isButton)
     .accessibilityIdentifier("queue-output")
   }

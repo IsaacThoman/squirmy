@@ -403,10 +403,15 @@ struct NowPlayingView: View {
     if let sleep = app.sleepTimerText() {
       return PlayerStatus(symbol: "moon.zzz.fill", text: sleep, tone: .quiet, spoken: "Sleep timer, \(sleep)")
     }
-    if app.playsHere, let delivery = snapshot.signal?.delivery, delivery.lossless, let label = audioFormatLabel(snapshot.signal) {
-      return PlayerStatus(symbol: nil, text: label, tone: .format)
+    guard app.playsHere else { return nil }
+    // Where this watch plays (its speaker or headphones), a tap from the devices; a lossless
+    // stream's codec beside it where there is room.
+    var text = output.name
+    if !ScreenSize.isCompact, let delivery = snapshot.signal?.delivery, delivery.lossless,
+      let codec = audioFormatLabel(snapshot.signal)?.split(separator: " ").first {
+      text += " · \(codec)"
     }
-    return nil
+    return PlayerStatus(symbol: output.symbol, text: text, tone: .device, spoken: "\(app.playingNow ? "Playing" : "Paused") on \(output.name)", identifier: "playerOutput")
   }
 
   // MARK: Idle, volume, scrubbing
@@ -500,13 +505,15 @@ private struct Metrics {
   }
 }
 
-/// What the chip on the cover says: trouble, waiting, where it plays, the sleep timer, or a lossless format.
+/// What the chip on the cover says: trouble, waiting, the device that plays, the sleep timer, or this watch's output.
 struct PlayerStatus: Equatable {
-  enum Tone { case error, busy, device, quiet, format }
+  enum Tone { case error, busy, device, quiet }
   var symbol: String?
   var text: String
   var tone: Tone
   var spoken: String?
+  /// `playerStatus`; `playerOutput` for this watch's own output, so tests can tell it from another device.
+  var identifier = "playerStatus"
 }
 
 /// The chip on the cover's lower edge: dark, so it reads over any cover. The device's opens the devices.
@@ -551,7 +558,7 @@ private struct StatusChip: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(status.spoken ?? status.text)
     .accessibilityAddTraits(opens ? .isButton : [])
-    .accessibilityIdentifier("playerStatus")
+    .accessibilityIdentifier(status.identifier)
   }
 }
 

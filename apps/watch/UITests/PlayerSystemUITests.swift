@@ -93,11 +93,13 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(remove.waitForExistence(timeout: 5), "no Remove swipe action")
     remove.tap()
     XCTAssertTrue(waitUntil(10) { app.buttons["queue-upNext-1"].label != removed }, "the song stayed")
+    // Its toast offers Undo for a few seconds, over the rows at the top.
+    toastGone(app)
 
     // Another plays a song next: it moves up to "Next in queue", which Clear empties.
     let third = row(app, "upNext", 2)
     let title = third.label
-    third.swipeRight()
+    third.swipeLeft()
     let playNext = app.buttons["Play Next"]
     XCTAssertTrue(playNext.waitForExistence(timeout: 5), "no Play Next swipe action")
     playNext.tap()
@@ -110,6 +112,7 @@ final class PlayerSystemUITests: XCTestCase {
     clear.tap()
     XCTAssertTrue(waitUntil(10) { !app.buttons["queue-manual-0"].exists }, "Clear left the queue")
     XCTAssertTrue(app.buttons["queue-current"].exists || app.buttons["queue-upNext-0"].exists, "Clear left Playing Next")
+    toastGone(app)
 
     // Tapping a song plays it and closes the sheet.
     let first = row(app, "upNext", 0)
@@ -266,6 +269,12 @@ final class PlayerSystemUITests: XCTestCase {
       XCUIDevice.shared.rotateDigitalCrown(delta: frame.minY <= 56 ? -0.15 : 0.15)
       RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     }
+  }
+
+  /// Waits out a toast (one with Undo stays four and a half seconds).
+  @MainActor private func toastGone(_ app: XCUIApplication) {
+    let toast = app.descendants(matching: .any)["toast"].firstMatch
+    XCTAssertTrue(waitUntil(10) { !toast.exists }, "the toast stayed")
   }
 
   /// A queue row, scrolled into the middle of the screen with the crown.
