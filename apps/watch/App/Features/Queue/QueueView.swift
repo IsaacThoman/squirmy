@@ -410,11 +410,18 @@ struct QueueRow: View {
             if summary.explicit == true { ExplicitBadge(color: .white.opacity(0.6)) }
           }
           .foregroundStyle(gray ? Theme.quiet : .white.opacity(faded ? 0.82 : 1))
-          Text(summary.artistCredit)
-            .font(.footnote)
-            .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : app.playerPalette.secondary)
-            .lineLimit(lines - 1)
+          // The download glyph ends this line, as on the other song rows, so the title has the
+          // row's whole width and a long word is not split on the small watches.
+          HStack(spacing: 4) {
+            Text(summary.artistCredit)
+              .font(.footnote)
+              .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : app.playerPalette.secondary)
+              .lineLimit(lines - 1)
+            Spacer(minLength: 0)
+            DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
+          }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
       } else {
         VStack(alignment: .leading, spacing: 5) {
           Capsule().fill(.white.opacity(0.16)).frame(width: 84, height: 9)
@@ -423,9 +430,6 @@ struct QueueRow: View {
         .shimmering()
       }
       Spacer(minLength: 2)
-      if let summary {
-        DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
-      }
       if movable, !ScreenSize.isCompact {
         Image(systemName: "line.3.horizontal")
           .font(.system(size: 11, weight: .semibold))
