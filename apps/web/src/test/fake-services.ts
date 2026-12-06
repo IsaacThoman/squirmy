@@ -2,7 +2,7 @@ import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, 
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
-  type AcquireResponse, type AcquisitionPolicy, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
+  type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
   type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
@@ -439,6 +439,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
         usage: { cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 },
       })),
       jobs: vi.fn(async () => list([])),
+      albumFormats: vi.fn(async (albumId: string): Promise<AlbumAcquirableFormats> => ({ albumId, items: [] })),
       acquireAlbum: vi.fn(async (): Promise<AcquireResponse> => ({ items: [] })),
     },
   }

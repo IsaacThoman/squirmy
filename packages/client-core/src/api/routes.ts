@@ -229,4 +229,5 @@ export const apiRoutes = {
   'acquisition.jobs': 'GET /admin/acquisition/jobs',
   'acquisition.acquireTrack': 'POST /tracks/:id/acquire',
   'acquisition.acquireAlbum': 'POST /albums/:id/acquire',
+  'acquisition.albumFormats': 'GET /albums/:id/acquire/formats',
 } as const satisfies Record<string, `${'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'} /${string}`>

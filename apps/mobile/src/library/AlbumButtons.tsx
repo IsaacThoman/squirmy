@@ -11,7 +11,7 @@ import { useBrowseBackLabel } from './links';
  * in force; `subtitle` tells it from the others, on lines of its own. `id` keys it, since two
  * choices can share a title (one edition in two qualities).
  */
-export type NavChoice = { id: string; title: string; subtitle?: string; checked: boolean; onPress: () => void };
+export type NavChoice = { id: string; title: string; subtitle?: string; checked?: boolean; onPress: () => void };
 
 export type AlbumNavProps = {
   icon: string;
