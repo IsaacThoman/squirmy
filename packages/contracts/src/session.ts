@@ -977,6 +977,8 @@ export const queryKeys = {
   /** The user's uploads (`GET /me/uploads` and an album's songs under it). */
   uploads: () => ['uploads'] as const,
   album: (id: string) => ['album', id] as const,
+  /** Formats enabled providers can supply for an album (`GET /albums/:id/acquire/formats`). Under `album(id)`, so its invalidation covers it. */
+  albumFormats: (id: string) => ['album', id, 'formats'] as const,
   artist: (id: string) => ['artist', id] as const,
   /** One section of an artist page, paged (`GET /artists/:id/releases`). Under `artist(id)`, so its invalidation covers it. */
   artistReleases: (id: string, section: string) => ['artist', id, 'releases', section] as const,

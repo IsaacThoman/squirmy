@@ -14,9 +14,9 @@ import { usePlayerControls } from '@/player/player-context'
  * changes the songs listed when the editions differ, and what plays from the next song on.
  * Only for albums the server holds two versions of.
  */
-export function VersionsMenu({ album, acquireAtmos }: {
+export function VersionsMenu({ album, acquireFormat }: {
   album: Pick<AlbumDetail, 'id' | 'title' | 'ownedVersions' | 'versionId'>
-  acquireAtmos?: MenuItem
+  acquireFormat?: MenuItem
 }) {
   const api = useApi()
   const queryClient = useQueryClient()
@@ -42,7 +42,7 @@ export function VersionsMenu({ album, acquireAtmos }: {
       onSelect: () => choose(version.id),
     })),
   ]
-  if (acquireAtmos) entries.push({ kind: 'separator' }, acquireAtmos)
+  if (acquireFormat) entries.push({ kind: 'separator' }, acquireFormat)
   return (
     <DropdownMenu
       align="start"

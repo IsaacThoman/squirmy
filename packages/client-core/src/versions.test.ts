@@ -1,6 +1,6 @@
 import type { AlbumVersion, AudioTier } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { albumFormat, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTitle } from './versions.js'
+import { acquirableFormatDetail, acquirableFormatLabel, albumFormat, audioTierLabel, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTitle } from './versions.js'
 
 const lp: AlbumVersion = {
   id: '00000000-0000-4000-8000-000000000101:hi_res_lossless', title: 'The Dark Side of the Moon', disambiguation: null,
@@ -30,6 +30,17 @@ describe('version labels', () => {
     expect(versionSongs(lp)).toBe('10 songs')
     expect(versionSongs(remaster)).toBe('9 of 10 songs')
     expect(versionLabel(remaster)).toBe('2011 remaster — MP3 · 320 kbps')
+  })
+
+  it('formats acquirable format labels and statuses', () => {
+    expect(acquirableFormatLabel({ label: null, quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null } })).toBe('Lossless · FLAC 16-bit/44.1 kHz')
+    expect(acquirableFormatLabel({ label: 'Dolby Atmos Mix', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null } })).toBe('Dolby Atmos Mix')
+    expect(acquirableFormatDetail({ ownedTrackCount: 0, missingTrackCount: 10, inFlight: false })).toBe('10 songs')
+    expect(acquirableFormatDetail({ ownedTrackCount: 1, missingTrackCount: 9, inFlight: false })).toBe('9 songs to fetch')
+    expect(acquirableFormatDetail({ ownedTrackCount: 10, missingTrackCount: 0, inFlight: false })).toBe('On server')
+    expect(acquirableFormatDetail({ ownedTrackCount: 0, missingTrackCount: 10, inFlight: true })).toBe('Fetching…')
+    expect(audioTierLabel('dolby_atmos')).toBe('Dolby Atmos')
+    expect(audioTierLabel('hi_res_lossless')).toBe('Hi-Res Lossless')
   })
 
   it('shows the control from two versions', () => {

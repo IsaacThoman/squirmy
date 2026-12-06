@@ -1,5 +1,5 @@
-import { queryKeys, type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
-import { ApiError, albumFormat, canFetch, songCountLabel } from '@squirmy/client-core'
+import { queryKeys, type AcquirableFormat, type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
+import { ApiError, acquirableFormatLabel, albumFormat, canFetch, songCountLabel } from '@squirmy/client-core'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -10,6 +10,7 @@ import { useApi } from '@/api/services'
 import { useCurrentUser } from '@/auth/session'
 import { TagEditor } from '@/components/admin/TagEditor'
 import { FixMatch } from '@/components/admin/FixMatch'
+import { AcquireFormatsDialog } from '@/components/music/AcquireFormatsDialog'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
 import { CollectionHeader, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
@@ -69,18 +70,24 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const controls = usePlayerControls()
   const [editingTags, setEditingTags] = useState(false)
   const [fixing, setFixing] = useState(false)
-  const atmos = useMutation({
-    mutationFn: (id: string) => api.acquisition.acquireAlbum(id, { origin: 'library', spatial: 'dolby_atmos' }),
-    onSettled: (_response, _error, id) => { void queryClient.invalidateQueries({ queryKey: queryKeys.album(id) }) },
+  const [choosingFormat, setChoosingFormat] = useState(false)
+  const acquire = useMutation({
+    mutationFn: ({ id, tier }: { id: string; tier: AcquirableFormat['tier']; label: string }) =>
+      api.acquisition.acquireAlbum(id, { origin: 'library', tier }),
+    onSettled: (_response, _error, { id }) => { void queryClient.invalidateQueries({ queryKey: queryKeys.album(id) }) },
   })
-  const requestingAtmos = atmos.variables === album.id && atmos.isPending
-  const atmosAction = canFetch(viewer) && album.dolbyAtmosAvailable ? {
-    label: 'Get Dolby Atmos', icon: <Download />, disabled: requestingAtmos,
-    onSelect: () => atmos.mutate(album.id),
+  const acquireFormat = canFetch(viewer) && album.canAcquireFormats ? {
+    label: 'Get another format…', icon: <Download />,
+    onSelect: () => setChoosingFormat(true),
   } : undefined
-  const atmosStatus = atmos.variables === album.id
-    ? requestingAtmos ? 'Fetching Dolby Atmos…'
-      : atmos.isSuccess ? 'Dolby Atmos requested.' : atmosFailure(atmos.error)
+  const requestFormat = (format: AcquirableFormat) => {
+    setChoosingFormat(false)
+    acquire.mutate({ id: album.id, tier: format.tier, label: acquirableFormatLabel(format) })
+  }
+  const requestedLabel = acquire.variables?.id === album.id ? acquire.variables.label : null
+  const formatStatus = requestedLabel
+    ? acquire.isPending ? `Fetching ${requestedLabel}…`
+      : acquire.isSuccess ? `${requestedLabel} requested.` : formatFailure(requestedLabel, acquire.error)
     : null
   const tracks = album.discs.flatMap(disc => disc.tracks)
   const target = { kind: 'album', summary: album } as const
@@ -157,18 +164,18 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
                 ...download,
-                ...(atmosAction ? [atmosAction] : []),
+                ...(acquireFormat ? [acquireFormat] : []),
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
               trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
             />
-            <VersionsMenu album={album} acquireAtmos={atmosAction} />
+            <VersionsMenu album={album} acquireFormat={acquireFormat} />
           </PlayActions>
         )}
       />
 
       <div className="px-(--gutter) pb-10">
-        {atmosStatus && <p role="status" className="mb-3 text-sm text-muted-foreground">{atmosStatus}</p>}
+        {formatStatus && <p role="status" className="mb-3 text-sm text-muted-foreground">{formatStatus}</p>}
         {listing
           ? <div role="status" aria-label="Loading songs" className="px-2 pt-2"><TrackRowsSkeleton rows={Math.min(Math.max(album.trackCount, 6), 14)} /></div>
           : tracks.length
@@ -206,6 +213,10 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
           </div>
         )}
       </div>
+      {acquireFormat && (
+        <AcquireFormatsDialog albumId={album.id} open={choosingFormat} onOpenChange={setChoosingFormat}
+          requesting={acquire.isPending} onSelect={requestFormat} />
+      )}
       {editingTags && <TagEditor key={album.id} albumId={album.id} onClose={() => setEditingTags(false)} />}
       {fixing && (
         <FixMatch
@@ -218,13 +229,12 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   )
 }
 
-function atmosFailure(error: unknown): string | null {
-  if (!error) return null
+function formatFailure(label: string, error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.code === 'not_available') return 'Dolby Atmos isn’t available for this album.'
-    if (error.code === 'already_available') return 'Dolby Atmos is already on the server.'
+    if (error.code === 'not_available') return `${label} isn’t available for this album.`
+    if (error.code === 'already_available') return `${label} is already on the server.`
   }
-  return `Couldn’t fetch Dolby Atmos. ${errorMessage(error)}`
+  return `Couldn’t fetch ${label}. ${errorMessage(error)}`
 }
 
 /**
