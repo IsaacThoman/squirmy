@@ -39,7 +39,10 @@ const persistedRoots = new Set(['home', 'library', 'album', 'artist', 'track', '
 const excluded = new Set(['stats'])
 
 export function isPersisted(key: QueryKey): boolean {
-  return typeof key[0] === 'string' && persistedRoots.has(key[0]) && !(typeof key[1] === 'string' && excluded.has(key[1]))
+  const [root, id, subpage] = key
+  return typeof root === 'string' && persistedRoots.has(root)
+    && !(typeof id === 'string' && excluded.has(id))
+    && !(root === 'album' && subpage === 'formats')
 }
 
 /** Paged lists keep their first page; a restored list refetches only that one. */
