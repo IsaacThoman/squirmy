@@ -30,6 +30,7 @@ import {
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import type {
+  AudioTier,
   CreditRole,
   HistoryImport,
   HistoryImportSource,
@@ -1341,6 +1342,7 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
   albumId: uuid('album_id').references(() => albums.id, { onDelete: 'set null' }),
   offer: jsonb('offer').$type<Record<string, unknown>>(),
   spatial: text('spatial').$type<SpatialAudio>(),
+  tier: text('tier').$type<AudioTier>(),
   /**
    * The recordings the job is for: the requested one, or an album's tracks that were not
    * owned when it was requested. A delivery is checked against these.

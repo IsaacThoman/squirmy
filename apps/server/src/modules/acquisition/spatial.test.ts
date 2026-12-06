@@ -3,15 +3,16 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { tonePitch } from '@squirmy/adapter-mock'
-import { AcquisitionPolicy, AcquireResponse, AlbumDetail, type ProviderOffer, type ProviderResolveItem } from '@squirmy/contracts'
-import { createProviderServer, type ProviderServer } from '@squirmy/provider-kit'
+import { AcquisitionPolicy, AcquireResponse, AlbumAcquirableFormats, AlbumDetail, type ProviderOffer, type ProviderResolveItem } from '@squirmy/contracts'
+import { createProviderServer, ProviderBusyError, type ProviderServer } from '@squirmy/provider-kit'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionMisses, acquisitionOffers, mediaFiles } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionMisses, acquisitionOffers, albums, mediaFiles } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
@@ -24,10 +25,12 @@ import { matchingModule } from '../matching/index.js'
 import { acquisitionModule } from './index.js'
 import { chooseOffer, configureAcquisition } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
-import { createProvider, updateProvider } from './providers.js'
+import { createProvider, deleteProvider, updateProvider } from './providers.js'
 
-const stereo = { offerId: 'stereo', format: 'aac', lossless: false, channels: 2, bitrate: 128_000 } satisfies ProviderOffer
+const stereo = { offerId: 'stereo', format: 'm4a', lossless: false, channels: 2, bitrate: 128_000 } satisfies ProviderOffer
 const atmos = { offerId: 'atmos', format: 'eac3', lossless: false, spatial: 'dolby_atmos', channels: 6, bitrate: 768_000 } satisfies ProviderOffer
+const lossless = { offerId: 'lossless', format: 'flac', lossless: true, sampleRate: 44_100, bitDepth: 16 } satisfies ProviderOffer
+const hiRes = { ...lossless, offerId: 'hi-res', sampleRate: 96_000, bitDepth: 24, label: 'High resolution studio master' } satisfies ProviderOffer
 
 describe('spatial offers', () => {
   it('keeps stereo and Atmos separate and ranks valid Atmos offers by bitrate', () => {
@@ -43,9 +46,20 @@ describe('spatial offers', () => {
     expect(chooseOffer([stereo], true, 'dolby_atmos')).toBeNull()
     expect(chooseOffer([{ ...stereo, spatial: null }], true)?.offerId).toBe('stereo')
   })
+
+  it('picks the best offer within the requested tier and applies the stereo preference for default jobs', () => {
+    const highest = { ...hiRes, offerId: 'higher', sampleRate: 192_000, bitDepth: 16 }
+    const betterLossy = { ...stereo, offerId: 'higher-bitrate', bitrate: 320_000 }
+    const offers = [stereo, betterLossy, atmos, lossless, hiRes, highest]
+    expect(chooseOffer(offers, true, 'lossless')).toEqual(lossless)
+    expect(chooseOffer(offers, false, 'hi_res_lossless')).toEqual(highest)
+    expect(chooseOffer(offers, true, 'lossy')).toEqual(betterLossy)
+    expect(chooseOffer(offers, false)).toEqual(betterLossy)
+    expect(chooseOffer(offers, true)).toEqual(highest)
+  })
 })
 
-describe('acquiring Dolby Atmos', () => {
+describe('acquiring audio tiers', () => {
   useTestDatabase()
   const secret = 'spatial-test-provider'
   type User = Awaited<ReturnType<typeof signIn>>
@@ -61,26 +75,34 @@ describe('acquiring Dolby Atmos', () => {
   const stereoOnly = new Set<string>()
   const atmosOnly = new Set<string>()
   const empty = new Set<string>()
+  const noWholeAlbum = new Set<string>()
   const deliverStereo = new Set<string>()
   const held = new Map<string, Promise<void>>()
-  const offers = new Map<string, { item: ProviderResolveItem; spatial: boolean }>()
+  const albumOffers = new Map<string, ProviderOffer[]>()
+  const albumQueries = new Map<string, boolean[]>()
+  const offers = new Map<string, { item: ProviderResolveItem; offer: ProviderOffer }>()
 
   function startProvider() {
     return createProviderServer({
       secret,
-      capabilities: { name: 'Tone provider', coverage: 'assume_available', formats: ['aac', 'EAC3'], kinds: ['album', 'recording'], maxConcurrent: 4 },
+      capabilities: { name: 'Tone provider', coverage: 'assume_available', formats: ['m4a', 'FLAC', 'EAC3'], kinds: ['album', 'recording'], maxConcurrent: 4 },
       resolve(item) {
         const title = item.kind === 'album' ? item.album.title : item.recording.title
         if (empty.has(title)) return []
-        const variants = stereoOnly.has(title) ? [stereo] : atmosOnly.has(title) ? [atmos] : [stereo, atmos]
+        if (item.kind === 'album') {
+          albumQueries.set(title, item.album.tracks.map((track) => track.wanted === true))
+          if (noWholeAlbum.has(title)) return []
+        }
+        const variants = albumOffers.get(title) ?? (stereoOnly.has(title) ? [stereo] : atmosOnly.has(title) ? [atmos] : [stereo, atmos])
         return variants.map((entry) => {
           const offerId = String(++serial)
-          offers.set(offerId, { item, spatial: 'spatial' in entry })
-          return { ...entry, offerId }
+          const offer = { ...entry, offerId }
+          offers.set(offerId, { item, offer })
+          return offer
         })
       },
       async fetch(offerId) {
-        const { item, spatial } = offers.get(offerId)!
+        const { item, offer } = offers.get(offerId)!
         await held.get(item.kind === 'album' ? item.album.title : item.recording.title)
         const album = item.kind === 'album' ? item.album : item.recording.album
         const artist = item.kind === 'album' ? item.album.artist : item.recording.artist
@@ -90,10 +112,13 @@ describe('acquiring Dolby Atmos', () => {
         const folder = await mkdtemp(path.join(tmpdir(), 'squirmy-spatial-tone-'))
         const files = []
         for (const track of tracks) {
-          const eac3 = spatial && !deliverStereo.has(track.title)
-          const name = `${track.disc}-${track.position}.m4a`
+          const wrongTier = deliverStereo.has(track.title)
+          const eac3 = offer.spatial === 'dolby_atmos' && !wrongTier
+          const flac = offer.lossless && !wrongTier
+          const name = `${track.disc}-${track.position}.${flac ? 'flac' : 'm4a'}`
           const file = await makeTone(folder, {
-            path: name, eac3, layout: eac3 ? '5.1(side)' : 'stereo', sampleRate: eac3 ? 48_000 : 44_100,
+            path: name, eac3, layout: eac3 ? '5.1(side)' : 'stereo', sampleRate: eac3 ? 48_000 : offer.sampleRate ?? 44_100,
+            bitDepth: flac ? (offer.bitDepth === 24 ? 24 : 16) : undefined,
             durationSec: (track.durationMs ?? 2000) / 1000, frequency: Number(tonePitch(artist, track.title)),
             tags: { title: track.title, artist, album_artist: artist, album: album?.title ?? 'Single', track: track.position, disc: track.disc },
           })
@@ -135,6 +160,8 @@ describe('acquiring Dolby Atmos', () => {
   const filesFor = (recordingId: string) => db.select().from(mediaFiles)
     .where(and(eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince)))
   const page = async (albumId: string, user = member) => body(await app.inject({ url: `/api/v1/albums/${albumId}`, headers: user.headers }), AlbumDetail)
+  const getFormats = (albumId: string, user = member) => app.inject({ url: `/api/v1/albums/${albumId}/acquire/formats`, headers: user.headers })
+  const formats = async (albumId: string) => body(await getFormats(albumId), AlbumAcquirableFormats)
   const post = (url: string) => app.inject({ method: 'POST', url: `/api/v1${url}`, headers: member.headers })
   const release = async (title: string, owned = false) => {
     const { albumId, releaseId, tracks } = await createAlbum({ title, owned, rootId, tracks: [{ title, durationMs: 2000 }] })
@@ -161,7 +188,7 @@ describe('acquiring Dolby Atmos', () => {
     expect((await page(albumId, admin)).dolbyAtmosAvailable).toBe(true)
     expect((await page(albumId, viewer)).dolbyAtmosAvailable).toBeUndefined()
 
-    expect(body(await post(`${url}?spatial=dolby_atmos`), AcquireResponse, 202).items[0]?.spatial).toBe('dolby_atmos')
+    expect(body(await post(`${url}?spatial=dolby_atmos`), AcquireResponse, 202).items[0]).toMatchObject({ spatial: 'dolby_atmos', tier: 'dolby_atmos' })
     const [, job] = await settle(recordingId, ['completed', 'completed'])
     expect(job).toMatchObject({ albumId, spatial: 'dolby_atmos', offer: { spatial: 'dolby_atmos', channels: 6 } })
     expect(job!.idempotencyKey).toBe(`album:${albumId}:dolby_atmos:${job!.id}`)
@@ -179,6 +206,12 @@ describe('acquiring Dolby Atmos', () => {
     expect(detail.ownedVersions?.map((version) => version.quality.tier)).toEqual(['dolby_atmos', 'lossy'])
     expect(detail.dolbyAtmosAvailable).toBeUndefined()
     expect(errorCode(await post(`${url}?spatial=dolby_atmos`), 409)).toBe('already_available')
+    expect(errorCode(await post(`${url}?tier=dolby_atmos`), 409)).toBe('already_available')
+    albumOffers.set('The Atrium', [stereo, atmos, lossless])
+    body(await post(`${url}?tier=lossless`), AcquireResponse, 202)
+    await settle(recordingId, ['completed', 'completed', 'completed'])
+    expect((await page(albumId)).ownedVersions?.map((version) => version.quality.tier)).toEqual(['lossless', 'dolby_atmos', 'lossy'])
+    expect(await readFile(path.join(rootDir, original!.relPath))).toEqual(before)
   })
 
   it('uses fresh recording offers for required and optimistic coverage', async () => {
@@ -202,6 +235,151 @@ describe('acquiring Dolby Atmos', () => {
     } finally {
       await updateProvider(providerId, { coverage: 'assume_available', enabled: true })
     }
+  })
+
+  it('lists the best offer per tier across album and recording providers, with ownership and active jobs', async () => {
+    const title = 'Four formats'
+    const { albumId, tracks } = await createAlbum({ title, rootId, owned: [0], tracks: [{ title: 'The opening' }, { title: 'The closer' }] })
+    albumOffers.set(title, [stereo, { ...atmos, format: 'm4a' }, lossless, { ...hiRes, sampleRate: 48_000 }, hiRes])
+    let recordingCalls = 0
+    let busyCalls = 0
+    const recordingProvider = createProviderServer({
+      secret,
+      capabilities: { name: 'Recording provider', coverage: 'must_resolve', formats: ['m4a'], kinds: ['recording'], maxConcurrent: 1 },
+      resolve(item) {
+        recordingCalls += 1
+        if (item.kind !== 'recording' || item.recording.title !== 'The opening') return []
+        return [
+          { ...stereo, bitrate: 256_000, label: 'Stereo AAC' },
+          { ...stereo, bitrate: 320_000, price: { amount: '1.00', currency: 'USD' } },
+          { ...stereo, bitrate: 320_000, expiresAt: '2000-01-01T00:00:00.000Z' },
+        ]
+      },
+      fetch: () => { throw new Error('No delivery expected') },
+    })
+    const busyProvider = createProviderServer({
+      secret,
+      capabilities: { name: 'Busy provider', coverage: 'assume_available', formats: [], kinds: ['album'], maxConcurrent: 1 },
+      resolve() {
+        busyCalls += 1
+        throw new ProviderBusyError()
+      },
+      fetch: () => { throw new Error('No delivery expected') },
+    })
+    const added: string[] = []
+    const trackJobId = newId()
+    const legacyJobId = newId()
+    try {
+      added.push((await createProvider({ name: 'Recording provider', secret, baseUrl: await recordingProvider.listen(), enabled: true, priority: 10 })).id)
+      added.push((await createProvider({ name: 'Busy provider', secret, baseUrl: await busyProvider.listen(), enabled: true, priority: 20 })).id)
+      const [opening, closer] = tracks
+      const recordingId = closer!.recordingId
+      await db.insert(acquisitionJobs).values([
+        { id: trackJobId, providerId, recordingId, recordingIds: [recordingId], idempotencyKey: `recording:${recordingId}:hi_res_lossless`, tier: 'hi_res_lossless', status: 'downloading' },
+        { id: legacyJobId, providerId, albumId, recordingIds: [opening!.recordingId, recordingId], idempotencyKey: `album:${albumId}:dolby_atmos`, spatial: 'dolby_atmos', status: 'downloading' },
+      ])
+      expect(await formats(albumId)).toEqual({ albumId, items: [
+        { tier: 'hi_res_lossless', label: 'High resolution studio master', quality: { tier: 'hi_res_lossless', codec: 'flac', sampleRate: 96_000, bitDepth: 24, bitrate: null }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
+        { tier: 'lossless', label: null, quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null }, trackCount: 2, ownedTrackCount: 1, missingTrackCount: 1, inFlight: false },
+        { tier: 'dolby_atmos', label: null, quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: null, bitDepth: null, bitrate: 768_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
+        { tier: 'lossy', label: 'Stereo AAC', quality: { tier: 'lossy', codec: 'aac', sampleRate: null, bitDepth: null, bitrate: 256_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: false },
+      ] })
+      expect(albumQueries.get(title)).toEqual([true, true])
+      expect([recordingCalls, busyCalls]).toEqual([2, 1])
+      expect(await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.providerId, added[0]!))).toEqual([])
+      await db.update(acquisitionJobs).set({ status: 'completed', completedAt: new Date() }).where(eq(acquisitionJobs.id, trackJobId))
+      expect((await formats(albumId)).items[0]?.inFlight).toBe(false)
+      expect(recordingCalls).toBe(2)
+    } finally {
+      for (const id of [trackJobId, legacyJobId]) await db.delete(acquisitionJobs).where(eq(acquisitionJobs.id, id))
+      for (const id of added) await deleteProvider(id)
+      await Promise.all([recordingProvider.close(), busyProvider.close()])
+    }
+  })
+
+  it('checks access, follows album redirects and returns an empty list without tracks or providers', async () => {
+    const { albumId } = await release('Current album')
+    const redirect = await release('Old album')
+    await db.update(albums).set({ mergedIntoId: albumId }).where(eq(albums.id, redirect.albumId))
+    expect(errorCode(await getFormats(albumId, viewer), 403)).toBe('acquire_not_allowed')
+    expect(errorCode(await getFormats(newId()), 404)).toBe('album_not_found')
+    expect((await formats(redirect.albumId)).albumId).toBe(albumId)
+    const noTracks = await createAlbum({ tracks: [] })
+    expect(await formats(noTracks.albumId)).toEqual({ albumId: noTracks.albumId, items: [] })
+    expect((await page(albumId)).canAcquireFormats).toBe(true)
+    expect((await page(albumId, viewer)).canAcquireFormats).toBeUndefined()
+    try {
+      await updateProvider(providerId, { enabled: false })
+      expect(await formats(albumId)).toEqual({ albumId, items: [] })
+      expect((await page(albumId)).canAcquireFormats).toBeUndefined()
+    } finally {
+      await updateProvider(providerId, { enabled: true })
+    }
+  })
+
+  it('adds lossy, lossless and hi-res stereo versions to an Atmos-only album', async () => {
+    const title = 'Three stereo versions'
+    const { albumId, releaseId, recordingId } = await release(title)
+    const url = `/albums/${albumId}/acquire`
+    albumOffers.set(title, [stereo, lossless, hiRes, atmos])
+    body(await post(`${url}?tier=dolby_atmos`), AcquireResponse, 202)
+    await settle(recordingId, ['completed'])
+    expect((await formats(albumId)).items.map(({ tier, ownedTrackCount, missingTrackCount }) => [tier, ownedTrackCount, missingTrackCount])).toEqual([
+      ['hi_res_lossless', 0, 1], ['lossless', 0, 1], ['dolby_atmos', 1, 0], ['lossy', 0, 1],
+    ])
+    expect(errorCode(await post(`${url}?tier=dolby_atmos`), 409)).toBe('already_available')
+    const lossyJob = body(await post(`${url}?tier=lossy`), AcquireResponse, 202).items[0]
+    // An explicit tier takes precedence over the compatibility parameter.
+    const losslessJob = body(await post(`${url}?tier=lossless&spatial=dolby_atmos`), AcquireResponse, 202).items[0]
+    expect(lossyJob).toMatchObject({ tier: 'lossy', spatial: null })
+    expect(losslessJob).toMatchObject({ tier: 'lossless', spatial: null })
+    await settle(recordingId, ['completed', 'completed', 'completed'])
+    body(await post(`${url}?tier=hi_res_lossless`), AcquireResponse, 202)
+    await settle(recordingId, ['completed', 'completed', 'completed', 'completed'])
+    const files = await filesFor(recordingId)
+    expect(files.map((file) => file.codec).sort()).toEqual(['aac', 'eac3', 'flac', 'flac'])
+    expect(files.every((file) => file.albumId === albumId && file.releaseId === releaseId)).toBe(true)
+    const versions = (await page(albumId)).ownedVersions!
+    expect(versions.map((version) => version.quality.tier)).toEqual(['hi_res_lossless', 'lossless', 'dolby_atmos', 'lossy'])
+    for (const version of versions) {
+      const saved = await app.inject({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member.headers, payload: { versionId: version.id } })
+      expect(saved.statusCode).toBe(200)
+      expect((await page(albumId)).versionId).toBe(version.id)
+      expect(errorCode(await post(`${url}?tier=${version.quality.tier}`), 409)).toBe('already_available')
+    }
+  })
+
+  it('discards a wrong-tier delivery and keeps stereo misses clear for explicit fetches', async () => {
+    const title = 'Wrong format'
+    const { albumId, recordingId } = await release(title)
+    albumOffers.set(title, [atmos, lossless])
+    const url = `/albums/${albumId}/acquire`
+    body(await post(`${url}?tier=dolby_atmos`), AcquireResponse, 202)
+    await settle(recordingId, ['completed'])
+    deliverStereo.add(title)
+    body(await post(`${url}?tier=lossless`), AcquireResponse, 202)
+    const [, wrong] = await settle(recordingId, ['completed', 'failed'])
+    expect(wrong!.importId).toBeTruthy()
+    expect(await db.select().from(mediaFiles).where(eq(mediaFiles.importId, wrong!.importId!))).toEqual([])
+    expect((await page(albumId)).ownedVersions?.map((version) => version.quality.tier)).toEqual(['dolby_atmos'])
+    albumOffers.set(title, [atmos])
+    body(await post(`/tracks/${recordingId}/acquire?albumId=${albumId}&tier=lossless`), AcquireResponse, 202)
+    await settle(recordingId, ['completed', 'failed', 'failed'])
+    expect(await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.entityId, recordingId))).toEqual([])
+  })
+
+  it('keeps the requested tier when the album falls back to recording jobs', async () => {
+    const title = 'Track by track'
+    const { albumId, recordingId } = await release(title)
+    albumOffers.set(title, [stereo, lossless])
+    body(await post(`/albums/${albumId}/acquire?tier=lossy`), AcquireResponse, 202)
+    await settle(recordingId, ['completed'])
+    noWholeAlbum.add(title)
+    body(await post(`/albums/${albumId}/acquire?tier=lossless`), AcquireResponse, 202)
+    const [, albumJob, trackJob] = await settle(recordingId, ['completed', 'failed', 'completed'])
+    expect(albumJob).toMatchObject({ recordingId: null, tier: 'lossless' })
+    expect(trackJob).toMatchObject({ recordingId, albumId, tier: 'lossless', spatial: null })
+    expect((await page(albumId)).ownedVersions?.map((version) => version.quality.tier)).toEqual(['lossless', 'lossy'])
   })
 
   it('keeps stereo available when a spatial resolve or delivery fails', async () => {
@@ -237,7 +415,7 @@ describe('acquiring Dolby Atmos', () => {
       const spatial = body(await post(`${url}&spatial=dolby_atmos`), AcquireResponse, 202).items[0]!
       expect(spatial.id).not.toBe(normal.id)
       expect(body(await post(url), AcquireResponse, 202).items[0]?.id).toBe(normal.id)
-      expect(body(await post(`${url}&spatial=dolby_atmos`), AcquireResponse, 202).items[0]?.id).toBe(spatial.id)
+      expect(body(await post(`${url}&tier=dolby_atmos`), AcquireResponse, 202).items[0]?.id).toBe(spatial.id)
       expect((await jobsFor(recordingId)).map((job) => job.idempotencyKey)).toEqual([
         `recording:${recordingId}`, `recording:${recordingId}:dolby_atmos`,
       ])
@@ -268,7 +446,7 @@ describe('acquiring Dolby Atmos', () => {
     expect(await filesFor(recordingId)).toMatchObject([{ codec: 'eac3', channels: 6 }])
   })
 
-  it('fetches a companion for a normal track or album only when the policy is enabled', async () => {
+  it('fetches a companion for a stereo track or album only when the policy is enabled', async () => {
     const policyUrl = '/api/v1/admin/acquisition/policy'
     const patchPolicy = async (fetchDolbyAtmos: boolean) => body(await app.inject({
       method: 'PATCH', url: policyUrl, headers: admin.headers, payload: { fetchDolbyAtmos },
@@ -283,6 +461,10 @@ describe('acquiring Dolby Atmos', () => {
         const finished = await settle(recordingId, ['completed', 'completed'])
         expect(finished.map((job) => job.spatial)).toEqual([null, 'dolby_atmos'])
       }
+      const requested = await release('A requested stereo tier')
+      body(await post(`/albums/${requested.albumId}/acquire?tier=lossy`), AcquireResponse, 202)
+      const finished = await settle(requested.recordingId, ['completed', 'completed'])
+      expect(finished.map((job) => job.tier)).toEqual(['lossy', 'dolby_atmos'])
       const { albumId, recordingId } = await release('Stereo program')
       stereoOnly.add('Stereo program')
       body(await post(`/tracks/${recordingId}/acquire?albumId=${albumId}`), AcquireResponse, 202)

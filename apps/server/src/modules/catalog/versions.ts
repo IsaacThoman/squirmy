@@ -37,6 +37,10 @@ export function tierOf(file: string): SQL {
     when ${row}.lossless then 'lossless' when ${isDolbyAtmosFile(file)} then 'dolby_atmos' else 'lossy' end)`
 }
 
+export function tierMatchesFile(file: string, tier: AudioTier): SQL {
+  return sql`${tierOf(file)} = ${tier}`
+}
+
 /**
  * SQL for the edition of a `media_files` row (alias given): its release when that has a
  * MusicBrainz id and is of the file's album, else the album's display release. Null for a

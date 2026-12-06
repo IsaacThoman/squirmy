@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import {
   AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
-  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
+  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
   type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
 import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
@@ -15,12 +15,14 @@ import { AppError, badRequest, conflict, unauthorized } from '../../lib/errors.j
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
 import { addImportFile } from '../imports/index.js'
+import { albumAcquirableFormats } from './formats.js'
 import {
-  completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
+  checkRequest, completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
 } from './jobs.js'
 import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
 import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
+import { requestedTier } from './tiers.js'
 
 const IdParams = z.object({ id: Id })
 const JobParams = z.object({ jobId: Id })
@@ -73,6 +75,7 @@ async function selectJobs(where: SQL | undefined, limit: number): Promise<Acquis
     importId: job.importId,
     origin: job.origin,
     spatial: job.spatial ?? null,
+    tier: requestedTier(job),
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
     completedAt: job.completedAt?.toISOString() ?? null,
@@ -203,8 +206,8 @@ export async function acquisitionRoutes(app: FastifyInstance) {
 
   app.post('/tracks/:id/acquire', { preHandler: limitAcquires }, async (request, reply): Promise<AcquireResponse> => {
     const user = requireUser(request)
-    const { albumId, origin, spatial } = AcquireQuery.parse(request.query)
-    const job = await requestTrack(user.id, IdParams.parse(request.params).id, albumId ?? null, origin ?? 'library', undefined, spatial)
+    const query = AcquireQuery.parse(request.query)
+    const job = await requestTrack(user.id, IdParams.parse(request.params).id, query.albumId ?? null, query.origin ?? 'library', undefined, requestedTier(query))
     reply.code(202)
     return { items: await jobsById([job.id]) }
   })
@@ -215,10 +218,16 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // Fetching never adds to a library: only the heart does (`PUT /me/likes/album/:id`, which
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
-    const { origin = 'library', spatial } = AcquireQuery.parse(request.query)
-    const jobs = await requestAlbum(user.id, albumId, origin, spatial)
+    const query = AcquireQuery.parse(request.query)
+    const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', requestedTier(query))
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }
+  })
+
+  app.get('/albums/:id/acquire/formats', { preHandler: limitAcquires }, async (request): Promise<AlbumAcquirableFormats> => {
+    const user = requireUser(request)
+    const { providers } = await checkRequest(user.id, { listFormats: true })
+    return albumAcquirableFormats(IdParams.parse(request.params).id, providers)
   })
 
   app.post('/acquisition/deliveries/:jobId/files', { preHandler: limitDeliveries }, async (request): Promise<ProviderUploadResponse> => {
