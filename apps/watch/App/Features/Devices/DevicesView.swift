@@ -30,11 +30,11 @@ struct DevicesView: View {
             .padding(.horizontal, 8)
             .id("devices-progress")
           }
-          CurrentOutputRow(remote: remote, activeId: activeId)
-            .id("devices-top")
           if let lost = app.disconnectedOutput {
             VStack(alignment: .leading, spacing: 4) {
-              Text("\(lost.name) disconnected").font(.footnote)
+              Text("\(lost.name) disconnected")
+                .font(.footnote.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("devices-disconnected")
               Button("Play here") {
                 pick(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch), resume: true)
@@ -49,6 +49,10 @@ struct DevicesView: View {
             }
             .padding(.horizontal, 8)
             .disabled(moving != nil)
+            .id("devices-top")
+          } else {
+            CurrentOutputRow(remote: remote, activeId: activeId)
+              .id("devices-top")
           }
           if let failure {
             VStack(alignment: .leading, spacing: 5) {
@@ -227,9 +231,9 @@ private struct CurrentOutputRow: View {
 
   var body: some View {
     let session = app.snapshot.session
-    let name = remote?.name ?? app.disconnectedOutput?.name ?? DeviceIdentity.localName
-    let kind = remote?.kind ?? app.disconnectedOutput?.kind ?? .watch
-    let state = app.disconnectedOutput != nil ? "Disconnected" : activeId == nil ? "Current output" :
+    let name = remote?.name ?? DeviceIdentity.localName
+    let kind = remote?.kind ?? .watch
+    let state = activeId == nil ? "Current output" :
       app.snapshot.away != nil ? "Disconnected" : !session.playing ? "Paused" : session.stalled ? "Loading" : "Playing"
     let track = activeId == nil ? nil : session.current.flatMap { app.summary(of: $0) }
     DeviceCard(name: name, kind: kind, detail: track?.title ?? state, artwork: track?.album?.artwork, selected: true)
