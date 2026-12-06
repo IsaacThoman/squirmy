@@ -299,20 +299,31 @@ extension Route {
 
 /**
  * Makes a view a layer that can present the "…" menu and player pages, and show toasts: the
- * root, Now Playing and each sheet are one. Only the top layer shows a toast.
+ * root, Now Playing and each sheet are one. Only the top layer shows a toast: at its foot, where
+ * a screen with something there steps it aside (`toastInset`), or, with `ownToasts`, in the
+ * place its screens keep for one (`ToastSlot`).
  */
 struct PresentationLayer: ViewModifier {
   @Environment(Navigator.self) private var navigator
   var isSheet = false
-  /// Where its toasts rise: the bottom, or the top on Now Playing (over the cover, clear of the
-  /// title and the transport).
-  var toastEdge: VerticalEdge = .bottom
+  /// Its screens place their toasts themselves (Now Playing and Up next).
+  var ownToasts = false
   @State private var id = UUID()
+  @State private var toastHeight: CGFloat = 0
 
   func body(content: Content) -> some View {
+    let onTop = navigator.topHost == id
     content
-      .overlay(alignment: toastEdge == .top ? .top : .bottom) {
-        if navigator.topHost == id { ToastOverlay(edge: toastEdge) }
+      .environment(\.toastLayerOnTop, onTop)
+      .environment(\.toastInset, onTop && !ownToasts ? toastHeight : 0)
+      .overlay(alignment: .bottom) {
+        if onTop && !ownToasts {
+          // Level with a detail page's bottom row, whose place it takes (see `HeroPage`).
+          ToastOverlay { toastHeight = $0 }
+            .padding(.horizontal, 4)
+            .padding(.bottom, ScreenSize.isCompact ? 5 : 7)
+            .ignoresSafeArea(edges: .bottom)
+        }
       }
       .fullScreenCover(item: isSheet ? .constant(nil) : navigator.sheetBinding(for: id), onDismiss: { navigator.coverDidDismiss(.sheet) }) { _ in
         SheetContainer()
@@ -324,7 +335,7 @@ struct PresentationLayer: ViewModifier {
 
 extension View {
   /// A layer of presentations (see `PresentationLayer`).
-  func presentationLayer(isSheet: Bool = false, toastEdge: VerticalEdge = .bottom) -> some View {
-    modifier(PresentationLayer(isSheet: isSheet, toastEdge: toastEdge))
+  func presentationLayer(isSheet: Bool = false, ownToasts: Bool = false) -> some View {
+    modifier(PresentationLayer(isSheet: isSheet, ownToasts: ownToasts))
   }
 }

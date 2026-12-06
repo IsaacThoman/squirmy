@@ -40,7 +40,7 @@ final class SmokeUITests: XCTestCase {
     let playing = try signedIn(route: "now-playing")
     let title = playing.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(waitUntil { title.label != "Not playing" && title.label != "Loading…" })
     XCTAssertTrue(playsHere(playing))
     let first = title.label
     // The demo library's songs run 30–90 seconds.
@@ -175,7 +175,7 @@ final class SmokeUITests: XCTestCase {
     // Playing opens Now Playing.
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(waitUntil { title.label != "Not playing" && title.label != "Loading…" })
     XCTAssertTrue(playsHere(app))
     let first = title.label
     // The demo library's songs run 30–90 seconds.

@@ -43,6 +43,9 @@ final class AppModel {
   var notice: Notice?
   /// The Library's pins, which menus offer Pin or Unpin from (`refreshPinBook()`).
   var pinBook: LibraryPinBook?
+  /// Hearts of albums and artists changed on this watch, by "type:id": newer than
+  /// what an open page loaded with (songs keep theirs in the track store).
+  var likeChanges: [String: Bool] = [:]
   /// A screen to open (a deep link, `SQUIRMY_ROUTE`, a notification); the root navigates and clears it.
   var route: Route? {
     // A screen asked for at launch (a deep link, a complication) wins over opening Now Playing.
@@ -519,6 +522,7 @@ final class AppModel {
     account = nil
     user = nil
     pinBook = nil
+    likeChanges = [:]
     sessionConfirmed = false
     disconnectedOutput = nil
     mayOpenPlayerAtLaunch = false
@@ -677,12 +681,18 @@ struct Notice: Equatable, Identifiable {
   /// The SF Symbol the toast leads with; by default one for the kind.
   var symbol: String?
   var action: Action?
+  /// What the message says where one line has no room for it ("Removed" for "Removed from queue").
+  var short: String?
+  /// A quieter second line where there is room for it (the song removed).
+  var detail: String?
 
-  init(_ message: String, kind: Kind = .info, symbol: String? = nil, action: Action? = nil) {
+  init(_ message: String, kind: Kind = .info, symbol: String? = nil, action: Action? = nil, short: String? = nil, detail: String? = nil) {
     self.message = message
     self.kind = kind
     self.symbol = symbol
     self.action = action
+    self.short = short
+    self.detail = detail
   }
 
   static func == (lhs: Notice, rhs: Notice) -> Bool { lhs.id == rhs.id }

@@ -56,7 +56,7 @@ struct LyricsView: View {
       LyricsMessage(
         title: "Couldn’t load lyrics", message: error == .offline || error.code == "offline" ? "You’re offline. Lyrics you’ve opened before still show." : error.userMessage,
         symbol: error == .offline || error.code == "offline" ? "wifi.slash" : "exclamationmark.circle",
-        action: ("Try Again", "arrow.clockwise", { Task { await load(current?.trackId, summary: summary, refresh: true) } })
+        action: ("Try again", "arrow.clockwise", { Task { await load(current?.trackId, summary: summary, refresh: true) } })
       )
     } else {
       LyricsMessage(title: "No lyrics available", message: summary.map { "There are no lyrics for “\($0.title)” yet." }, symbol: "quote.bubble")

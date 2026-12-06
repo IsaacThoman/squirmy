@@ -47,7 +47,7 @@ final class BrowseUITests: XCTestCase {
     play.tap()
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(waitUntil { title.label != "Not playing" && title.label != "Loading…" })
     pause(app)
   }
 
@@ -80,7 +80,7 @@ final class BrowseUITests: XCTestCase {
     }
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(waitUntil { title.label != "Not playing" && title.label != "Loading…" })
     pause(app)
   }
 
@@ -274,7 +274,7 @@ final class BrowseUITests: XCTestCase {
     first.tap()
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 30))
-    XCTAssertTrue(waitUntil { title.label != "Not Playing" && title.label != "Loading…" })
+    XCTAssertTrue(waitUntil { title.label != "Not playing" && title.label != "Loading…" })
     pause(app)
 
     // Search offline finds the downloaded songs.

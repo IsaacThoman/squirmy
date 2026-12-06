@@ -287,7 +287,11 @@ struct MenuHeader: View {
   }
 }
 
-/// One pill of a menu.
+/**
+ * One pill of a menu: its label on one line, else its short form with a line under it
+ * ("Remove", "From library"), and wrapping only at accessibility sizes; the glyph in a narrow
+ * column at the trailing edge, which VoiceOver does not read.
+ */
 struct MenuRow: View {
   let item: MenuItem
   let action: () -> Void
@@ -296,40 +300,55 @@ struct MenuRow: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 6) {
+      HStack(spacing: 4) {
         VStack(alignment: .leading, spacing: 1) {
-          Text(item.title)
-            .font(.body)
-            .foregroundStyle(item.destructive ? Theme.danger : .white)
-            // Every label the same size: a long one wraps to a second line on the small watches
-            // (shrinking it to fit made the pills uneven), and as far as it needs at accessibility sizes.
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-            .fixedSize(horizontal: false, vertical: true)
-          if let subtitle = item.subtitle {
-            Text(subtitle).font(.footnote).foregroundStyle(palette?.secondary ?? Theme.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+          ViewThatFits(in: .horizontal) {
+            title(item.title).lineLimit(1)
+            if let short = item.short {
+              VStack(alignment: .leading, spacing: 1) {
+                title(short.title).lineLimit(1)
+                subtitle(short.subtitle)
+              }
+            }
+            // At accessibility sizes a label wraps as far as it needs.
+            title(item.title).lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
           }
+          if let text = item.subtitle { subtitle(text) }
         }
-        Spacer(minLength: 4)
+        Spacer(minLength: 2)
         // At accessibility sizes on 40 and 41 mm the label takes the glyph's room too, so a
         // one-word label ("Download") stays whole instead of breaking over two lines.
-        if !(typeSize.isAccessibilitySize && ScreenSize.isCompact) {
-          Group {
-            if !item.symbol.isEmpty {
-              Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
-            }
-          }
-          .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
-          .frame(width: 22)
+        if !(typeSize.isAccessibilitySize && ScreenSize.isCompact), !item.symbol.isEmpty {
+          Image(systemName: item.symbol)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
+            .frame(width: 18)
+            .accessibilityHidden(true)
         }
       }
-      .padding(.leading, 14)
-      .padding(.trailing, 12)
+      .padding(.leading, ScreenSize.isCompact ? 11 : 13)
+      .padding(.trailing, ScreenSize.isCompact ? 8 : 10)
       .padding(.vertical, 4)
-      .frame(minHeight: 50)
+      .frame(minHeight: 48)
       .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
     }
     .buttonStyle(MenuPillStyle())
+    .accessibilityLabel(item.spoken ?? item.title)
+    .accessibilityValue(item.subtitle ?? "")
     .accessibilityIdentifier("menu-\(item.id)")
+  }
+
+  private func title(_ text: String) -> some View {
+    Text(text)
+      .font(.body)
+      .foregroundStyle(item.destructive ? Theme.danger : .white)
+  }
+
+  private func subtitle(_ text: String) -> some View {
+    Text(text)
+      .font(.footnote)
+      .foregroundStyle(palette?.secondary ?? Theme.secondary)
+      .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
   }
 }
 
@@ -349,7 +368,7 @@ struct AddToPlaylistView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 8) {
-        ContentTitle("Add to Playlist")
+        ContentTitle("Add to playlist")
         TextFieldLink(prompt: Text("Playlist name")) {
           Label("New playlist", systemImage: "plus")
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -383,7 +402,7 @@ struct AddToPlaylistView: View {
         }
       }
     }
-    .pageTitle("Add to Playlist")
+    .pageTitle("Add to playlist")
     .task { playlists = await app.editablePlaylists() }
   }
 
@@ -406,7 +425,7 @@ struct SleepTimerView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 8) {
-        ContentTitle("Sleep Timer")
+        ContentTitle("Sleep timer")
         if app.snapshot.session.sleepTimer != nil {
           TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let left = app.sleepTimerText() {
@@ -431,7 +450,7 @@ struct SleepTimerView: View {
         }
       }
     }
-    .pageTitle("Sleep Timer")
+    .pageTitle("Sleep timer")
   }
 }
 

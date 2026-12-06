@@ -70,12 +70,12 @@ struct EmptyStateView: View {
 }
 
 extension EmptyStateView {
-  /// A load that failed with nothing saved to show: what went wrong, and Try Again.
+  /// A load that failed with nothing saved to show: what went wrong, and Try again.
   static func failed(_ error: APIError, retry: @escaping () -> Void) -> EmptyStateView {
     if error.code == "offline" || error == .offline {
-      return EmptyStateView(title: "You’re offline", message: "This hasn’t been saved on your watch yet. Downloads still play.", symbol: "wifi.slash", action: ("Try Again", "arrow.clockwise", retry))
+      return EmptyStateView(title: "You’re offline", message: "This hasn’t been saved on your watch yet. Downloads still play.", symbol: "wifi.slash", action: ("Try again", "arrow.clockwise", retry))
     }
-    return EmptyStateView(title: "Couldn’t load this", message: error.userMessage, action: ("Try Again", "arrow.clockwise", retry))
+    return EmptyStateView(title: "Couldn’t load this", message: error.userMessage, action: ("Try again", "arrow.clockwise", retry))
   }
 }
 

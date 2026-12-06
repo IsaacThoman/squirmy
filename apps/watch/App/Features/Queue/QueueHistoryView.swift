@@ -39,7 +39,7 @@ struct QueueHistoryView: View {
         }
         rows(history, part: .history)
         Button(role: .destructive) { confirmClear = true } label: {
-          Label("Clear History", systemImage: "trash").font(.footnote.weight(.semibold)).frame(maxWidth: .infinity)
+          Label("Clear history", systemImage: "trash").font(.footnote.weight(.semibold)).frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
         .listRowBackground(Color.clear)
@@ -53,7 +53,7 @@ struct QueueHistoryView: View {
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .animation(Motion.snappy(reduceMotion), value: history.map(\.id))
     .confirmationDialog("Clear your listening history?", isPresented: $confirmClear, titleVisibility: .visible) {
-      Button("Clear History", role: .destructive) {
+      Button("Clear history", role: .destructive) {
         app.clearHistory()
         Haptics.success()
       }

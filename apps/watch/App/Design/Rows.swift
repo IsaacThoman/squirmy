@@ -144,9 +144,9 @@ struct SectionHeader: View {
   }
 }
 
-/// "See All", the wide capsule under a section.
+/// "See all", the wide capsule under a section.
 struct SeeAllButton: View {
-  var title = "See All"
+  var title = "See all"
   let action: () -> Void
 
   var body: some View {

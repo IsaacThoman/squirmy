@@ -55,6 +55,10 @@ struct MenuItem: Identifiable {
   var destructive = false
   /// Starts a new group, with space above it.
   var startsGroup = false
+  /// The title where one line has no room for it, with a line under it ("Remove", "From library").
+  var short: (title: String, subtitle: String)?
+  /// What VoiceOver calls it, when not its title.
+  var spoken: String?
   var action: Action
 }
 
@@ -76,105 +80,135 @@ struct MenuBuilder {
     switch subject {
     case .nowPlaying: nowPlayingItems()
     case .track(let track, let shownOn): trackItems(track, shownOn: shownOn, isCurrent: false)
-    case .album(let album, let pinned): albumItems(album, pinned: pinned)
-    case .playlist(let playlist, let pinned): playlistItems(playlist, pinned: pinned)
-    case .mix(let mix): mixItems(mix)
-    case .artist(let artist, let pinned): artistItems(artist, pinned: pinned)
-    case .liked(let pinned): likedItems(pinned: pinned)
+    case .album(let album, let pinned): grouped(albumItems(album, pinned: pinned))
+    case .playlist(let playlist, let pinned): grouped(playlistItems(playlist, pinned: pinned))
+    case .mix(let mix): grouped(mixItems(mix))
+    case .artist(let artist, let pinned): grouped(artistItems(artist, pinned: pinned))
+    case .liked(let pinned): grouped(likedItems(pinned: pinned))
     }
+  }
+
+  /// A list's menu in groups: playing it first, then the rest, then where to go.
+  private func grouped(_ items: [MenuItem]) -> [MenuItem] {
+    let playing: Set = ["play", "shuffle", "next", "last"]
+    var items = items
+    for index in items.indices.dropFirst() {
+      let afterPlaying = playing.contains(items[index - 1].id) && !playing.contains(items[index].id)
+      let firstPlace = items[index].id.hasPrefix("artist-") && !items[index - 1].id.hasPrefix("artist-")
+      if afterPlaying || firstPlace { items[index].startsGroup = true }
+    }
+    return items
   }
 
   private var online: Bool { !app.isOffline }
 
   // MARK: Now Playing
 
+  /// Where it plays, Up next and the lyrics; then the song's actions, the frequent ones first.
   private func nowPlayingItems() -> [MenuItem] {
     var items: [MenuItem] = []
-    let output = output ?? (name: "This Apple Watch", symbol: "applewatch")
-    items.append(MenuItem(id: "output", title: "Playback device", subtitle: output.name, symbol: output.symbol, action: .page(.devices)))
+    let output = output ?? (name: "Apple Watch", symbol: "applewatch")
+    items.append(MenuItem(id: "output", title: app.playingNow ? "Playing on" : "Paused on", subtitle: output.name, symbol: output.symbol, spoken: "Playback device", action: .page(.devices)))
     items.append(MenuItem(id: "queue", title: "Up next", symbol: "list.bullet", action: .page(.queue)))
     let current = app.snapshot.session.current.flatMap { app.summary(of: $0) }
     if let current, current.hasLyrics != false {
       items.append(MenuItem(id: "lyrics", title: "Lyrics", symbol: "quote.bubble", action: .page(.lyrics)))
     }
     guard let current else { return items }
-    var song = trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true)
-    if !song.isEmpty { song[0].startsGroup = true }
+    var pin: MenuItem?
     // Songs are not pinned; the album they are on is, when it is in the Library.
     if let album = current.album, let pinned = pins[Self.pinKey(.album, album.id)], online {
-      let item = MenuItem(id: "pin", title: pinned ? "Unpin album" : "Pin album to top", subtitle: album.title, symbol: pinned ? "pin.slash" : "pin", action: .run {
+      pin = MenuItem(id: "pin", title: pinned ? "Unpin album" : "Pin album", subtitle: album.title, symbol: pinned ? "pin.slash" : "pin", action: .run {
         if await app.setPinned(.album, album.id, !pinned) {
-          app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top of your library", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
+          app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
         }
       })
-      let at = song.firstIndex { $0.id == "share" } ?? song.endIndex
-      song.insert(item, at: at)
     }
-    return items + song
+    return items + trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true, pin: pin)
   }
 
   // MARK: Songs
 
-  private func trackItems(_ track: TrackSummary, shownOn: MenuSubject.ShownOn, isCurrent: Bool) -> [MenuItem] {
+  /**
+   * A song's actions in groups, most used first: from a list, Play next, Add to queue and the
+   * heart (on Now Playing, the heart, Add to playlist and Download); then the rest, where to
+   * go, and Block last.
+   */
+  private func trackItems(_ track: TrackSummary, shownOn: MenuSubject.ShownOn, isCurrent: Bool, pin: MenuItem? = nil) -> [MenuItem] {
     let playable = app.canPlay(track)
     let available = online && playable
-    var items: [MenuItem] = []
+    var frequent: [MenuItem] = []
+    var more: [MenuItem] = []
+    var places: [MenuItem] = []
+    var last: [MenuItem] = []
     if playable && !isCurrent {
-      items.append(MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run { app.playNext([track]) }))
-      items.append(MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run { app.addToQueue([track]) }))
+      frequent.append(MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run { app.playNext([track]) }))
+      frequent.append(MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run { app.addToQueue([track]) }))
     }
-    items.append(heart(.track, track.id, liked: app.liked(track)))
+    frequent.append(heart(.track, track.id, liked: app.liked(track)))
+    var playlistAndDownload: [MenuItem] = []
     if available {
-      items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.tracks([track])))))
+      playlistAndDownload.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.tracks([track])))))
     }
     if app.downloads.progress(.track, track.id) != nil {
-      items.append(MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
+      playlistAndDownload.append(MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
         app.removeDownload(.track, track.id)
-        app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
+        app.notice = Notice("Download removed", kind: .success, symbol: "trash")
       }))
     } else if available && app.downloadState(of: track) == .none {
-      items.append(MenuItem(id: "download", title: "Download", symbol: "arrow.down.circle", action: .run { await app.download(.track, track.id, title: track.title) }))
+      playlistAndDownload.append(MenuItem(id: "download", title: "Download", symbol: "arrow.down.circle", action: .run { await app.download(.track, track.id, title: track.title) }))
     }
+    // On Now Playing they join the first group; from a list, Play next and Add to queue lead it.
+    if isCurrent { frequent += playlistAndDownload } else { more += playlistAndDownload }
     if available {
-      items.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
+      more.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
         app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
         await app.startRadio(.track(track.id))
       }))
-      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.track, track.id)))))
+      more.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.track, track.id)))))
     }
     if isCurrent && app.snapshot.canSetSleepTimer {
-      items.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: app.snapshot.session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", action: .step(.sleepTimer)))
+      more.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: app.snapshot.session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", action: .step(.sleepTimer)))
     }
+    if let pin { more.append(pin) }
     if online {
       let share = ShareRequest(kind: .track, id: track.id, albumId: track.album?.id, title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork)
-      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(share))))
+      more.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(share))))
     }
     if let album = track.album, album.id != shownOn.albumId {
-      items.append(MenuItem(id: "album", title: "Go to album", subtitle: album.title, symbol: "square.stack", action: .open(.album(album.id))))
+      places.append(MenuItem(id: "album", title: "Go to album", subtitle: album.title, symbol: "square.stack", action: .open(.album(album.id))))
     }
-    let artists = track.artists.filter { $0.id != shownOn.artistId }
-    for artist in artists {
-      let title = track.artists.count > 1 ? "Go to \(artist.name)" : "Go to artist"
-      items.append(MenuItem(id: "artist-\(artist.id)", title: title, subtitle: track.artists.count > 1 ? nil : artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
+    for artist in track.artists where artist.id != shownOn.artistId {
+      places.append(MenuItem(id: "artist-\(artist.id)", title: "Go to artist", subtitle: artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
     }
     if online {
       let blocked = track.blocked
-      items.append(MenuItem(id: "block", title: blocked ? "Unblock song" : "Block song", symbol: "nosign", destructive: !blocked, action: .run {
+      last.append(MenuItem(id: "block", title: blocked ? "Unblock song" : "Block song", symbol: "nosign", destructive: !blocked, action: .run {
         if await app.setBlocked(track, !blocked) {
-          app.notice = Notice(blocked ? "Unblocked" : "Blocked. It won’t play again.", kind: .success, symbol: "nosign")
+          app.notice = Notice(blocked ? "Song unblocked" : "Song blocked", kind: .success, symbol: "nosign")
           Haptics.success()
           if !blocked, app.snapshot.session.current?.trackId == track.id { app.next() }
         }
       }))
+    }
+    // Each group after the first starts with a gap; on Now Playing the song's first one does too.
+    var items: [MenuItem] = []
+    for group in [frequent, more, places, last] where !group.isEmpty {
+      var group = group
+      group[0].startsGroup = isCurrent || !items.isEmpty
+      items += group
     }
     return items
   }
 
   /// Save to library / Remove from library: Squirmy's one heart.
   private func heart(_ type: LikeEntityType, _ id: String, liked: Bool) -> MenuItem {
-    MenuItem(id: "heart", title: liked ? "Remove from library" : "Save to library", symbol: liked ? "heart.slash" : "heart", action: .run {
+    MenuItem(id: "heart", title: liked ? "Remove from library" : "Save to library", symbol: liked ? "heart.slash" : "heart",
+      short: liked ? ("Remove", "From library") : ("Save", "To library"), action: .run {
       if await app.setLiked(type, id, !liked) {
-        app.notice = liked ? Notice("Removed from library", kind: .success, symbol: "heart.slash") : Notice("Saved to library", kind: .success, symbol: "heart.fill")
+        app.notice = liked
+          ? Notice("Removed from library", kind: .success, symbol: "heart.slash", short: "Removed")
+          : Notice("Saved to library", kind: .success, symbol: "heart.fill", short: "Saved")
       }
     })
   }
@@ -208,7 +242,7 @@ struct MenuBuilder {
     case .done, .failed:
       return MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
         app.removeDownload(kind, id)
-        app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
+        app.notice = Notice("Download removed", kind: .success, symbol: "trash")
       })
     case .waiting, .downloading:
       return MenuItem(id: "download", title: "Cancel download", symbol: "xmark.circle", action: .run { app.removeDownload(kind, id) })
@@ -221,7 +255,7 @@ struct MenuBuilder {
     guard let pinned = pinned ?? pins[Self.pinKey(kind, id)], online else { return nil }
     return MenuItem(id: "pin", title: pinned ? "Unpin" : "Pin to top", symbol: pinned ? "pin.slash" : "pin", action: .run {
       if await app.setPinned(kind, id, !pinned) {
-        app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top of your library", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
+        app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
       }
     })
   }
@@ -232,7 +266,7 @@ struct MenuBuilder {
       guard let detail = await app.fetch(.album(album.id)) else { return nil }
       return (detail.tracks, .album(detail.summary))
     }, offlineOK: downloaded)
-    if let liked = album.liked { items.append(heart(.album, album.id, liked: liked)) }
+    if let liked = app.liked(.album, album.id, loaded: album.liked) { items.append(heart(.album, album.id, liked: liked)) }
     if online {
       items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.album(album.id)))))
     }
@@ -245,7 +279,7 @@ struct MenuBuilder {
       items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(ShareRequest(kind: .album, id: album.id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork)))))
     }
     for artist in album.artists {
-      items.append(MenuItem(id: "artist-\(artist.id)", title: album.artists.count > 1 ? "Go to \(artist.name)" : "Go to artist", subtitle: album.artists.count > 1 ? nil : artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
+      items.append(MenuItem(id: "artist-\(artist.id)", title: "Go to artist", subtitle: artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
     }
     return items
   }
@@ -282,7 +316,7 @@ struct MenuBuilder {
         await app.startRadio(.artist(artist.id))
       }))
     }
-    if let liked = artist.liked { items.append(heart(.artist, artist.id, liked: liked)) }
+    if let liked = app.liked(.artist, artist.id, loaded: artist.liked) { items.append(heart(.artist, artist.id, liked: liked)) }
     if let item = pinItem(.artist, artist.id, pinned: pinned) { items.append(item) }
     items.append(MenuItem(id: "open", title: "Go to artist", symbol: "music.mic", action: .open(.artist(artist.id))))
     return items
@@ -388,5 +422,11 @@ extension AppModel {
   /// A song's heart as the watch knows it now (the track store has the latest).
   func liked(_ track: TrackSummary) -> Bool {
     tracks?.peek(track.id, track.album?.id)?.liked ?? track.liked
+  }
+
+  /// An album's or artist's heart as the watch knows it now: a change made here
+  /// since the page that opened the menu loaded, else what the page has.
+  func liked(_ type: LikeEntityType, _ id: String, loaded: Bool?) -> Bool? {
+    likeChanges["\(type.rawValue):\(id)"] ?? loaded
   }
 }
