@@ -277,12 +277,15 @@ private struct ChooseHeadphonesButton: View {
         if working { ProgressView().controlSize(.mini).accessibilityHidden(true) }
         Image(systemName: output.hasHeadphones ? output.symbol : "headphones").accessibilityHidden(true)
         Text(output.hasHeadphones ? "Change headphones" : "Choose headphones")
+          .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
       }
       .font(.footnote.weight(.semibold))
-      .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+      .frame(minHeight: 40)
     }
     .buttonStyle(.glass)
+    // A capsule of its own width in the middle, as the system's "Connect a Device" is.
+    .frame(maxWidth: .infinity)
     .disabled(working)
     .accessibilityValue(output.hasHeadphones ? output.name : "Apple Watch speaker")
     .accessibilityIdentifier("devices-headphones")
