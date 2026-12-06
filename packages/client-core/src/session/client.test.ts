@@ -1460,6 +1460,24 @@ describe('SessionClient engine', () => {
     await settle()
   })
 
+  it('switches between engine gain and unity when system volume availability changes', async () => {
+    const { client, engine, calls, settle } = await playingHere()
+    client.dispatch({ type: 'setVolume', deviceId: PHONE, value: 0.5 })
+    client.setNormalization('track')
+    const norm = 10 ** (-6 / 20)
+    expect(engine.loaded!.gain).toBeCloseTo(0.5 * norm)
+
+    client.setSystemVolume(true)
+    expect(engine.loaded!.gain).toBeCloseTo(norm)
+    const count = calls('setGain').length
+    client.dispatch({ type: 'setVolume', deviceId: PHONE, value: 0.25 })
+    expect(calls('setGain')).toHaveLength(count)
+
+    client.setSystemVolume(false)
+    expect(engine.loaded!.gain).toBeCloseTo(0.25 * norm)
+    await settle()
+  })
+
   it('reports on status changes and every 10 seconds, only while active', async () => {
     const { server, transport, client, engine } = await playingHere()
     const entryId = client.getSnapshot().session.current!.id

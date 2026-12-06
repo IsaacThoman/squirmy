@@ -1,53 +1,106 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import AVFoundation
 import ExpoModulesCore
 import MediaPlayer
 import UIKit
 
 /**
- * The phone's own output volume: the one the side buttons and Control Center change. On iOS
- * the player is always at full volume and this is the only volume there is, so the app shows
- * the system's slider and keeps the session's figure for this phone in step with it.
+ * This device's own output volume: the one the phone's side buttons and Control Center change,
+ * and on Apple TV the system output volume of routes that support it (HomePod, AirPlay speakers
+ * and Bluetooth headphones). While system volume is available the player stays at full volume
+ * and the app keeps the session's figure for this device in step with it.
  *
- * `getVolume` reads it, `onVolumeChange` reports every change wherever it came from, and
- * `setVolume` moves it (for another device changing this phone's volume). iOS has no API for
- * that last one; the slider inside an `MPVolumeView` is the sanctioned way to move it, and
- * the system shows its volume indicator when it does.
+ * `getVolume` reads it, `isAvailable` reports whether the current route exposes controllable
+ * output volume (always true on iOS; follows the route on Apple TV, false for fixed-level HDMI),
+ * `onVolumeChange` and `onAvailabilityChange` report changes, and `setVolume` moves it (for
+ * another device changing this device's volume). Neither iOS nor tvOS has a direct API for that
+ * last one; the slider inside an `MPVolumeView` is the sanctioned way to move it, and the system
+ * shows its volume indicator when it does.
  */
 public class SystemVolumeModule: Module {
   private var observation: NSKeyValueObservation?
-  /** An off-screen volume view whose slider `setVolume` moves. */
+  /** An off-screen volume view whose slider `setVolume` moves (and on tvOS, whose `isEnabled` tracks route volume availability). */
   private var setter: MPVolumeView?
   /** Counts moves, so only the last one's timer detaches the setter. */
   private var moves = 0
+  #if os(tvOS)
+  private var enabledObservation: NSKeyValueObservation?
+  private let stateLock = NSLock()
+  private var observing = false
+  private var available = false
+  private var sliderVolume: Double?
+  #endif
 
   public func definition() -> ModuleDefinition {
     Name("SquirmySystemVolume")
 
-    Events("onVolumeChange")
+    Events("onVolumeChange", "onAvailabilityChange")
 
-    OnStartObserving {
+    #if os(tvOS)
+    OnCreate { [weak self] in
+      DispatchQueue.main.async { [weak self] in
+        self?.prepareTvObserver()
+      }
+    }
+    #endif
+
+    OnStartObserving { [weak self] in
+      guard let self else { return }
+      #if os(tvOS)
+      self.withStateLock { self.observing = true }
+      DispatchQueue.main.async { [weak self] in
+        self?.prepareTvObserver()
+      }
+      #endif
       self.observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-        guard let volume = change.newValue else {
+        guard let self, let volume = change.newValue else {
           return
         }
-        self?.sendEvent("onVolumeChange", ["volume": Double(volume)])
+        let level = Double(volume)
+        #if os(tvOS)
+        let shouldEmit = self.withStateLock {
+          guard self.available else { return false }
+          self.sliderVolume = level
+          return self.observing
+        }
+        guard shouldEmit else {
+          return
+        }
+        #endif
+        self.sendEvent("onVolumeChange", ["volume": level])
       }
     }
 
     OnStopObserving {
+      #if os(tvOS)
+      self.withStateLock { self.observing = false }
+      #endif
       self.observation?.invalidate()
       self.observation = nil
     }
 
-    Function("getVolume") {
+    Function("isAvailable") { () -> Bool in
+      #if os(iOS)
+      true
+      #else
+      self.withStateLock { self.available }
+      #endif
+    }
+
+    Function("getVolume") { () -> Double in
+      #if os(iOS)
       Double(AVAudioSession.sharedInstance().outputVolume)
+      #else
+      let cached = self.withStateLock { self.available ? self.sliderVolume : nil }
+      return cached ?? Double(AVAudioSession.sharedInstance().outputVolume)
+      #endif
     }
 
     AsyncFunction("setVolume") { (volume: Double) in
       self.move(to: Float(min(1, max(0, volume))))
     }.runOnQueue(.main)
 
+    #if os(iOS)
     View(SystemVolumeView.self) {
       Prop("tint") { (view: SystemVolumeView, color: UIColor?) in
         view.tint = color
@@ -59,17 +112,26 @@ public class SystemVolumeModule: Module {
         view.onScreen = onScreen ?? true
       }
     }
+    #endif
 
     OnDestroy {
+      #if os(tvOS)
+      self.withStateLock { self.observing = false }
+      #endif
       self.observation?.invalidate()
       self.observation = nil
       DispatchQueue.main.async {
+        #if os(tvOS)
+        self.enabledObservation?.invalidate()
+        self.enabledObservation = nil
+        #endif
         self.setter?.removeFromSuperview()
         self.setter = nil
       }
     }
   }
 
+  #if os(iOS)
   private func move(to volume: Float) {
     moves += 1
     let move = moves
@@ -103,7 +165,113 @@ public class SystemVolumeModule: Module {
       view.volumeSlider?.value = volume
     }
   }
+  #else
+  private func withStateLock<T>(_ body: () -> T) -> T {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return body()
+  }
+
+  private func prepareTvObserver() {
+    if setter == nil {
+      let view = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 40))
+      view.alpha = 0.01
+      view.isUserInteractionEnabled = false
+      setter = view
+    }
+    if let setter {
+      attachTvSliderObservers(to: setter)
+    }
+  }
+
+  private func attachTvSliderObservers(to view: MPVolumeView) {
+    guard enabledObservation == nil, let slider = view.volumeSlider else {
+      return
+    }
+    // `MPVolumeSlider`'s underlying controller reloads asynchronously and starts unavailable,
+    // while `UIControl.isEnabled` defaults to true. Start disabled so fixed-level HDMI routes
+    // stay false and controllable routes (HomePod, AirPlay, Bluetooth) flip true once loaded.
+    slider.isEnabled = false
+    slider.addAction(UIAction { [weak self, weak slider] _ in
+      guard let self, let slider, slider.isEnabled, let volume = slider.sliderValue else {
+        return
+      }
+      let shouldEmit = self.withStateLock {
+        self.sliderVolume = volume
+        return self.available && self.observing
+      }
+      if shouldEmit {
+        self.sendEvent("onVolumeChange", ["volume": volume])
+      }
+    }, for: .valueChanged)
+    enabledObservation = slider.observe(\.isEnabled, options: [.new]) { [weak self] _, _ in
+      // `MPVolumeSlider` flips `isEnabled` right before updating its `value`; wait a turn so
+      // `sliderValue` already holds the route's real volume when JavaScript reads it.
+      DispatchQueue.main.async {
+        self?.syncTvSliderState()
+      }
+    }
+  }
+
+  private func syncTvSliderState() {
+    guard let slider = setter?.volumeSlider else {
+      return
+    }
+    let enabled = slider.isEnabled
+    let volume = enabled ? slider.sliderValue : nil
+    let shouldEmit = withStateLock {
+      let changed = available != enabled
+      available = enabled
+      sliderVolume = volume
+      return changed && observing
+    }
+    if shouldEmit {
+      sendEvent("onAvailabilityChange", ["available": enabled])
+    }
+  }
+
+  private func move(to volume: Float) {
+    prepareTvObserver()
+    if let slider = setter?.volumeSlider {
+      // Keeping the volume view out of the window lets tvOS show its normal volume HUD both
+      // for the Siri Remote and for remote volume changes from other clients.
+      slider.setSliderValue(volume)
+      withStateLock {
+        if available { sliderVolume = Double(volume) }
+      }
+      return
+    }
+    // Fallback if a future tvOS builds the slider lazily on window attachment.
+    moves += 1
+    let move = moves
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      guard let self, self.moves == move else {
+        return
+      }
+      self.setter?.removeFromSuperview()
+    }
+    guard let window = UIApplication.shared.connectedScenes
+      .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+      let view = setter
+    else {
+      return
+    }
+    if view.superview == nil {
+      window.addSubview(view)
+    }
+    DispatchQueue.main.async { [weak self, weak view] in
+      guard let self, let view else { return }
+      self.attachTvSliderObservers(to: view)
+      view.volumeSlider?.setSliderValue(volume)
+      self.withStateLock {
+        if self.available { self.sliderVolume = Double(volume) }
+      }
+    }
+  }
+  #endif
 }
+
+#if os(iOS)
 
 /**
  * The system volume slider, drawn like Apple Music's: no thumb, a thin rounded track that
@@ -453,10 +621,40 @@ extension MPVolumeView {
   }
 }
 #else
+extension MPVolumeView {
+  /**
+   * The slider the volume view draws. `UISlider` is unavailable in tvOS's Swift headers,
+   * though `MPVolumeView` still creates an `MPVolumeSlider` (`UIControl`) subview backed
+   * by the system volume controller.
+   */
+  var volumeSlider: UIControl? {
+    subviews.lazy.compactMap { $0 as? UIControl }.first {
+      !($0 is UIButton) && $0.responds(to: NSSelectorFromString("setValue:"))
+    }
+  }
+}
+
+private extension UIControl {
+  var sliderValue: Double? {
+    guard responds(to: NSSelectorFromString("value")),
+          let number = value(forKey: "value") as? NSNumber else {
+      return nil
+    }
+    let level = number.doubleValue
+    return level.isFinite ? min(1, max(0, level)) : nil
+  }
+
+  func setSliderValue(_ volume: Float) {
+    guard responds(to: NSSelectorFromString("setValue:")) else {
+      return
+    }
+    setValue(NSNumber(value: volume), forKey: "value")
+  }
+}
+#endif
+#else
 import ExpoModulesCore
 
-// Expo registers this class on Apple platforms. The JavaScript system-volume bridge
-// stays absent on Apple TV, where the session controls player volume instead.
 public class SystemVolumeModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SquirmySystemVolumeUnavailable")
