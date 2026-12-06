@@ -18,6 +18,8 @@ public struct PhoneCommand: Codable, Sendable, Equatable {
   public var action: Action
   /// When the phone sent it, in seconds since 1970; both copies carry the same.
   public var sentAt: Double?
+  /// Identifies the same outbox item across foreground, queued, and retried delivery.
+  public var deliveryId: String?
 
   public init(accountKey: String, action: Action, sentAt: Double?) {
     self.accountKey = accountKey
@@ -38,6 +40,7 @@ public struct PhoneCommand: Codable, Sendable, Equatable {
     default: return nil
     }
     self.init(accountKey: accountKey, action: action, sentAt: (message["sentAt"] as? NSNumber)?.doubleValue)
+    deliveryId = message["deliveryId"] as? String
   }
 
   /// What it changes: a download and its removal are about the same thing, so the later one wins.
@@ -67,6 +70,7 @@ public struct PhoneInbox: Codable, Sendable, Equatable {
   public mutating func accept(_ command: PhoneCommand) -> Bool {
     // A message without a time cannot be told apart from its copy: carrying it out twice is harmless.
     guard let sentAt = command.sentAt else { return true }
+    if let signOutAt = newest["\(command.accountKey)|signOut"], sentAt <= signOutAt { return false }
     if let last = newest[command.target], sentAt <= last { return false }
     newest[command.target] = sentAt
     if newest.count > Self.capacity, let oldest = newest.min(by: { $0.value < $1.value }) { newest[oldest.key] = nil }

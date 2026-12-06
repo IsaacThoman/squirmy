@@ -37,6 +37,20 @@ struct PhoneCommandTests {
     #expect(first && !copy && again)
   }
 
+  @Test func retriesKeepTheirDeliveryIdentityAndCannotUndoSignOut() throws {
+    let message: [String: Any] = ["t": "download.add", "kind": "album", "id": "a", "accountKey": me, "sentAt": 10, "deliveryId": "delivery-1"]
+    let command = try #require(PhoneCommand(message: message))
+    #expect(command.deliveryId == "delivery-1")
+    var inbox = PhoneInbox()
+    let signedOut = inbox.accept(PhoneCommand(accountKey: me, action: .signOut, sentAt: 20))
+    #expect(signedOut)
+    var restored = try JSONDecoder().decode(PhoneInbox.self, from: JSONEncoder().encode(inbox))
+    let replay = restored.accept(command)
+    let newDownload = restored.accept(add(at: 21))
+    let otherAccount = restored.accept(add(account: "not-this-account", at: 10))
+    #expect(!replay && newDownload && otherAccount)
+  }
+
   @Test func neverLetsAnOlderRequestUndoANewerOne() {
     var inbox = PhoneInbox()
     let removal = inbox.accept(drop(at: 20))

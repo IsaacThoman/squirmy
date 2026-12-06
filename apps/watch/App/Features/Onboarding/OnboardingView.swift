@@ -111,7 +111,8 @@ struct OnboardingView: View {
 struct CodeSignInView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var server = OnboardingMemory.server
+  @State private var server = ""
+  @State private var editedServer = false
 
   var body: some View {
     ScrollView {
@@ -125,16 +126,16 @@ struct CodeSignInView: View {
           Image(systemName: "qrcode")
             .font(.system(size: 26, weight: .medium))
             .foregroundStyle(Theme.accent)
+            .accessibilityHidden(true)
           Text("Get a code to approve in Squirmy on your phone or on the web.")
             .font(.footnote)
             .foregroundStyle(Theme.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
           if case .failed(let message) = app.signIn { SignInError(message: message) }
-          OnboardingField(title: "Server", prompt: "music.example.com", text: $server, kind: .server)
+          OnboardingField(title: "Server", prompt: "music.example.com", text: Binding(get: { server }, set: { server = $0; editedServer = true }), kind: .server)
             .accessibilityIdentifier("server")
           Button {
-            OnboardingMemory.server = server
             Task { await app.startPairing(server: server) }
           } label: {
             Text("Get Code").frame(maxWidth: .infinity)
@@ -150,6 +151,9 @@ struct CodeSignInView: View {
     .navigationTitle("Use a Code")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
+    .onChange(of: app.phone.context, initial: true) { _, context in
+      if !editedServer { server = OnboardingMemory.suggestion(context) }
+    }
     .onDisappear {
       // Back to the start: a code left waiting is no use.
       if case .pairing(let info) = app.signIn, !info.viaPhone { app.cancelSignIn() }
@@ -254,7 +258,8 @@ struct QRCodeView: View {
 struct PasswordSignInView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var server = OnboardingMemory.server
+  @State private var server = ""
+  @State private var editedServer = false
   @State private var username = ""
   @State private var password = ""
   @State private var code = ""
@@ -269,14 +274,13 @@ struct PasswordSignInView: View {
           SignInProgress(text: text) { app.cancelSignIn() }
         default:
           if case .failed(let message) = app.signIn { SignInError(message: message) }
-          OnboardingField(title: "Server", prompt: "music.example.com", text: $server, kind: .server)
+          OnboardingField(title: "Server", prompt: "music.example.com", text: Binding(get: { server }, set: { server = $0; editedServer = true }), kind: .server)
             .accessibilityIdentifier("server")
           OnboardingField(title: "Username", prompt: "Username", text: $username, kind: .username)
             .accessibilityIdentifier("username")
           OnboardingField(title: "Password", prompt: "Password", text: $password, kind: .password)
             .accessibilityIdentifier("password")
           Button {
-            OnboardingMemory.server = server
             Task { await app.signIn(server: server, username: username.trimmingCharacters(in: .whitespaces), password: password) }
           } label: {
             Text("Sign In").frame(maxWidth: .infinity)
@@ -292,6 +296,9 @@ struct PasswordSignInView: View {
     .navigationTitle(isTwoFactor ? "Two-Factor" : "Sign In")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
+    .onChange(of: app.phone.context, initial: true) { _, context in
+      if !editedServer { server = OnboardingMemory.suggestion(context) }
+    }
     .onDisappear {
       if isTwoFactor { app.cancelSignIn() }
     }
@@ -308,6 +315,7 @@ struct PasswordSignInView: View {
     Image(systemName: "lock.shield")
       .font(.system(size: 26, weight: .medium))
       .foregroundStyle(Theme.accent)
+      .accessibilityHidden(true)
     Text("Enter the code from your authenticator app, or a recovery code.")
       .font(.footnote)
       .foregroundStyle(Theme.secondary)
@@ -341,6 +349,11 @@ enum OnboardingMemory {
   static var server: String {
     get { UserDefaults.standard.string(forKey: "onboarding.server") ?? "" }
     set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "onboarding.server") }
+  }
+
+  static func suggestion(_ context: PhoneLink.PhoneContext?) -> String {
+    if let context, context.signedIn, let address = context.serverURL { return address.absoluteString }
+    return server
   }
 }
 

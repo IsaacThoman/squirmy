@@ -118,6 +118,41 @@ struct OfflineIndexTests {
     #expect(index.nextToDownload(limit: 5) == [ref(1)])
   }
 
+  @Test func resumesKnownTasksAndRequeuesMissingOnesFromTheSavedIndex() throws {
+    var index = OfflineIndex()
+    index.put(album("a", [1, 2, 3]))
+    index.started(ref(1))
+    index.started(ref(2))
+    index.finished(file(3))
+    var restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    restored.requeueAll()
+    restored.started(ref(1)) // The OS still has this task.
+    #expect(restored.nextToDownload(limit: 5) == [ref(2)])
+    #expect(restored.file(trackId: "t3", albumId: "al")?.fileName == "t3.flac")
+    restored.requeueMissingFiles(present: [])
+    #expect(restored.nextToDownload(limit: 5) == [ref(2), ref(3)])
+  }
+
+  @Test func keepsTheRetryCountAcrossAManifestRoundTripAndANewTransfer() throws {
+    var index = OfflineIndex()
+    index.put(album("a", [1]))
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    index.failed(ref(1), message: "timeout", refusal: false, now: now)
+    index.started(ref(1))
+    var restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    restored.requeueAll()
+    restored.started(ref(1))
+    restored.failed(ref(1), message: "timeout", refusal: false, now: now)
+    #expect(restored.nextRetry == now.addingTimeInterval(60))
+  }
+
+  @Test func waitsThroughNetworkChangesUntilTheConnectionIsAllowed() {
+    #expect(DownloadPauseReason.network(online: false, cellular: false, allowsCellular: true) == .offline)
+    #expect(DownloadPauseReason.network(online: true, cellular: true, allowsCellular: false) == .cellular)
+    #expect(DownloadPauseReason.network(online: true, cellular: false, allowsCellular: false) == nil)
+    #expect(DownloadPauseReason.network(online: true, cellular: true, allowsCellular: true) == nil)
+  }
+
   @Test func keepsARequestUntilItsSongListIsRead() throws {
     var index = OfflineIndex()
     index.request(.album, "a", title: "A")

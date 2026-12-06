@@ -23,6 +23,7 @@ export type WatchStatus = {
   serverUrl?: string;
   username?: string;
   deviceId?: string;
+  deviceName?: string;
   downloads?: WatchDownload[];
   storageBytes?: number;
 };
@@ -37,6 +38,7 @@ export type WatchState = {
   /** The watch app is running in the foreground and can be talked to now. */
   reachable: boolean;
   status?: WatchStatus;
+  deliveries?: WatchDelivery[];
 };
 
 /** A request from the watch for JavaScript: `signIn.approve` or `phone.wake`. */
@@ -57,8 +59,14 @@ export type PhoneContext = {
 /** For the watch app: downloads it should keep or drop, and a sign-out it follows. The bridge adds `sentAt`. */
 export type PhoneMessage =
   | { t: 'download.add'; kind: WatchDownloadKind; id: string; title: string; accountKey: string }
-  | { t: 'download.remove'; kind: WatchDownloadKind; id: string; accountKey: string }
+  | { t: 'download.remove'; kind: WatchDownloadKind; id: string; title: string; accountKey: string }
   | { t: 'signOut'; accountKey: string };
+
+export type WatchDelivery = PhoneMessage & {
+  deliveryId: string;
+  sentAt: number;
+  state: 'queued' | 'unconfirmed' | 'failed' | 'held' | 'accepted' | 'ignored';
+};
 
 type WatchModule = {
   /** The build embeds the watch app. */
@@ -67,6 +75,7 @@ type WatchModule = {
   setContext(context: PhoneContext): Promise<void>;
   /** Queues it, and sends it at once while the watch app is open. Rejects when no watch with Squirmy is paired. */
   send(message: PhoneMessage): Promise<void>;
+  retryDelivery(id: string): Promise<void>;
   /** JavaScript answers requests now (`true`), or no longer does. */
   setListening(listening: boolean): void;
   respond(id: string, reply: Record<string, unknown>): void;

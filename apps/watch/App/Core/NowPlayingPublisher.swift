@@ -32,7 +32,7 @@ final class NowPlayingPublisher {
       return
     }
     let value = SharedNowPlaying(
-      title: summary.title, artist: summary.artistCredit, album: summary.album?.title, playing: app.playingNow,
+      title: summary.title, artist: summary.artistCredit, album: summary.album?.title, playing: app.playingNow && !app.snapshot.session.stalled,
       playsHere: app.playsHere, deviceName: app.playsHere ? nil : app.remoteDevice?.name, durationMs: current.durationMs,
       positionMs: app.positionMs(), anchorAt: Date(), color: summary.album?.artwork?.color,
       hasArtwork: savedArtworkId != nil && savedArtworkId == summary.album?.artwork?.id

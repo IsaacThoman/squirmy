@@ -370,6 +370,32 @@ public final class SessionClient {
     await requestMove("session:attach", AttachPayload(bringQueue: bringQueue ? true : nil), detached: false)
   }
 
+  /// Unlike offline playback commands, a handoff is never applied optimistically or replayed.
+  public func handoff(to target: String) async -> SessionMoveResult {
+    guard connection == .online else { return .failed("offline") }
+    guard !outOfSession(target) else { return .failed("device_unavailable") }
+    let epoch = self.epoch
+    return await withCheckedContinuation { continuation in
+      // The server gives the receiving player 12 seconds, then restores the source before replying.
+      let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 14_000)
+      transport.request("session:handoff", payload, timeoutMs: 16_000) { [weak self] result in
+        guard let self, self.epoch == epoch, self.connection == .online else {
+          return continuation.resume(returning: .failed("disconnected"))
+        }
+        guard case .success(let args) = result, let ack = try? args.decode(CommandAck.self) else {
+          return continuation.resume(returning: .failed("timeout"))
+        }
+        switch ack {
+        case .failed(let error): continuation.resume(returning: .failed(error))
+        case .ok(let version):
+          // The handoff ack comes after the final state on the same socket.
+          let confirmed = self.server.map { $0.version >= version && $0.session.activeDeviceId == target } ?? false
+          continuation.resume(returning: confirmed ? .ok : .failed("output_changed"))
+        }
+      }
+    }
+  }
+
   /// Position of the current entry now: the engine's while this device plays it, else from the anchor. Poll it.
   public func positionMs() -> Double {
     if isActive(), let status = player?.engine.status, status.entryId == local.current?.id, status.state != .loading, status.state != .error {
@@ -969,6 +995,7 @@ public final class SessionClient {
     gain = nil
     fade = nil
     inEngine = [:]
+    lastReport = nil
     if player.engine.status.state != .idle { player.engine.stop() }
   }
 
@@ -1239,6 +1266,11 @@ public final class SessionClient {
 }
 
 struct EmptyPayload: Codable, Sendable {}
+
+struct HandoffPayload: Codable, Sendable {
+  var deviceId: String
+  var deadlineAt: Double
+}
 
 struct AttachPayload: Codable, Sendable {
   var bringQueue: Bool?

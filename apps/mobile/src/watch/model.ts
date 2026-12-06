@@ -1,4 +1,4 @@
-import type { PhoneContext, PhoneMessage, WatchDownload, WatchDownloadKind, WatchState, WatchStatus } from '../../modules/watch';
+import type { PhoneContext, PhoneMessage, WatchDelivery, WatchDownload, WatchDownloadKind, WatchState, WatchStatus } from '../../modules/watch';
 import type { RowAction } from '../library/BrowseControls';
 
 /** What can be kept on the watch: an album, a playlist, Liked Songs, a mix, a song. */
@@ -55,28 +55,35 @@ export function onWatch(target: Pick<WatchTarget, 'kind' | 'id'>, status: WatchS
   return Boolean(status?.downloads?.some(download => download.kind === target.kind && download.id === target.id));
 }
 
-/**
- * Per account, what a watch signed in to one account still has to hear of: what was asked for
- * the others it has ignored or forgotten, so waiting for it would never end.
- */
-export function requestsOfSignedIn(requests: ReadonlyMap<string, WatchRequests>, status: WatchStatus | undefined): ReadonlyMap<string, WatchRequests> {
-  if (!status?.signedIn || !status.accountKey) return requests;
-  const kept = [...requests].filter(([account]) => account === status.accountKey);
-  return kept.length === requests.size ? requests : new Map(kept);
+/** Latest requests still in flight. Completion is shown by watch.status. */
+export function pendingDownloadActions(watch: WatchState | null, accountKey: string): WatchRequests {
+  const actions = new Map<string, 'add' | 'remove'>();
+  for (const item of watch?.deliveries ?? []) {
+    if (item.accountKey !== accountKey || item.t === 'signOut' || !['queued', 'unconfirmed', 'held'].includes(item.state)) continue;
+    actions.set(watchKey(item), item.t === 'download.add' ? 'add' : 'remove');
+  }
+  return actions;
 }
 
-/** Requests the watch's status has caught up with are dropped. */
-export function settleRequests(requests: WatchRequests, status: WatchStatus | null): WatchRequests {
-  if (!status) return requests;
-  const listed = new Set((status.downloads ?? []).map(watchKey));
-  const next = new Map([...requests].filter(([key, request]) => listed.has(key) !== (request === 'add')));
-  return next.size === requests.size ? requests : next;
+export function watchDeliveries(watch: WatchState, accountKey: string | null): WatchDelivery[] {
+  return (watch.deliveries ?? []).filter(item => item.t === 'signOut' || item.accountKey === accountKey);
+}
+
+export function deliveryDetail(item: WatchDelivery): { message: string; canRetry: boolean } {
+  switch (item.state) {
+    case 'queued': return { message: 'Waiting to reach your watch', canRetry: true };
+    case 'unconfirmed': return { message: 'Waiting for your watch to confirm', canRetry: true };
+    case 'failed': return { message: 'Couldn’t deliver', canRetry: true };
+    case 'held': return { message: 'Received · sign in on your watch', canRetry: false };
+    case 'accepted': return { message: 'Received by your watch', canRetry: false };
+    case 'ignored': return { message: 'Skipped · check your sign-in on the watch', canRetry: false };
+  }
 }
 
 export function downloadMessage(target: WatchTarget, accountKey: string, add: boolean): PhoneMessage {
   return add
     ? { t: 'download.add', kind: target.kind, id: target.id, title: target.title, accountKey }
-    : { t: 'download.remove', kind: target.kind, id: target.id, accountKey };
+    : { t: 'download.remove', kind: target.kind, id: target.id, title: target.title, accountKey };
 }
 
 /** "Download to Apple Watch" or "Remove from Apple Watch", for a page's ⋯ menu. */
@@ -91,22 +98,13 @@ export type WatchDownloadRow = { key: string; target: WatchTarget; title: string
 
 const kindNames: Record<WatchDownloadKind, string> = { album: 'Album', playlist: 'Playlist', liked: 'Playlist', mix: 'Mix', track: 'Song' };
 
-/** The watch's downloads, then those asked for that it has not listed yet. */
-export function downloadRows(status: WatchStatus | null, requests: WatchRequests, pendingTitles: ReadonlyMap<string, string>): WatchDownloadRow[] {
-  const listed = (status?.downloads ?? []).filter(download => requests.get(watchKey(download)) !== 'remove');
-  const rows = listed.map(download => ({
+/** Downloads the watch includes in its latest status. */
+export function downloadRows(status: WatchStatus | null): WatchDownloadRow[] {
+  return (status?.downloads ?? []).map(download => ({
     key: watchKey(download), target: { kind: download.kind, id: download.id, title: download.title }, title: download.title,
     detail: downloadDetail(download), progress: download.state === 'downloading' && download.total > 0 ? download.done / download.total : null,
     failed: download.state === 'failed',
   }));
-  const shown = new Set(rows.map(row => row.key));
-  for (const [key, request] of requests) {
-    if (request !== 'add' || shown.has(key)) continue;
-    const [kind, ...id] = key.split(':') as [WatchDownloadKind, ...string[]];
-    const title = pendingTitles.get(key) ?? '';
-    rows.push({ key, target: { kind, id: id.join(':'), title }, title, detail: `${kindNames[kind]} · Waiting for your Apple Watch`, progress: null, failed: false });
-  }
-  return rows;
 }
 
 function downloadDetail(download: WatchDownload): string {

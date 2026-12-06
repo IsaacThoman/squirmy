@@ -66,6 +66,7 @@ actor ArtworkLoader {
       return
     }
     guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+    guard !Task.isCancelled, self.keptDirectory == keptDirectory else { return }
     try? data.write(to: kept, options: .atomic)
   }
 

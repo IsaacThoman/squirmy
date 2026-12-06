@@ -218,7 +218,8 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func start() {
-    guard let prepareToPlay, !activating else { return beginPlaying() }
+    guard !activating else { return }
+    guard let prepareToPlay else { return beginPlaying() }
     activating = true
     Task { @MainActor [weak self] in
       let activated = await prepareToPlay()

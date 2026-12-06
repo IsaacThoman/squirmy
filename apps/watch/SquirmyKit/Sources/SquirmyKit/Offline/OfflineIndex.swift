@@ -1,5 +1,27 @@
 import Foundation
 
+/// Leave room for the index to be written atomically and reserve the rest of active transfers.
+public func downloadFits(bytes: Int64, free: Int64, incoming: [Int64]) -> Bool {
+  guard free >= 16_000_000, bytes >= 0 else { return false }
+  var available = free - 16_000_000
+  for remaining in incoming {
+    guard max(0, remaining) <= available else { return false }
+    available -= max(0, remaining)
+  }
+  return bytes <= available
+}
+
+public enum DownloadPauseReason: Equatable, Sendable {
+  case offline, cellular, storage
+
+  /// URLSession enforces the same cellular choice on the background file request.
+  public static func network(online: Bool, cellular: Bool, allowsCellular: Bool) -> Self? {
+    if !online { return .offline }
+    if cellular && !allowsCellular { return .cellular }
+    return nil
+  }
+}
+
 /**
  * What the watch holds for offline listening, and what it still has to fetch: pure state the
  * downloads service persists and drives. A collection (an album, a playlist, Liked Songs, a mix,
@@ -131,6 +153,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   public private(set) var pending: [String: TrackDownloadState] = [:]
   /// What is known of each needed song (title, artist, cover), by `TrackRef.key`.
   public private(set) var summaries: [String: TrackSummary] = [:]
+  private var retryCounts: [String: Int]?
 
   public static let maxAttempts = 6
 
@@ -315,7 +338,11 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   // MARK: Progress
 
   public mutating func started(_ ref: TrackRef, expected: Int64? = nil) {
-    guard pending[ref.key] != nil else { return }
+    guard let state = pending[ref.key] else { return }
+    if case .failed(_, let attempts, _) = state {
+      if retryCounts == nil { retryCounts = [:] }
+      retryCounts?[ref.key] = attempts
+    }
     pending[ref.key] = .downloading(received: 0, expected: expected)
   }
 
@@ -330,6 +357,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     let key = file.ref.key
     guard needed().contains(key) else { return false }
     pending[key] = nil
+    retryCounts?[key] = nil
     files[key] = file
     if let summary { summaries[key] = summary }
     return true
@@ -344,7 +372,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
       return
     }
     let attempts: Int
-    if case .failed(_, let previous, _)? = pending[ref.key] { attempts = previous + 1 } else { attempts = 1 }
+    if case .failed(_, let previous, _) = state { attempts = previous + 1 } else { attempts = (retryCounts?[ref.key] ?? 0) + 1 }
     if attempts >= Self.maxAttempts {
       pending[ref.key] = .unavailable(message: message)
       return
@@ -365,8 +393,17 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     for (key, state) in pending { if case .downloading = state { pending[key] = .queued } }
   }
 
+  /// The previous process may have been interrupted between changing a file and writing the index.
+  public mutating func requeueMissingFiles(present names: Set<String>) {
+    for (key, file) in files where !names.contains(file.fileName) {
+      files[key] = nil
+      pending[key] = .queued
+    }
+  }
+
   /// Retries every failed or refused song (and song list) now.
   public mutating func retryFailed() {
+    retryCounts = nil
     for id in collections.keys { collections[id]?.listError = nil }
     for (key, state) in pending {
       switch state {
@@ -395,6 +432,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
       deleted.append(file.fileName)
     }
     for key in pending.keys where !keys.contains(key) { pending[key] = nil }
+    retryCounts = retryCounts?.filter { keys.contains($0.key) }
     for key in summaries.keys where !keys.contains(key) { summaries[key] = nil }
     return deleted.sorted()
   }

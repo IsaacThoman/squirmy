@@ -19,15 +19,9 @@ final class DownloadService {
   /// What is saved and what waits. Read it for the Downloads screen and "downloaded" badges.
   private(set) var index = OfflineIndex()
   /// Why nothing is downloading now, when something waits.
-  private(set) var pausedReason: PausedReason?
+  private(set) var pausedReason: DownloadPauseReason?
   /// Bytes of saved songs and covers.
   private(set) var storageBytes: Int64 = 0
-
-  enum PausedReason: Equatable {
-    case offline
-    /// Waiting for Wi-Fi: downloads are off on cellular.
-    case cellular
-  }
 
   @ObservationIgnored private var account: Account?
   @ObservationIgnored private var cache: ResponseCache?
@@ -35,12 +29,17 @@ final class DownloadService {
   @ObservationIgnored private let settings: WatchSettings
   @ObservationIgnored private let network: NetworkMonitor
   @ObservationIgnored private var transfers: [String: Transfer] = [:]
-  @ObservationIgnored private var resolving = Set<String>()
+  @ObservationIgnored private var resolving: [String: UUID] = [:]
+  @ObservationIgnored private var revisions = DownloadRevisions()
   /// Requested collections whose song lists are being read, and when a failed read is due again.
-  @ObservationIgnored private var reading = Set<String>()
+  @ObservationIgnored private var reading: [String: DownloadRevisions.Read] = [:]
   @ObservationIgnored private var listRetries: [String: (attempts: Int, at: Date)] = [:]
   @ObservationIgnored private var retryTimer: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
+  @ObservationIgnored private var pinTask: Task<Void, Never>?
+  @ObservationIgnored private var artworkTasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var restoring = false
+  @ObservationIgnored private var storageNeeded: (key: String, bytes: Int64)?
   @ObservationIgnored private lazy var session: URLSession = makeSession()
   @ObservationIgnored private let delegate = DownloadDelegate()
   /// Called whenever downloads change (the phone's status).
@@ -57,6 +56,12 @@ final class DownloadService {
     var taskId: Int
     /// Fresh URLs asked for after expired ones, so an always-refused URL does not loop.
     var renewals: Int
+    var allowsCellular: Bool?
+  }
+
+  private struct Manifest: Codable {
+    var index: OfflineIndex
+    var transfers: [String: Transfer]
   }
 
   init(settings: WatchSettings, network: NetworkMonitor) {
@@ -64,29 +69,42 @@ final class DownloadService {
     self.network = network
     delegate.owner = self
     network.onChange { [weak self] _ in self?.pump() }
+    settings.onDownloadPolicyChange = { [weak self] in self?.pump() }
   }
 
   // MARK: Account
 
   /// Loads the account's downloads and resumes them.
   func attach(account: Account, cache: ResponseCache, tracks: TrackStore) {
+    revisions.reset()
+    let revision = revisions.account
     self.account = account
     self.cache = cache
     self.tracks = tracks
-    index = (try? JSONDecoder().decode(OfflineIndex.self, from: Data(contentsOf: indexURL))) ?? OfflineIndex()
-    let saved = (try? JSONDecoder().decode([String: Transfer].self, from: Data(contentsOf: transfersURL))) ?? [:]
+    let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
+    index = manifest?.index ?? (try? JSONDecoder().decode(OfflineIndex.self, from: Data(contentsOf: indexURL))) ?? OfflineIndex()
+    if let filesFolder {
+      let filenames = (try? FileManager.default.contentsOfDirectory(atPath: filesFolder.path)) ?? []
+      index.requeueMissingFiles(present: Set(filenames))
+    }
+    let saved = manifest?.transfers ?? (try? JSONDecoder().decode([String: Transfer].self, from: Data(contentsOf: transfersURL))) ?? [:]
+    index.requeueAll()
+    for transfer in saved.values { index.started(transfer.ref, expected: transfer.descriptor.bytes.map(Int64.init)) }
     tracks.fallback = { [weak self] trackId, albumId in
-      guard let self, let index = Optional(self.index) else { return nil }
+      guard let self, self.revisions.account == revision else { return nil }
+      let index = self.index
       return index.summary(TrackRef(trackId: trackId, albumId: albumId)) ?? index.file(trackId: trackId, albumId: albumId).flatMap { index.summary($0.ref) }
     }
     Task { await ArtworkLoader.shared.setKeptDirectory(artworkDirectory) }
     // Known before the session exists: one relaunched for finished downloads delivers them at once.
     transfers = saved
+    restoring = true
     // Transfers the system still runs carry on; the rest start again.
     session.getAllTasks { [weak self] tasks in
       let running = Set(tasks.map(\.taskIdentifier))
       Task { @MainActor [weak self] in
-        guard let self else { return }
+        guard let self, self.revisions.account == revision else { return }
+        self.restoring = false
         for (key, transfer) in saved where !running.contains(transfer.taskId) && self.transfers[key]?.taskId == transfer.taskId {
           self.transfers[key] = nil
           self.index.requeue(self.ref(key))
@@ -101,12 +119,18 @@ final class DownloadService {
 
   /// Stops and forgets (signing out). `wipe` deletes the account's files too.
   func detach(wipe: Bool) {
-    session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+    revisions.reset()
+    saveTask?.cancel()
+    if !wipe { writeManifest() }
+    cancelTransfers(Set(transfers.keys), requeue: false)
     transfers = [:]
-    resolving = []
-    reading = []
+    resolving = [:]
+    reading = [:]
+    restoring = false
+    storageNeeded = nil
     listRetries = [:]
     retryTimer?.cancel()
+    cancelArtworkTasks()
     if wipe, let folder = accountFolder { try? FileManager.default.removeItem(at: folder) }
     account = nil
     cache = nil
@@ -137,7 +161,9 @@ final class DownloadService {
    */
   func add(_ kind: DownloadKind, _ id: String, title: String? = nil) async throws {
     guard account != nil else { throw APIError.signedOut }
+    let revision = revisions.begin(DownloadCollection.id(kind, id))
     let collection = try await readCollection(kind, id, title: title)
+    guard revisions.isCurrent(revision) else { throw APIError.cancelled }
     apply(collection.0, summaries: collection.1)
     Haptics.success()
   }
@@ -149,9 +175,12 @@ final class DownloadService {
    */
   func request(_ kind: DownloadKind, _ id: String, title: String) {
     guard account != nil else { return }
+    let key = DownloadCollection.id(kind, id)
+    _ = revisions.begin(key)
+    reading[key] = nil
     index.request(kind, id, title: title)
-    listRetries[DownloadCollection.id(kind, id)] = nil
-    changed()
+    listRetries[key] = nil
+    changed(immediate: true)
     pump()
   }
 
@@ -162,36 +191,52 @@ final class DownloadService {
   }
 
   func remove(_ kind: DownloadKind, _ id: String) {
+    let key = DownloadCollection.id(kind, id)
+    _ = revisions.begin(key)
+    reading[key] = nil
+    listRetries[key] = nil
+    artworkTasks.removeValue(forKey: key)?.cancel()
     let pinned = index.collection(kind, id)?.pinnedKeys ?? []
     let deleted = index.remove(kind, id)
     delete(deleted)
     cancelUnneeded()
-    if let cache { Task { for key in pinned { await cache.store.setPinned(key, false) } } }
+    setPinned(pinned, false)
     discardArtwork()
-    changed()
+    changed(immediate: true)
+    pump()
   }
 
   func removeAll() {
+    revisions.invalidateAll()
+    reading = [:]
+    listRetries = [:]
+    cancelArtworkTasks()
     let pinned = index.orderedCollections.flatMap(\.pinnedKeys)
     delete(index.removeAll())
-    session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
-    transfers = [:]
-    if let cache { Task { for key in pinned { await cache.store.setPinned(key, false) } } }
+    cancelUnneeded()
+    setPinned(pinned, false)
     discardArtwork()
-    changed()
+    changed(immediate: true)
+    pump()
   }
 
   /// Reads playlists, mixes and Liked Songs again and fetches what changed. `force` ignores when they were last read.
   func sync(force: Bool = false) async {
-    guard network.isOnline else { return }
-    for collection in index.orderedCollections where collection.kind == .playlist || collection.kind == .liked {
+    guard account != nil, network.isOnline else { return }
+    let collections = index.orderedCollections.filter { [.playlist, .mix, .liked].contains($0.kind) && !$0.isAwaitingList }
+    let reads = collections.map { ($0, revisions.read($0.id)) }
+    for (collection, planned) in reads {
       if !force, let syncedAt = collection.syncedAt, Date().timeIntervalSince(syncedAt) < 15 * 60 { continue }
+      guard revisions.isCurrent(planned) else { continue }
+      let revision = revisions.begin(collection.id)
       guard let read = try? await readCollection(collection.kind, collection.entityId, title: collection.title) else { continue }
+      guard revisions.isCurrent(revision) else { continue }
       apply(read.0, summaries: read.1)
     }
   }
 
   func retryFailed() {
+    storageNeeded = nil
     listRetries = [:]
     index.retryFailed()
     changed()
@@ -200,21 +245,24 @@ final class DownloadService {
 
   private func readRequested() {
     let now = Date()
-    for waiting in index.awaitingList where !reading.contains(waiting.id) && (listRetries[waiting.id]?.at ?? .distantPast) <= now {
-      reading.insert(waiting.id)
-      Task { [weak self] in await self?.readRequested(waiting) }
+    for waiting in index.awaitingList where reading[waiting.id] == nil && (listRetries[waiting.id]?.at ?? .distantPast) <= now {
+      let revision = revisions.begin(waiting.id)
+      reading[waiting.id] = revision
+      Task { [weak self] in await self?.readRequested(waiting, revision: revision) }
     }
   }
 
-  private func readRequested(_ waiting: DownloadCollection) async {
-    defer { reading.remove(waiting.id) }
+  private func readRequested(_ waiting: DownloadCollection, revision: DownloadRevisions.Read) async {
+    defer { if reading[waiting.id] == revision { reading[waiting.id] = nil } }
+    guard revisions.isCurrent(revision) else { return }
     do {
       let read = try await readCollection(waiting.kind, waiting.entityId, title: waiting.title)
       // Removed, or the account left, while it was read.
-      guard index.collections[waiting.id] != nil else { return }
+      guard revisions.isCurrent(revision) else { return }
       listRetries[waiting.id] = nil
       apply(read.0, summaries: read.1)
     } catch {
+      guard revisions.isCurrent(revision) else { return }
       let apiError = error.asAPIError
       if apiError.isRefusal && !apiError.isUnauthorized {
         index.refusedList(waiting.id, message: apiError.userMessage)
@@ -234,17 +282,17 @@ final class DownloadService {
     switch kind {
     case .album:
       let endpoint = Endpoint<AlbumDetail>.album(id)
-      let album = try await cache.fetch(endpoint, pin: true)
+      let album = try await cache.fetch(endpoint)
       let playable = album.tracks.filter { $0.availability == .server && !$0.blocked }
       return (DownloadCollection(kind: .album, entityId: id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork, tracks: playable.map(TrackRef.init), syncedAt: Date(), pinnedKeys: [endpoint.cacheKey]), album.tracks)
     case .playlist:
       let endpoint = Endpoint<PlaylistDetail>.playlist(id)
-      let playlist = try await cache.fetch(endpoint, pin: true)
+      let playlist = try await cache.fetch(endpoint)
       let playable = playlist.tracks.filter { $0.availability == .server && !$0.blocked }
       return (DownloadCollection(kind: .playlist, entityId: id, title: playlist.summary.name, subtitle: playlist.summary.ownerName, artwork: playlist.summary.artworks.first, tracks: playable.map(TrackRef.init), syncedAt: Date(), pinnedKeys: [endpoint.cacheKey]), playlist.tracks)
     case .mix:
       let endpoint = Endpoint<MixDetail>.mix(id)
-      let mix = try await cache.fetch(endpoint, pin: true)
+      let mix = try await cache.fetch(endpoint)
       let playable = mix.tracks.filter { $0.availability == .server && !$0.blocked }
       return (DownloadCollection(kind: .mix, entityId: id, title: mix.summary.name, subtitle: mix.summary.description, artwork: mix.summary.artworks.first, tracks: playable.map(TrackRef.init), syncedAt: Date(), pinnedKeys: [endpoint.cacheKey]), mix.tracks)
     case .liked:
@@ -253,7 +301,7 @@ final class DownloadService {
       var keys: [String] = []
       repeat {
         let endpoint = Endpoint<Page<TrackSummary>>.likedTracks(limit: 200, cursor: cursor)
-        let page = try await cache.fetch(endpoint, pin: cursor == nil)
+        let page = try await cache.fetch(endpoint)
         if cursor == nil { keys.append(endpoint.cacheKey) }
         all += page.items
         cursor = page.nextCursor
@@ -262,8 +310,8 @@ final class DownloadService {
       return (DownloadCollection(kind: .liked, entityId: likedSongsId, title: title ?? "Liked Songs", artwork: nil, tracks: playable.map(TrackRef.init), syncedAt: Date(), pinnedKeys: keys), all)
     case .track:
       let endpoint = Endpoint<TrackSummary>.track(id)
-      let track = try await cache.fetch(endpoint, pin: true)
-      return (DownloadCollection(kind: .track, entityId: id, title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork, tracks: track.availability == .server ? [TrackRef(track)] : [], syncedAt: Date(), pinnedKeys: [endpoint.cacheKey]), [track])
+      let track = try await cache.fetch(endpoint)
+      return (DownloadCollection(kind: .track, entityId: id, title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork, tracks: track.availability == .server && !track.blocked ? [TrackRef(track)] : [], syncedAt: Date(), pinnedKeys: [endpoint.cacheKey]), [track])
     }
   }
 
@@ -271,24 +319,46 @@ final class DownloadService {
     let deleted = index.put(collection, summaries: summaries)
     delete(deleted)
     tracks?.prime(summaries)
+    setPinned(collection.pinnedKeys, true)
     cancelUnneeded()
-    changed()
+    changed(immediate: true)
     keepArtwork(collection, summaries: summaries)
     pump()
   }
 
+  private func setPinned(_ keys: [String], _ pin: Bool) {
+    guard let cache, !keys.isEmpty else { return }
+    let previous = pinTask
+    let revision = revisions.account
+    pinTask = Task { [weak self] in
+      await previous?.value
+      guard self?.revisions.account == revision else { return }
+      for key in keys { await cache.store.setPinned(key, pin) }
+    }
+  }
+
   private func keepArtwork(_ collection: DownloadCollection, summaries: [TrackSummary]) {
     guard let account else { return }
+    let revision = revisions.read(collection.id)
     let base = account.serverURL
     var artworks = [collection.artwork].compactMap { $0 }
     var seen = Set(artworks.map(\.id))
     for summary in summaries { if let artwork = summary.album?.artwork, seen.insert(artwork.id).inserted { artworks.append(artwork) } }
-    Task {
+    artworkTasks[collection.id]?.cancel()
+    artworkTasks[collection.id] = Task { [weak self] in
       for artwork in artworks.prefix(200) {
-        for pixels in [160, 300] { await ArtworkLoader.shared.keep(artwork, pixels: pixels, base: base) }
+        for pixels in [160, 300] {
+          guard !Task.isCancelled, self?.revisions.isCurrent(revision) == true else { return }
+          await ArtworkLoader.shared.keep(artwork, pixels: pixels, base: base)
+        }
       }
-      await MainActor.run { [weak self] in self?.measure() }
+      self?.measure()
     }
+  }
+
+  private func cancelArtworkTasks() {
+    for task in artworkTasks.values { task.cancel() }
+    artworkTasks = [:]
   }
 
   /// Deletes the covers kept for downloads that are gone: those no remaining download or song shows.
@@ -313,74 +383,84 @@ final class DownloadService {
     guard account != nil, let cache else { return }
     // A song list is small: it is read on any connection, and the songs follow the download policy.
     if network.isOnline { readRequested() }
+    guard !restoring else { return }
+    let allowsCellular = settings.downloadOnCellular
+    let obsolete = transfers.filter { ($0.value.allowsCellular ?? false) != allowsCellular }
+    cancelTransfers(Set(obsolete.keys), requeue: true)
     let waiting = index.hasWork
-    if !network.isOnline {
-      pausedReason = waiting ? .offline : nil
+    if let reason = networkPause {
+      pausedReason = waiting ? reason : nil
       return
     }
-    if network.isCellular && !settings.downloadOnCellular {
-      pausedReason = waiting ? .cellular : nil
+    if let needed = storageNeeded, index.pending[needed.key] != nil, !canFit(needed.bytes) {
+      pausedReason = .storage
       return
     }
+    storageNeeded = nil
     pausedReason = nil
-    let busy = Set(transfers.keys).union(resolving)
+    let busy = Set(transfers.keys).union(resolving.keys)
     let next = index.nextToDownload(limit: concurrent - busy.count, inFlight: busy)
     for ref in next { start(ref, cache: cache) }
     scheduleRetry()
   }
 
   private func start(_ ref: TrackRef, cache: ResponseCache, renewals: Int = 0) {
-    resolving.insert(ref.key)
-    index.started(ref)
+    let requestId = UUID()
+    resolving[ref.key] = requestId
     let query = PlaybackQuery.download(albumId: ref.albumId, quality: settings.downloadQuality)
     Task { [weak self] in
       do {
         let descriptor = try await cache.api.call(.playback(ref.trackId, query))
-        await MainActor.run { self?.fetchFile(ref, descriptor, renewals: renewals) }
+        guard let self, self.resolving[ref.key] == requestId else { return }
+        self.fetchFile(ref, descriptor, renewals: renewals)
       } catch {
         let apiError = error.asAPIError
-        await MainActor.run {
-          guard let self else { return }
-          self.resolving.remove(ref.key)
-          self.index.failed(ref, message: apiError.userMessage, refusal: apiError.isRefusal && !apiError.isUnauthorized)
-          self.changed()
-          self.pump()
-        }
+        guard let self, self.resolving[ref.key] == requestId else { return }
+        self.resolving[ref.key] = nil
+        self.index.failed(ref, message: apiError.userMessage, refusal: apiError.isRefusal && !apiError.isUnauthorized)
+        self.changed()
+        self.pump()
       }
     }
   }
 
   private func fetchFile(_ ref: TrackRef, _ descriptor: PlaybackDescriptor, renewals: Int) {
-    resolving.remove(ref.key)
-    guard index.collections.values.contains(where: { $0.tracks.contains(ref) }), let account, let url = resolveStreamURL(base: account.serverURL, descriptor.url) else {
+    resolving[ref.key] = nil
+    guard let account, index.pending[ref.key] != nil else { return }
+    guard networkPause == nil else { return pump() }
+    guard let url = resolveStreamURL(base: account.serverURL, descriptor.url) else {
+      index.failed(ref, message: "The server gave an invalid download address.", refusal: true)
+      changed()
       return pump()
     }
+    let bytes = Int64(descriptor.bytes ?? 0)
+    guard canFit(bytes) else { return waitForSpace(ref, bytes: bytes) }
     var request = URLRequest(url: url)
     request.allowsCellularAccess = settings.downloadOnCellular
     request.allowsExpensiveNetworkAccess = settings.downloadOnCellular
     let task = session.downloadTask(with: request)
     task.taskDescription = ref.key
     if let bytes = descriptor.bytes { task.countOfBytesClientExpectsToReceive = Int64(bytes) }
-    transfers[ref.key] = Transfer(ref: ref, descriptor: descriptor, taskId: task.taskIdentifier, renewals: renewals)
+    transfers[ref.key] = Transfer(ref: ref, descriptor: descriptor, taskId: task.taskIdentifier, renewals: renewals, allowsCellular: settings.downloadOnCellular)
     index.started(ref, expected: descriptor.bytes.map(Int64.init))
+    changed(immediate: true)
     task.resume()
-    save()
   }
 
-  fileprivate func progressed(key: String, received: Int64, expected: Int64) {
-    guard let transfer = transfers[key] else { return }
+  fileprivate func progressed(key: String, taskId: Int, received: Int64, expected: Int64) {
+    guard let transfer = transfers[key], transfer.taskId == taskId else { return }
     index.progressed(transfer.ref, received: received, expected: expected > 0 ? expected : transfer.descriptor.bytes.map(Int64.init))
   }
 
   /// The file is in `temporary` (moved there by the delegate before the system deletes it).
-  fileprivate func finished(key: String, temporary: URL?, status: Int?, error: Error?) {
-    guard let transfer = transfers.removeValue(forKey: key) else {
+  fileprivate func finished(key: String, taskId: Int, temporary: URL?, status: Int?, error: Error?) {
+    guard let transfer = transfers[key], transfer.taskId == taskId else {
       if let temporary { try? FileManager.default.removeItem(at: temporary) }
       return
     }
+    transfers[key] = nil
     defer {
-      save()
-      changed()
+      changed(immediate: true)
       pump()
     }
     if let temporary, let status, (200..<300).contains(status), let folder = filesFolder {
@@ -402,11 +482,19 @@ final class DownloadService {
           try? FileManager.default.removeItem(at: destination)
         }
       } catch {
-        index.failed(transfer.ref, message: "The watch is out of space.", refusal: false)
+        try? FileManager.default.removeItem(at: temporary)
+        if (error as NSError).code == NSFileWriteOutOfSpaceError {
+          waitForSpace(transfer.ref, bytes: Int64(transfer.descriptor.bytes ?? 0))
+        } else {
+          index.failed(transfer.ref, message: "The watch couldn’t save the file.", refusal: false)
+        }
       }
       return
     }
     if let temporary { try? FileManager.default.removeItem(at: temporary) }
+    if let error, (error as NSError).domain == NSCocoaErrorDomain, (error as NSError).code == NSFileWriteOutOfSpaceError {
+      return waitForSpace(transfer.ref, bytes: Int64(transfer.descriptor.bytes ?? 0))
+    }
     // An expired or refused signed URL: ask for a fresh one, a few times.
     if let status, [401, 403, 404, 410].contains(status), transfer.renewals < 2, let cache {
       index.requeue(transfer.ref)
@@ -419,12 +507,17 @@ final class DownloadService {
   }
 
   private func cancelUnneeded() {
-    let needed = Set(index.collections.values.flatMap { $0.tracks.map(\.key) })
-    let unneeded = transfers.filter { !needed.contains($0.key) }
-    guard !unneeded.isEmpty else { return }
-    let ids = Set(unneeded.values.map(\.taskId))
-    for key in unneeded.keys { transfers[key] = nil }
+    resolving = resolving.filter { index.pending[$0.key] != nil }
+    cancelTransfers(Set(transfers.keys.filter { index.pending[$0] == nil }), requeue: false)
+  }
+
+  private func cancelTransfers(_ keys: Set<String>, requeue: Bool) {
+    let cancelled = keys.compactMap { transfers.removeValue(forKey: $0) }
+    guard !cancelled.isEmpty else { return }
+    if requeue { for transfer in cancelled { index.requeue(transfer.ref) } }
+    let ids = Set(cancelled.map(\.taskId))
     session.getAllTasks { tasks in tasks.filter { ids.contains($0.taskIdentifier) }.forEach { $0.cancel() } }
+    if requeue { changed(immediate: true) }
   }
 
   private func scheduleRetry() {
@@ -451,6 +544,30 @@ final class DownloadService {
   private var artworkDirectory: URL? { accountFolder?.appendingPathComponent("artwork", isDirectory: true) }
   private var indexURL: URL { accountFolder!.appendingPathComponent("index.json") }
   private var transfersURL: URL { accountFolder!.appendingPathComponent("transfers.json") }
+  private var manifestURL: URL { accountFolder!.appendingPathComponent("manifest.json") }
+
+  private var networkPause: DownloadPauseReason? {
+    .network(online: network.isOnline, cellular: network.isCellular, allowsCellular: settings.downloadOnCellular)
+  }
+
+  private func canFit(_ bytes: Int64) -> Bool {
+    let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+    guard let free = (attributes?[.systemFreeSize] as? NSNumber)?.int64Value else { return true }
+    let incoming = transfers.values.map { transfer -> Int64 in
+      if case .downloading(let received, let expected) = index.pending[transfer.ref.key] {
+        return max(0, (expected ?? 0) - received)
+      }
+      return Int64(transfer.descriptor.bytes ?? 0)
+    }
+    return downloadFits(bytes: bytes, free: free, incoming: incoming)
+  }
+
+  private func waitForSpace(_ ref: TrackRef, bytes: Int64) {
+    index.requeue(ref)
+    storageNeeded = (ref.key, bytes)
+    pausedReason = .storage
+    changed()
+  }
 
   private static func fileName(_ ref: TrackRef, _ descriptor: PlaybackDescriptor) -> String {
     let base = [ref.trackId, ref.albumId].compactMap { $0 }.joined(separator: "_")
@@ -476,25 +593,31 @@ final class DownloadService {
     storageBytes = total
   }
 
-  private func changed() {
-    save()
+  private func changed(immediate: Bool = false) {
+    if immediate { writeManifest() } else { save() }
     onChange?()
   }
 
   /// Writes the index soon, once for a burst of changes.
   private func save() {
-    guard let folder = accountFolder else { return }
     saveTask?.cancel()
-    let index = self.index
-    let transfers = self.transfers
-    let indexURL = self.indexURL
-    let transfersURL = self.transfersURL
-    saveTask = Task.detached(priority: .utility) {
+    saveTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(300))
       guard !Task.isCancelled else { return }
-      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      try? JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
-      try? JSONEncoder().encode(transfers).write(to: transfersURL, options: .atomic)
+      self?.writeManifest()
+    }
+  }
+
+  /// Write the index and task ids together, before the OS can finish a newly submitted task.
+  private func writeManifest() {
+    guard let folder = accountFolder else { return }
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    do {
+      try JSONEncoder().encode(Manifest(index: index, transfers: transfers)).write(to: manifestURL, options: .atomic)
+      try? FileManager.default.removeItem(at: indexURL)
+      try? FileManager.default.removeItem(at: transfersURL)
+    } catch {
+      // Keep the previous atomic manifest when the filesystem is full.
     }
   }
 
@@ -515,6 +638,7 @@ final class DownloadService {
 
   /// The system finished the session's events while the app was in the background.
   fileprivate func eventsFinished() {
+    writeManifest()
     backgroundCompletion?()
     backgroundCompletion = nil
   }
@@ -526,7 +650,8 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
 
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
     guard let key = downloadTask.taskDescription else { return }
-    Task { @MainActor [weak owner] in owner?.progressed(key: key, received: totalBytesWritten, expected: totalBytesExpectedToWrite) }
+    let id = downloadTask.taskIdentifier
+    Task { @MainActor [weak owner] in owner?.progressed(key: key, taskId: id, received: totalBytesWritten, expected: totalBytesExpectedToWrite) }
   }
 
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -534,14 +659,20 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
     // The system deletes `location` when this returns.
     let kept = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let moved = (try? FileManager.default.moveItem(at: location, to: kept)) != nil
-    Task { @MainActor [weak owner] in owner?.finished(key: key, temporary: moved ? kept : nil, status: status, error: nil) }
+    let id = downloadTask.taskIdentifier
+    do {
+      try FileManager.default.moveItem(at: location, to: kept)
+      Task { @MainActor [weak owner] in owner?.finished(key: key, taskId: id, temporary: kept, status: status, error: nil) }
+    } catch {
+      Task { @MainActor [weak owner] in owner?.finished(key: key, taskId: id, temporary: nil, status: status, error: error) }
+    }
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     guard let error, let key = task.taskDescription else { return }
     let status = (task.response as? HTTPURLResponse)?.statusCode
-    Task { @MainActor [weak owner] in owner?.finished(key: key, temporary: nil, status: status, error: error) }
+    let id = task.taskIdentifier
+    Task { @MainActor [weak owner] in owner?.finished(key: key, taskId: id, temporary: nil, status: status, error: error) }
   }
 
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

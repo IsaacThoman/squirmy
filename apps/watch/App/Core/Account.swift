@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import WatchKit
 
 /// The account the watch is signed in to. The token is in the Keychain, never here.
 struct Account: Codable, Sendable, Hashable {
@@ -34,11 +35,19 @@ struct DeviceIdentity {
     return id
   }
 
-  static var name: String {
-    UserDefaults.standard.string(forKey: "deviceName") ?? "Apple Watch"
+  @MainActor static var name: String {
+    let watch = WKInterfaceDevice.current()
+    let savedName = UserDefaults.standard.string(forKey: "deviceName")
+    for value in [savedName, watch.name] {
+      guard var name = value?.trimmingCharacters(in: .whitespacesAndNewlines), name != "Apple Watch", name != watch.model else { continue }
+      while name.utf16.count > 80 { name.removeLast() }
+      if !name.isEmpty { return name }
+    }
+    // watchOS can return a generic name for privacy. A stable suffix also distinguishes identical models.
+    return "Apple Watch \(id.suffix(4).uppercased())"
   }
 
-  static func device() -> ClientDevice {
+  @MainActor static func device() -> ClientDevice {
     ClientDevice(id: id, name: name, kind: .watch)
   }
 }

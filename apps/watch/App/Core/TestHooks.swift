@@ -58,7 +58,7 @@
         if app.phase == .signedOut { await app.signInWithPhone() }
       case "wake":
         for _ in 0..<100 where app.phase != .ready || app.connection != .online { try? await Task.sleep(for: .milliseconds(200)) }
-        await app.playOnPhone()
+        _ = await app.playOnPhone()
       default:
         print("SQUIRMY_PHONE: unknown action \(action)")
       }

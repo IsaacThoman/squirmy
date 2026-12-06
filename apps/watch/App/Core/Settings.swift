@@ -14,7 +14,7 @@ final class WatchSettings {
   var cellularQuality: StreamQuality { didSet { save() } }
   var downloadQuality: StreamQuality { didSet { save() } }
   /// Downloads may use cellular data.
-  var downloadOnCellular: Bool { didSet { save() } }
+  var downloadOnCellular: Bool { didSet { save(); onDownloadPolicyChange?() } }
   /// Streaming may use cellular data.
   var streamOnCellular: Bool { didSet { save() } }
   /// Opens Now Playing when playback starts and at launch while something plays.
@@ -24,6 +24,7 @@ final class WatchSettings {
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored private var loading = true
+  @ObservationIgnored var onDownloadPolicyChange: (() -> Void)?
 
   init() {
     let stored = (UserDefaults.standard.data(forKey: "settings")).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()

@@ -7,6 +7,7 @@ import SwiftUI
  */
 struct SettingsView: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var confirmSignOut = false
   @State private var confirmClearCache = false
   @State private var server: SetupStatus?
@@ -14,6 +15,12 @@ struct SettingsView: View {
   var body: some View {
     @Bindable var settings = app.settings
     List {
+      if typeSize.isAccessibilitySize {
+        Text("Settings")
+          .font(.title3.weight(.semibold))
+          .accessibilityAddTraits(.isHeader)
+          .listRowBackground(Color.clear)
+      }
       AccountCard()
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
@@ -106,6 +113,7 @@ struct SettingsView: View {
       }
 
       Section {
+        SettingLabel(title: "Connect Name", symbol: "applewatch", detail: DeviceIdentity.name)
         AboutRow(server: server)
           .listRowBackground(Color.clear)
       }
@@ -126,7 +134,7 @@ struct SettingsView: View {
         }
       }
     }
-    .browseTitle("Settings")
+    .browseTitle(typeSize.isAccessibilitySize ? "" : "Settings")
     .onChange(of: settings.normalization) { _, mode in app.applyNormalization(mode) }
     .confirmationDialog("Sign out of Squirmy?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign Out", role: .destructive) {
@@ -176,6 +184,7 @@ struct SettingsView: View {
 /// Who is signed in, and to which server: the initial in lavender, the name, the username and server.
 private struct AccountCard: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let name = app.user?.name ?? app.account?.displayName.nonEmpty ?? app.account?.username ?? ""
@@ -189,20 +198,20 @@ private struct AccountCard: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(name)
           .font(.headline)
-          .lineLimit(1)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
           .minimumScaleFactor(0.8)
           .accessibilityIdentifier("username")
         if let username = app.account?.username, username != name {
           Text(username)
             .font(.footnote)
             .foregroundStyle(Theme.secondary)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
         if let host = app.account.map({ serverName($0.serverURL) }) {
           Text(host)
             .font(.footnote)
             .foregroundStyle(Theme.secondary)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .minimumScaleFactor(0.8)
             .truncationMode(.middle)
         }

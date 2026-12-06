@@ -1,11 +1,10 @@
-import { LabeledContent, List, ProgressView, Section, Text, VStack } from '@expo/ui/swift-ui';
+import { Button, LabeledContent, List, ProgressView, Section, Text, VStack } from '@expo/ui/swift-ui';
 import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
+import { Alert } from 'react-native';
 import { useAccountKey } from '../account/AccountProvider';
 import { useColors } from '../theme';
-import { downloadMessage, downloadRows, formatBytes, statusFor, watchSummary, type WatchDownloadRow } from './model';
+import { deliveryDetail, downloadMessage, downloadRows, formatBytes, statusFor, watchDeliveries, watchSummary, type WatchDownloadRow } from './model';
 import { useWatchSnapshot, watchStore } from './store';
-
-const none = new Map<string, never>();
 
 /**
  * Settings' Apple Watch sections, while one is paired: whether Squirmy runs on it, who it is
@@ -15,19 +14,37 @@ const none = new Map<string, never>();
 export function WatchSection() {
   const colors = useColors();
   const accountKey = useAccountKey();
-  const { watch, requests, titles } = useWatchSnapshot();
-  if (!watch?.paired || !accountKey) return null;
+  const watch = useWatchSnapshot();
+  if (!watch?.paired) return null;
   const muted = foregroundStyle(colors.muted);
   const summary = watchSummary(watch, accountKey);
   const status = statusFor(watch, accountKey);
-  const rows = downloadRows(status, requests.get(accountKey) ?? none, titles);
-  const remove = (row: WatchDownloadRow) => void watchStore.request(row.target, accountKey, downloadMessage(row.target, accountKey, false)).catch(() => undefined);
+  const rows = downloadRows(status);
+  const deliveries = watchDeliveries(watch, accountKey);
+  const unavailable = () => Alert.alert('Couldn’t send to your Apple Watch', 'Open Squirmy on your watch and try again.');
+  const remove = (row: WatchDownloadRow) => {
+    if (accountKey) void watchStore.request(downloadMessage(row.target, accountKey, false)).catch(unavailable);
+  };
   return <>
     <Section title="Apple Watch" footer={summary.note ? <Text modifiers={[muted]}>{summary.note}</Text> : undefined}>
       <LabeledContent label="Squirmy"><Text modifiers={[muted]}>{summary.app}</Text></LabeledContent>
+      {watch.status?.deviceName && <LabeledContent label="Connect Name"><Text modifiers={[muted]}>{watch.status.deviceName}</Text></LabeledContent>}
       {watch.installed && <LabeledContent label="Signed In As"><Text modifiers={[muted]}>{summary.account}</Text></LabeledContent>}
       {status && <LabeledContent label="Downloaded"><Text modifiers={[muted]}>{status.storageBytes ? formatBytes(status.storageBytes) : 'Nothing yet'}</Text></LabeledContent>}
     </Section>
+    {deliveries.length > 0 && <Section title="Watch Delivery"
+      footer={<Text modifiers={[muted]}>Open Squirmy on your watch to help pending requests reach it.</Text>}>
+      {deliveries.map(item => {
+        const detail = deliveryDetail(item);
+        const title = item.t === 'signOut' ? 'Sign Out' : item.t === 'download.add' ? `Download ${item.title}` : `Remove ${item.title}`;
+        return <VStack key={item.deliveryId} alignment="leading" spacing={5}>
+          <Text>{title}</Text>
+          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(item.state === 'failed' ? colors.danger : colors.muted)]}>{detail.message}</Text>
+          {detail.canRetry && <Button label="Try Again" onPress={() => void watchStore.retry(item.deliveryId).catch(unavailable)}
+            modifiers={[accessibilityLabel(`Try again: ${title}`)]} />}
+        </VStack>;
+      })}
+    </Section>}
     {rows.length > 0 && <Section title="On Apple Watch"
       footer={<Text modifiers={[muted]}>Your watch downloads these from your server and keeps playlists and Liked Songs up to date.</Text>}>
       <List.ForEach data={rows} keyExtractor={row => row.key} onDelete={indices => indices.forEach(index => rows[index] && remove(rows[index]))}>

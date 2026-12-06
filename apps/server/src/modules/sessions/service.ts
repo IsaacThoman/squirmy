@@ -3,7 +3,7 @@ import {
   withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceSession, type Session, splitSession, upcomingEntries,
 } from '@squirmy/client-core'
 import {
-  COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SignalReport,
+  COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SignalReport,
   type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, JAM_MEMBER_LIMIT, type JamAck, type JamInfo, JamRequest, type JamPreview, type JamPerson, type QueueEntry,
   type QueueSeed, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
   type SessionSyncAck, type SignalPath,
@@ -59,6 +59,7 @@ const MAX_DETACHED = 8
 const DETACHED_KEEP_MS = 7 * 24 * 60 * 60_000
 /** Longest a sleep timer's wait is scheduled in one go; a longer one is scheduled again when this runs out. */
 const MAX_TIMER_MS = 2 ** 31 - 1
+const HANDOFF_TIMEOUT_MS = 12_000
 
 /** Schedules and cancels the grace and sleep timers. */
 export type SessionTimers = { set: (callback: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
@@ -76,6 +77,8 @@ const graceTimers = new Map<string, unknown>()
 const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string }>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
 const sleepTimers = new Map<string, { endsAt: number; handle: unknown }>()
+type Handoff = { target: string; entryId: string; startedAt: number; deadlineAt: number; timer: unknown; ack: (reply: CommandAck) => void }
+const handoffs = new Map<string, Handoff>()
 /** The current entry whose tracks were last looked up again, by session key (see `refreshUpcoming`). */
 const refreshedFor = new Map<string, string>()
 /** Work started outside the per-user queues, which shutdown waits for. */
@@ -759,6 +762,7 @@ export function leave(userId: string, socketId: string, deviceId: string): void 
     }
     if (!connectedDevice(userId, deviceId)) {
       for (const record of [loadedRecord(userId), own]) {
+        if (record && handoffs.get(record.key)?.target === deviceId) finishHandoff(record, 'receiver_disconnected')
         if (record?.session.activeDeviceId === deviceId) startGrace(record, deviceId)
       }
     }
@@ -783,6 +787,7 @@ export function detach(userId: string, deviceId: string | null, socketId: string
     const existing = loadedOwn(userId, device.id)
     if (existing) return ack({ ok: true, ...helloAck(existing, device.id) })
     if (!device.canPlay) return ack({ ok: false, error: 'cannot_play' })
+    if (handoffs.has(sessionKey(userId))) return ack({ ok: false, error: 'handoff_busy' })
     const others = connectedDeviceIds(userId).filter(id => id !== device.id && loadedOwn(userId, id))
     if (others.length >= MAX_DETACHED) return ack({ ok: false, error: 'too_many_detached' })
     await makeRoom(userId, device.id)
@@ -873,6 +878,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
     const own = loadedOwn(userId, device.id)
     if (!own) return ack({ ok: true, ...helloAck(shared, device.id) })
     const bring = request.data.bringQueue === true
+    if (bring && handoffs.has(shared.key)) return ack({ ok: false, error: 'handoff_busy' })
     if (bring && !own.session.current && !queuedCount(own.session)) return ack({ ok: false, error: 'nothing_to_bring' })
 
     // The row goes first: if it cannot, nothing has changed.
@@ -958,6 +964,15 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     const record = await sessionOf(userId, device.id)
     if (record.commandIds.has(commandId)) return ack({ ok: true, version: record.version })
     const requested = envelope.data.command
+    const moving = handoffs.get(record.key)
+    if (moving && requested.type === 'pause' && device.id === moving.target) {
+      // A receiver that cannot activate its audio route asks the session to pause.
+      finishHandoff(record, 'receiver_failed')
+      return ack({ ok: false, error: 'receiver_failed' })
+    }
+    if (moving && ['play', 'pause', 'next', 'previous', 'seek', 'trackEnded', 'playTracks', 'continueFrom', 'playQueueEntry', 'transfer'].includes(requested.type)) {
+      return ack({ ok: false, error: 'handoff_busy' })
+    }
     if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
     if (following(record)) {
       const route = memberCommandRoute(requested)
@@ -1003,6 +1018,81 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     report(error)
     ack({ ok: false, error: 'internal_error' })
   })
+}
+
+/** Tries the receiver with the session clock held until its player is ready. */
+export function handoff(userId: string, source: string | null, raw: unknown, ack: (reply: CommandAck) => void): Promise<void> {
+  const parsed = SessionHandoff.safeParse(raw)
+  if (!parsed.success) {
+    ack({ ok: false, error: 'invalid_request' })
+    return Promise.resolve()
+  }
+  return serial(userId, async () => {
+    if (stopping) return ack({ ok: false, error: 'server_stopped' })
+    if (!source || !connectedDevice(userId, source)) return ack({ ok: false, error: 'hello_required' })
+    const record = await sessionOf(userId, source)
+    if (handoffs.has(record.key)) return ack({ ok: false, error: 'handoff_busy' })
+    const target = parsed.data.deviceId
+    const command = await checkCommand(record, source, { type: 'transfer', deviceId: target })
+    if (typeof command === 'string') return ack({ ok: false, error: command })
+    const current = record.session.current
+    if (record.session.activeDeviceId === target) return ack({ ok: false, error: 'already_selected' })
+    if (current && current.state !== 'ready') return ack({ ok: false, error: 'track_not_ready' })
+    const now = settings.now()
+    const deadlineAt = Math.min(now + HANDOFF_TIMEOUT_MS, parsed.data.deadlineAt)
+    if (deadlineAt <= now) return ack({ ok: false, error: 'timeout' })
+    const next = reduceSession(record.session, { command, now, commandId: newId() })
+    if (current) {
+      const { activeDeviceId, playing, stalled } = record.session
+      record.handoffSource = { activeDeviceId, playing, stalled, positionMs: next.positionMs, anchorAt: now }
+      const move: Handoff = {
+        target, entryId: current.id, startedAt: now, deadlineAt, ack,
+        timer: settings.timers.set(() => {
+          void serial(userId, () => {
+            if (handoffs.get(record.key) === move) finishHandoff(record, 'receiver_timeout')
+          }).catch(report)
+        }, deadlineAt - now),
+      }
+      handoffs.set(record.key, move)
+    }
+    publishHandoff(record, current && next.playing && !following(record) ? { ...next, stalled: true } : next, now)
+    if (!current) ack({ ok: true, version: record.version })
+  }).catch(error => {
+    report(error)
+    ack({ ok: false, error: 'internal_error' })
+  })
+}
+
+function publishHandoff(record: SessionRecord, next: Session, at: number): void {
+  const change = commit(record, next, at)
+  if (change) broadcast(record, change)
+}
+
+function finishHandoff(record: SessionRecord, error?: string): void {
+  const moving = handoffs.get(record.key)
+  const source = record.handoffSource
+  if (!moving || !source) return
+  handoffs.delete(record.key)
+  delete record.handoffSource
+  settings.timers.clear(moving.timer)
+  const session = record.session
+  if (session.activeDeviceId !== moving.target || recordOf(record.key) !== record) {
+    moving.ack({ ok: false, error: 'output_changed' })
+    return
+  }
+  if (error) {
+    const deviceId = source.activeDeviceId
+    const available = deviceId && connectedDevice(record.userId, deviceId)?.canPlay && !loadedOwn(record.userId, deviceId)
+    const now = settings.now()
+    publishHandoff(record, {
+      ...session, activeDeviceId: available ? deviceId : null, playing: Boolean(available) && session.playing,
+      stalled: session.current?.state === 'preparing', positionMs: positionAt(session, now), anchorAt: now,
+    }, now)
+    moving.ack({ ok: false, error })
+  } else {
+    schedulePersist(record, report)
+    moving.ack({ ok: true, version: record.version })
+  }
 }
 
 /**
@@ -1089,17 +1179,29 @@ export function applyReport(userId: string, deviceId: string | null, raw: unknow
     const record = loadedOwn(userId, deviceId) ?? loadedRecord(userId)
     const session = record?.session
     if (!record || !session || session.activeDeviceId !== deviceId) return
+    const now = settings.now()
+    const at = Math.min(engine.at, now)
+    const moving = handoffs.get(record.key)
+    if (moving && now >= moving.deadlineAt) return finishHandoff(record, 'receiver_timeout')
+    const receiving = moving?.target === deviceId && connectedDevice(userId, deviceId) &&
+      moving.entryId === engine.entryId && session.current?.id === engine.entryId && at >= moving.startedAt
+    if (receiving && engine.status === 'error') return finishHandoff(record, 'receiver_failed')
+    const ready = receiving && engine.status === (session.playing ? 'playing' : 'paused')
     // A member's device follows the jam's clock rather than setting it.
-    if (following(record)) return
+    if (following(record)) {
+      if (ready) finishHandoff(record)
+      return
+    }
     if (session.current?.id !== engine.entryId || session.current.state !== 'ready') return
-    const at = Math.min(engine.at, settings.now())
     // A report from before the last change, or one that has not caught up with play/pause yet.
     if (at < session.anchorAt || (engine.status !== 'paused') !== session.playing) return
     const stalled = engine.status === 'buffering' || engine.status === 'error'
     // A jam's members follow this clock, so it keeps closer to the host's audio.
     const threshold = session.jam ? JAM_DRIFT_MS : DRIFT_THRESHOLD_MS
-    if (stalled === session.stalled && Math.abs(engine.positionMs - positionAt(session, at)) <= threshold) return
-    applyServer(record, { type: 'syncPosition', entryId: engine.entryId, positionMs: engine.positionMs, stalled }, at)
+    if ((!moving || ready) && (stalled !== session.stalled || Math.abs(engine.positionMs - positionAt(session, at)) > threshold)) {
+      applyServer(record, { type: 'syncPosition', entryId: engine.entryId, positionMs: engine.positionMs, stalled }, at)
+    }
+    if (ready) finishHandoff(record)
   }).catch(report)
 }
 
@@ -1665,6 +1767,7 @@ export async function stopSessions(): Promise<void> {
 }
 
 async function finishSessions(): Promise<void> {
+  for (const record of loadedRecords()) finishHandoff(record, 'server_stopped')
   for (const timer of graceTimers.values()) settings.timers.clear(timer)
   graceTimers.clear()
   for (const { handle } of sleepTimers.values()) settings.timers.clear(handle)

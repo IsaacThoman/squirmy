@@ -134,25 +134,25 @@ extension AppModel {
   // MARK: Devices and volume
 
   /// Moves playback to a device (this watch: `deviceId`). Keeps playing or paused as it was.
-  func transfer(to deviceId: String) {
-    session?.dispatch(.transfer(deviceId: deviceId))
-    Haptics.tap()
+  func transfer(to deviceId: String) async -> SessionMoveResult {
+    guard let session else { return .failed("offline") }
+    return await session.handoff(to: deviceId)
   }
 
   /// Wakes the paired iPhone's session over WatchConnectivity and moves playback there once it shows up.
-  func playOnPhone() async {
+  func playOnPhone() async -> SessionMoveResult {
     do {
+      let currentSession = session
       let phone = try await self.phone.wakePhone()
       for _ in 0..<40 where !snapshot.devices.contains(where: { $0.id == phone.deviceId }) {
-        try? await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(250))
       }
-      guard snapshot.devices.contains(where: { $0.id == phone.deviceId }) else {
-        notice = Notice("Your iPhone didn’t connect. Open Squirmy on it and try again.", kind: .error)
-        return
+      guard session === currentSession, snapshot.devices.contains(where: { $0.id == phone.deviceId }) else {
+        return .failed("phone_unreachable")
       }
-      transfer(to: phone.deviceId)
+      return await transfer(to: phone.deviceId)
     } catch {
-      notice = Notice((error as? LocalizedError)?.errorDescription ?? "Your iPhone couldn’t be reached.", kind: .error)
+      return .failed("phone_unreachable")
     }
   }
 
@@ -315,6 +315,7 @@ extension AppModel {
       try await downloads.add(kind, id, title: title)
       notice = Notice("Downloading", kind: .success)
     } catch {
+      guard error.asAPIError != .cancelled else { return }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
     }

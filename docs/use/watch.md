@@ -21,6 +21,8 @@ Open Squirmy on the watch. It offers three ways in:
 
 Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings → Security → Where you're signed in** on the web, where you can end it. A watch signed in with your iPhone signs out of that account when the iPhone does.
 
+The code and password screens suggest the iPhone’s current server or the last server you signed in to on the watch. You can change the address before signing in.
+
 ## Downloading from your iPhone
 
 While a watch with Squirmy is paired, the ⋯ menu of an album, a playlist, a mix and Liked Songs in the iOS app has **Download to Apple Watch**. The watch downloads it straight from your server, at its own pace: you don't need to keep either app open, and a request made while the watch is away or signed out waits for it. Once it is on the watch, the same menu says **Remove from Apple Watch**. Downloaded playlists and Liked Songs stay up to date as they change.
@@ -33,13 +35,18 @@ The menu is not offered while the watch is signed in to another account: the wat
 
 - **Squirmy** says whether the watch app is installed and whether it is open now.
 - **Signed In As** names the watch's account, or says **Not Signed In**. If it is another account than the iPhone's, a note says so, and the watch's downloads aren't listed.
+- **Connect Name** is the name the watch uses in playback device lists. You can also find it in Settings on the watch.
 - **Downloaded** is how much music the watch keeps.
 
-Below it, **On Apple Watch** lists each download with its progress (**3 of 12 songs**), its size once done, **Couldn’t download** when it failed, or **Waiting for your Apple Watch** for a request the watch hasn't picked up yet. Swipe one to the left to remove it from the watch.
+**Watch Delivery** shows whether a download, removal or sign-out request is waiting to reach the watch, waiting for confirmation or received. If a request stays pending or fails, open Squirmy on the watch and tap **Try Again** for that request on the iPhone.
+
+**On Apple Watch** shows the downloads reported by the watch, including their progress and size. Swipe one to the left to remove it from the watch.
 
 ## Playing on the iPhone from the watch
 
-The watch lists your iPhone among your devices even when Squirmy isn't open on it. Choosing it wakes the iOS app in the background, which connects to your session and plays, as if you had opened it.
+In **Playback Device**, choose a **Squirmy Connect** device to move the session there. The watch waits for the receiving player to get ready. If it drops out or takes too long, the session returns to the previous output when available and you can try again from the picker. Devices playing a separate session show as unavailable. Use **Bluetooth** on the same screen to choose headphones for this watch.
+
+The watch can offer your paired iPhone while Squirmy is closed on it. Choosing it wakes the iOS app and connects it to the session.
 
 ## Building it yourself
 

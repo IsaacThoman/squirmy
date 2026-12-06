@@ -90,7 +90,7 @@ final class PhoneLink: NSObject {
 
   /// `watch.status`, as the latest application context.
   func sendStatus(signedIn: Bool, account: Account?, deviceId: String, downloads: [[String: Any]], storageBytes: Int64) {
-    var status: [String: Any] = ["t": "watch.status", "signedIn": signedIn, "deviceId": deviceId, "downloads": downloads, "storageBytes": storageBytes]
+    var status: [String: Any] = ["t": "watch.status", "signedIn": signedIn, "deviceId": deviceId, "deviceName": DeviceIdentity.name, "downloads": downloads, "storageBytes": storageBytes]
     if let account {
       status["accountKey"] = account.key
       status["serverUrl"] = account.serverURL.absoluteString
@@ -98,6 +98,16 @@ final class PhoneLink: NSObject {
     }
     self.status = status
     publishStatus()
+  }
+
+  enum Delivery: String { case accepted, held, ignored }
+
+  /// The watch has applied, durably held, or declined the command. Transport delivery alone cannot say which.
+  func acknowledge(_ command: PhoneCommand, _ result: Delivery) {
+    guard let id = command.deliveryId, let session, session.activationState == .activated else { return }
+    let receipt = ["t": "watch.delivery", "deliveryId": id, "result": result.rawValue]
+    session.transferUserInfo(receipt)
+    if session.isReachable { session.sendMessage(receipt, replyHandler: nil, errorHandler: nil) }
   }
 
   private func publishStatus() {
@@ -154,6 +164,15 @@ final class PhoneLink: NSObject {
     saveInbox()
   }
 
+  func accept(_ command: PhoneCommand) -> Bool { inbox.accept(command) }
+
+  func isHeld(_ command: PhoneCommand) -> Bool { inbox.waiting.contains(command) }
+
+  func recordReceipt(_ command: PhoneCommand, _ result: Delivery) {
+    saveInbox()
+    acknowledge(command, result)
+  }
+
   /// The downloads asked for while signed out, now that `accountKey` signed in.
   func takeWaiting(accountKey: String) -> [PhoneCommand] {
     let commands = inbox.release(accountKey: accountKey)
@@ -192,12 +211,6 @@ final class PhoneLink: NSObject {
       Self.logger.error("ignored a message from the phone: \(type, privacy: .public)")
       return
     }
-    guard inbox.accept(command) else {
-      Self.logger.log("\(type, privacy: .public) already taken")
-      return
-    }
-    saveInbox()
-    Self.logger.log("\(type, privacy: .public) received")
     onCommand?(command)
   }
 

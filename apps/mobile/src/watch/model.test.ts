@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { WatchState, WatchStatus } from '../../modules/watch';
+import type { WatchDelivery, WatchState, WatchStatus } from '../../modules/watch';
 import {
-  downloadMessage, downloadRows, offersWatch, onWatch, phoneContext, requestsOfSignedIn, settleRequests, signedOut, statusFor, watchAction, watchKey, watchSummary,
+  deliveryDetail, downloadMessage, downloadRows, offersWatch, onWatch, pendingDownloadActions, phoneContext, signedOut, statusFor, watchAction, watchDeliveries, watchKey, watchSummary,
 } from './model';
 
 const key = 'https://music.example.com|user-1';
@@ -71,48 +71,48 @@ describe('the watch’s actions on a page', () => {
 
   it('sends the protocol’s messages', () => {
     expect(downloadMessage(album, key, true)).toEqual({ t: 'download.add', kind: 'album', id: 'album-1', title: 'Blue', accountKey: key });
-    expect(downloadMessage(album, key, false)).toEqual({ t: 'download.remove', kind: 'album', id: 'album-1', accountKey: key });
+    expect(downloadMessage(album, key, false)).toEqual({ t: 'download.remove', kind: 'album', id: 'album-1', title: 'Blue', accountKey: key });
   });
 });
 
-describe('requests the watch has not caught up with', () => {
-  it('are dropped once its status shows them', () => {
-    const requests = new Map([['album:album-1', 'add' as const], ['playlist:p', 'remove' as const], ['mix:m', 'add' as const]]);
-    const next = settleRequests(requests, status({ downloads: [
-      { ...album, done: 0, total: 3, bytes: 0, state: 'queued' },
-      { kind: 'playlist', id: 'p', title: 'Mine', done: 1, total: 1, bytes: 1, state: 'done' },
-    ] }));
-    expect([...next]).toEqual([['playlist:p', 'remove'], ['mix:m', 'add']]);
-    expect(settleRequests(next, status({ downloads: [{ kind: 'playlist', id: 'p', title: 'Mine', done: 1, total: 1, bytes: 1, state: 'done' }] }))).toBe(next);
+describe('watch delivery', () => {
+  const queued: WatchDelivery = {
+    t: 'download.remove', ...album, accountKey: key, deliveryId: 'remove-1', sentAt: 5, state: 'queued',
+  };
+
+  it('keeps a removal pending until the watch confirms it, even if the transport has delivered it', () => {
+    expect([...pendingDownloadActions(watch({ deliveries: [queued] }), key)]).toEqual([[watchKey(album), 'remove']]);
+    expect([...pendingDownloadActions(watch({ deliveries: [{ ...queued, state: 'unconfirmed' }] }), key)]).toEqual([[watchKey(album), 'remove']]);
+    expect([...pendingDownloadActions(watch({ deliveries: [{ ...queued, state: 'accepted' }] }), key)]).toEqual([]);
   });
 
-  it('for an account are dropped once the watch is signed in to another, which forgets them', () => {
-    const requests = new Map([[key, new Map([['album:album-1', 'add' as const]])], ['other', new Map([['mix:m', 'add' as const]])]]);
-    expect([...requestsOfSignedIn(requests, status()).keys()]).toEqual([key]);
-    expect([...requestsOfSignedIn(requests, status({ accountKey: 'other' })).keys()]).toEqual(['other']);
-    // Signed out or not heard from, the watch still holds them for their account.
-    expect(requestsOfSignedIn(requests, status({ signedIn: false, accountKey: undefined }))).toBe(requests);
-    expect(requestsOfSignedIn(requests, undefined)).toBe(requests);
-    const mine = new Map([[key, new Map([['album:album-1', 'add' as const]])]]);
-    expect(requestsOfSignedIn(mine, status())).toBe(mine);
+  it('offers recovery for queued, unconfirmed and failed items only', () => {
+    expect(deliveryDetail(queued)).toEqual({ message: 'Waiting to reach your watch', canRetry: true });
+    expect(deliveryDetail({ ...queued, state: 'unconfirmed' }).canRetry).toBe(true);
+    expect(deliveryDetail({ ...queued, state: 'failed' }).canRetry).toBe(true);
+    expect(deliveryDetail({ ...queued, state: 'held' }).canRetry).toBe(false);
+    expect(deliveryDetail({ ...queued, state: 'accepted' }).canRetry).toBe(false);
+  });
+
+  it('shows pending sign-out when the phone changes accounts, and limits downloads to the current account', () => {
+    const signingOut = { ...queued, t: 'signOut' as const, deliveryId: 'out-1' };
+    expect(watchDeliveries(watch({ deliveries: [queued, signingOut] }), 'other')).toEqual([signingOut]);
+    expect(pendingDownloadActions(watch({ deliveries: [queued, signingOut] }), 'other').size).toBe(0);
   });
 });
 
 describe('Settings', () => {
-  it('lists each download with its progress, and those still on their way', () => {
+  it('lists only the watch’s reported downloads with their progress', () => {
     const rows = downloadRows(status({ downloads: [
       { ...album, done: 3, total: 12, bytes: 0, state: 'downloading' },
       { kind: 'liked', id: 'liked', title: 'Liked Songs', done: 40, total: 40, bytes: 180e6, state: 'done' },
       { kind: 'mix', id: 'mix-1', title: 'Daily Mix', done: 0, total: 25, bytes: 0, state: 'failed' },
-      { kind: 'track', id: 't', title: 'Gone', done: 1, total: 1, bytes: 1, state: 'done' },
-    ] }), new Map([['track:t', 'remove'], ['playlist:new', 'add']]), new Map([['playlist:new', 'Road Trip']]));
+    ] }));
     expect(rows.map(row => [row.title, row.detail, row.progress, row.failed])).toEqual([
       ['Blue', 'Album · 3 of 12 songs', 0.25, false],
       ['Liked Songs', 'Playlist · 40 songs · 180 MB', null, false],
       ['Daily Mix', 'Mix · Couldn’t download', null, true],
-      ['Road Trip', 'Playlist · Waiting for your Apple Watch', null, false],
     ]);
-    expect(rows[3]!.target).toEqual({ kind: 'playlist', id: 'new', title: 'Road Trip' });
   });
 
   it('says whether Squirmy runs on the watch and who it is signed in as', () => {

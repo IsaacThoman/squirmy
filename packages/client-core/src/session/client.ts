@@ -1200,6 +1200,7 @@ export class SessionClient {
   }
 
   private stopEngine(): void {
+    this.lastReport = null
     if (!this.player) return
     // What was buffered for a takeover is dropped once another entry plays elsewhere.
     if (this.takeover !== null && this.takeover !== this.local.current?.id) {

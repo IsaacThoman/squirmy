@@ -848,6 +848,9 @@ export const CommandAck = z.union([
 ])
 export type CommandAck = z.infer<typeof CommandAck>
 
+export const SessionHandoff = z.object({ deviceId: ClientDevice.shape.id, deadlineAt: z.number() })
+export type SessionHandoff = z.infer<typeof SessionHandoff>
+
 /** Pushed to clients so open screens refresh without polling. */
 export const ServerEvent = z.discriminatedUnion('type', [
   z.object({
@@ -902,6 +905,8 @@ export interface ClientToServerEvents {
   'session:hello': (hello: SessionHello, ack: (reply: SessionHelloAck) => void) => void
   'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
   'session:command': (envelope: CommandEnvelope, ack: (reply: CommandAck) => void) => void
+  /** The server answers after readiness or rollback, following the resulting state update. */
+  'session:handoff': (request: SessionHandoff, ack: (reply: CommandAck) => void) => void
   'session:report': (report: EngineReport) => void
   /** Only from the active device. See "Signal path". */
   'session:signal': (report: SignalReport) => void

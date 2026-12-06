@@ -83,6 +83,16 @@ autoplay, Remove, Play Next, Clear, jumping to a row), lyrics (a line, tapping o
 `TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
 through `SQUIRMY_INTENT` (below), which is also how they exercise the Siri intents.
 
+For transfer failures, run the demo stack's `second-device.mjs` with `--serve` on your own demo server. Start a normal TV playing an album, then start one receiver for each row below. From the repository root, prefix the fixture command with `SQUIRMY_REPO="$PWD" SQUIRMY_HANDOFF_FIXTURE=<mode>` and run `node --import ./apps/watch/scripts/handoff-fixture.mjs <stack>/second-device.mjs --instance <instance> --serve --name '<name>'`.
+
+| Mode | Receiver name |
+| --- | --- |
+| `reject` | A Receiver Rejects |
+| `stall` | B Receiver Stalls |
+| `disconnect` | C Receiver Quits |
+
+Run `HandoffUITests` with `TEST_RUNNER_SQUIRMY_HANDOFF=1` and `TEST_RUNNER_SQUIRMY_DEVICE` set to the playing TV. Run the kit's live handoff tests with `SQUIRMY_TEST_HANDOFF=1`. Run the suites separately and restart the disconnect fixture between them.
+
 ### Testing with a paired iPhone
 
 Pair a watch simulator with an iPhone one (`xcrun simctl pair <watch> <iphone>`), boot both, build the iOS app
@@ -439,13 +449,10 @@ Every action reports its own success or failure through `notice` and haptics.
 - `snapshot.devices` lists every Connect device (`id`, `name`, `kind`, `canPlay`, `isActive`, and `detached` with
   its own `playing` and `trackId` when it plays apart). This watch is `app.deviceId`. Show what a device plays from
   `snapshot.session.current` when it `isActive`.
-- `app.transfer(to: device.id)` moves playback there (`app.deviceId` brings it back), keeping play or pause.
+- `await app.transfer(to: device.id)` moves playback there (`app.deviceId` brings it back), keeping play or pause. The server replies after the receiving engine is ready. It restores the source on a refusal, receiver disconnect or timeout when the source is still available.
 - When the iPhone is not in the list but `app.phone.isReachable`, offer it anyway: `await app.playOnPhone()`
   wakes its session over WatchConnectivity, then transfers to it once it connects.
-- The output page (`Features/Devices`) puts the current output first ("Apple Watch", headphones, or the device
-  with Playing or Paused), then Choose Headphones or, for another device, its volume: − and + at the ends, a tap on
-  the bar sets the level and hands it the crown until the crown rests. Cards for the other devices follow; their
-  identifiers are `device-<name>` (`device-This Apple Watch` for the watch).
+- The output page (`Features/Devices`) shows the current output and named Squirmy Connect devices first, then remote volume and Bluetooth headphones. The device row identifiers are `device-<name>` (`device-This Apple Watch` for the watch).
 - Headphones for the watch itself: playing on the watch activates the `.longFormAudio` session, and watchOS shows
   its own headphone picker when no route is ready. If the user dismisses it, `notice` says so and the session
   stays paused.
@@ -612,12 +619,13 @@ The watch's side is `App/Connectivity/PhoneLink.swift`, the iPhone's `apps/mobil
 | watch → phone | `{t:"signIn.server"}` | `{ok, serverUrl, userId, username, displayName}` or `{ok:false, error:"signed_out"}` |
 | watch → phone | `{t:"signIn.approve", userCode}` | `{ok}`; the watch then polls its pairing |
 | watch → phone | `{t:"phone.wake"}` | `{ok, deviceId, name}` once the phone's session is connected |
-| watch → phone (context) | `{t:"watch.status", signedIn, accountKey, serverUrl, username, deviceId, downloads:[{kind,id,title,done,total,bytes,state}], storageBytes}` | |
+| watch → phone (context) | `{t:"watch.status", signedIn, accountKey, serverUrl, username, deviceId, deviceName, downloads:[{kind,id,title,done,total,bytes,state}], storageBytes}` | |
 | phone → watch (context) | `{t:"phone.context", signedIn, accountKey, serverUrl, userId, username, deviceId, deviceName}` | a watch signed in through the phone signs out with it |
-| phone → watch (user info, and a message while the watch app is open) | `{t:"download.add", accountKey, kind, id, title, sentAt}`, `{t:"download.remove", accountKey, kind, id, sentAt}`, `{t:"signOut", accountKey, sentAt}` | ignored for another account |
+| phone → watch (user info, and a message while the watch app is open) | `{t:"download.add", accountKey, kind, id, title, sentAt, deliveryId}`, `{t:"download.remove", accountKey, kind, id, title, sentAt, deliveryId}`, `{t:"signOut", accountKey, sentAt, deliveryId}` | ignored for another account |
+| watch → phone (user info, and a message when reachable) | `{t:"watch.delivery", deliveryId, result}` (`accepted`, `held` or `ignored`) | |
 
 The two copies of a command carry the same `sentAt` (seconds since 1970). `PhoneInbox` carries out each one once
-and drops one older than what it already took for the same item, so a queued download cannot undo a later removal.
+and drops one older than what it already took for the same item, so a queued download cannot undo a later removal. The iPhone outbox keeps the same `deliveryId` and `sentAt` when it retries.
 Downloads that arrive while the watch is signed out wait for their account to sign in; those for another account
 than the one signed in are ignored. A download whose song list cannot be read yet (offline, or the app launched
 just to receive it) is kept and read later (`DownloadService.request`). `phone.context` also names the watch app's

@@ -73,6 +73,7 @@ final class AppModel {
   /// back, rather than flickering with each attempt to reach it (`connection`).
   private(set) var serverLost = false
   @ObservationIgnored private var serverLostTask: Task<Void, Never>?
+  @ObservationIgnored private var accountGeneration: UUID?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -125,15 +126,25 @@ final class AppModel {
   private func carryOut(_ command: PhoneCommand) async {
     // The command may be what launched the app: the account comes first.
     await launch()
-    guard let account else { return phone.hold(command) }
+    let isNew = phone.accept(command)
+    guard let account else {
+      if isNew { phone.hold(command) }
+      let delivery: PhoneLink.Delivery = if case .download = command.action {
+        phone.isHeld(command) ? .held : .ignored
+      } else { .accepted }
+      return phone.recordReceipt(command, delivery)
+    }
     // Another account's requests are not for this watch.
-    guard account.key == command.accountKey else { return }
+    guard account.key == command.accountKey else { return phone.recordReceipt(command, .ignored) }
+    if case .signOut = command.action, account.method != .phone { return phone.recordReceipt(command, .ignored) }
+    guard isNew else { return phone.acknowledge(command, .accepted) }
     switch command.action {
     case .download(let kind, let id, let title): downloads.request(kind, id, title: title)
     case .removeDownload(let kind, let id): downloads.remove(kind, id)
     // A watch the phone signed in follows the phone signing out.
-    case .signOut: if account.method == .phone { await signOut() }
+    case .signOut: signOutLocally()
     }
+    phone.recordReceipt(command, .accepted)
   }
 
   /// Woken in the background for what the iPhone queued: returns once it is taken and acted on.
@@ -313,22 +324,25 @@ final class AppModel {
   private func complete(_ auth: AuthResponse, server: URL, method: SignInMethod) {
     let account = Account(serverURL: server, userId: auth.user.id, username: auth.user.username, displayName: auth.user.name, role: auth.user.role, method: method)
     accounts.save(account, token: auth.token)
+    OnboardingMemory.server = server.absoluteString
     user = auth.user
     signIn = .idle
     start(account, token: auth.token)
-    for command in phone.takeWaiting(accountKey: account.key) {
-      if case .download(let kind, let id, let title) = command.action { downloads.request(kind, id, title: title) }
-    }
     Haptics.success()
   }
 
   /// Signs out of the server, and forgets the account's caches and downloads.
   func signOut() async {
-    if let api { _ = try? await api.call(.logout) }
+    signOutLocally()
+  }
+
+  private func signOutLocally() {
+    let signedOutAPI = api
     tearDown(wipe: true)
     accounts.clear()
     phase = .signedOut
     sendPhoneStatus()
+    if let signedOutAPI { Task { _ = try? await signedOutAPI.call(.logout) } }
   }
 
   /// The server no longer accepts the token.
@@ -354,15 +368,23 @@ final class AppModel {
 
   private func start(_ account: Account, token: String) {
     self.account = account
+    let generation = UUID()
+    accountGeneration = generation
     let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
-      Task { @MainActor in self?.expired() }
+      Task { @MainActor in
+        guard let self, self.accountGeneration == generation else { return }
+        self.expired()
+      }
     })
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(account.folderName, isDirectory: true)
     let cache = ResponseCache(api: api, store: ResponseStore(directory: caches.appendingPathComponent("responses", isDirectory: true)))
     let tracks = TrackStore { list in try await api.call(.trackSummaries(list)) }
     tracks.restore(Self.read([TrackSummary].self, from: stateURL("tracks.json")) ?? [])
     let socket = SocketClient(baseURL: account.serverURL, token: { token })
-    socket.onUnauthorized = { [weak self] in self?.expired() }
+    socket.onUnauthorized = { [weak self] in
+      guard let self, self.accountGeneration == generation else { return }
+      self.expired()
+    }
     socket.onStatusChange = { [weak self] status in self?.socketStatusChanged(status) }
     let player = SessionPlayer(
       engine: playback.engine,
@@ -405,6 +427,12 @@ final class AppModel {
 
     playback.attach(client: session, tracks: tracks, baseURL: account.serverURL)
     downloads.attach(account: account, cache: cache, tracks: tracks)
+    for command in phone.takeWaiting(accountKey: account.key) {
+      if case .download(let kind, let id, let title) = command.action {
+        downloads.request(kind, id, title: title)
+        phone.acknowledge(command, .accepted)
+      }
+    }
     session.start()
     socket.start()
     phase = .ready
@@ -418,12 +446,12 @@ final class AppModel {
 
     Task { [weak self] in
       guard let self else { return }
-      if let user = try? await cache.fetch(.me) { self.user = user }
-      if let settings = try? await cache.fetch(.settings) {
+      if let user = try? await cache.fetch(.me), self.accountGeneration == generation { self.user = user }
+      if let settings = try? await cache.fetch(.settings), self.accountGeneration == generation {
         self.settings.adopt(settings)
         self.session?.setNormalization(self.settings.normalization)
       }
-      await self.downloads.sync()
+      if self.accountGeneration == generation { await self.downloads.sync() }
     }
   }
 
@@ -442,6 +470,7 @@ final class AppModel {
   }
 
   private func tearDown(wipe: Bool) {
+    accountGeneration = nil
     pairingTask?.cancel()
     saveTask?.cancel()
     saveTask = nil

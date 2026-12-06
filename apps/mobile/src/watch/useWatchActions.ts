@@ -3,10 +3,8 @@ import { Alert } from 'react-native';
 import { useAccountKey } from '../account/AccountProvider';
 import { announce } from '../inlineFeedback';
 import type { RowAction } from '../library/BrowseControls';
-import { downloadMessage, offersWatch, onWatch, statusFor, watchAction, type WatchTarget } from './model';
+import { downloadMessage, offersWatch, onWatch, pendingDownloadActions, statusFor, watchAction, type WatchTarget } from './model';
 import { useWatchSnapshot, watchStore } from './store';
-
-const none = new Map<string, never>();
 
 /**
  * "Download to Apple Watch" or "Remove from Apple Watch" for a page's ⋯ menu, while a watch
@@ -15,9 +13,9 @@ const none = new Map<string, never>();
  */
 export function useWatchActions(target: WatchTarget | null): RowAction[] {
   const accountKey = useAccountKey();
-  const { watch, requests } = useWatchSnapshot();
+  const watch = useWatchSnapshot();
   if (!target || !accountKey || !offersWatch(watch, accountKey)) return [];
-  const kept = onWatch(target, statusFor(watch, accountKey), requests.get(accountKey) ?? none);
+  const kept = onWatch(target, statusFor(watch, accountKey), pendingDownloadActions(watch, accountKey));
   return [watchAction(kept, add => add ? send(target, accountKey, true) : Alert.alert(
     `Remove “${target.title}” from your Apple Watch?`, 'It will no longer play on your watch without your iPhone or a connection.', [
       { text: 'Cancel', style: 'cancel' },
@@ -28,9 +26,9 @@ export function useWatchActions(target: WatchTarget | null): RowAction[] {
 
 /** The menu has closed: the phone taps and VoiceOver hears it; a refusal is said in an alert. The app has no toasts. */
 function send(target: WatchTarget, accountKey: string, add: boolean) {
-  watchStore.request(target, accountKey, downloadMessage(target, accountKey, add)).then(() => {
+  watchStore.request(downloadMessage(target, accountKey, add)).then(() => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    announce(add ? `Downloading “${target.title}” to your Apple Watch` : `Removing “${target.title}” from your Apple Watch`);
+    announce(add ? `Download requested for “${target.title}”` : `Removal requested for “${target.title}”`);
   }, () => Alert.alert(
     add ? `Couldn’t send “${target.title}” to your Apple Watch` : `Couldn’t remove “${target.title}” from your Apple Watch`,
     'Make sure your Apple Watch is paired with this iPhone and Squirmy is installed on it.',

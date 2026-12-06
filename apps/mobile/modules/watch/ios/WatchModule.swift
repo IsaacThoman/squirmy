@@ -43,6 +43,8 @@ public class WatchModule: Module {
 
     AsyncFunction("send") { (message: [String: Any]) in try bridge.send(message) }.runOnQueue(bridge.queue)
 
+    AsyncFunction("retryDelivery") { (id: String) in try bridge.retryDelivery(id) }.runOnQueue(bridge.queue)
+
     Function("setListening") { (listening: Bool) in
       bridge.queue.async { bridge.setListening(listening) }
     }

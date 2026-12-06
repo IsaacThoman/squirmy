@@ -19,6 +19,7 @@ private enum Live {
   static let username = environment["SQUIRMY_TEST_USERNAME"] ?? "watch"
   static let password = environment["SQUIRMY_TEST_PASSWORD"] ?? ""
   static var enabled: Bool { server != nil }
+  static var handoffEnabled: Bool { environment["SQUIRMY_TEST_HANDOFF"] == "1" }
   static let device = ClientDevice(id: "swift-live-test-0001", name: "Swift live test", kind: .watch)
 
   static func signIn() async throws -> (APIClient, String) {
@@ -31,6 +32,63 @@ private enum Live {
 
 @Suite("live server", .enabled(if: Live.enabled), .serialized)
 struct LiveTests {
+  @Test("a handoff waits for the receiver or restores the source", .enabled(if: Live.handoffEnabled), arguments: [
+    ["A Receiver Rejects", "receiver_failed"],
+    ["B Receiver Stalls", "receiver_timeout"],
+    ["C Receiver Quits", "receiver_disconnected"],
+    ["Living Room TV", "ok"],
+  ])
+  @MainActor func confirmedHandoff(fixture: [String]) async throws {
+    let (api, token) = try await Live.signIn()
+    let socket = SocketClient(baseURL: Live.server!, token: { token })
+    let engine = FakeEngine()
+    let player = SessionPlayer(engine: engine, resolvePlayback: { entry in
+      try await api.call(.playback(entry.trackId, PlaybackQuery(albumId: entry.albumId, quality: .high)))
+    }, baseUrl: Live.server!)
+    let client = SessionClient(transport: socket, device: Live.device, player: player)
+    client.start()
+    socket.start()
+    defer {
+      client.dispose()
+      socket.stop()
+    }
+    try await waitFor { client.snapshot.connection == .online }
+    let target = try #require(client.snapshot.devices.first { $0.name == fixture[0] })
+    let albums = try await api.call(.collectionAlbums(sort: .title, limit: 1))
+    let album = try await api.call(.album(try #require(albums.items.first?.id)))
+    client.dispatch(.playTracks(tracks: album.tracks.prefix(3).map(QueueSeed.init(track:)), seed: 7,
+                                context: .album(album.summary), startedFrom: .collection, playHere: true))
+    try await waitFor { engine.loaded != nil && client.save().pending.isEmpty }
+    engine.finishLoading()
+    let entry = client.snapshot.session.current?.id
+    let queue = client.snapshot.queue
+    if fixture[1] == "ok" {
+      client.dispatch(.pause)
+      try await waitFor { client.save().pending.isEmpty }
+      let expired: CommandAck? = await withCheckedContinuation { continuation in
+        let request = HandoffPayload(deviceId: target.id, deadlineAt: client.serverNow() - 1_000)
+        socket.request("session:handoff", request, timeoutMs: 2_000) { reply in
+          continuation.resume(returning: try? reply.get().decode(CommandAck.self))
+        }
+      }
+      #expect(expired == .failed("timeout"))
+      #expect(client.snapshot.session.activeDeviceId == Live.device.id)
+      #expect(await client.handoff(to: target.id) == .ok)
+      #expect(client.snapshot.session.activeDeviceId == target.id)
+      #expect(!client.snapshot.session.playing)
+      #expect(client.snapshot.session.current?.id == entry)
+      return
+    }
+    #expect(await client.handoff(to: target.id) == .failed(fixture[1]))
+    try await waitFor { client.snapshot.isActiveDevice && engine.loaded?.entryId == entry }
+    engine.finishLoading()
+    try await waitFor { !client.snapshot.session.stalled && engine.status.state == .playing }
+    #expect(client.snapshot.session.playing)
+    #expect(client.snapshot.session.current?.id == entry)
+    #expect(client.snapshot.queue.queue == queue.queue)
+    #expect(client.save().pending.isEmpty)
+    client.dispatch(.pause)
+  }
   @Test func readsEveryRouteTheWatchUses() async throws {
     let (api, _) = try await Live.signIn()
     let status = try await api.call(.setupStatus)
@@ -117,6 +175,7 @@ struct LiveTests {
     let albums = try await api.call(.collectionAlbums(sort: .title, limit: 1))
     let album = try await api.call(.album(try #require(albums.items.first?.id)))
     let seeds = album.tracks.prefix(3).map(QueueSeed.init(track:))
+    client.dispatch(.clearQueue)
     let commandId = client.dispatch(.playTracks(tracks: seeds, startIndex: 0, seed: 7, context: .album(album.summary), startedFrom: .collection, playHere: true))
     #expect(commandId != nil)
     #expect(client.snapshot.isActiveDevice)

@@ -1,5 +1,15 @@
 import SwiftUI
 
+private extension DownloadPauseReason {
+  var message: String {
+    switch self {
+    case .offline: "Waiting for a connection"
+    case .cellular: "Waiting for Wi-Fi"
+    case .storage: "Free up space to continue downloads"
+    }
+  }
+}
+
 /**
  * Downloads: what is on the watch and how much room it takes; every downloaded song shuffled
  * or one by one; each album, playlist, mix and Liked Songs with its progress, opening its
@@ -19,7 +29,7 @@ struct DownloadsView: View {
     let failed = index.orderedCollections.contains { downloads.progress($0.kind, $0.entityId)?.state == .failed }
     List {
       if let reason = downloads.pausedReason {
-        OfflineNote(text: reason == .offline ? "Waiting for a connection" : "Waiting for Wi-Fi").listRowBackground(Color.clear)
+        OfflineNote(text: reason.message).listRowBackground(Color.clear)
       }
       if index.orderedCollections.isEmpty {
         EmptyStateView(title: "Nothing downloaded", message: "Download albums and playlists from their “…” menu, or from Squirmy on your iPhone.")
@@ -135,7 +145,10 @@ private struct DownloadRow: View {
         Button { app.downloads.retryFailed() } label: { Label("Try Again", systemImage: "arrow.clockwise") }.tint(Theme.accent)
       }
     }
-    .accessibilityAction(named: "Remove Download") { confirmRemove = true }
+    .accessibilityActions {
+      Button("Remove Download") { confirmRemove = true }
+      if state == .failed { Button("Try Download Again") { app.downloads.retryFailed() } }
+    }
     .confirmationDialog("Remove “\(collection.title)” from this watch?", isPresented: $confirmRemove, titleVisibility: .visible) {
       Button("Remove", role: .destructive) { remove() }
     }
@@ -157,7 +170,7 @@ private struct DownloadRow: View {
     case .downloading:
       return progress.total > 0 ? "\(progress.done) of \(progress.total) · \(Int(progress.fraction * 100))%" : "Downloading"
     case .queued:
-      if let reason = app.downloads.pausedReason { return reason == .offline ? "Waiting for a connection" : "Waiting for Wi-Fi" }
+      if let reason = app.downloads.pausedReason { return reason.message }
       return progress.total > 0 ? "Waiting · \(progress.done) of \(progress.total)" : "Waiting"
     case .failed:
       return collection.listError ?? "Couldn’t download · swipe to retry"

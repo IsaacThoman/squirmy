@@ -30,6 +30,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
   let queue = DispatchQueue(label: "squirmy.watch-bridge", qos: .userInitiated)
   private let logger = Logger(subsystem: "squirmy", category: "watch")
   private let contextKey = "SquirmyWatchPhoneContext"
+  private let outboxKey = "SquirmyWatchOutbox"
   /// A cold start, restoring the account and reaching the server all fit.
   private let requestTimeout: TimeInterval = 25
   /// How long the phone stays awake after a `phone.wake`, for the playback the watch hands it next.
@@ -101,6 +102,11 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     if installed, let status = session?.receivedApplicationContext, status["t"] as? String == "watch.status" {
       state["status"] = status
     }
+    if installed, let session {
+      state["deliveries"] = outbox().filter { installation($0, matches: session) }
+        .sorted { sentAt($0) > sentAt($1) }
+        .map { $0.filter { $0.key != "installation" && $0.key != "transferAttempt" } }
+    }
     return state
   }
 
@@ -121,6 +127,35 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     }
     var message = plist(message)
     message["sentAt"] = Date().timeIntervalSince1970
+    message["deliveryId"] = UUID().uuidString
+    message["transferAttempt"] = UUID().uuidString
+    var delivery = message
+    delivery["installation"] = session.watchDirectoryURL?.lastPathComponent
+    delivery["state"] = "queued"
+    var messages = outbox()
+    let replaced = messages.filter { installation($0, matches: session) && isSameTarget($0, message) }
+    let replacedIds = Set(replaced.compactMap { $0["deliveryId"] as? String })
+    messages.removeAll { replacedIds.contains($0["deliveryId"] as? String ?? "") }
+    saveOutbox([delivery] + messages)
+    for pending in session.outstandingUserInfoTransfers where replacedIds.contains(pending.userInfo["deliveryId"] as? String ?? "") { pending.cancel() }
+    enqueue(message, on: session)
+  }
+
+  func retryDelivery(_ id: String) throws {
+    var messages = outbox()
+    guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
+          let index = messages.firstIndex(where: { $0["deliveryId"] as? String == id && installation($0, matches: session) }),
+          let state = messages[index]["state"] as? String, ["queued", "unconfirmed", "failed"].contains(state)
+    else { throw WatchUnavailable() }
+    for pending in session.outstandingUserInfoTransfers where pending.userInfo["deliveryId"] as? String == id { pending.cancel() }
+    messages[index]["state"] = "queued"
+    messages[index]["transferAttempt"] = UUID().uuidString
+    let delivery = messages[index]
+    saveOutbox(messages)
+    enqueue(delivery.filter { $0.key != "installation" && $0.key != "state" }, on: session)
+  }
+
+  private func enqueue(_ message: [String: Any], on session: WCSession) {
     session.transferUserInfo(message)
     guard session.isReachable else { return }
     session.sendMessage(message, replyHandler: nil) { [logger] error in
@@ -128,11 +163,47 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     }
   }
 
+  private func outbox() -> [[String: Any]] { UserDefaults.standard.array(forKey: outboxKey) as? [[String: Any]] ?? [] }
+
+  private func saveOutbox(_ messages: [[String: Any]]) {
+    let pending = messages.filter { ["queued", "unconfirmed", "failed", "held"].contains($0["state"] as? String ?? "") }
+    let completed = messages.filter { ["accepted", "ignored"].contains($0["state"] as? String ?? "") }
+    UserDefaults.standard.set(pending + Array(completed.prefix(20)), forKey: outboxKey)
+    emit?("onState", state())
+  }
+
+  private func installation(_ delivery: [String: Any], matches session: WCSession) -> Bool {
+    delivery["installation"] as? String == session.watchDirectoryURL?.lastPathComponent
+  }
+
+  private func isSameTarget(_ left: [String: Any], _ right: [String: Any]) -> Bool {
+    left["accountKey"] as? String == right["accountKey"] as? String &&
+      left["kind"] as? String == right["kind"] as? String && left["id"] as? String == right["id"] as? String
+  }
+
+  private func sentAt(_ delivery: [String: Any]) -> Double { delivery["sentAt"] as? Double ?? 0 }
+
+  private func updateDelivery(_ id: String, _ state: String, from allowed: [String], attempt: String? = nil) {
+    guard let session else { return }
+    var messages = outbox()
+    guard let index = messages.firstIndex(where: { $0["deliveryId"] as? String == id && installation($0, matches: session) }),
+          let old = messages[index]["state"] as? String, old != state, allowed.contains(old),
+          attempt == nil || messages[index]["transferAttempt"] as? String == attempt else { return }
+    messages[index]["state"] = state
+    saveOutbox(messages)
+  }
+
   // MARK: Requests
 
   private func receive(_ message: [String: Any], reply: (([String: Any]) -> Void)?) {
     guard let type = message["t"] as? String else {
       reply?(["ok": false, "error": "unknown"])
+      return
+    }
+    if type == "watch.delivery", let id = message["deliveryId"] as? String,
+       let result = message["result"] as? String, ["accepted", "held", "ignored"].contains(result) {
+      updateDelivery(id, result, from: ["queued", "unconfirmed", "failed", "held"])
+      reply?(["ok": true])
       return
     }
     if type == "signIn.server" {
@@ -263,6 +334,15 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     queue.async { self.changed() }
+  }
+
+  func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
+    guard let id = userInfoTransfer.userInfo["deliveryId"] as? String,
+          let attempt = userInfoTransfer.userInfo["transferAttempt"] as? String else { return }
+    queue.async {
+      // A callback from a cancelled copy must not fail the newer transfer of the same item.
+      self.updateDelivery(id, error == nil ? "unconfirmed" : "failed", from: ["queued"], attempt: attempt)
+    }
   }
 }
 
