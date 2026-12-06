@@ -167,8 +167,8 @@ final class ByteCache: ByteSource {
       if have.contains(wanted) {
         return try readFile(wanted, into: buffer)
       }
-      // A stream of unknown length that has ended: the rest of what was asked does not exist.
-      if complete, total == nil || end > total! {
+      // Once the stream has completed, whatever is still missing will never arrive.
+      if complete {
         let available = have.end(of: offset).map { min($0, end) } ?? offset
         return available > offset ? try readFile(offset..<available, into: buffer) : 0
       }
@@ -234,10 +234,15 @@ final class ByteCache: ByteSource {
     have.insert(offset..<offset + Int64(data.count))
   }
 
+  private static func isRetryableStatus(_ status: Int) -> Bool {
+    status >= 500 || status == 408 || status == 429
+  }
+
   private func startSequential(from offset: Int64) {
     sequentialSerial += 1
     let serial = sequentialSerial
     var position = offset
+    var retryableError: EngineError?
     sequential = loader.load(url, from: offset, to: nil, handler: ByteLoadHandler(
       response: { [weak self] head in
         guard let self else { return false }
@@ -245,8 +250,13 @@ final class ByteCache: ByteSource {
         defer { self.condition.unlock() }
         guard serial == self.sequentialSerial, !self.cancelled else { return false }
         if head.status >= 400 {
-          // An answer, not a network failure: asking again would get the same one.
-          self.failure = EngineError.http(head.status)
+          let error = EngineError.http(head.status)
+          if Self.isRetryableStatus(head.status) {
+            retryableError = error
+          } else {
+            // An answer, not a network failure: asking again would get the same one.
+            self.failure = error
+          }
           self.condition.broadcast()
           return false
         }
@@ -278,8 +288,15 @@ final class ByteCache: ByteSource {
           if let failure = self.failure {
             // Refused by the server.
             outcome = .failure(EngineError.wrapping(failure))
+          } else if let retryableError {
+            self.sequentialFailed(retryableError)
+            if let failure = self.failure { outcome = .failure(EngineError.wrapping(failure)) }
           } else if let error {
             self.sequentialFailed(EngineError.wrapping(error))
+            if let failure = self.failure { outcome = .failure(EngineError.wrapping(failure)) }
+          } else if let total = self.total, total > 0, !self.have.contains(0..<total) {
+            // The connection closed cleanly without delivering every byte promised by Content-Length.
+            self.sequentialFailed(EngineError(message: "The stream ended early"))
             if let failure = self.failure { outcome = .failure(EngineError.wrapping(failure)) }
           } else {
             self.complete = true

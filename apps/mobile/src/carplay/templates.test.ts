@@ -158,10 +158,10 @@ describe('CarPlay browse templates', () => {
   });
 
   it('keeps download routes distinct from online routes', () => {
-    const route = { type: 'artist', id: 'artist', title: 'Artist', downloaded: true } as const;
+    const route = { type: 'album', id: 'album', title: 'Album', downloaded: true } as const;
     const result = downloadsPage([{ route, detail: '1 song' }], presentation, firstPage);
-    expect(result.actions['downloaded:artist:artist']).toEqual({ type: 'open', route });
-    expect(loadingPage(route).list).toMatchObject({ id: 'downloaded:artist:artist', loading: true });
+    expect(result.actions['downloaded:album:album']).toEqual({ type: 'open', route });
+    expect(loadingPage(route).list).toMatchObject({ id: 'downloaded:album:album', loading: true });
   });
 
   it('offers a retry only when the failure can be retried', () => {

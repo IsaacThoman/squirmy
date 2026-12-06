@@ -15,7 +15,8 @@ export type DetailLine = { text: string; spoken?: string; action?: { label: stri
  * does, with `details` (lines such as the format and the song count) under the facts.
  */
 export type AlbumMetadataProps = {
-  title: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
+  /** Left out where the page draws the title itself, such as over an artist's banner. */
+  title?: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
   beside?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
 };
 
@@ -46,7 +47,7 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
     }
   };
   return <View style={styles.metadata}>
-    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>
+    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" onPress={openArtist} hitSlop={8} style={({ pressed }) => pressed && styles.pressed}>
         <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>
@@ -67,8 +68,8 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   </View>;
 }
 
-// Sizes of the iOS large title and footnote styles. Centered under the cover: an artist's page,
-// and any page at accessibility text sizes.
+// Sizes of the iOS large title and footnote styles. Centered under the cover: any page at
+// accessibility text sizes.
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
   title: { color: colors.text, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },

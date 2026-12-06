@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@expo/ui": "~58.0.29",
+    "@react-native-masked-view/masked-view": "^0.3.2",
     "@squirmy/client-core": "0.0.0",
     "@squirmy/contracts": "0.0.0",
     "@tanstack/react-query": "^5.108.2",

@@ -12,12 +12,11 @@ import { useRealtime } from '../data/realtime';
 import { playbackRequest } from '../player/engine';
 import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
-import { artistDownload } from './artist';
 import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
-  albumCollectionId, artistCollectionId, canPlay, collectionMark, likedId, markKey, playlistCollectionId, savedLimit, tileDownloadId,
+  albumCollectionId, canPlay, collectionMark, likedId, markKey, playlistCollectionId, savedLimit, tileDownloadId,
   type CollectionDownload, type CollectionKind, type DownloadMark, type TrackDownload,
 } from './model';
 import { useShownSubscription } from '../screenVisibility';
@@ -63,7 +62,6 @@ function source(current: () => Api, serverUrl: string): DownloadSource {
         const album = await current().catalog.album(id);
         return { album, tracks: album.discs.flatMap(disc => disc.tracks) };
       }
-      if (kind === 'artist') return artistDownload(current().catalog, id);
       if (kind === 'playlist') {
         const playlist = await current().userdata.playlist(id);
         return { playlist, tracks: playlist.items.map(item => item.track) };
@@ -159,7 +157,6 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     manager?.setOptions({ canFetch: fetches, viewer });
-    void manager?.syncKinds(['artist']);
   }, [manager, fetches, viewer]);
 
   // Coming back online re-reads everything at most every few minutes: a phone on a weak
@@ -190,7 +187,6 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
         if (root === 'track' && typeof id === 'string' && manager.awaits(id)) arrived.add(id);
         // A like made here changes which songs are liked, not what a playlist or album holds.
         if (root === 'likes' && manager.collectionRow(likedId)) kinds.add('liked');
-        if ((root === 'library' && id !== 'items') || root === 'album' || root === 'artist') kinds.add('artist');
         if (own) continue;
         if (root === 'playlists') kinds.add('playlist');
         if (root === 'library' || (root === 'album' && typeof id === 'string' && manager.collectionRow(albumCollectionId(id)))) kinds.add('album');
@@ -349,15 +345,6 @@ export function useDownloadedAlbum(id: string): AlbumDetail | null {
   }, [id, manager, version]);
 }
 
-/** The artist's saved header and tracks, available even if its page has left the browse cache. */
-export function useDownloadedArtist(id: string) {
-  const manager = useDownloadManager();
-  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(artistCollectionId(id)));
-  const version = useFilesVersion(manager);
-  return useMemo(() => row?.artist && manager ? { artist: row.artist, tracks: manager.collectionTracks(row.id).filter(track => manager.isDownloaded(track.id)) } : null,
-    [manager, row, version]);
-}
-
 /** A playlist as last downloaded. Its items are keyed by track, so it is shown read-only. */
 export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
   const manager = useDownloadManager();
@@ -411,7 +398,6 @@ export function useDownloadActions() {
         artworks: album.artwork ? [album.artwork] : [], album: summary,
       }, discs.flatMap(disc => disc.tracks));
     },
-    artist: async (id: string) => await manager?.addArtist(id) ?? false,
     playlist: (playlist: PlaylistDetail) => {
       const { items, ...summary } = playlist;
       manager?.addCollection({

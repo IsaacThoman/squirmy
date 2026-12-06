@@ -1,4 +1,4 @@
-import type { NormalizationMode, PlaybackDescriptor, SignalReport, StreamProfile, TranscodeReason } from '@squirmy/contracts'
+import type { AudioTier, NormalizationMode, PlaybackDescriptor, SignalReport, StreamProfile, TranscodeReason } from '@squirmy/contracts'
 import { formatBytes } from './format.js'
 import { REFERENCE_LUFS, type AppliedGain } from './normalization.js'
 
@@ -26,7 +26,17 @@ export function audioQualityLabel(quality: AudioQuality): string {
  */
 export type AudioFormat = { label: string; accessibilityLabel: string }
 
-type FormatFacts = { codec: string; lossless: boolean; bitrate: number | null }
+type FormatFacts = { codec: string; lossless: boolean; bitrate: number | null; channels?: number | null; tier?: AudioTier | null }
+
+const eac3Codecs = new Set(['eac3', 'e-ac-3', 'ec-3', 'ec3'])
+
+/** True for multichannel Dolby Digital Plus (E-AC-3), the format of Dolby Atmos files. */
+export function isDolbyAtmos(facts: { codec?: string | null; channels?: number | null; tier?: AudioTier | null } | null | undefined): boolean {
+  if (!facts) return false
+  if (facts.tier === 'dolby_atmos') return true
+  const codec = facts.codec?.trim().toLowerCase()
+  return Boolean(codec && eac3Codecs.has(codec) && (facts.channels ?? 0) > 2)
+}
 
 // Shorter than `codecLabel`'s names: the pill is small.
 const pillCodecs: Record<string, string> = { alac: 'ALAC', vorbis: 'Vorbis' }
@@ -49,6 +59,7 @@ export function bitrateStep(bitsPerSecond: number): number {
 export function audioFormat(facts: FormatFacts | null | undefined): AudioFormat | null {
   const codec = facts?.codec.trim().toLowerCase()
   if (!facts || !codec) return null
+  if (isDolbyAtmos(facts)) return { label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' }
   const name = pillCodecs[codec] ?? codecLabel(codec)
   if (facts.lossless) {
     const spoken = codecLabel(codec)
@@ -63,8 +74,10 @@ export function audioFormat(facts: FormatFacts | null | undefined): AudioFormat 
  * The pill for what is playing: what reaches the device, after any transcode, so a FLAC file
  * played as AAC says "AAC 256kbps".
  */
-export function streamFormat(signal: Pick<SignalReport, 'delivery'> | null | undefined): AudioFormat | null {
-  return audioFormat(signal?.delivery)
+export function streamFormat(signal: (Pick<SignalReport, 'delivery'> & Partial<Pick<SignalReport, 'source'>>) | null | undefined): AudioFormat | null {
+  if (!signal) return null
+  const channels = signal.delivery.channels ?? (!signal.delivery.transcoded ? signal.source?.channels : undefined)
+  return audioFormat({ ...signal.delivery, channels })
 }
 
 /**
@@ -91,6 +104,7 @@ export function signalReport(
       bitrate: descriptor.bitrate,
       sampleRate: descriptor.sampleRate,
       bitDepth: descriptor.bitDepth,
+      channels: descriptor.transcoded ? (descriptor.source.channels === 1 ? 1 : 2) : descriptor.source.channels,
       reason: descriptor.transcoded ? descriptor.transcodeReason : null,
       local,
     },
@@ -108,7 +122,7 @@ export function signalReport(
 const tenths = (value: number) => Math.round(value * 10) / 10
 
 const codecNames: Record<string, string> = {
-  flac: 'FLAC', alac: 'Apple Lossless', aac: 'AAC', mp3: 'MP3', opus: 'Opus', vorbis: 'Ogg Vorbis', wav: 'WAV', aiff: 'AIFF',
+  flac: 'FLAC', alac: 'Apple Lossless', aac: 'AAC', mp3: 'MP3', opus: 'Opus', vorbis: 'Ogg Vorbis', wav: 'WAV', aiff: 'AIFF', eac3: 'E-AC-3', ac3: 'AC-3',
 }
 
 /** `flac` → `FLAC`, `alac` → `Apple Lossless`; anything else in capitals. */
@@ -169,10 +183,13 @@ export function signalSections(signal: SignalReport): TrackInfoSection[] {
   const sections: TrackInfoSection[] = []
   if (source) {
     const quality = audioQualityOf(source)
+    const formatValue = isDolbyAtmos(source)
+      ? `Dolby Atmos · ${codecLabel(source.codec)}`
+      : quality ? `${codecLabel(source.codec)} · ${audioQualityLabel(quality)}` : codecLabel(source.codec)
     sections.push({
       title: 'File',
       rows: compact([
-        { label: 'Format', value: quality ? `${codecLabel(source.codec)} · ${audioQualityLabel(quality)}` : codecLabel(source.codec) },
+        { label: 'Format', value: formatValue },
         source.sampleRate ? { label: 'Sample rate', value: formatSampleRate(source.sampleRate) } : null,
         source.bitDepth ? { label: 'Bit depth', value: `${source.bitDepth}-bit` } : null,
         source.bitrate ? { label: 'Bitrate', value: formatBitrate(source.bitrate) } : null,
