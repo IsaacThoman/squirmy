@@ -79,7 +79,7 @@ For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the
 `TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
 
 `UITests/PlayerSystemUITests.swift` takes the same server variables and covers Playing Next (shuffle, repeat,
-autoplay, Remove, Play Next, Clear, jumping to a row, Undo on a removal's toast), pinning the playing album from the
+autoplay, Remove, Play next, Clear, jumping to a row, Undo on a removal's toast), pinning the playing album from the
 Now Playing menu (`TEST_RUNNER_SQUIRMY_LIBRARY_ALBUM`, default Pale Fruit), lyrics (a line, tapping one, the Now button), settings
 (a switch, signing out) and signing in with a pairing code that the test approves over the API. With
 `TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
@@ -111,13 +111,20 @@ What simulators do not do as devices do:
   system believes suspended, and `filecoordinationd` kills it (`launchd_sim` logs who sent the signal). The next
   message from the watch launches it again in the background. To keep it running there, have it playing.
 
+`UITests/NowPlayingLayoutUITests.swift` takes the same server variables and checks Now Playing's layout on the
+simulator's watch size: no device chip while the watch plays, a cover at least 45 % of the width (60 % at rest) with
+the title and a toast clear of it, the seek control's value, a tap on the clock's band waking the resting player, and
+the "…" menu's labels on one line. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text
+size.
+
 `UITests/TourUITests.swift` screenshots every screen and state for design review, only when
 `TEST_RUNNER_SQUIRMY_SHOTS=<folder>` is set (see the file for its other variables). Toolbar buttons with a lone
 symbol (the close buttons) take the symbol's name as their identifier on watchOS, so tests find those by label
 ("Close").
 
 `UITests/PlayerSystemTourUITests.swift` does the same for Playing Next, the output page, lyrics, settings,
-onboarding and Now Playing's Always On and volume states. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>`
+onboarding, a detail page's toast, and Now Playing awake, at rest, with its menu, a toast, a lost device, in Always On
+and with the volume. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>`
 draws it at another text size and `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=queue,devices,…` takes only some parts.
 
 `UITests/FlowUITests.swift` walks whole flows as a person would, for screen recordings: only when
@@ -134,7 +141,7 @@ The simulator delivers `rotateDigitalCrown` a few seconds late: swipe where a te
 
 ## Test hooks (DEBUG builds only)
 
-Launch environment variables, read by `App/Core/TestHooks.swift`:
+Launch environment variables, read by `App/Core/TestHooks.swift` (the last two by `LostOutput.swift` and `Toast.swift`):
 
 | Variable | Effect |
 |---|---|
@@ -149,6 +156,8 @@ Launch environment variables, read by `App/Core/TestHooks.swift`:
 | `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says if it failed, then `SQUIRMY_ROUTE` comes back on top |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
 | `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
+| `SQUIRMY_LOST_OUTPUT=<name>` | Now Playing shows that device as disconnected, with Try again and Play here |
+| `SQUIRMY_SLOW_TOASTS=1` | toasts stay four times as long, for tests that measure or screenshot one |
 
 With `simctl`, prefix them with `SIMCTL_CHILD_`. With XCUITest, set them in `launchEnvironment`.
 

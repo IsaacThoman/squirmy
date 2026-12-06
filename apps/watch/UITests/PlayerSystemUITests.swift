@@ -134,10 +134,11 @@ final class PlayerSystemUITests: XCTestCase {
     var labels: [String] = []
     for round in 0..<2 {
       let pin = app.buttons["menu-pin"]
+      // Straight after the toast: the player rests no sooner than eight seconds after one, so
+      // the button is there for the first tap.
+      XCTAssertTrue(more.exists && more.isHittable, "the player rested under the toast")
       more.tap()
-      // Once in seven runs a tap as the toast left did not open the menu: tap again rather than fail on it.
-      if !app.buttons["menu-output"].waitForExistence(timeout: 6) { more.tap() }
-      XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
+      XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10), "the tap after the toast did not open the menu")
       // Short drags: the simulator turns the crown seconds late.
       // Clear of the close button and the clock, whose bar takes taps over it.
       for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.minY > 50 && pin.frame.maxY < app.frame.maxY - 20) {
@@ -157,6 +158,27 @@ final class PlayerSystemUITests: XCTestCase {
     }
     // The second round undid the first.
     XCTAssertNotEqual(labels[0].hasPrefix("Unpin"), labels[1].hasPrefix("Unpin"), "\(labels)")
+  }
+
+  /// An album page's "…" menu offers the opposite of the heart change it just made, though the
+  /// page has not reloaded, and making that change puts the album back as it was.
+  @MainActor func testAlbumMenuKnowsItsHeartChanged() throws {
+    let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
+    let app = signedIn(route: "album/\(album)")
+    let more = app.buttons["pageMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    var labels: [String] = []
+    for _ in 0..<2 {
+      XCTAssertTrue(waitUntil(10) { more.exists && more.isHittable }, "the page's … did not come back")
+      more.tap()
+      let heart = app.buttons["menu-heart"].firstMatch
+      XCTAssertTrue(heart.waitForExistence(timeout: 10), "no heart on the album's menu")
+      labels.append(heart.label)
+      heart.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 10), "no toast")
+      toastGone(app)
+    }
+    XCTAssertNotEqual(labels[0].hasPrefix("Save"), labels[1].hasPrefix("Save"), "the menu offered the same change twice: \(labels)")
   }
 
   /// The toggles, playing a song next, clearing the queue, removing a song and jumping to one.
@@ -212,8 +234,8 @@ final class PlayerSystemUITests: XCTestCase {
     let third = row(app, "upNext", 2)
     let title = third.label
     third.swipeLeft()
-    let playNext = app.buttons["Play Next"]
-    XCTAssertTrue(playNext.waitForExistence(timeout: 5), "no Play Next swipe action")
+    let playNext = app.buttons["Play next"]
+    XCTAssertTrue(playNext.waitForExistence(timeout: 5), "no Play next swipe action")
     playNext.tap()
     let queued = row(app, "manual", 0)
     XCTAssertTrue(queued.waitForExistence(timeout: 10), "the song did not move up")
