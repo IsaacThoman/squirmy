@@ -246,6 +246,7 @@ describe('the artist page', () => {
     const { fake } = await renderPage(artist => artist)
     await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Block artist' }))
     await waitFor(() => expect(fake.api.userdata.blockArtist).toHaveBeenCalledWith(id))
   })

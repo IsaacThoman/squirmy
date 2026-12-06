@@ -132,9 +132,9 @@ const homeSongsHref = (sectionId: string) => `/home/${encodeURIComponent(section
  * plays the whole list from that song, under the row's name, as its page does.
  */
 function TrackSection({ section }: { section: Extract<HomeSection, { kind: 'tracks' }> }) {
-  const { id, title, tracks } = section
+  const { id, title, tracks, mix } = section
   const controls = usePlayerControls()
-  const context = useMemo(() => ({ type: 'other', id, title }) as const, [id, title])
+  const context = useMemo(() => (mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title }), [id, mix, title])
   const shown = useMemo(() => tracks.slice(0, HOME_SONG_LIMIT), [tracks])
   const actions = useTrackActions(shown, context, {
     onPlay: index => controls.playTracks(tracks, index, context),
@@ -142,7 +142,7 @@ function TrackSection({ section }: { section: Extract<HomeSection, { kind: 'trac
   })
   return (
     <section aria-label={title}>
-      <SectionHeader title={title} href={tracks.length > HOME_SONG_LIMIT ? homeSongsHref(id) : undefined} />
+      <SectionHeader title={title} href={tracks.length > HOME_SONG_LIMIT || Boolean(mix) ? homeSongsHref(id) : undefined} />
       <div className="-mx-2"><TrackList label={title} tracks={shown} variant="compact" header={false} {...actions} /></div>
     </section>
   )

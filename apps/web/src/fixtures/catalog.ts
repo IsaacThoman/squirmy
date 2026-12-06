@@ -423,6 +423,7 @@ const similarMixes: MixDetail[] = [
   mix(4, 'Similar to Blue Hour', ['night-swimming', 'static-bloom', 'amber', 'passing-glass'], { type: 'album', id: album('blue-hour').id }),
   mix(5, 'Similar to Amber', ['amber', 'after-the-rain', 'night-swimming'], { type: 'track', id: track('amber').id }),
   mix(6, 'Similar to Slow Motion', ['amber', 'night-swimming', 'static-bloom'], { type: 'album', id: album('slow-motion').id }),
+  mix(7, `Similar to ${artists[0]!.name}`, ['night-swimming', 'static-bloom', 'amber', 'blue-in-the-dark'], { type: 'artist', id: artists[0]!.id }),
 ]
 
 export function similarMixDetail(type: MixSeed['type'], id: string) {
