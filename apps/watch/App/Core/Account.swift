@@ -27,6 +27,8 @@ enum SignInMethod: String, Codable, Sendable {
 
 /// The watch's own device identity: one id for its life, a name the user recognises.
 struct DeviceIdentity {
+  static let localName = "This Watch"
+
   static var id: String {
     let defaults = UserDefaults.standard
     if let id = defaults.string(forKey: "deviceId") { return id }

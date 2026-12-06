@@ -34,7 +34,7 @@ final class PlayerSystemTourUITests: XCTestCase {
     if wants("queue") {
       let album = try firstAlbum()
       let app = launch("queue", intent: "play:album:\(album)")
-      _ = app.buttons["queue-upNext-0"].waitForExistence(timeout: 30)
+      _ = app.buttons["queue-history"].firstMatch.waitForExistence(timeout: 10)
       pause(2.5)
       shot("queue")
       XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
@@ -117,7 +117,7 @@ final class PlayerSystemTourUITests: XCTestCase {
           shot("player-remote-turn")
           // Back to the watch.
           let back = launch("devices")
-          let watch = back.buttons["device-This Apple Watch"]
+          let watch = back.buttons["device-This Watch"]
           for _ in 0..<4 where !(watch.waitForExistence(timeout: 3) && watch.isHittable) { back.swipeUp() }
           if watch.exists { watch.tap() }
           pause(3)

@@ -24,6 +24,9 @@ final class PlaybackService {
   var onNoRoute: (() -> Void)?
 
   private var sessionActive = false
+  private var activating: Task<Bool, Never>?
+  private var deactivating: Task<Void, Never>?
+  private var activationGeneration = 0
   private var pausedByInterruption = false
   private var shownArtworkId: String?
   private var cancellables: [Cancellable] = []
@@ -77,19 +80,39 @@ final class PlaybackService {
   /// Activates the session before sound starts. On a watch this may show the route picker.
   func activate() async -> Bool {
     if sessionActive { return true }
-    configureSession()
-    do {
-      sessionActive = try await AVAudioSession.sharedInstance().activate(options: [])
-    } catch {
-      sessionActive = false
+    if let activating { return await activating.value }
+    let generation = activationGeneration
+    let previous = deactivating
+    let task = Task { @MainActor [weak self] in
+      await previous?.value
+      guard let self, self.activationGeneration == generation else { return false }
+      let active = (try? await AVAudioSession.sharedInstance().activate(options: [])) ?? false
+      guard self.activationGeneration == generation else { return false }
+      self.sessionActive = active
+      self.activating = nil
+      return active
     }
-    return sessionActive
+    activating = task
+    return await task.value
   }
 
   private func deactivate() {
-    guard sessionActive else { return }
+    guard sessionActive || activating != nil else { return }
     sessionActive = false
-    try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    activationGeneration += 1
+    let pendingActivation = activating
+    activating = nil
+    deactivating = Task {
+      _ = await pendingActivation?.value
+      if #available(watchOS 27.0, *) {
+        _ = try? await AVAudioSession.sharedInstance().deactivate(options: [.notifyOthersOnDeactivation])
+      } else {
+        // Older watchOS releases only expose the blocking deactivation API.
+        await Task.detached(priority: .userInitiated) {
+          try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }.value
+      }
+    }
   }
 
   private func observeSystem() {

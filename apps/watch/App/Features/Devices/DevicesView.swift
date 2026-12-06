@@ -3,24 +3,53 @@ import SwiftUI
 struct DevicesView: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
-  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var output = AudioOutput.shared
   @State private var moving: DeviceTarget?
-  @State private var previousOutput: DeviceInfo?
-  @State private var previousActiveId: String?
-  @State private var failure: (target: DeviceTarget, message: String)?
+  @State private var moveTask: Task<Void, Never>?
+  @State private var failure: (target: DeviceTarget, message: String, resume: Bool)?
   @State private var visible = false
   @AccessibilityFocusState private var failureFocused: Bool
 
   var body: some View {
-    let activeId = moving == nil ? app.snapshot.session.activeDeviceId : previousActiveId
-    let remote = moving == nil ? (app.remoteDevice ?? app.snapshot.away?.device) : previousOutput
+    let activeId = app.snapshot.session.activeDeviceId
+    let remote = app.remoteDevice ?? app.snapshot.away?.device
     let devices = targets(excluding: activeId ?? app.deviceId)
     ScrollViewReader { scroll in
       ScrollView {
-        VStack(alignment: .leading, spacing: ScreenSize.isCompact ? 3 : 5) {
-          CurrentOutputRow(output: output, remote: remote, activeId: activeId, moving: moving != nil)
+        LazyVStack(alignment: .leading, spacing: ScreenSize.isCompact ? 4 : 6) {
+          if let moving {
+            VStack(alignment: .leading, spacing: 4) {
+              Label(moving.needsWaking ? "Opening \(moving.name)…" : "Connecting to \(moving.name)…", systemImage: "arrow.trianglehead.swap")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondary)
+                .accessibilityIdentifier("devices-moving")
+              Button("Cancel") { moveTask?.cancel() }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("devices-cancel")
+            }
+            .padding(.horizontal, 8)
+            .id("devices-progress")
+          }
+          CurrentOutputRow(remote: remote, activeId: activeId)
             .id("devices-top")
+          if let lost = app.disconnectedOutput {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("\(lost.name) disconnected").font(.footnote)
+                .accessibilityIdentifier("devices-disconnected")
+              Button("Play here") {
+                pick(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch), resume: true)
+              }
+              .buttonStyle(.glass)
+              .accessibilityIdentifier("devices-play-here")
+              Button("Try again") {
+                pick(DeviceTarget(id: lost.id, name: lost.name, kind: lost.kind), resume: true)
+              }
+              .buttonStyle(.glass)
+              .accessibilityIdentifier("devices-reconnect")
+            }
+            .padding(.horizontal, 8)
+            .disabled(moving != nil)
+          }
           if let failure {
             VStack(alignment: .leading, spacing: 5) {
               Text(failure.message)
@@ -28,17 +57,11 @@ struct DevicesView: View {
                 .foregroundStyle(Theme.text)
                 .accessibilityFocused($failureFocused)
                 .accessibilityIdentifier("devices-failure")
-              Button("Try Again") { pick(failure.target) }
+              Button("Try again") { pick(failure.target, resume: failure.resume) }
                 .buttonStyle(.glass)
                 .accessibilityHint("Tries moving playback to \(failure.target.name)")
                 .accessibilityIdentifier("devices-retry")
             }
-          }
-          if let moving {
-            Label(moving.needsWaking ? "Opening \(moving.name)…" : "Connecting to \(moving.name)…", systemImage: "arrow.trianglehead.swap")
-              .font(.footnote)
-              .foregroundStyle(Theme.secondary)
-              .accessibilityIdentifier("devices-moving")
           }
           if !devices.isEmpty {
             section("Squirmy Connect")
@@ -52,7 +75,7 @@ struct DevicesView: View {
               .padding(.vertical, 3)
           }
           if let remote, app.snapshot.away?.id != remote.id {
-            section("Connect Volume")
+            section("Connect volume")
             DeviceVolume(device: remote).disabled(moving != nil)
           }
           section("Bluetooth")
@@ -60,6 +83,9 @@ struct DevicesView: View {
         }
         .padding(.horizontal, 3)
         .padding(.bottom, 8)
+      }
+      .onChange(of: moving?.id) { _, id in
+        scroll.scrollTo(id == nil ? "devices-top" : "devices-progress", anchor: .top)
       }
       .onChange(of: failure?.message) { _, message in
         guard message != nil else { return }
@@ -72,7 +98,10 @@ struct DevicesView: View {
       visible = true
       app.session?.prepareTakeover()
     }
-    .onDisappear { visible = false }
+    .onDisappear {
+      visible = false
+      moveTask?.cancel()
+    }
     .accessibilityIdentifier("devices")
   }
 
@@ -90,13 +119,13 @@ struct DevicesView: View {
     guard !snapshot.detached else { return [] }
     var targets: [DeviceTarget] = []
     if active != app.deviceId {
-      targets.append(DeviceTarget(id: app.deviceId, name: "This Apple Watch", kind: .watch))
+      targets.append(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch))
     }
     if let phone = wakeablePhone(snapshot), phone.id != active { targets.append(phone) }
     let others = snapshot.devices
-      .filter { $0.id != app.deviceId && $0.id != active && ($0.canPlay || $0.detached != nil) }
+      .filter { $0.id != app.deviceId && $0.id != active }
       .sorted { ($0.detached != nil ? 1 : 0, $0.name.localizedLowercase, $0.id) < ($1.detached != nil ? 1 : 0, $1.name.localizedLowercase, $1.id) }
-    targets += others.map { DeviceTarget(id: $0.id, name: $0.name, kind: $0.kind, detached: $0.detached) }
+    targets += others.map { DeviceTarget(id: $0.id, name: $0.name, kind: $0.kind, canPlay: $0.canPlay, detached: $0.detached) }
     return targets
   }
 
@@ -109,84 +138,59 @@ struct DevicesView: View {
   }
 
   @ViewBuilder private func targetRow(_ device: DeviceTarget) -> some View {
-    if let detached = device.detached {
-      row(device, detail: detached.playing ? "Separate playback · unavailable" : "Separate session · unavailable")
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("device-\(device.name)")
-    } else {
+    let detached = device.detached
+    let track = detached?.trackId.flatMap { app.tracks?.summary($0, detached?.albumId) }
+    let detail = if let track { track.title }
+      else if detached?.playing == true { "Playing separately" }
+      else if detached?.trackId != nil { "Paused" }
+      else if device.needsWaking { "Open on iPhone" }
+      else if device.canPlay || detached != nil { "Idle" }
+      else { "Remote only" }
+    if device.canPlay && detached == nil {
       Button { pick(device) } label: {
-        row(device, detail: nil)
+        DeviceCard(name: device.name, kind: device.kind, detail: detail, artwork: nil)
       }
       .buttonStyle(PlainRowStyle())
       .disabled(moving != nil || app.isOffline)
       .accessibilityLabel(device.name)
+      .accessibilityValue(detail)
       .accessibilityHint("Moves playback to this device")
       .accessibilityIdentifier("device-\(device.name)")
+    } else {
+      DeviceCard(name: device.name, kind: device.kind, detail: detail, artwork: track?.album?.artwork)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("device-\(device.name)")
     }
   }
 
-  private func row(_ device: DeviceTarget, detail: String?) -> some View {
-    HStack(spacing: 7) {
-      Image(systemName: deviceKindSymbol(device.kind))
-        .font(.callout)
-        .foregroundStyle(Theme.accent)
-        .frame(width: 20)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(device.id == app.deviceId ? "This Watch" : device.name)
-          .font(.footnote.weight(.semibold))
-          .deviceNameFit(device.id == app.deviceId ? "This Watch" : device.name, typeSize)
-          .fixedSize(horizontal: false, vertical: true)
-        if let detail {
-          Text(detail)
-            .font(.caption2)
-            .foregroundStyle(Theme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      if moving?.id == device.id {
-        ProgressView().controlSize(.mini).accessibilityHidden(true)
-      } else if detail == nil {
-        Image(systemName: "chevron.right")
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(Theme.secondary)
-          .accessibilityHidden(true)
-      }
-    }
-    .foregroundStyle(Theme.text)
-    .padding(.horizontal, 9)
-    .padding(.vertical, 4)
-    .frame(minHeight: 40)
-    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Theme.rowRadius))
-    .contentShape(.rect(cornerRadius: Theme.rowRadius))
-  }
-
-  private func pick(_ target: DeviceTarget) {
+  private func pick(_ target: DeviceTarget, resume: Bool = false) {
     guard moving == nil else { return }
     failure = nil
-    previousOutput = app.remoteDevice ?? app.snapshot.away?.device
-    previousActiveId = app.snapshot.session.activeDeviceId
     moving = target
     Haptics.tap()
-    Task {
+    moveTask = Task {
       let wake = target.needsWaking && !app.snapshot.devices.contains { $0.id == target.id }
-      let result = if wake { await app.playOnPhone() } else { await app.transfer(to: target.id) }
+      let result: SessionMoveResult
+      if resume {
+        result = if target.id == app.deviceId { await app.playHereAfterDisconnect() } else { await app.retryDisconnectedOutput() }
+      } else {
+        result = if wake { await app.playOnPhone() } else { await app.transfer(to: target.id) }
+      }
       moving = nil
-      previousOutput = nil
-      previousActiveId = nil
+      moveTask = nil
       guard visible else { return }
       switch result {
       case .ok:
         Haptics.success()
-        let name = target.id == app.deviceId ? "this watch" : target.name
         let session = app.snapshot.session
         let verb = session.playing && !session.stalled ? "Playing on" : "Moved to"
-        app.notice = Notice("\(verb) \(name)", kind: .success, symbol: deviceKindSymbol(target.kind))
+        app.notice = Notice("\(verb) \(target.name)", kind: .success, symbol: deviceKindSymbol(target.kind))
         navigator.dismissSheet()
+      case .failed("cancelled"):
+        break
       case .failed(let reason):
         Haptics.failure()
-        failure = (target, failureMessage(reason, target: target))
+        failure = (target, failureMessage(reason, target: target), resume)
       }
     }
   }
@@ -195,6 +199,7 @@ struct DevicesView: View {
     switch reason {
     case "phone_unreachable": "Open Squirmy on your iPhone and try again."
     case "device_unavailable", "receiver_disconnected": "\(target.name) is unavailable. Open Squirmy there and try again."
+    case "receiver_unsupported": "Update Squirmy on \(target.name) and try again."
     case "receiver_failed": "\(target.name) couldn’t start playback."
     case "receiver_timeout": "\(target.name) took too long to get ready."
     case "offline", "disconnected": "Connect to your server and try again."
@@ -211,51 +216,67 @@ private struct DeviceTarget: Identifiable {
   let name: String
   let kind: DeviceKind
   var needsWaking = false
+  var canPlay = true
   var detached: DeviceInfo.Detached?
 }
 
 private struct CurrentOutputRow: View {
-  let output: AudioOutput
   let remote: DeviceInfo?
   let activeId: String?
-  let moving: Bool
   @Environment(AppModel.self) private var app
-  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let session = app.snapshot.session
-    let remoteAway = activeId != nil && activeId != app.deviceId && remote == nil
-    let name = remote?.name ?? (remoteAway ? "Connect device" : output.name)
-    let symbol = remote.map { deviceKindSymbol($0.kind) } ?? (remoteAway ? "wifi.slash" : output.symbol)
-    let state = moving || session.current == nil || activeId == nil ? "Current output" :
-      app.snapshot.away?.id == activeId ? "Reconnecting" : !session.playing ? "Paused" : session.stalled ? "Loading" : "Playing"
-    HStack(spacing: 7) {
-      Image(systemName: symbol)
-        .font(.callout)
-        .frame(width: 20)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(name)
-          .font(.footnote.weight(.semibold))
-          .deviceNameFit(name, typeSize)
-          .fixedSize(horizontal: false, vertical: true)
-        Text(state).font(.caption2).foregroundStyle(Theme.secondary)
+    let name = remote?.name ?? app.disconnectedOutput?.name ?? DeviceIdentity.localName
+    let kind = remote?.kind ?? app.disconnectedOutput?.kind ?? .watch
+    let state = app.disconnectedOutput != nil ? "Disconnected" : activeId == nil ? "Current output" :
+      app.snapshot.away != nil ? "Disconnected" : !session.playing ? "Paused" : session.stalled ? "Loading" : "Playing"
+    let track = activeId == nil ? nil : session.current.flatMap { app.summary(of: $0) }
+    DeviceCard(name: name, kind: kind, detail: track?.title ?? state, artwork: track?.album?.artwork, selected: true)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(state == "Current output" ? "Current output, \(name)" : "\(state) on \(name)")
+      .accessibilityValue(track?.title ?? "")
+      .accessibilityAddTraits(.isSelected)
+      .accessibilityIdentifier("devices-current")
+  }
+}
+
+private struct DeviceCard: View {
+  let name: String
+  let kind: DeviceKind
+  let detail: String
+  let artwork: Artwork?
+  var selected = false
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let palette = artwork.map { ArtworkPalette.of($0) }
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(alignment: .top) {
+        CoverView(artwork: artwork, points: 31, cornerRadius: 5)
+          .frame(width: 31, height: 31)
+        Spacer(minLength: 4)
+        Image(systemName: deviceKindSymbol(kind)).foregroundStyle(palette?.tint ?? Theme.accent)
+        if selected {
+          Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+        }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      Image(systemName: "checkmark")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(Theme.accent)
-        .accessibilityHidden(true)
+      .font(.footnote.weight(.semibold))
+      .accessibilityHidden(true)
+      Text(name)
+        .font(.footnote.weight(.semibold))
+        .deviceNameFit(name, typeSize)
+        .fixedSize(horizontal: false, vertical: true)
+      Text(detail)
+        .font(.caption2)
+        .foregroundStyle(Theme.secondary)
+        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
     }
     .foregroundStyle(Theme.text)
-    .padding(.horizontal, 9)
-    .padding(.vertical, 4)
-    .frame(minHeight: 42)
-    .glassEffect(.regular.tint(.white.opacity(0.08)), in: RoundedRectangle(cornerRadius: Theme.rowRadius))
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(state == "Current output" ? "Current output, \(name)" : "\(state) on \(name)")
-    .accessibilityAddTraits(.isSelected)
-    .accessibilityIdentifier("devices-current")
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .glassEffect(.regular.tint((palette?.glass ?? .white).opacity(selected ? 0.2 : 0.08)), in: RoundedRectangle(cornerRadius: Theme.rowRadius))
+    .contentShape(.rect(cornerRadius: Theme.rowRadius))
   }
 }
 
@@ -283,7 +304,7 @@ private struct ChooseHeadphonesButton: View {
     // A capsule of its own width in the middle, as the system's "Connect a Device" is.
     .frame(maxWidth: .infinity)
     .disabled(working)
-    .accessibilityValue(output.hasHeadphones ? output.name : "Apple Watch speaker")
+    .accessibilityValue(output.hasHeadphones ? output.name : DeviceIdentity.localName + " speaker")
     .accessibilityIdentifier("devices-headphones")
     if showSettingsHelp {
       Text("Choose an audio device in Bluetooth settings on this watch.")
@@ -345,7 +366,7 @@ private struct DeviceVolume: View {
     .animation(Motion.fade, value: crown)
     .focusable()
     .focused($crown)
-    .digitalCrownRotation(Binding(get: { level }, set: set), from: 0, through: 1, by: 0.02, sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+    .digitalCrownRotation(Binding(get: { level }, set: set), from: 0, through: 1, by: 0.01, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Volume of \(device.name)")
     .accessibilityValue("\(Int((level * 100).rounded())) percent")
@@ -362,7 +383,7 @@ private struct DeviceVolume: View {
     }
     .onChange(of: app.volume(of: device.id)) { _, value in
       // Another device moved it.
-      if abs(value - level) > 0.02 { level = value }
+      if abs(value - level) > 0.005 { level = value }
     }
     .onDisappear { release?.cancel() }
   }
@@ -383,7 +404,7 @@ private struct DeviceVolume: View {
   }
 
   private func set(_ value: Double) {
-    let next = min(1, max(0, (value * 50).rounded() / 50))
+    let next = min(1, max(0, (value * 100).rounded() / 100))
     guard next != level else { return }
     withAnimation(Motion.snappy(reduceMotion)) { level = next }
     app.setVolume(next, of: device.id)

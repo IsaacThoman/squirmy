@@ -87,7 +87,7 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(queue.exists && queue.isHittable, "a swipe to the right chose Up next")
     let output = app.buttons["menu-output"]
     output.tap()
-    let watch = app.buttons["device-This Apple Watch"]
+    let watch = app.buttons["device-This Watch"]
     let current = app.descendants(matching: .any)["devices-current"]
     XCTAssertTrue(current.waitForExistence(timeout: 10), "no output page")
     let before = current.label
@@ -245,7 +245,7 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(start.waitForExistence(timeout: 30))
     // Start from the watch.
     if start.label == "Playing on \(name)" {
-      move(app, to: "This Apple Watch")
+      move(app, to: "This Watch")
       app = signedIn(route: "devices")
     }
     move(app, to: name)
@@ -257,7 +257,7 @@ final class PlayerSystemUITests: XCTestCase {
     // The device's volume shows while it plays.
     XCTAssertTrue(back.descendants(matching: .any)["devices-volume"].exists, "no volume for \(name)")
 
-    move(back, to: "This Apple Watch")
+    move(back, to: "This Watch")
     let again = signedIn(route: "devices")
     let here = again.descendants(matching: .any)["devices-current"]
     XCTAssertTrue(here.waitForExistence(timeout: 20))

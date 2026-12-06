@@ -1608,7 +1608,7 @@ describe('SessionClient detaching', () => {
     expect(await player.client.detach()).toEqual({ ok: false, error: 'offline' })
     await player.settle()
     expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: true })
-    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false }])
+    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false, prepareHandoff: true }])
     expect(await player.client.attach()).toEqual({ ok: true })
 
     const remote = setup({ canPlay: false })

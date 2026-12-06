@@ -3,7 +3,7 @@ import { applyQueueOps, positionAt } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, QUEUE_LIMIT,
   type ClientToServerEvents, type CommandAck, type EngineReport, type PlaybackContext, type QueueSeed, type ServerToClientEvents, type SessionCommand, type SessionHelloAck,
-  type ServerEvent, type SessionQueue, type SessionState, type SignalReport,
+  type ServerEvent, type SessionHandoffPrepare, type SessionQueue, type SessionState, type SignalReport,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -95,7 +95,7 @@ class Peer {
   private queue: SessionQueue | null = null
 
   constructor(readonly socket: Client, readonly deviceId: string) {
-    for (const event of ['session:state', 'session:queue', 'session:signal', 'devices', 'invalidate', 'event'] as const) {
+    for (const event of ['session:state', 'session:queue', 'session:signal', 'session:handoffPrepare', 'session:handoffEnd', 'devices', 'invalidate', 'event'] as const) {
       socket.on(event, (payload: unknown) => {
         if (event === 'session:queue') this.queue = (payload as { queue: SessionQueue }).queue
         this.log.push([event, payload])
@@ -109,8 +109,8 @@ class Peer {
     })
   }
 
-  async hello(canPlay = true): Promise<SessionHelloAck> {
-    const ack: SessionHelloAck = await this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay, detached: false })
+  async hello(canPlay = true, prepareHandoff = true): Promise<SessionHelloAck> {
+    const ack: SessionHelloAck = await this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay, detached: false, prepareHandoff })
     this.queue = ack.snapshot.queue
     return ack
   }
@@ -125,9 +125,9 @@ class Peer {
     })
   }
 
-  handoff(deviceId: string, deadlineAt: number): Promise<CommandAck> {
+  handoff(deviceId: string, deadlineAt: number, id?: string): Promise<CommandAck> {
     return new Promise((resolve) => {
-      this.socket.emit('session:handoff', { deviceId, deadlineAt }, (ack) => {
+      this.socket.emit('session:handoff', { deviceId, deadlineAt, id }, (ack) => {
         this.log.push(['handoffAck', ack])
         resolve(ack)
       })
@@ -205,9 +205,9 @@ describe('sessions', () => {
     return new Peer(socket, deviceId)
   }
 
-  async function device(deviceId: string, options: { canPlay?: boolean; token?: string } = {}): Promise<Peer> {
+  async function device(deviceId: string, options: { canPlay?: boolean; token?: string; prepareHandoff?: boolean } = {}): Promise<Peer> {
     const peer = await open(deviceId, options.token)
-    await peer.hello(options.canPlay ?? true)
+    await peer.hello(options.canPlay ?? true, options.prepareHandoff)
     return peer
   }
 
@@ -526,72 +526,68 @@ describe('sessions', () => {
       expect(state).toBeLessThan(peer.log.findIndex(([event]) => event === 'handoffAck'))
     }
 
-    it.each([true, false])('waits for the receiver to report ready with playing=%s', async (playing) => {
+    async function prepare(receiver: Peer, attempt = 1): Promise<SessionHandoffPrepare> {
+      await eventually(() => receiver.events('session:handoffPrepare'), (events) => expect(events).toHaveLength(attempt))
+      return receiver.events('session:handoffPrepare').at(-1) as SessionHandoffPrepare
+    }
+
+    it.each([true, false])('moves the output only after ready with playing=%s', async (playing) => {
       const { clock, timers, source, receiver, before, entryId, trialVersion } = await playback(!playing)
-      const startedAt = clock.now()
-      const pending = source.handoff(receiver.deviceId, startedAt + 14_000)
-      const trial = await receiver.state(trialVersion)
-      expect(trial).toMatchObject({ activeDeviceId: receiver.deviceId, playing, stalled: playing, positionMs: 3000 })
+      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
+      const trial = await prepare(receiver)
+      expect(trial).toMatchObject({ entry: { id: entryId }, playing, stalled: false })
       expect(timers.delays()).toEqual([12_000])
       clock.advance(2000)
-      expect(positionAt((await getSnapshot(user.id)).state, clock.now())).toBe(3000)
+      const sourcePosition = playing ? 5000 : 3000
+      expect(positionAt((await getSnapshot(user.id)).state, clock.now())).toBe(sourcePosition)
 
       const status = playing ? 'playing' : 'paused'
-      const ready = { entryId, status, positionMs: 3100, at: clock.now() } as const
+      const ready = { entryId, status, positionMs: sourcePosition, at: clock.now(), handoffId: trial.id } as const
       await report(source, ready)
       await report(receiver, { ...ready, entryId: 'earlier-entry' })
-      await report(receiver, { ...ready, at: startedAt - 1 })
+      await report(receiver, { ...ready, handoffId: 'earlier-handoff' })
       await report(receiver, { ...ready, status: 'buffering' })
       await report(receiver, { ...ready, status: playing ? 'paused' : 'playing' })
       expect(source.events('handoffAck')).toEqual([])
-      expect(await getSnapshot(user.id)).toMatchObject({ version: trialVersion, queue: before.queue, state: trial })
+      expect(await getSnapshot(user.id)).toEqual(before)
 
-      // A signal from the active player releases the held clock at the reported position.
-      receiver.socket.emit('session:report', ready)
-      expect(await pending).toEqual({ ok: true, version: trialVersion + 1 })
-      expectFinalStateBeforeAck(source, trialVersion + 1)
-      expect(await receiver.state(trialVersion + 1)).toMatchObject({ activeDeviceId: receiver.deviceId, playing, stalled: false, positionMs: 3100, anchorAt: ready.at })
+      // Receiver position does not overwrite the live source clock.
+      receiver.socket.emit('session:report', { ...ready, positionMs: 3100 })
+      expect(await pending).toEqual({ ok: true, version: trialVersion })
+      expectFinalStateBeforeAck(source, trialVersion)
+      expect(await receiver.state(trialVersion)).toMatchObject({ activeDeviceId: receiver.deviceId, playing, stalled: false, positionMs: sourcePosition, anchorAt: ready.at })
       expect(timers.pending()).toBe(0)
       clock.advance(1000)
-      expect(positionAt((await getSnapshot(user.id)).state, clock.now())).toBe(playing ? 4100 : 3100)
+      expect(positionAt((await getSnapshot(user.id)).state, clock.now())).toBe(playing ? 6000 : 3000)
     })
 
-    it.each(['report', 'pause'] as const)('rolls back on receiver failure signaled by %s', async (signal) => {
-      const { clock, timers, source, receiver, before, entryId, trialVersion } = await playback(signal === 'report')
+    it.each([true, false])('leaves the source as it was on receiver refusal with playing=%s', async (playing) => {
+      const { clock, timers, source, receiver, before, entryId } = await playback(!playing)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
+      const trial = await prepare(receiver)
       clock.advance(2000)
-      if (signal === 'report') receiver.socket.emit('session:report', { entryId, status: 'error', positionMs: 9000, at: clock.now() })
-      else expect(await receiver.send({ type: 'pause' })).toEqual({ ok: false, error: 'receiver_failed' })
+      receiver.socket.emit('session:report', { entryId, status: 'error', positionMs: 9000, at: clock.now(), handoffId: trial.id })
       expect(await pending).toEqual({ ok: false, error: 'receiver_failed' })
-      expectFinalStateBeforeAck(source, trialVersion + 1)
-      expect(await source.state(trialVersion + 1)).toMatchObject({
-        activeDeviceId: source.deviceId, playing: before.state.playing, stalled: false, positionMs: 3000, anchorAt: clock.now(), current: before.state.current,
-      })
-      expect((await getSnapshot(user.id)).queue).toEqual(before.queue)
+      expect(await getSnapshot(user.id)).toEqual(before)
+      expect(positionAt(before.state, clock.now())).toBe(playing ? 5000 : 3000)
       expect(timers.pending()).toBe(0)
     })
 
-    it('rolls back when the receiver loses its last socket', async () => {
-      const { clock, timers, source, receiver, trialVersion } = await playback()
-      const second = await device(receiver.deviceId)
+    it('leaves the source running when the preparing socket disappears', async () => {
+      const { clock, timers, source, receiver, before } = await playback()
+      await device(receiver.deviceId) // A different socket cannot confirm this preparation.
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
-      second.socket.disconnect()
-      // The remaining socket still represents the receiver.
-      await report(receiver, { entryId: 'handoff-album.0', status: 'buffering', positionMs: 3000, at: clock.now() })
-      expect((await getSnapshot(user.id)).state.activeDeviceId).toBe(receiver.deviceId)
+      await prepare(receiver)
       receiver.socket.disconnect()
       expect(await pending).toEqual({ ok: false, error: 'receiver_disconnected' })
-      expectFinalStateBeforeAck(source, trialVersion + 1)
-      expect(await source.state(trialVersion + 1)).toMatchObject({ activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 3000 })
+      expect(await getSnapshot(user.id)).toEqual(before)
       expect(timers.pending()).toBe(0)
     })
 
-    it('rolls back at the earlier deadline when a connected receiver stays silent', async () => {
-      const { clock, timers, source, receiver, trialVersion } = await playback()
+    it('times out a silent receiver at the earlier deadline without holding the source clock', async () => {
+      const { clock, timers, source, receiver, before } = await playback()
       const pending = source.handoff(receiver.deviceId, clock.now() + 4000)
-      await receiver.state(trialVersion)
+      await prepare(receiver)
       expect(timers.delays()).toEqual([4000])
       clock.advance(1000)
       timers.fireAll()
@@ -600,20 +596,27 @@ describe('sessions', () => {
       clock.advance(3000)
       timers.fireAll()
       expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
-      expectFinalStateBeforeAck(source, trialVersion + 1)
-      expect(await source.state(trialVersion + 1)).toMatchObject({ activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 3000 })
+      expect(await getSnapshot(user.id)).toEqual(before)
+      expect(positionAt(before.state, clock.now())).toBe(7000)
       expect(timers.pending()).toBe(0)
     })
 
-    it('ignores readiness at the deadline even when the scheduled callback has yet to run', async () => {
-      const { clock, timers, source, receiver, entryId, trialVersion } = await playback()
+    it('ignores readiness at the deadline even when the timer has yet to run', async () => {
+      const { clock, timers, source, receiver, entryId, before } = await playback()
       const pending = source.handoff(receiver.deviceId, clock.now() + 30_000)
-      await receiver.state(trialVersion)
+      const trial = await prepare(receiver)
       clock.advance(12_000)
-      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now() - 1 })
+      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now() - 1, handoffId: trial.id })
       expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
-      expect(await source.state(trialVersion + 1)).toMatchObject({ activeDeviceId: source.deviceId, playing: true, positionMs: 3000 })
+      expect(await getSnapshot(user.id)).toEqual(before)
       expect(timers.pending()).toBe(0)
+    })
+
+    it('refuses a receiver that cannot prepare without selecting it', async () => {
+      const { clock, source, before } = await playback()
+      const legacy = await device('legacy-receiver', { prepareHandoff: false })
+      expect(await source.handoff(legacy.deviceId, clock.now() + 14_000)).toEqual({ ok: false, error: 'receiver_unsupported' })
+      expect(await getSnapshot(user.id)).toEqual(before)
     })
 
     it('refuses an active output and an expired request without changing playback', async () => {
@@ -639,73 +642,64 @@ describe('sessions', () => {
       expect(timers.pending()).toBe(0)
     })
 
-    it('rejects concurrent transport commands and another handoff, then allows a fresh attempt', async () => {
+    it('keeps transport reachable during preparation and ignores reports from a cancelled attempt', async () => {
       const { clock, source, receiver, entryId, trialVersion } = await playback()
-      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
-      const busy = { ok: false, error: 'handoff_busy' }
-      expect(await source.send({ type: 'pause' })).toEqual(busy)
-      expect(await receiver.send({ type: 'seek', positionMs: 5000 })).toEqual(busy)
-      expect(await receiver.send({ type: 'trackEnded', entryId })).toEqual(busy)
-      expect(await source.send({ type: 'setRate', rate: 2 })).toEqual(busy)
-      expect(await source.send({ type: 'transfer', deviceId: source.deviceId })).toEqual(busy)
-      expect(await receiver.handoff(source.deviceId, clock.now() + 14_000)).toEqual(busy)
-      const http = await app.inject({
-        method: 'POST', url: '/api/v1/me/session/command', headers: { authorization: `Bearer ${user.token}` }, payload: { type: 'pause' },
-      })
-      expect(http.json()).toMatchObject({ error: { code: 'handoff_busy' } })
-      expect(http.statusCode).toBe(409)
-      expect(await source.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'next' })).toEqual({ ok: true, version: trialVersion + 1 })
+      const controller = await device('handoff-controller', { canPlay: false })
+      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000, 'first-handoff')
+      const old = await prepare(receiver)
+      expect(await controller.handoff(receiver.deviceId, clock.now() + 14_000)).toEqual({ ok: false, error: 'handoff_busy' })
+      controller.socket.emit('session:handoffCancel', { id: old.id })
+      await controller.socket.emitWithAck('session:sync', {})
+      expect(await controller.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'next' })).toEqual({ ok: true, version: trialVersion })
+      source.socket.emit('session:handoffCancel', { id: old.id })
+      expect(await pending).toEqual({ ok: false, error: 'cancelled' })
 
-      const old = { entryId, status: 'playing', positionMs: 3000, at: clock.now() } as const
-      receiver.socket.emit('session:report', { ...old, status: 'error' })
-      expect(await pending).toEqual({ ok: false, error: 'receiver_failed' })
-      clock.advance(500)
-      const again = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion + 3)
-      await report(receiver, old)
+      const next = source.handoff(receiver.deviceId, clock.now() + 14_000)
+      const trial = await prepare(receiver, 2)
+      const ready = { entryId, status: 'playing', positionMs: 3000, at: clock.now() } as const
+      await report(receiver, { ...ready, handoffId: old.id })
       expect(source.events('handoffAck')).toHaveLength(1)
-      receiver.socket.emit('session:report', { ...old, at: clock.now() })
-      expect(await again).toEqual({ ok: true, version: trialVersion + 4 })
-      expect((await getSnapshot(user.id)).queue.manual).toHaveLength(1)
+      expect(await controller.send({ type: 'pause' })).toEqual({ ok: true, version: trialVersion + 1 })
+      expect(await next).toEqual({ ok: false, error: 'output_changed' })
+      await report(receiver, { ...ready, handoffId: trial.id })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: false, stalled: false })
     })
 
-    it('aborts when the sleep timer changes playback and restores the source paused', async () => {
+    it('aborts when the sleep timer pauses the confirmed source', async () => {
       const { clock, timers, source, receiver, trialVersion } = await playback()
       await source.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
       clock.advance(58_000)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      const trial = await receiver.state(trialVersion + 1)
+      await prepare(receiver)
       clock.advance(2000)
       timers.fireAll()
       expect(await pending).toEqual({ ok: false, error: 'output_changed' })
-      expectFinalStateBeforeAck(source, trialVersion + 2)
-      expect(await source.state(trialVersion + 2)).toMatchObject({ activeDeviceId: source.deviceId, playing: false, stalled: false, positionMs: trial.positionMs })
+      expectFinalStateBeforeAck(source, trialVersion + 1)
+      expect(await source.state(trialVersion + 1)).toMatchObject({ activeDeviceId: source.deviceId, playing: false, stalled: false })
       expect((await getSnapshot(user.id)).state.sleepTimer).toBeUndefined()
       expect(timers.pending()).toBe(0)
     })
 
-    it('clears the output if the source goes away and the receiver fails', async () => {
+    it('keeps the source grace period when the receiver fails after a source disconnect', async () => {
       const { clock, source, receiver, entryId, trialVersion } = await playback()
       const remote = await device('handoff-remote', { canPlay: false })
       const pending = remote.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
+      const trial = await prepare(receiver)
       source.socket.disconnect()
       await eventually(() => remote.lastDevices()?.map(item => item.id), (ids) => expect(ids).not.toContain(source.deviceId))
-      receiver.socket.emit('session:report', { entryId, status: 'error', positionMs: 3000, at: clock.now() })
+      receiver.socket.emit('session:report', { entryId, status: 'error', positionMs: 3000, at: clock.now(), handoffId: trial.id })
       expect(await pending).toEqual({ ok: false, error: 'receiver_failed' })
-      expectFinalStateBeforeAck(remote, trialVersion + 1)
-      expect(await remote.state(trialVersion + 1)).toMatchObject({ activeDeviceId: null, playing: false, stalled: false, positionMs: 3000 })
+      expect(await remote.state(trialVersion)).toMatchObject({ activeDeviceId: source.deviceId, playing: true, stalled: true, positionMs: 3000 })
     })
 
-    it('confirms and persists the receiver when the source disconnects during a successful handoff', async () => {
+    it('confirms and persists the ready receiver when the source disconnects first', async () => {
       const { clock, timers, source, receiver, entryId, trialVersion } = await playback()
       const remote = await device('handoff-remote', { canPlay: false })
       const pending = remote.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
+      const trial = await prepare(receiver)
       source.socket.disconnect()
       await eventually(() => remote.lastDevices()?.map(item => item.id), (ids) => expect(ids).not.toContain(source.deviceId))
-      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now() })
+      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now(), handoffId: trial.id })
       expect(await pending).toEqual({ ok: true, version: trialVersion + 1 })
       await sessionsModule.stop!()
       const [stored] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
@@ -715,21 +709,18 @@ describe('sessions', () => {
       expect(timers.pending()).toBe(0)
     })
 
-    it('persists the held source while trying the receiver and rolls back before shutdown flushes', async () => {
-      const { clock, timers, source, receiver, trialVersion } = await playback()
+    it('persists only the live source during preparation and shutdown', async () => {
+      const { clock, timers, source, receiver, before } = await playback()
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
+      await prepare(receiver)
       const stored = async () => (await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id)))[0]
       await eventually(stored, (row) => expect(row).toMatchObject({
-        version: trialVersion, state: { state: { activeDeviceId: source.deviceId, playing: true, stalled: true, positionMs: 3000 } },
+        version: before.version, state: { state: { activeDeviceId: source.deviceId, playing: true, stalled: false } },
       }))
       clock.advance(5000)
       await sessionsModule.stop!()
       expect(await pending).toEqual({ ok: false, error: 'server_stopped' })
-      expectFinalStateBeforeAck(source, trialVersion + 1)
-      expect(await stored()).toMatchObject({
-        version: trialVersion + 1, state: { state: { activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 3000, anchorAt: clock.now() } },
-      })
+      expect(await stored()).toMatchObject({ version: before.version, state: { state: before.state } })
       expect(timers.pending()).toBe(0)
     })
 
@@ -762,10 +753,10 @@ describe('sessions', () => {
       const { clock, timers, host, guest, source, receiver } = await listeningTogether()
       const before = await getSnapshot(guest.id)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      const trial = await receiver.state(before.version + 1)
+      const trial = await prepare(receiver)
       clock.advance(2000)
-      expect(positionAt(trial, clock.now())).toBe(2000)
-      receiver.socket.emit('session:report', { entryId: trial.current!.id, status: 'playing', positionMs: 15_000, at: clock.now() })
+      expect(positionAt((await getSnapshot(guest.id)).state, clock.now())).toBe(2000)
+      receiver.socket.emit('session:report', { entryId: trial.entry.id, status: 'playing', positionMs: 15_000, at: clock.now(), handoffId: trial.id })
       expect(await pending).toEqual({ ok: true, version: before.version + 1 })
       expectFinalStateBeforeAck(source, before.version + 1)
       const confirmed = (await getSnapshot(guest.id)).state
@@ -778,45 +769,43 @@ describe('sessions', () => {
       const { clock, timers, host, guest, source, receiver } = await listeningTogether()
       const before = await getSnapshot(guest.id)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(before.version + 1)
+      await prepare(receiver)
       await host.send({ type: 'next' })
       expect(await pending).toEqual({ ok: false, error: 'output_changed' })
-      expectFinalStateBeforeAck(source, before.version + 2)
-      expect(await source.state(before.version + 2)).toMatchObject({
+      expectFinalStateBeforeAck(source, before.version + 1)
+      expect(await source.state(before.version + 1)).toMatchObject({
         current: { id: 'jam-album.1' }, activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 0,
       })
       expect(timers.pending()).toBe(0)
     })
 
-    it('rejects a jam member’s track end during the host’s handoff', async () => {
+    it('accepts a jam member’s track end during the host’s handoff', async () => {
       const { clock, host, source } = await listeningTogether()
       const receiver = await device('handoff-host-receiver')
       const durationMs = album.tracks[0]!.durationMs
       await host.send({ type: 'seek', positionMs: durationMs - 500 })
-      const before = await getSnapshot(user.id)
       const pending = host.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(before.version + 1)
-      expect(await source.send({ type: 'trackEnded', entryId: 'jam-album.0' })).toEqual({ ok: false, error: 'handoff_busy' })
-      receiver.socket.emit('session:report', { entryId: 'jam-album.0', status: 'playing', positionMs: durationMs - 500, at: clock.now() })
-      expect(await pending).toEqual({ ok: true, version: before.version + 2 })
-      expect((await getSnapshot(user.id)).state.current?.id).toBe('jam-album.0')
+      await prepare(receiver)
+      expect(await source.send({ type: 'trackEnded', entryId: 'jam-album.0' })).toMatchObject({ ok: true })
+      expect(await pending).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state.current?.id).toBe('jam-album.1')
     })
 
-    it('keeps a detached device out of a shared handoff and protects the scope during the trial', async () => {
+    it('keeps a detached device out of a shared handoff and protects the scope during preparation', async () => {
       const { clock, source, receiver, trialVersion, entryId } = await playback()
       const other = await device('handoff-detached')
       expect(await other.socket.emitWithAck('session:detach', {})).toMatchObject({ ok: true })
       expect(await source.handoff(other.deviceId, clock.now() + 14_000)).toEqual({ ok: false, error: 'device_unavailable' })
       expect(await other.handoff(receiver.deviceId, clock.now() + 14_000)).toEqual({ ok: false, error: 'device_unavailable' })
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      await receiver.state(trialVersion)
+      const trial = await prepare(receiver)
       expect(await receiver.socket.emitWithAck('session:detach', {})).toEqual({ ok: false, error: 'handoff_busy' })
       expect(await other.socket.emitWithAck('session:attach', { bringQueue: true })).toEqual({ ok: false, error: 'handoff_busy' })
       expect(await other.socket.emitWithAck('session:attach', {})).toMatchObject({
-        ok: true, snapshot: { scope: { type: 'shared' }, state: { activeDeviceId: receiver.deviceId } },
+        ok: true, snapshot: { scope: { type: 'shared' }, state: { activeDeviceId: source.deviceId } },
       })
-      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now() })
-      expect(await pending).toEqual({ ok: true, version: trialVersion + 1 })
+      receiver.socket.emit('session:report', { entryId, status: 'playing', positionMs: 3000, at: clock.now(), handoffId: trial.id })
+      expect(await pending).toEqual({ ok: true, version: trialVersion })
     })
 
     it('keeps immediate transfer, detach and bring-queue attach for clients that use ordinary commands', async () => {

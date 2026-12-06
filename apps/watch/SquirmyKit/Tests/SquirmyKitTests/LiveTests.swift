@@ -32,7 +32,7 @@ private enum Live {
 
 @Suite("live server", .enabled(if: Live.enabled), .serialized)
 struct LiveTests {
-  @Test("a handoff waits for the receiver or restores the source", .enabled(if: Live.handoffEnabled), arguments: [
+  @Test("a handoff leaves the source running until the receiver is ready", .enabled(if: Live.handoffEnabled), arguments: [
     ["A Receiver Rejects", "receiver_failed"],
     ["B Receiver Stalls", "receiver_timeout"],
     ["C Receiver Quits", "receiver_disconnected"],
@@ -41,7 +41,7 @@ struct LiveTests {
   @MainActor func confirmedHandoff(fixture: [String]) async throws {
     let (api, token) = try await Live.signIn()
     let socket = SocketClient(baseURL: Live.server!, token: { token })
-    let engine = FakeEngine()
+    let engine = ClockEngine(now: { Date().timeIntervalSince1970 * 1000 })
     let player = SessionPlayer(engine: engine, resolvePlayback: { entry in
       try await api.call(.playback(entry.trackId, PlaybackQuery(albumId: entry.albumId, quality: .high)))
     }, baseUrl: Live.server!)
@@ -59,14 +59,13 @@ struct LiveTests {
     client.dispatch(.playTracks(tracks: album.tracks.prefix(3).map(QueueSeed.init(track:)), seed: 7,
                                 context: .album(album.summary), startedFrom: .collection, playHere: true))
     try await waitFor { engine.loaded != nil && client.save().pending.isEmpty }
-    engine.finishLoading()
     let entry = client.snapshot.session.current?.id
     let queue = client.snapshot.queue
     if fixture[1] == "ok" {
       client.dispatch(.pause)
       try await waitFor { client.save().pending.isEmpty }
       let expired: CommandAck? = await withCheckedContinuation { continuation in
-        let request = HandoffPayload(deviceId: target.id, deadlineAt: client.serverNow() - 1_000)
+        let request = HandoffPayload(deviceId: target.id, deadlineAt: client.serverNow() - 1_000, id: "expired")
         socket.request("session:handoff", request, timeoutMs: 2_000) { reply in
           continuation.resume(returning: try? reply.get().decode(CommandAck.self))
         }
@@ -79,10 +78,15 @@ struct LiveTests {
       #expect(client.snapshot.session.current?.id == entry)
       return
     }
-    #expect(await client.handoff(to: target.id) == .failed(fixture[1]))
-    try await waitFor { client.snapshot.isActiveDevice && engine.loaded?.entryId == entry }
-    engine.finishLoading()
     try await waitFor { !client.snapshot.session.stalled && engine.status.state == .playing }
+    let startingPosition = client.positionMs()
+    let engineCalls = engine.calls.count
+    #expect(await client.handoff(to: target.id) == .failed(fixture[1]))
+    #expect(client.snapshot.isActiveDevice)
+    #expect(engine.loaded?.entryId == entry)
+    #expect(engine.status.state == .playing)
+    #expect(client.positionMs() > startingPosition)
+    #expect(!engine.calls.dropFirst(engineCalls).contains { $0 == .stop || $0 == .pause })
     #expect(client.snapshot.session.playing)
     #expect(client.snapshot.session.current?.id == entry)
     #expect(client.snapshot.queue.queue == queue.queue)

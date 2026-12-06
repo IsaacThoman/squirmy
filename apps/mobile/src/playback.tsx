@@ -143,7 +143,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
-        onInterrupted: () => send({ type: 'pause' }),
+        onInterrupted: entryId => {
+          const { session, isActiveDevice } = client.getSnapshot();
+          if (isActiveDevice && session.current?.id === entryId) send({ type: 'pause' });
+        },
         // Only the entry the call paused, and only if nothing has moved playback since.
         onResumed: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();

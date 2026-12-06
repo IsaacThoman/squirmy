@@ -50,6 +50,48 @@ private func stored(_ saved: SavedSession) throws -> SavedSession {
 @MainActor
 @Suite("SessionClient engine")
 struct SessionClientEngineTests {
+  @Test("the receiver stays muted until confirmation and discards a cancelled preparation", arguments: [true, false])
+  func preparesHandoff(confirm: Bool) async throws {
+    let source = await playingHere()
+    let receiver = setup(server: source.server, id: webId)
+    await receiver.settle()
+    let before = source.snapshot.session
+    let entry = try #require(before.current)
+    let start = source.engine.status.positionMs
+    let request = HandoffPrepare(
+      id: "handoff-1", entry: entry, positionMs: before.positionMs, anchorAt: before.anchorAt, rate: before.rate,
+      playing: true, stalled: false, deadlineAt: source.server.now() + 12_000
+    )
+    receiver.transport.push("session:handoffPrepare", request)
+    await receiver.settle()
+    #expect(receiver.loads.count == 1)
+    #expect(receiver.engine.loaded?.gain == 0)
+    #expect(receiver.engine.status.state == .playing)
+    #expect(!receiver.snapshot.isActiveDevice)
+    #expect(source.server.reports.last?.handoffId == request.id)
+
+    await source.advance(500)
+    await source.settle()
+    #expect(source.snapshot.isActiveDevice)
+    #expect(source.engine.status.positionMs == start + 500)
+
+    if confirm { source.server.apply(.transfer(deviceId: webId), phoneId) }
+    receiver.transport.push("session:handoffEnd", ["id": request.id])
+    await receiver.settle()
+    await source.settle()
+    #expect(receiver.snapshot.isActiveDevice == confirm)
+    if confirm {
+      #expect(receiver.engine.loaded?.gain == 1)
+      #expect(receiver.loads.count == 1)
+      #expect(source.engine.status.state == .idle)
+    } else {
+      #expect(receiver.engine.status.state == .idle)
+      #expect(source.engine.status.state == .playing)
+      #expect(source.calls("stop").isEmpty)
+      #expect(source.calls("pause").isEmpty)
+    }
+  }
+
   @Test("claims the session, loads the current entry and preloads the next")
   func claims() async throws {
     let c = await playingHere()

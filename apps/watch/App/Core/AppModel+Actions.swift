@@ -8,6 +8,13 @@ import WatchKit
  * Library actions (hearts, pins, playlists) call the API and mark the cached pages they change
  * as stale.
  */
+struct DisconnectedOutput: Equatable {
+  let id: String
+  let name: String
+  let kind: DeviceKind
+  let entryId: String
+}
+
 extension AppModel {
   // MARK: Playing
 
@@ -20,13 +27,10 @@ extension AppModel {
   /// This watch plays the audio.
   var playsHere: Bool { snapshot.isActiveDevice }
 
-  /**
-   * The session plays, as far as this watch can tell. This watch's own playing always counts;
-   * another device's only once the server has confirmed the session since launch, so a stale
-   * session restored from disk shows paused (and Play plays) rather than "playing" long after
-   * it stopped.
-   */
-  var playingNow: Bool { snapshot.session.playing && (playsHere || sessionConfirmed) }
+  /// This watch can verify its own playback. Remote playback needs a live connection and output.
+  var playingNow: Bool {
+    snapshot.session.playing && (playsHere || (connection == .online && snapshot.away == nil && disconnectedOutput == nil))
+  }
 
   /// The device playing, when it is another one.
   var remoteDevice: DeviceInfo? {
@@ -75,7 +79,7 @@ extension AppModel {
   }
 
   func togglePlay() {
-    guard let session else { return }
+    guard let session, disconnectedOutput == nil else { return }
     if playingNow { session.dispatch(.pause) } else { session.dispatch(.play(playHere: shouldPlayHere && session.snapshot.session.activeDeviceId == nil)) }
     Haptics.tap()
   }
@@ -146,8 +150,37 @@ extension AppModel {
     return await session.handoff(to: deviceId)
   }
 
+  /// Continue the interrupted song only after the person chooses where to play it.
+  func playHereAfterDisconnect() async -> SessionMoveResult {
+    await recoverDisconnectedOutput(on: deviceId)
+  }
+
+  func retryDisconnectedOutput() async -> SessionMoveResult {
+    guard let lost = disconnectedOutput else { return .ok }
+    if snapshot.devices.contains(where: { $0.id == lost.id && $0.canPlay }) {
+      return await recoverDisconnectedOutput(on: lost.id)
+    }
+    if phone.isReachable, phone.context?.deviceId == lost.id {
+      return await playOnPhone(resuming: lost.entryId)
+    }
+    return .failed("device_unavailable")
+  }
+
+  private func recoverDisconnectedOutput(on target: String) async -> SessionMoveResult {
+    guard let lost = disconnectedOutput, let session else { return .failed("output_changed") }
+    let result = await transfer(to: target)
+    if result == .ok { resume(entryId: lost.entryId, on: target, in: session) }
+    return result
+  }
+
+  private func resume(entryId: String, on target: String, in client: SessionClient) {
+    let state = client.snapshot.session
+    guard client === session, state.current?.id == entryId, state.activeDeviceId == target, !state.playing else { return }
+    client.dispatch(.play())
+  }
+
   /// Wakes the paired iPhone's session over WatchConnectivity and moves playback there once it shows up.
-  func playOnPhone() async -> SessionMoveResult {
+  func playOnPhone(resuming entryId: String? = nil) async -> SessionMoveResult {
     do {
       let currentSession = session
       let phone = try await self.phone.wakePhone()
@@ -157,9 +190,13 @@ extension AppModel {
       guard session === currentSession, snapshot.devices.contains(where: { $0.id == phone.deviceId }) else {
         return .failed("phone_unreachable")
       }
-      return await transfer(to: phone.deviceId)
+      if Task.isCancelled { return .failed("cancelled") }
+      if entryId != nil, disconnectedOutput == nil { return .ok }
+      let result = await transfer(to: phone.deviceId)
+      if result == .ok, let entryId, let currentSession { resume(entryId: entryId, on: phone.deviceId, in: currentSession) }
+      return result
     } catch {
-      return .failed("phone_unreachable")
+      return .failed(Task.isCancelled ? "cancelled" : "phone_unreachable")
     }
   }
 

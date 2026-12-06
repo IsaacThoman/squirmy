@@ -726,6 +726,7 @@ public struct EngineReport: Codable, Sendable, Hashable {
   public var positionMs: Double
   /// Sender's estimate of server time when the position was read.
   public var at: Double
+  public var handoffId: String? = nil
 }
 
 /// What the active device plays, as it plays it (`session:signal`).
@@ -827,6 +828,7 @@ public struct SessionHello: Codable, Sendable {
   public var device: ClientDevice
   public var canPlay: Bool
   public var detached: Bool
+  public var prepareHandoff: Bool? = nil
 }
 
 public enum DetachedEnded: String, Codable, Sendable {

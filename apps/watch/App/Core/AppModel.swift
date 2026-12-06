@@ -35,6 +35,8 @@ final class AppModel {
   /// The server has answered this launch's session hello: until then a session restored from
   /// disk may say "playing" about a device that stopped long ago (see `playingNow`).
   private(set) var sessionConfirmed = false
+  /// The remote output lost during this song, including after its grace period expires.
+  private(set) var disconnectedOutput: DisconnectedOutput?
   /// The sign-in screen's state.
   var signIn: SignInState = .idle
   /// A short message for a toast; screens clear it once shown.
@@ -44,7 +46,7 @@ final class AppModel {
   /// A screen to open (a deep link, `SQUIRMY_ROUTE`, a notification); the root navigates and clears it.
   var route: Route? {
     // A screen asked for at launch (a deep link, a complication) wins over opening Now Playing.
-    didSet { if route != nil && route != .nowPlaying { openPlayerUntil = nil } }
+    didSet { if route != nil && route != .nowPlaying { mayOpenPlayerAtLaunch = false } }
   }
 
   let settings = WatchSettings()
@@ -64,13 +66,13 @@ final class AppModel {
   @ObservationIgnored private var subscriptions: [Cancellable] = []
   @ObservationIgnored private var pairingTask: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
+  private static let stateDisk = DispatchQueue(label: "Squirmy.SessionFiles", qos: .utility)
   @ObservationIgnored private var statusTask: Task<Void, Never>?
   @ObservationIgnored private var launchTask: Task<Void, Never>?
   /// The phone's commands being carried out, one after another.
   @ObservationIgnored private var commandTask: Task<Void, Never>?
   @ObservationIgnored private let nowPlaying = NowPlayingPublisher()
-  /// Until when the first word from the server may still open Now Playing (launch only).
-  @ObservationIgnored private var openPlayerUntil: Date?
+  @ObservationIgnored private var mayOpenPlayerAtLaunch = false
   /// The server has not answered for a while: the app says it is offline until the session is
   /// back, rather than flickering with each attempt to reach it (`connection`).
   private(set) var serverLost = false
@@ -108,7 +110,7 @@ final class AppModel {
       if await TestHooks.apply(to: self) { return }
     #endif
     if let saved = accounts.load() {
-      start(saved.account, token: saved.token)
+      await start(saved.account, token: saved.token)
     } else {
       phase = .signedOut
       sendPhoneStatus()
@@ -221,7 +223,7 @@ final class AppModel {
     let api = APIClient(baseURL: url, token: { nil })
     do {
       let auth = try await api.call(.login(username: username, password: password, device: DeviceIdentity.device()))
-      complete(auth, server: url, method: .password)
+      await complete(auth, server: url, method: .password)
     } catch {
       let apiError = error.asAPIError
       if let challenge = apiError.twoFactorChallenge {
@@ -239,7 +241,7 @@ final class AppModel {
     let api = APIClient(baseURL: server, token: { nil })
     do {
       let auth = try await api.call(.loginTwoFactor(challenge: challenge, code: code.filter { !$0.isWhitespace }, device: DeviceIdentity.device()))
-      complete(auth, server: server, method: .password)
+      await complete(auth, server: server, method: .password)
     } catch {
       let apiError = error.asAPIError
       // An expired challenge cannot take another code: start again.
@@ -308,7 +310,7 @@ final class AppModel {
           case .pending(let next): interval = Double(max(1, next))
           case .slowDown(let next): interval = Double(max(1, next))
           case .approved(let auth):
-            self.complete(auth, server: server, method: method)
+            await self.complete(auth, server: server, method: method)
             return
           }
         } catch {
@@ -323,13 +325,13 @@ final class AppModel {
     }
   }
 
-  private func complete(_ auth: AuthResponse, server: URL, method: SignInMethod) {
+  private func complete(_ auth: AuthResponse, server: URL, method: SignInMethod) async {
     let account = Account(serverURL: server, userId: auth.user.id, username: auth.user.username, displayName: auth.user.name, role: auth.user.role, method: method)
     accounts.save(account, token: auth.token)
     OnboardingMemory.server = server.absoluteString
     user = auth.user
     signIn = .idle
-    start(account, token: auth.token)
+    await start(account, token: auth.token)
     Haptics.success()
   }
 
@@ -368,10 +370,20 @@ final class AppModel {
 
   // MARK: Account lifecycle
 
-  private func start(_ account: Account, token: String) {
+  private func start(_ account: Account, token: String) async {
     self.account = account
     let generation = UUID()
     accountGeneration = generation
+    let folder = stateFolder
+    let restored = await withCheckedContinuation { continuation in
+      Self.stateDisk.async {
+        continuation.resume(returning: (
+          Self.read(SavedSession.self, from: folder?.appendingPathComponent("session.json")),
+          Self.read([TrackSummary].self, from: folder?.appendingPathComponent("tracks.json")) ?? []
+        ))
+      }
+    }
+    guard accountGeneration == generation else { return }
     let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
       Task { @MainActor in
         guard let self, self.accountGeneration == generation else { return }
@@ -381,7 +393,7 @@ final class AppModel {
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(account.folderName, isDirectory: true)
     let cache = ResponseCache(api: api, store: ResponseStore(directory: caches.appendingPathComponent("responses", isDirectory: true)))
     let tracks = TrackStore { list in try await api.call(.trackSummaries(list)) }
-    tracks.restore(Self.read([TrackSummary].self, from: stateURL("tracks.json")) ?? [])
+    tracks.restore(restored.1)
     let socket = SocketClient(baseURL: account.serverURL, token: { token })
     socket.onUnauthorized = { [weak self] in
       guard let self, self.accountGeneration == generation else { return }
@@ -400,7 +412,7 @@ final class AppModel {
         self.notice = Notice(error.asAPIError.userMessage, kind: .error)
       }
     )
-    let session = SessionClient(transport: socket, device: DeviceIdentity.device(), player: player, restore: Self.read(SavedSession.self, from: stateURL("session.json")))
+    let session = SessionClient(transport: socket, device: DeviceIdentity.device(), player: player, restore: restored.0)
     session.onEvent = { [weak self] event in self?.onServerEvent(event) }
     self.api = api
     self.cache = cache
@@ -419,9 +431,12 @@ final class AppModel {
       self.tracks?.apply(changes)
       Task { await self.cache?.apply(changes) }
     })
+    sessionConfirmed = false
+    mayOpenPlayerAtLaunch = route == nil
     subscriptions.append(session.subscribe { [weak self] snapshot in
       guard let self else { return }
       self.sessionConnectionChanged(snapshot.connection)
+      self.noteDisconnectedOutput(snapshot)
       if !self.sessionConfirmed, snapshot.connection == .online { self.confirmSession(snapshot) }
       self.scheduleSave()
       self.nowPlaying.update(self)
@@ -439,11 +454,6 @@ final class AppModel {
     socket.start()
     phase = .ready
     nowPlaying.update(self)
-    // What plays at launch opens Now Playing, as Apple's does, once the server says it still
-    // plays: the saved session may be hours old (`confirmSession`).
-    sessionConfirmed = false
-    // Soon enough that the wearer has not gone somewhere else yet, and not over a screen asked for.
-    openPlayerUntil = route == nil ? Date().addingTimeInterval(4) : nil
     sendPhoneStatus()
 
     Task { [weak self] in
@@ -462,15 +472,28 @@ final class AppModel {
   /// The wearer has started doing something (a tap, a scroll, a push): the launch's chance to
   /// open Now Playing by itself is gone, so it never covers where they went.
   func userInteracted() {
-    openPlayerUntil = nil
+    mayOpenPlayerAtLaunch = false
   }
 
-  /// The server has answered: the session shown is live. Opens Now Playing if it plays and the app has only just started.
+  /// Only the first live session may open the player by itself, unless the wearer already navigated.
   private func confirmSession(_ snapshot: SessionClientSnapshot) {
     sessionConfirmed = true
-    defer { openPlayerUntil = nil }
-    guard let until = openPlayerUntil, Date() < until, settings.autoOpenNowPlaying, route == nil else { return }
-    if snapshot.session.current != nil, snapshot.session.playing { route = .nowPlaying }
+    defer { mayOpenPlayerAtLaunch = false }
+    guard mayOpenPlayerAtLaunch, settings.autoOpenNowPlaying, route == nil else { return }
+    if snapshot.session.current != nil, snapshot.session.playing, snapshot.away == nil { route = .nowPlaying }
+  }
+
+  private func noteDisconnectedOutput(_ snapshot: SessionClientSnapshot) {
+    guard snapshot.connection == .online else { return }
+    let entry = snapshot.session.current
+    let active = snapshot.session.activeDeviceId
+    if let entry, let away = snapshot.away, snapshot.session.playing {
+      let lost = DisconnectedOutput(id: away.id, name: away.device?.name ?? "Playback device", kind: away.device?.kind ?? .web, entryId: entry.id)
+      if disconnectedOutput != lost { disconnectedOutput = lost }
+    } else if let lost = disconnectedOutput,
+              entry?.id != lost.entryId || (active != nil && snapshot.away == nil) {
+      disconnectedOutput = nil
+    }
   }
 
   private func tearDown(wipe: Bool) {
@@ -486,7 +509,7 @@ final class AppModel {
     downloads.detach(wipe: wipe)
     nowPlaying.clear()
     if let cache { Task { await cache.store.clear() } }
-    if wipe, let folder = stateFolder { try? FileManager.default.removeItem(at: folder) }
+    if wipe, let folder = stateFolder { Self.stateDisk.async { try? FileManager.default.removeItem(at: folder) } }
     tracks?.clear()
     api = nil
     cache = nil
@@ -497,6 +520,8 @@ final class AppModel {
     user = nil
     pinBook = nil
     sessionConfirmed = false
+    disconnectedOutput = nil
+    mayOpenPlayerAtLaunch = false
     serverLostTask?.cancel()
     serverLostTask = nil
     serverLost = false
@@ -516,7 +541,12 @@ final class AppModel {
     await ArtworkLoader.shared.clear()
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     try? FileManager.default.removeItem(at: support.appendingPathComponent("Downloads"))
-    try? FileManager.default.removeItem(at: support.appendingPathComponent("State"))
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      Self.stateDisk.async {
+        try? FileManager.default.removeItem(at: support.appendingPathComponent("State"))
+        continuation.resume()
+      }
+    }
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     for item in (try? FileManager.default.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: item) }
     phase = .signedOut
@@ -557,9 +587,13 @@ final class AppModel {
 
   private func saveSession() {
     guard let session, let tracks, let folder = stateFolder else { return }
-    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    try? JSONEncoder().encode(session.save()).write(to: folder.appendingPathComponent("session.json"), options: .atomic)
-    try? JSONEncoder().encode(tracks.saved()).write(to: folder.appendingPathComponent("tracks.json"), options: .atomic)
+    let saved = session.save()
+    let summaries = tracks.saved()
+    Self.stateDisk.async {
+      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try? JSONEncoder().encode(saved).write(to: folder.appendingPathComponent("session.json"), options: .atomic)
+      try? JSONEncoder().encode(summaries).write(to: folder.appendingPathComponent("tracks.json"), options: .atomic)
+    }
   }
 
   private var stateFolder: URL? {
@@ -568,9 +602,7 @@ final class AppModel {
       .appendingPathComponent("State", isDirectory: true).appendingPathComponent(account.folderName, isDirectory: true)
   }
 
-  private func stateURL(_ name: String) -> URL? { stateFolder?.appendingPathComponent(name) }
-
-  private static func read<T: Decodable>(_ type: T.Type, from url: URL?) -> T? {
+  private nonisolated static func read<T: Decodable>(_ type: T.Type, from url: URL?) -> T? {
     guard let url, let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(T.self, from: data)
   }

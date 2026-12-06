@@ -43,6 +43,7 @@ private struct MainView: View {
     // does too, in RootMenu). A tap gesture here would take the list rows' taps.
     .onChange(of: navigator.path) { app.userInteracted() }
     .onChange(of: navigator.sheet) { app.userInteracted() }
+    .onChange(of: navigator.isPlayerOpen) { app.userInteracted() }
     .fullScreenCover(isPresented: $navigator.isPlayerOpen, onDismiss: { navigator.coverDidDismiss(.player) }) {
       NowPlayingScreen()
     }

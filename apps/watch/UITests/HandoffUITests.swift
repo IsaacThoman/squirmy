@@ -15,11 +15,111 @@ final class HandoffUITests: XCTestCase {
     try verifyFailure("B Receiver Stalls", message: "took too long", captureProgress: true)
   }
 
-  @MainActor func testReceiverKilledDuringHandoffRestoresTheSource() throws {
+  @MainActor func testReceiverKilledDuringHandoffKeepsTheSource() throws {
     try verifyFailure("C Receiver Quits", message: "is unavailable")
   }
 
+  @MainActor func testCanCancelAStalledHandoff() throws {
+    let (app, output, source) = try launchPicker()
+    let before = try sourceSample()
+    let receiver = app.buttons["device-B Receiver Stalls"]
+    reveal(receiver)
+    receiver.tap()
+    let cancel = app.buttons["devices-cancel"]
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+    for _ in 0..<4 where !cancel.isHittable {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.12)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    }
+    XCTAssertTrue(cancel.isHittable)
+    cancel.tap()
+    let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cancel)
+    XCTAssertEqual(XCTWaiter.wait(for: [cancelled], timeout: 5), .completed)
+    XCTAssertFalse(app.buttons["devices-retry"].exists)
+    XCTAssertEqual(output.label, "Playing on \(source)")
+    try assertSourcePlaying(since: before)
+  }
+
+  @MainActor func testDisconnectedOutputRequiresAnExplicitChoice() throws {
+    guard let drop = environment["SQUIRMY_HANDOFF_DROP_FILE"] else {
+      throw XCTSkip("Set TEST_RUNNER_SQUIRMY_HANDOFF_DROP_FILE for the playing source fixture.")
+    }
+    let (app, _, source) = try launchPicker()
+    let server = try XCTUnwrap(TestServer.configured)
+    let token = try server.token()
+    let before = try confirmedPlayback(server, token: token)
+    try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
+    let notice = app.staticTexts["devices-disconnected"]
+    XCTAssertTrue(notice.waitForExistence(timeout: 8))
+    XCTAssertEqual(notice.label, "\(source) disconnected")
+    let retry = app.buttons["devices-reconnect"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 5))
+    let play = app.buttons["devices-play-here"]
+    XCTAssertTrue(play.exists)
+    let state = try XCTUnwrap(server.send("/me/session", nil, token: token)["state"] as? [String: Any])
+    XCTAssertEqual(state["activeDeviceId"] as? String, before.output)
+    XCTAssertEqual(state["stalled"] as? Bool, true)
+    // The server pauses when the source's grace expires. The watch keeps the notice
+    // and waits for an explicit output choice across that update.
+    let deadline = Date().addingTimeInterval(25)
+    var stillActive = true
+    while stillActive && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+      let snapshot = try server.send("/me/session", nil, token: token)
+      stillActive = (snapshot["state"] as? [String: Any])?["activeDeviceId"] as? String != nil
+    }
+    XCTAssertFalse(stillActive)
+    XCTAssertEqual(notice.label, "\(source) disconnected")
+    shot("source-disconnected")
+    reveal(play)
+    play.tap()
+    let active = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                           object: app.descendants(matching: .any)["devices"].firstMatch)
+    XCTAssertEqual(XCTWaiter.wait(for: [active], timeout: 16), .completed)
+    let after = try confirmedPlayback(server, token: token)
+    XCTAssertNotEqual(after.output, before.output)
+  }
+
   @MainActor private func verifyFailure(_ target: String, message: String, captureProgress: Bool = false) throws {
+    let (app, output, source) = try launchPicker()
+    let server = try XCTUnwrap(TestServer.configured)
+    let token = try server.token()
+    let before = try confirmedPlayback(server, token: token)
+    let engine = try sourceSample()
+    let receiver = app.buttons["device-\(target)"]
+    reveal(receiver)
+    if captureProgress { shot("connect-targets") }
+    receiver.tap()
+
+    if captureProgress {
+      let progress = app.descendants(matching: .any)["devices-moving"].firstMatch
+      XCTAssertTrue(progress.waitForExistence(timeout: 4))
+      XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
+      let during = try confirmedPlayback(server, token: token)
+      XCTAssertEqual(during.output, before.output)
+      XCTAssertGreaterThan(during.position, before.position)
+      try assertSourcePlaying(since: engine)
+      shot("connect-in-progress")
+    }
+    let retry = app.buttons["devices-retry"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 20))
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", message)).firstMatch.exists)
+    XCTAssertEqual(output.label, "Playing on \(source)")
+    XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
+    let after = try confirmedPlayback(server, token: token)
+    XCTAssertEqual(after.output, before.output)
+    XCTAssertGreaterThan(after.position, before.position)
+    try assertSourcePlaying(since: engine)
+    shot(target.replacingOccurrences(of: " ", with: "-").lowercased())
+    if captureProgress {
+      retry.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["devices-moving"].firstMatch.waitForExistence(timeout: 4))
+      XCTAssertTrue(retry.waitForExistence(timeout: 20))
+      XCTAssertEqual(output.label, "Playing on \(source)")
+    }
+  }
+
+  @MainActor private func launchPicker() throws -> (XCUIApplication, XCUIElement, String) {
     guard environment["SQUIRMY_HANDOFF"] == "1" else {
       throw XCTSkip("Start the handoff fixtures and set TEST_RUNNER_SQUIRMY_HANDOFF=1.")
     }
@@ -30,44 +130,56 @@ final class HandoffUITests: XCTestCase {
       "SQUIRMY_USERNAME": try XCTUnwrap(environment["SQUIRMY_USERNAME"]),
       "SQUIRMY_PASSWORD": try XCTUnwrap(environment["SQUIRMY_PASSWORD"]),
       "SQUIRMY_ROUTE": "devices",
-      "SQUIRMY_INTENT": "resume",
     ]
+    if let text = environment["SQUIRMY_SHOTS_TEXT"] {
+      app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
+    }
     app.launch()
     let output = app.descendants(matching: .any)["devices-current"].firstMatch
     XCTAssertTrue(output.waitForExistence(timeout: 20))
-    let sourcePlaying = NSPredicate(format: "label == %@", "Playing on \(source)")
-    let sourceReady = XCTNSPredicateExpectation(predicate: sourcePlaying, object: output)
-    XCTAssertEqual(XCTWaiter.wait(for: [sourceReady], timeout: 20), .completed)
+    let playing = NSPredicate(format: "label == %@", "Playing on \(source)")
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: playing, object: output)], timeout: 20), .completed)
+    return (app, output, source)
+  }
 
-    let receiver = app.buttons["device-\(target)"]
-    for _ in 0..<8 {
-      if receiver.isHittable { break }
-      XCUIDevice.shared.rotateDigitalCrown(delta: 0.15)
+  @MainActor private func reveal(_ receiver: XCUIElement) {
+    for _ in 0..<12 where !receiver.isHittable {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.19)
       RunLoop.current.run(until: Date().addingTimeInterval(0.25))
     }
     XCTAssertTrue(receiver.isHittable)
-    if captureProgress { shot("connect-targets") }
-    receiver.tap()
+  }
 
-    if captureProgress {
-      let progress = app.descendants(matching: .any)["devices-moving"].firstMatch
-      XCTAssertTrue(progress.waitForExistence(timeout: 4))
-      XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
-      XCTAssertTrue(output.label.contains(source))
-      shot("connect-in-progress")
-    }
-    let retry = app.buttons["devices-retry"]
-    XCTAssertTrue(retry.waitForExistence(timeout: 20))
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", message)).firstMatch.exists)
-    XCTAssertEqual(output.label, "Playing on \(source)")
-    XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
-    shot(target.replacingOccurrences(of: " ", with: "-").lowercased())
-    if captureProgress {
-      retry.tap()
-      XCTAssertTrue(app.descendants(matching: .any)["devices-moving"].firstMatch.waitForExistence(timeout: 4))
-      XCTAssertTrue(retry.waitForExistence(timeout: 20))
-      XCTAssertEqual(output.label, "Playing on \(source)")
-    }
+  private func confirmedPlayback(_ server: TestServer, token: String) throws -> (output: String, position: Double) {
+    let snapshot = try server.send("/me/session", nil, token: token)
+    let state = try XCTUnwrap(snapshot["state"] as? [String: Any])
+    XCTAssertEqual(state["playing"] as? Bool, true)
+    XCTAssertEqual(state["stalled"] as? Bool, false)
+    let output = try XCTUnwrap(state["activeDeviceId"] as? String)
+    let anchorAt = try XCTUnwrap(state["anchorAt"] as? Double)
+    let position = try XCTUnwrap(state["positionMs"] as? Double)
+    let rate = state["rate"] as? Double ?? 1
+    return (output, position + max(0, Date().timeIntervalSince1970 * 1000 - anchorAt) * rate)
+  }
+
+  private struct SourceSample: Decodable {
+    let entryId: String
+    let state: String
+    let positionMs: Double
+    let interruptions: Int
+  }
+
+  private func sourceSample() throws -> SourceSample? {
+    guard let path = environment["SQUIRMY_HANDOFF_TRACE"] else { return nil }
+    return try JSONDecoder().decode(SourceSample.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+  }
+
+  private func assertSourcePlaying(since before: SourceSample?) throws {
+    guard let before, let after = try sourceSample() else { return }
+    XCTAssertEqual(before.state, "playing")
+    XCTAssertEqual(after.state, "playing")
+    XCTAssertEqual(after.interruptions, before.interruptions)
+    if after.entryId == before.entryId { XCTAssertGreaterThan(after.positionMs, before.positionMs) }
   }
 
   @MainActor private func shot(_ name: String) {

@@ -93,7 +93,15 @@ For transfer failures, run the demo stack's `second-device.mjs` with `--serve` o
 | `stall` | B Receiver Stalls |
 | `disconnect` | C Receiver Quits |
 
-Run `HandoffUITests` with `TEST_RUNNER_SQUIRMY_HANDOFF=1` and `TEST_RUNNER_SQUIRMY_DEVICE` set to the playing TV. Run the kit's live handoff tests with `SQUIRMY_TEST_HANDOFF=1`. Run the suites separately and restart the disconnect fixture between them.
+Run `HandoffUITests` with `TEST_RUNNER_SQUIRMY_HANDOFF=1` and `TEST_RUNNER_SQUIRMY_DEVICE` set to the playing TV.
+To check the source engine in addition to the confirmed session clock, run the TV with
+`SQUIRMY_HANDOFF_FIXTURE=source SQUIRMY_HANDOFF_TRACE=<file>` using the same preload and pass that file to the
+runner as `TEST_RUNNER_SQUIRMY_HANDOFF_TRACE`. Start the TV playing before the run. To test losing the established
+output, run `testDisconnectedOutputRequiresAnExplicitChoice` by itself with `SQUIRMY_HANDOFF_DROP_FILE` on the source
+and `TEST_RUNNER_SQUIRMY_HANDOFF_DROP_FILE` pointing at the same nonexistent file. The test creates it after seeing
+the source playing, and the fixture disconnects. Delete the file before restarting the fixture.
+Run the kit's live handoff tests
+with `SQUIRMY_TEST_HANDOFF=1`. Run the suites separately and restart the disconnect fixture between them.
 
 ### Testing with a paired iPhone
 
@@ -200,8 +208,9 @@ screens share the pieces in `Features/Browse` (below).
 | `navigator.show(.devices)` | a player page over the top layer |
 | `navigator.dismissSheet()`, `closePlayer()` | close them |
 
-Deep links, widgets and `SQUIRMY_ROUTE` set `app.route`; `MainView` follows it. Now Playing opens by itself at
-launch when something plays and when the watch starts playing (`settings.autoOpenNowPlaying`).
+Deep links, widgets and `SQUIRMY_ROUTE` set `app.route`, which `MainView` follows. With `settings.autoOpenNowPlaying`
+on, the first confirmed playing session opens Now Playing at launch if the wearer has left the root alone.
+This also works on slow connections. Starting music from the watch opens it too.
 
 Layers: the root stack, the player (a full-screen cover: Now Playing and, a swipe or a crown turn below it, Up next,
 as vertical pages over one cover backdrop), and one sheet over either (the menu or a player page, with an X at the
@@ -402,9 +411,9 @@ commands applied.
   preparing or failed).
 - `app.summary(of: entry)`: its `TrackSummary` (title, artists, album and cover, liked). It is nil until fetched;
   reading it observes the arrival.
-- `app.playingNow` for play/pause buttons: `snapshot.session.playing`, but for another device only once the server
-  has confirmed the session this launch (`app.sessionConfirmed`), so a session restored from disk does not show
-  "playing" for a device that stopped long ago.
+- `app.playingNow` for play/pause buttons. Remote playback counts while the remote output and this watch's
+  server connection are both live. The toolbar drops the remote progress and track accessibility value while
+  offline. Local playback still shows while offline.
 - `snapshot.session.playing`, `.stalled` (show "Still loading…"), `.rate`, `.shuffle`, `.repeat`, `.autoplay`,
   `.context` (where it started: show "Playing from …").
 
@@ -416,8 +425,13 @@ commands applied.
 **Where it plays**
 - `app.playsHere`, or `app.remoteDevice` (a `DeviceInfo`: `name`, `kind`). Use `deviceKindSymbol(kind)` and
   `deviceKindLabel(kind)`.
-- Now Playing shows the device in a chip on the cover's lower edge (`playerStatus`, "Playing on …"), which opens the
-  devices; the room for it is kept whether it shows or not, so the cover never changes size.
+- `app.disconnectedOutput` holds the last remote output lost during the current song, including after the server's
+  grace period. When present, Now Playing can say “<name> disconnected” and offer **Play here**
+  (`await app.playHereAfterDisconnect()`) or **Try again** (`await app.retryDisconnectedOutput()`).
+  Both return `SessionMoveResult`. Starting a new song or getting a confirmed output clears the notice.
+- The device picker uses `DeviceIdentity.localName` for **This Watch** and shows the current song and cover for each
+  output that has one. Task cancellation sends `session:handoffCancel` while the receiver is preparing.
+  Confirmed handoff plays the receiver at zero gain until the new output is committed.
 
 **Controls**
 - `app.togglePlay()`, `next()`, `previous()` (restart, or go back near the start), `seek(to:)`.

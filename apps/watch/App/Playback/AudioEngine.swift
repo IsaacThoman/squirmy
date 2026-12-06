@@ -39,6 +39,7 @@ final class AudioEngine: PlayerEngine {
   private var endedAtMs: Double = 0
   private var rate: Double = 1
   private var activating = false
+  private var activationAttempt = 0
   private var observations: [NSKeyValueObservation] = []
   private var notificationTokens: [NSObjectProtocol] = []
 
@@ -79,6 +80,7 @@ final class AudioEngine: PlayerEngine {
   }
 
   func load(_ request: EngineLoad) {
+    invalidateActivation()
     wantsPlay = request.autoplay
     pendingSeekMs = request.startMs > 0 ? request.startMs : nil
     if let next, next.entryId == request.entryId, player.items().contains(next.item) {
@@ -153,6 +155,7 @@ final class AudioEngine: PlayerEngine {
   }
 
   func stop() {
+    invalidateActivation()
     wantsPlay = false
     player.pause()
     player.removeAllItems()
@@ -200,11 +203,11 @@ final class AudioEngine: PlayerEngine {
     guard let current else { return }
     let start = pendingSeekMs
     pendingSeekMs = nil
-    let entryId = current.entryId
+    let itemId = ObjectIdentifier(current.item)
     if let start {
       current.item.seek(to: time(start), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
         Task { @MainActor [weak self] in
-          guard let self, self.current?.entryId == entryId, self.state == .loading else { return }
+          guard let self, let item = self.current?.item, ObjectIdentifier(item) == itemId, self.state == .loading else { return }
           self.ready()
         }
       }
@@ -217,13 +220,19 @@ final class AudioEngine: PlayerEngine {
     if wantsPlay { start() } else { set(.paused) }
   }
 
+  private func invalidateActivation() {
+    activationAttempt += 1
+    activating = false
+  }
+
   private func start() {
     guard !activating else { return }
     guard let prepareToPlay else { return beginPlaying() }
     activating = true
+    let attempt = activationAttempt
     Task { @MainActor [weak self] in
       let activated = await prepareToPlay()
-      guard let self else { return }
+      guard let self, self.activationAttempt == attempt else { return }
       self.activating = false
       guard self.wantsPlay, self.current != nil else { return }
       if activated {

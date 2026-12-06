@@ -13,7 +13,7 @@ import type { ClientDevice, DeviceInfo } from '@squirmy/contracts'
  * `listedSeenAt`: the value the user's devices were last sent, so a device that keeps
  * reporting is sent again only every `SEEN_STEP_MS`.
  */
-type PresentDevice = ClientDevice & { canPlay: boolean; sockets: Set<string>; lastSeenAt: number; listedSeenAt: number }
+type PresentDevice = ClientDevice & { canPlay: boolean; sockets: Set<string>; handoffSockets: Set<string>; lastSeenAt: number; listedSeenAt: number }
 
 /** How far `lastSeenAt` may run ahead of what the other devices were sent. Clients show it to the minute. */
 export const SEEN_STEP_MS = 60_000
@@ -21,11 +21,16 @@ export const SEEN_STEP_MS = 60_000
 const presence = new Map<string, Map<string, PresentDevice>>()
 
 /** Adds a socket to a device, creating or renaming the device, and marks it seen at `now`. */
-export function joinDevice(userId: string, socketId: string, device: ClientDevice, canPlay: boolean, now: number): void {
+export function joinDevice(userId: string, socketId: string, device: ClientDevice, canPlay: boolean, now: number, prepareHandoff = false): void {
   const devices = presence.get(userId) ?? new Map<string, PresentDevice>()
   presence.set(userId, devices)
   const present = devices.get(device.id)
-  devices.set(device.id, { ...device, canPlay, sockets: new Set([...(present?.sockets ?? []), socketId]), lastSeenAt: now, listedSeenAt: now })
+  const sockets = present?.sockets ?? new Set()
+  const handoffSockets = present?.handoffSockets ?? new Set()
+  sockets.add(socketId)
+  if (canPlay && prepareHandoff) handoffSockets.add(socketId)
+  else handoffSockets.delete(socketId)
+  devices.set(device.id, { ...device, canPlay, sockets, handoffSockets, lastSeenAt: now, listedSeenAt: now })
 }
 
 /**
@@ -46,6 +51,7 @@ export function leaveDevice(userId: string, socketId: string, deviceId: string):
   const devices = presence.get(userId)
   const present = devices?.get(deviceId)
   if (!devices || !present?.sockets.delete(socketId)) return false
+  present.handoffSockets.delete(socketId)
   if (present.sockets.size) return false
   devices.delete(deviceId)
   if (!devices.size) presence.delete(userId)

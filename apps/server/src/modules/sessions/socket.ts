@@ -1,7 +1,7 @@
 import { SessionHello } from '@squirmy/contracts'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import type { Realtime } from '../../realtime/index.js'
-import { applyReport, applySignal, attach, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, runJam, setRealtimeServer, sync } from './service.js'
+import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, runJam, setRealtimeServer, sync } from './service.js'
 
 /**
  * Per-socket budgets. A user's events run one at a time, so one socket flooding them
@@ -58,13 +58,16 @@ export function registerSessionSockets(realtime: Realtime): void {
       if (typeof ack !== 'function') return
       if (!moves.take()) return ack({ ok: false, error: 'rate_limited' })
       noteSeen(userId, deviceId)
-      void handoff(userId, deviceId, raw, ack)
+      void handoff(userId, deviceId, socket.id, raw, ack)
+    })
+    socket.on('session:handoffCancel', (raw) => {
+      if (moves.take()) void cancelHandoff(userId, deviceId, socket.id, raw)
     })
     // A dropped report costs nothing: the next one carries the same information.
     socket.on('session:report', (raw) => {
       if (!reports.take()) return
       noteSeen(userId, deviceId)
-      void applyReport(userId, deviceId, raw)
+      void applyReport(userId, deviceId, socket.id, raw)
     })
     // Sent when what the device plays changes, at most a few times a track: past the budget, dropped.
     socket.on('session:signal', (raw) => {

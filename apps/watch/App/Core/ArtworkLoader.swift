@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 /**
@@ -40,9 +41,9 @@ actor ArtworkLoader {
     if let running = loading[name] { return await running.value }
     let task = Task<UIImage?, Never> { [cacheDirectory, keptDirectory, session] in
       for directory in [keptDirectory, cacheDirectory].compactMap({ $0 }) {
-        if let data = try? Data(contentsOf: directory.appendingPathComponent(name)), let image = UIImage(data: data) { return image }
+        if let data = try? Data(contentsOf: directory.appendingPathComponent(name)), let image = Self.decode(data) { return image }
       }
-      guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data: data) else { return nil }
+      guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, let image = Self.decode(data) else { return nil }
       // The folder may have gone with the rest of Caches (the system purging it, a reset).
       try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
       try? data.write(to: cacheDirectory.appendingPathComponent(name), options: .atomic)
@@ -53,6 +54,14 @@ actor ArtworkLoader {
     loading[name] = nil
     if let image { memory.setObject(image, forKey: name as NSString) }
     return image
+  }
+
+  /// Decode the server's sized rendition here so scrolling only has to draw it.
+  private nonisolated static func decode(_ data: Data) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    else { return nil }
+    return UIImage(cgImage: image)
   }
 
   /// Saves a cover into the kept folder (a download's), fetching it when it is not cached.

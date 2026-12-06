@@ -82,9 +82,9 @@ final class FlowUITests: XCTestCase {
     app.terminate()
     pause(1)
     let untouched = launch(route: nil)
-    pause(12)
+    XCTAssertTrue(untouched.staticTexts["nowPlayingTitle"].waitForExistence(timeout: 25),
+                  "Now Playing did not open after the first confirmed session")
     shot("slow-untouched")
-    _ = untouched
   }
 
   /// Now Playing: pause and play, next, holding next to scrub, resting after eight seconds, waking.
@@ -202,7 +202,7 @@ final class FlowUITests: XCTestCase {
     if output.waitForExistence(timeout: 5) { output.tap() }
     pause(2)
     shot("devices-remote-output")
-    let watch = app.buttons["device-This Apple Watch"]
+    let watch = app.buttons["device-This Watch"]
     for _ in 0..<4 where !(watch.waitForExistence(timeout: 3) && watch.isHittable) { app.swipeUp(); pause(1) }
     watch.tap()
     pause(4)

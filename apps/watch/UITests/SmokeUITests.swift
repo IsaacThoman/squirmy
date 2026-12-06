@@ -158,6 +158,9 @@ final class SmokeUITests: XCTestCase {
     let app = try signedIn(route: "downloads")
     let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'download-album-' AND label BEGINSWITH %@", downloadAlbum)).firstMatch
     XCTAssertTrue(app.descendants(matching: .any)["storage"].firstMatch.waitForExistence(timeout: 30), "Downloads did not open")
+    let now = app.buttons["nowPlayingButton"].firstMatch
+    XCTAssertTrue(now.waitForExistence(timeout: 5))
+    XCTAssertEqual(now.value as? String, "Nothing playing", "Offline toolbar shows the saved remote playback")
     // A list leaves rows below the screen out of the accessibility tree: turn the crown down to it.
     for _ in 0..<30 where !(row.exists && row.isHittable) {
       XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)
@@ -197,7 +200,7 @@ final class SmokeUITests: XCTestCase {
     playing.buttons["playPause"].tap()
 
     let back = try signedIn(route: "devices")
-    let watch = back.buttons["device-This Apple Watch"]
+    let watch = back.buttons["device-This Watch"]
     for _ in 0..<4 where !(watch.waitForExistence(timeout: 5) && watch.isHittable) { back.swipeUp() }
     XCTAssertTrue(watch.waitForExistence(timeout: 30))
     watch.tap()
@@ -221,7 +224,7 @@ final class SmokeUITests: XCTestCase {
 
   /// Now Playing's output is this watch: its button names the watch's own output, not a device.
   @MainActor private func playsHere(_ app: XCUIApplication) -> Bool {
-    let here = app.buttons.matching(NSPredicate(format: "identifier == 'nowPlayingMore' AND (value == 'Apple Watch' OR value CONTAINS 'AirPods')")).firstMatch
+    let here = app.buttons.matching(NSPredicate(format: "identifier == 'nowPlayingMore' AND (value == 'Apple Watch' OR value == 'This Watch' OR value CONTAINS 'AirPods')")).firstMatch
     for _ in 0..<3 {
       if here.waitForExistence(timeout: 5) { return true }
       // At rest the player hides its toolbar; a tap brings it back.

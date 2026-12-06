@@ -239,6 +239,7 @@ public final class SessionClient {
   @ObservationIgnored private var refusedEntryId: String?
   @ObservationIgnored private var preloadTarget: String?
   @ObservationIgnored private var takeover: String?
+  @ObservationIgnored private var preparation: HandoffPrepare?
   @ObservationIgnored private var preloadTrackId: String?
   @ObservationIgnored private var preloadToken = 0
   @ObservationIgnored private var forgotten = 0
@@ -292,6 +293,14 @@ public final class SessionClient {
     cleanup.append(transport.on("session:state") { [weak self] args in
       guard let update = try? args.decode(StateUpdate.self) else { return }
       self?.onState(update)
+    })
+    cleanup.append(transport.on("session:handoffPrepare") { [weak self] args in
+      guard let request = try? args.decode(HandoffPrepare.self) else { return }
+      self?.prepareHandoff(request)
+    })
+    cleanup.append(transport.on("session:handoffEnd") { [weak self] args in
+      guard let self, let request = try? args.decode(HandoffID.self), self.preparation?.id == request.id else { return }
+      self.stopEngine()
     })
     cleanup.append(transport.on("session:queue") { [weak self] args in
       guard let update = try? args.decode(QueueUpdate.self) else { return }
@@ -375,23 +384,34 @@ public final class SessionClient {
     guard connection == .online else { return .failed("offline") }
     guard !outOfSession(target) else { return .failed("device_unavailable") }
     let epoch = self.epoch
-    return await withCheckedContinuation { continuation in
-      // The server gives the receiving player 12 seconds, then restores the source before replying.
-      let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 14_000)
-      transport.request("session:handoff", payload, timeoutMs: 16_000) { [weak self] result in
-        guard let self, self.epoch == epoch, self.connection == .online else {
-          return continuation.resume(returning: .failed("disconnected"))
+    let id = UUID().uuidString.lowercased()
+    return await withTaskCancellationHandler {
+      guard !Task.isCancelled else { return .failed("cancelled") }
+      return await withCheckedContinuation { continuation in
+        let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 14_000, id: id)
+        transport.request("session:handoff", payload, timeoutMs: 16_000) { [weak self] result in
+          guard let self, self.epoch == epoch, self.connection == .online else {
+            return continuation.resume(returning: .failed("disconnected"))
+          }
+          if case .failure(.disconnected) = result {
+            return continuation.resume(returning: .failed("disconnected"))
+          }
+          guard case .success(let args) = result, let ack = try? args.decode(CommandAck.self) else {
+            return continuation.resume(returning: .failed("timeout"))
+          }
+          switch ack {
+          case .failed(let error): continuation.resume(returning: .failed(error))
+          case .ok(let version):
+            // The handoff ack comes after the committed state on the same socket.
+            let confirmed = self.server.map { $0.version >= version && $0.session.activeDeviceId == target } ?? false
+            continuation.resume(returning: confirmed ? .ok : .failed("output_changed"))
+          }
         }
-        guard case .success(let args) = result, let ack = try? args.decode(CommandAck.self) else {
-          return continuation.resume(returning: .failed("timeout"))
-        }
-        switch ack {
-        case .failed(let error): continuation.resume(returning: .failed(error))
-        case .ok(let version):
-          // The handoff ack comes after the final state on the same socket.
-          let confirmed = self.server.map { $0.version >= version && $0.session.activeDeviceId == target } ?? false
-          continuation.resume(returning: confirmed ? .ok : .failed("output_changed"))
-        }
+      }
+    } onCancel: { [weak self] in
+      Task { @MainActor in
+        guard let self, self.epoch == epoch, self.connection == .online else { return }
+        self.transport.emit("session:handoffCancel", HandoffID(id: id))
       }
     }
   }
@@ -508,7 +528,7 @@ public final class SessionClient {
     let attempt = self.attempt
     setConnection(.connecting)
     let sentAt = scheduler.now()
-    let hello = SessionHello(device: device, canPlay: player != nil, detached: detached)
+    let hello = SessionHello(device: device, canPlay: player != nil, detached: detached, prepareHandoff: player != nil ? true : nil)
     transport.request("session:hello", hello, timeoutMs: options.requestTimeoutMs) { [weak self] result in
       guard let self, attempt == self.attempt else { return }
       if case .success(let args) = result, let reply = try? args.decode(SessionHelloAck.self) {
@@ -676,6 +696,7 @@ public final class SessionClient {
   }
 
   private func disconnected() {
+    if preparation != nil { stopEngine() }
     attempt += 1
     setConnection(.offline)
   }
@@ -944,7 +965,12 @@ public final class SessionClient {
     let engine = player.engine
     let session = local
     followFade(isActive() && session.playing && session.sleepTimer != nil)
-    guard isActive(), let current = session.current, current.state == .ready, current.blocked != true else { return stopEngine() }
+    guard isActive(), let current = session.current, current.state == .ready, current.blocked != true else {
+      if !isActive(), let preparation, let current = session.current,
+         current.id == preparation.entry.id, current.state == .ready, current.blocked != true { return }
+      return stopEngine()
+    }
+    preparation = nil
     takeover = nil
 
     let status = engine.status
@@ -982,6 +1008,7 @@ public final class SessionClient {
   }
 
   private func stopEngine() {
+    preparation = nil
     guard let player else { return }
     // What was buffered for a takeover is dropped once another entry plays elsewhere.
     if let takeover, takeover != local.current?.id {
@@ -997,6 +1024,40 @@ public final class SessionClient {
     inEngine = [:]
     lastReport = nil
     if player.engine.status.state != .idle { player.engine.stop() }
+  }
+
+  /// Plays at zero gain until the server commits the handoff or tells us to discard it.
+  private func prepareHandoff(_ request: HandoffPrepare) {
+    guard let player, connection == .online, !isActive(), local.current?.id == request.entry.id else { return }
+    if preparation != nil { stopEngine() }
+    preparation = request
+    let entry = request.entry
+    let resolving = describe(entry)
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let descriptor = try? await resolving()
+      guard self.preparation?.id == request.id, self.serverNow() < request.deadlineAt else { return }
+      guard let descriptor, let url = self.streamURL(descriptor) else {
+        self.reportPreparation(request, status: .error, positionMs: 0)
+        return
+      }
+      self.hold(entry.id, descriptor)
+      self.gain = 0
+      self.applyRate()
+      let elapsed = request.playing && !request.stalled ? max(0, self.serverNow() - request.anchorAt) * request.rate : 0
+      let position = request.positionMs + elapsed
+      let startMs = entry.durationMs > 0 ? min(Double(entry.durationMs), position) : position
+      player.engine.load(EngineLoad(
+        entryId: entry.id, url: url, startMs: startMs, autoplay: request.playing, gain: 0, media: EngineMedia(descriptor)
+      ))
+    }
+  }
+
+  private func reportPreparation(_ request: HandoffPrepare, status: EngineReport.Status, positionMs: Double) {
+    guard connection == .online else { return }
+    transport.emit("session:report", EngineReport(
+      entryId: request.entry.id, status: status, positionMs: positionMs, at: serverNow(), handoffId: request.id
+    ))
   }
 
   private func load(_ entry: QueueEntry) {
@@ -1257,6 +1318,11 @@ public final class SessionClient {
     case .error: .error
     case .idle, .ended: nil
     }
+    if let preparation, status.entryId == preparation.entry.id, let reported {
+      let result = reported == .paused && preparation.playing ? .error : reported
+      if result != .buffering { reportPreparation(preparation, status: result, positionMs: status.positionMs) }
+      return
+    }
     guard let reported, let entryId = status.entryId, isActive(), connection == .online, entryId == local.current?.id else { return }
     let key = "\(entryId):\(reported.rawValue)"
     if !periodic && key == lastReport { return }
@@ -1270,6 +1336,22 @@ struct EmptyPayload: Codable, Sendable {}
 struct HandoffPayload: Codable, Sendable {
   var deviceId: String
   var deadlineAt: Double
+  var id: String
+}
+
+private struct HandoffID: Codable, Sendable {
+  let id: String
+}
+
+struct HandoffPrepare: Codable, Sendable {
+  let id: String
+  let entry: QueueEntry
+  let positionMs: Double
+  let anchorAt: Double
+  let rate: Double
+  let playing: Bool
+  let stalled: Bool
+  let deadlineAt: Double
 }
 
 struct AttachPayload: Codable, Sendable {

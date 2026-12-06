@@ -11,17 +11,19 @@ struct NowPlayingButton: View {
 
   var body: some View {
     let session = app.snapshot.session
-    let summary = session.current.flatMap { app.summary(of: $0) }
+    let remoteOffline = !app.playsHere && (app.connection != .online || app.disconnectedOutput != nil)
+    let summary = remoteOffline ? nil : session.current.flatMap { app.summary(of: $0) }
+    let playing = app.playingNow
     Button { navigator.openPlayer() } label: {
       ZStack {
-        if session.current != nil {
+        if session.current != nil && !remoteOffline {
           TimelineView(.periodic(from: .now, by: 1)) { _ in
             ProgressRing(progress: app.progress(), lineWidth: 2, color: .white, track: .white.opacity(0.22))
           }
         } else {
           Circle().stroke(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [2, 3]))
         }
-        EqualizerBars(playing: session.playing, color: session.current == nil ? .white.opacity(0.5) : Theme.accent)
+        EqualizerBars(playing: playing, color: session.current == nil || remoteOffline ? .white.opacity(0.5) : Theme.accent)
           .frame(width: 14, height: 13)
       }
       .frame(width: 29, height: 29)
@@ -31,7 +33,7 @@ struct NowPlayingButton: View {
       .padding(-4)
     }
     .accessibilityLabel("Now Playing")
-    .accessibilityValue(summary.map { "\($0.title), \($0.artistCredit), \(session.playing ? "playing" : "paused")" } ?? "Nothing playing")
+    .accessibilityValue(summary.map { "\($0.title), \($0.artistCredit), \(playing ? "playing" : "paused")" } ?? "Nothing playing")
     .accessibilityIdentifier("nowPlayingButton")
   }
 }
