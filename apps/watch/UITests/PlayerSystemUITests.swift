@@ -28,6 +28,26 @@ final class PlayerSystemUITests: XCTestCase {
 
   // MARK: Playing Next
 
+  /// A song removed from Up next comes back with the toast's Undo.
+  @MainActor func testUndoesARemoval() throws {
+    let album = try firstAlbum()
+    let app = signedIn(route: "queue", intent: "play:album:\(album)")
+    XCTAssertTrue(app.buttons["queue-current"].waitForExistence(timeout: 30), "no current song")
+    XCTAssertTrue(app.buttons["queue-upNext-0"].waitForExistence(timeout: 20) || row(app, "upNext", 0).exists, "the album's songs never came")
+    let second = row(app, "upNext", 1)
+    let removed = second.label
+    second.swipeLeft()
+    let remove = app.buttons["Remove"]
+    XCTAssertTrue(remove.waitForExistence(timeout: 5), "no Remove swipe action")
+    remove.tap()
+    XCTAssertTrue(waitUntil(10) { app.buttons["queue-upNext-1"].label != removed }, "the song stayed")
+    let undo = app.buttons["toastAction"]
+    XCTAssertTrue(undo.waitForExistence(timeout: 5), "no Undo on the toast")
+    XCTAssertEqual(undo.label, "Undo")
+    undo.tap()
+    XCTAssertTrue(waitUntil(10) { app.buttons["queue-upNext-1"].label == removed }, "Undo did not put \(removed) back")
+  }
+
   /// The toggles, playing a song next, clearing the queue, removing a song and jumping to one.
   @MainActor func testQueue() throws {
     let album = try firstAlbum()

@@ -1,9 +1,20 @@
 import Observation
 import SwiftUI
 
-/// A page of the player, shown full screen over Now Playing with a close button.
+/// A page of the player, shown full screen over Now Playing with a close button. Up next is
+/// also the page below Now Playing (`PlayerPagerPage.upNext`), where the navigator shows it.
 enum PlayerPage: String, Hashable, Sendable {
   case queue, devices, lyrics
+}
+
+/// The player's own pages, one above the other: Now Playing, and Up next a swipe below it.
+enum PlayerPagerPage: Hashable, Sendable {
+  case nowPlaying, upNext
+}
+
+/// What covers the root stack: Now Playing, or a sheet.
+enum Cover: Hashable {
+  case player, sheet
 }
 
 /// What a sheet (the full-screen layer over Now Playing or a page) starts with.
@@ -47,7 +58,7 @@ struct ShareRequest: Hashable {
  * @Environment(Navigator.self) private var navigator
  * navigator.open(.album(id))           // closes what covers the stack, then pushes
  * navigator.showMenu(.track(track))    // the "…" menu, over whatever is on top
- * navigator.openPlayer(.queue)         // Now Playing, with Playing Next over it
+ * navigator.openPlayer(.queue)         // Now Playing, on its Up next page
  * ```
  *
  * Inside the root stack a plain `NavigationLink(value: Route.album(id))` works too.
@@ -59,6 +70,8 @@ final class Navigator {
   var path: [Route] = []
   /// Now Playing is presented.
   var isPlayerOpen = false
+  /// The player's page: Now Playing or Up next below it.
+  var playerPage: PlayerPagerPage = .nowPlaying
   /// The sheet's presentation; a new one presents a new sheet.
   var sheet: SheetPresentation?
   /// What the sheet shows first; changing it swaps the sheet's content in place (the menu's "Up Next").
@@ -77,6 +90,11 @@ final class Navigator {
   private(set) var topHost: UUID?
   /// A page to show once Now Playing is up.
   @ObservationIgnored private var pendingPage: PlayerPage?
+  /// The covers asked for and not yet gone (their `onDismiss` says when they have).
+  @ObservationIgnored private var covers: Set<Cover> = []
+  /// A push waiting for the covers to go: pushing while one slides away drops the push.
+  @ObservationIgnored private var pendingPush: (() -> Void)?
+  @ObservationIgnored private var pendingPushRun = 0
 
   // MARK: Moving
 
@@ -99,16 +117,44 @@ final class Navigator {
         guard let self else { return }
         if replacing || route.isSection { self.path = [route] } else if self.path.last != route { self.path.append(route) }
       }
-      if covered {
-        // Pushing while a cover slides away drops the push; wait for it.
-        Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(380))
-          push()
-        }
-      } else {
-        push()
-      }
+      if covered { afterCoversGo(push) } else { push() }
     }
+  }
+
+  /**
+   * Runs `work` once nothing covers the root stack: when the last cover's `onDismiss` comes
+   * (the end of its dismissal, however long that takes on this watch), not after a guess. A
+   * cover that never finished presenting may never call back, so a second and a half is the
+   * most it waits.
+   */
+  private func afterCoversGo(_ work: @escaping () -> Void) {
+    pendingPushRun += 1
+    let run = pendingPushRun
+    pendingPush = work
+    if covers.isEmpty {
+      runPendingPush()
+      return
+    }
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(1500))
+      guard let self, self.pendingPushRun == run else { return }
+      self.runPendingPush()
+    }
+  }
+
+  private func runPendingPush() {
+    guard let push = pendingPush else { return }
+    pendingPush = nil
+    pendingPushRun += 1
+    push()
+  }
+
+  /// A cover's dismissal finished (`fullScreenCover`'s `onDismiss`).
+  func coverDidDismiss(_ cover: Cover) {
+    covers.remove(cover)
+    // A sheet over the player goes with it.
+    if cover == .player { covers.remove(.sheet) }
+    if covers.isEmpty { runPendingPush() }
   }
 
   /// Back to the root.
@@ -118,20 +164,37 @@ final class Navigator {
     path = []
   }
 
-  /// Presents Now Playing, with a player page over it.
+  /// Presents Now Playing: on its Up next page for `.queue`, with the devices or lyrics over it for those.
   func openPlayer(_ page: PlayerPage? = nil) {
     if isPlayerOpen {
-      if let page { present(.page(page)) } else { dismissSheet() }
+      switch page {
+      case .queue?:
+        dismissSheet()
+        playerPage = .upNext
+      case let page?:
+        present(.page(page))
+      case nil:
+        dismissSheet()
+        playerPage = .nowPlaying
+      }
       return
     }
     dismissSheet()
-    pendingPage = page
+    playerPage = page == .queue ? .upNext : .nowPlaying
+    pendingPage = page == .queue ? nil : page
+    covers.insert(.player)
     isPlayerOpen = true
   }
 
   func closePlayer() {
     dismissSheet()
     isPlayerOpen = false
+  }
+
+  /// Back to the Now Playing page from Up next, or from a sheet over it.
+  func showNowPlaying() {
+    if sheet != nil { dismissSheet() }
+    playerPage = .nowPlaying
   }
 
   /// The "…" menu of a song, album, playlist, mix, artist, Liked Songs or what plays, over whatever is on top.
@@ -145,9 +208,16 @@ final class Navigator {
     Haptics.tap()
   }
 
-  /// A player page over the top layer: from Now Playing's output button, say.
+  /// A player page over the top layer: from Now Playing's output button, say. Up next, with
+  /// the player open, is its own page below Now Playing.
   func show(_ page: PlayerPage) {
-    if sheet != nil { replaceSheetRoot(.page(page)) } else { present(.page(page)) }
+    if page == .queue, isPlayerOpen {
+      openPlayer(.queue)
+    } else if sheet != nil {
+      replaceSheetRoot(.page(page))
+    } else {
+      present(.page(page))
+    }
   }
 
   /// Swaps what the sheet shows, keeping it up (the menu's "Up Next" becomes Playing Next).
@@ -174,6 +244,7 @@ final class Navigator {
     guard let host = hosts.last(where: { !$0.isSheet })?.id else { return }
     sheetPath = []
     sheetRoot = root
+    covers.insert(.sheet)
     sheet = SheetPresentation(host: host)
   }
 
@@ -233,14 +304,17 @@ extension Route {
 struct PresentationLayer: ViewModifier {
   @Environment(Navigator.self) private var navigator
   var isSheet = false
+  /// Where its toasts rise: the bottom, or the top on Now Playing (over the cover, clear of the
+  /// title and the transport).
+  var toastEdge: VerticalEdge = .bottom
   @State private var id = UUID()
 
   func body(content: Content) -> some View {
     content
-      .overlay(alignment: .bottom) {
-        if navigator.topHost == id { ToastOverlay() }
+      .overlay(alignment: toastEdge == .top ? .top : .bottom) {
+        if navigator.topHost == id { ToastOverlay(edge: toastEdge) }
       }
-      .fullScreenCover(item: isSheet ? .constant(nil) : navigator.sheetBinding(for: id)) { _ in
+      .fullScreenCover(item: isSheet ? .constant(nil) : navigator.sheetBinding(for: id), onDismiss: { navigator.coverDidDismiss(.sheet) }) { _ in
         SheetContainer()
       }
       .onAppear { navigator.register(id, isSheet: isSheet) }
@@ -250,7 +324,7 @@ struct PresentationLayer: ViewModifier {
 
 extension View {
   /// A layer of presentations (see `PresentationLayer`).
-  func presentationLayer(isSheet: Bool = false) -> some View {
-    modifier(PresentationLayer(isSheet: isSheet))
+  func presentationLayer(isSheet: Bool = false, toastEdge: VerticalEdge = .bottom) -> some View {
+    modifier(PresentationLayer(isSheet: isSheet, toastEdge: toastEdge))
   }
 }

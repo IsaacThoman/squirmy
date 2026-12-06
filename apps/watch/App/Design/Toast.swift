@@ -2,11 +2,14 @@ import SwiftUI
 
 /**
  * The pill that confirms an action ("♥ Saved to library", "Playing next"), like Apple's
- * "★ Favorited": it rises over the bottom of the top layer for two seconds. It shows
- * `app.notice` and clears it. VoiceOver reads it. Every presentation layer has one
- * (`presentationLayer()`); screens only set `app.notice`.
+ * "★ Favorited": it rises over the top layer for two seconds, with a button when the notice
+ * has one ("Undo", then four and a half). It shows `app.notice` and clears it. VoiceOver reads
+ * it. Every presentation layer has one (`presentationLayer()`), at the bottom of the screen
+ * or, on Now Playing, at the top over the cover, where it never hides the title or the
+ * transport. Screens only set `app.notice`.
  */
 struct ToastOverlay: View {
+  var edge: VerticalEdge = .bottom
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown: Notice?
@@ -15,13 +18,13 @@ struct ToastOverlay: View {
   var body: some View {
     ZStack {
       if let shown {
-        ToastPill(notice: shown)
-          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: .bottom)))
+        ToastPill(notice: shown) { dismiss() }
+          .transition(transition)
           .id(shown.id)
           .onTapGesture { dismiss() }
       }
     }
-    .padding(.bottom, 2)
+    .padding(edge == .top ? .top : .bottom, 2)
     .padding(.horizontal, 6)
     .animation(Motion.arrive(reduceMotion), value: shown)
     .onChange(of: app.notice, initial: true) { _, notice in
@@ -31,12 +34,19 @@ struct ToastOverlay: View {
     }
   }
 
+  private var transition: AnyTransition {
+    if reduceMotion { return .opacity }
+    let from: Edge = edge == .top ? .top : .bottom
+    return .move(edge: from).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: edge == .top ? .top : .bottom))
+  }
+
   private func show(_ notice: Notice) {
     shown = notice
-    AccessibilityNotification.Announcement(notice.message).post()
+    let spoken = notice.action.map { "\(notice.message). \($0.title) available." } ?? notice.message
+    AccessibilityNotification.Announcement(spoken).post()
     hide?.cancel()
     hide = Task {
-      try? await Task.sleep(for: .seconds(notice.kind == .error ? 3.2 : 2.2))
+      try? await Task.sleep(for: .seconds(notice.action != nil ? 4.5 : notice.kind == .error ? 3.2 : 2.2))
       guard !Task.isCancelled else { return }
       dismiss()
     }
@@ -50,6 +60,7 @@ struct ToastOverlay: View {
 
 struct ToastPill: View {
   let notice: Notice
+  var dismiss: () -> Void = {}
 
   private var symbol: String {
     if let symbol = notice.symbol { return symbol }
@@ -69,14 +80,33 @@ struct ToastPill: View {
         .lineLimit(3)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: notice.action == nil ? nil : .infinity, alignment: .leading)
+      if let action = notice.action {
+        Button {
+          action.perform()
+          Haptics.tap()
+          dismiss()
+        } label: {
+          Text(action.title)
+            .font(.system(.footnote, weight: .bold))
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Theme.accent, in: Capsule())
+        }
+        .buttonStyle(PlainRowStyle())
+        .accessibilityIdentifier("toastAction")
+      }
     }
     .font(.system(.footnote, weight: .semibold))
     .foregroundStyle(.white)
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
+    .padding(.leading, 14)
+    .padding(.trailing, notice.action == nil ? 14 : 6)
+    .padding(.vertical, notice.action == nil ? 10 : 6)
     // A capsule on one line, a rounded card when the message wraps.
-    .glassEffect(.regular.tint(.black.opacity(0.45)), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-    .accessibilityElement(children: .combine)
+    .glassEffect(.regular.tint(.black.opacity(0.5)), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+    // With a button, VoiceOver reaches it on its own; without, the pill reads as one line.
+    .accessibilityElement(children: notice.action == nil ? .combine : .contain)
     .accessibilityIdentifier("toast")
   }
 }

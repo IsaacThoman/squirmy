@@ -85,19 +85,26 @@ final class SmokeUITests: XCTestCase {
     XCTAssertEqual(again.label.hasPrefix("Save"), !saving)
     again.tap()
 
-    // Up next replaces the menu in place; the close button takes the sheet away.
+    // Up next is the page below Now Playing: the menu's entry closes the menu and turns the
+    // player to it; the playing song's row turns back.
     tapMore(app)
     let queue = app.buttons["menu-queue"]
     XCTAssertTrue(queue.waitForExistence(timeout: 10))
     queue.tap()
-    // The sheet's close button sits over the player's; a tap there closes the sheet.
-    let close = app.buttons["Close"].firstMatch
-    XCTAssertTrue(close.waitForExistence(timeout: 10))
-    close.tap()
-    XCTAssertTrue(waitUntil { !app.buttons["menu-output"].exists && play.exists })
+    let current = app.buttons["queue-current"]
+    XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "Up next did not open")
+    XCTAssertFalse(app.buttons["menu-output"].exists, "the menu stayed up")
+    current.tap()
+    XCTAssertTrue(waitUntil(10) { play.exists && play.isHittable && !current.isHittable }, "the row did not turn back to Now Playing")
+    // A swipe up reaches it too, and a drag down from the top of its list comes back (a short
+    // flick only bounces the list, as on Apple's pages).
+    app.swipeUp()
+    XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "a swipe did not reach Up next")
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+    XCTAssertTrue(waitUntil(10) { play.isHittable }, "a drag did not come back")
 
     play.tap()
-    app.buttons["Close"].firstMatch.tap()
+    tapClose(app)
     XCTAssertTrue(app.buttons["root-home"].waitForExistence(timeout: 10))
   }
 
@@ -216,6 +223,13 @@ final class SmokeUITests: XCTestCase {
   }
 
   /// Opens Now Playing's menu, waking the player first if it is at rest.
+  /// The player's Close (each page has one; the one on screen).
+  @MainActor private func tapClose(_ app: XCUIApplication) {
+    let close = app.buttons.matching(NSPredicate(format: "label == 'Close'")).allElementsBoundByIndex.first { $0.isHittable }
+    XCTAssertNotNil(close, "no Close on screen")
+    close?.tap()
+  }
+
   @MainActor private func tapMore(_ app: XCUIApplication) {
     let more = app.buttons["nowPlayingMore"].firstMatch
     if !more.waitForExistence(timeout: 2) { app.tap() }

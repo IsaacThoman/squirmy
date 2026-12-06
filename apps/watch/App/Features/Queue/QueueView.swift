@@ -1,13 +1,14 @@
 import SwiftUI
 
 /**
- * Playing Next, laid out as Apple's: Shuffle, Repeat and Autoplay as three wide pills over the
- * song playing, then Next in queue (the songs queued by hand, with Clear), Next from <what
- * plays> and the Autoplay suggestions. What already played is a page of its own, behind the
- * clock button by the clock (`QueueHistoryView`). A tap plays a row; a swipe
- * from the leading edge plays it next, from the trailing edge removes it or opens its menu;
- * holding a row of a list picks it up to move it. Shown in the sheet over Now Playing
- * (`navigator.openPlayer(.queue)`).
+ * Up next, laid out as Apple's Playing Next: where the music plays (a tap opens the devices),
+ * Shuffle, Repeat and Autoplay as three wide pills over the song playing, then Next in queue
+ * (the songs queued by hand, with Clear), Next from <what plays> and the Autoplay suggestions.
+ * What already played is a page of its own, behind the clock button by the clock
+ * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing; a swipe from the
+ * leading edge plays it next, from the trailing edge removes it (with Undo on the toast) or
+ * opens its menu; the grip says a row can move, and holding it picks it up. It is the page
+ * below Now Playing (`navigator.openPlayer(.queue)`).
  */
 struct QueueView: View {
   @Environment(AppModel.self) private var app
@@ -24,6 +25,9 @@ struct QueueView: View {
     let nothing = session.current == nil && queue.manual.isEmpty && queue.queue.isEmpty
 
     List {
+      QueueOutputRow()
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
       QueueToggles(session: session)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
@@ -36,9 +40,7 @@ struct QueueView: View {
       } else {
         if !queue.manual.isEmpty {
           header(QueueHeadings.manual, detail: QueueHeadings.count(queue.manual.count), action: HeaderAction(title: "Clear", spoken: "Clear queue") {
-            withAnimation(Motion.snappy(reduceMotion)) { app.clearQueue() }
-            app.notice = Notice("Queue cleared", kind: .success, symbol: "xmark.circle")
-            Haptics.success()
+            withAnimation(Motion.snappy(reduceMotion)) { app.clearQueueOfferingUndo() }
           })
           rows(queue.manual, part: .manual)
         }
@@ -70,7 +72,7 @@ struct QueueView: View {
   private func currentRow(_ entry: QueueEntry, playing: Bool) -> some View {
     Button {
       // The song playing is Now Playing: back to it.
-      navigator.dismissSheet()
+      navigator.showNowPlaying()
     } label: {
       QueueRow(entry: entry, summary: app.summary(of: entry), current: true, playing: playing)
     }
@@ -90,12 +92,13 @@ struct QueueView: View {
       Button {
         play(entry, summary: summary)
       } label: {
-        QueueRow(entry: entry, summary: summary, current: false, playing: false, faded: part == .history || part == .previous)
+        QueueRow(entry: entry, summary: summary, current: false, playing: false, faded: part == .history || part == .previous, movable: movable)
       }
       .buttonStyle(PlainRowStyle())
       .listRowBackground(QueueRowBackground(current: false))
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
       .accessibilityIdentifier("queue-\(part.rawValue)-\(index)")
+      .accessibilityHint(movable ? "Hold, then drag to move it" : "")
       .swipeActions(edge: .leading, allowsFullSwipe: true) {
         if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
           Button { playNext(entry, summary: summary, part: part) } label: {
@@ -164,6 +167,7 @@ struct QueueView: View {
     }
     withAnimation(Motion.snappy(reduceMotion)) { app.jump(to: entry.id) }
     Haptics.start()
+    navigator.showNowPlaying()
   }
 
   /// A song queued by hand moves to the front; one of the list or the suggestions is queued by hand first.
@@ -181,9 +185,7 @@ struct QueueView: View {
   }
 
   private func remove(_ entry: QueueEntry, summary: TrackSummary?) {
-    withAnimation(Motion.snappy(reduceMotion)) { app.removeFromQueue(entry.id) }
-    Haptics.tap()
-    app.accessibilityAnnounce(summary.map { "Removed \($0.title)" } ?? "Removed")
+    withAnimation(Motion.snappy(reduceMotion)) { app.removeFromQueueOfferingUndo(entry.id, title: summary?.title) }
   }
 
   private func move(_ entries: [QueueEntry], from: IndexSet, to: Int) {
@@ -222,6 +224,50 @@ enum QueuePart: String {
 }
 
 // MARK: Pieces
+
+/// Where the music plays, at the top of Up next: one tap from the player to the devices.
+struct QueueOutputRow: View {
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+  @State private var output = AudioOutput.shared
+
+  var body: some View {
+    let remote = app.remoteDevice
+    let name = remote?.name ?? output.name
+    let symbol = remote.map { deviceKindSymbol($0.kind) } ?? output.symbol
+    Button { navigator.show(.devices) } label: {
+      HStack(spacing: 8) {
+        Image(systemName: symbol)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(remote == nil ? .white : app.playerPalette.tint)
+          .frame(width: 22)
+        VStack(alignment: .leading, spacing: 0) {
+          Text(remote == nil ? "Playing on" : "Playing on another device")
+            .font(.caption2)
+            .foregroundStyle(app.playerPalette.secondary)
+          Text(name)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .lineLimit(2)
+        }
+        Spacer(minLength: 2)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 11, weight: .bold))
+          .foregroundStyle(.white.opacity(0.5))
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 6)
+      .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+      .background(CoverPlatter(), in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+    }
+    .buttonStyle(PlainRowStyle())
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Playback device, \(name)")
+    .accessibilityAddTraits(.isButton)
+    .accessibilityIdentifier("queue-output")
+  }
+}
 
 /// Shuffle, Repeat and Autoplay: three wide pills, filled light when on, as Apple's.
 struct QueueToggles: View {
@@ -264,11 +310,11 @@ private struct QueueToggle: View {
         .contentTransition(.symbolEffect(.replace))
         .foregroundStyle(on ? Color.black.opacity(0.82) : .white)
         .frame(maxWidth: .infinity, minHeight: ScreenSize.isCompact ? 34 : 40)
+        // Off: the platter every row over the cover has; on: filled light, as Apple's.
         .background {
           RoundedRectangle(cornerRadius: 13, style: .continuous)
-            .fill(on ? Color.white.opacity(0.86) : .clear)
+            .fill(on ? AnyShapeStyle(Color.white.opacity(0.9)) : AnyShapeStyle(CoverPlatter()))
         }
-        .glassEffect(.regular.tint(.white.opacity(on ? 0.5 : 0.04)).interactive(), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
     .buttonStyle(PlainRowStyle())
@@ -331,6 +377,8 @@ struct QueueRow: View {
   let current: Bool
   let playing: Bool
   var faded = false
+  /// Holding it moves it: a grip at the trailing edge says so.
+  var movable = false
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -362,7 +410,7 @@ struct QueueRow: View {
           .foregroundStyle(gray ? Theme.quiet : .white.opacity(faded ? 0.82 : 1))
           Text(summary.artistCredit)
             .font(.footnote)
-            .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : .white.opacity(0.62))
+            .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : app.playerPalette.secondary)
             .lineLimit(lines)
         }
       } else {
@@ -375,6 +423,12 @@ struct QueueRow: View {
       Spacer(minLength: 2)
       if let summary {
         DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
+      }
+      if movable {
+        Image(systemName: "line.3.horizontal")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(.white.opacity(0.42))
+          .accessibilityHidden(true)
       }
     }
     .padding(.vertical, 7)
@@ -397,11 +451,10 @@ struct QueueRow: View {
 /// A row's platter: Apple's translucent rounded rows, a little brighter for the song playing.
 struct QueueRowBackground: View {
   let current: Bool
-  @Environment(\.accessibilityReduceTransparency) private var solid
 
   var body: some View {
     RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
-      .fill(solid ? Theme.surface : .white.opacity(current ? 0.2 : 0.11))
+      .fill(CoverPlatter(raised: current))
       .padding(.vertical, 2.5)
   }
 }
@@ -428,6 +481,29 @@ private struct QueueRowMenu: ViewModifier {
 extension AppModel {
   /// Forgets what this account played in the session (the History part of Playing Next).
   func clearHistory() { session?.dispatch(.clearHistory) }
+
+  /// Removes a song from the queue; the toast that says so can put it back.
+  func removeFromQueueOfferingUndo(_ entryId: String, title: String?) {
+    guard let commandId = session?.dispatch(.removeFromQueue(entryId: entryId)) else { return }
+    Haptics.tap()
+    notice = Notice(title.map { "Removed “\($0)”" } ?? "Removed", kind: .success, symbol: "minus.circle", action: undoAction(commandId))
+  }
+
+  /// Empties Next in queue; the toast can bring the songs back.
+  func clearQueueOfferingUndo() {
+    guard let commandId = session?.dispatch(.clearQueue) else { return }
+    Haptics.success()
+    notice = Notice("Queue cleared", kind: .success, symbol: "xmark.circle", action: undoAction(commandId))
+  }
+
+  /// Undo for a queue edit the session keeps (`undo` names it by its command's id); nil when it can't.
+  private func undoAction(_ commandId: String) -> Notice.Action? {
+    guard snapshot.canUndo else { return nil }
+    return Notice.Action(title: "Undo") { [weak self] in
+      guard let self, self.session?.dispatch(.undo(commandId: commandId)) != nil else { return }
+      Haptics.success()
+    }
+  }
 
   /// Says something to VoiceOver now.
   func accessibilityAnnounce(_ text: String) {
