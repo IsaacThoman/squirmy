@@ -1,4 +1,4 @@
-import { Button, Host, HStack, Image, Menu, ProgressView, Section, Text, Toggle } from '@expo/ui/swift-ui';
+import { Button, GlassEffectContainer, Host, HStack, Image, Menu, ProgressView, Section, Text, Toggle } from '@expo/ui/swift-ui';
 import {
   accessibilityHidden, accessibilityLabel, background, buttonBorderShape, buttonStyle, clipShape, contentShape, controlSize, disabled as disabledModifier,
   dynamicTypeSize, font, foregroundStyle, frame, glassEffect, lineLimit, menuIndicator, opacity, padding, progressViewStyle, shapes, tint,
@@ -15,9 +15,9 @@ type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
 
 /** What a nav button shows: a spinner while `busy`, else its symbol in the colour of its state. */
-function NavContent({ icon, busy, progress, failed, selected, side }: AlbumNavProps & { side: number }) {
+function NavContent({ icon, busy, progress, failed, selected, side, height = side }: AlbumNavProps & { side: number; height?: number }) {
   const colors = useColors();
-  const size = frame({ width: side, height: side });
+  const size = frame({ width: side, height });
   return busy
     ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
     // The button carries the label; left alone, the image would announce its symbol's name.
@@ -62,32 +62,39 @@ export function AlbumNavButton(props: AlbumNavProps) {
 
 /**
  * Nav buttons that belong together, such as an artist's heart and download, side by side in one
- * capsule of glass, each 44 across.
+ * capsule, as a toolbar groups its items. On glass the system draws the capsule (`glassEffect`,
+ * interactive, in a `GlassEffectContainer`) with its own rim, shadow and press response; nothing
+ * clips it. Each segment is 40 across inside 4 of padding at either end, 44 tall.
  */
 export function AlbumNavPill({ buttons }: { buttons: readonly AlbumNavProps[] }) {
   const colors = useColors();
-  const width = buttons.length * 44;
-  const capsule = isLiquidGlassAvailable()
-    ? glassEffect({ glass: { variant: 'regular', interactive: true }, shape: 'capsule' })
-    : background(colors.surface);
+  const glass = isLiquidGlassAvailable();
+  const width = buttons.length * pillSegment + 2 * pillPadding;
+  const row = <HStack spacing={0} modifiers={[dynamicTypeSize({ max: 'large' }), padding({ horizontal: pillPadding }), frame({ width, height: 44 }),
+    ...(glass ? [glassEffect({ glass: { variant: 'regular', interactive: true }, shape: 'capsule' })] : [background(colors.surface), clipShape('capsule')])]}>
+    {buttons.map(button => {
+      const look = [buttonStyle('plain'), accessibilityLabel(button.label)];
+      const content = <NavContent {...button} side={pillSegment} height={44} />;
+      const items = navItems(button);
+      return items
+        ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden')]}>{items}</Menu>
+        : <Button key={button.label} onPress={button.onPress} modifiers={look}>{content}</Button>;
+    })}
+  </HStack>;
   return <View style={{ width, height: 44 }}>
     <Host ignoreSafeArea="container" style={{ width, height: 44 }}>
-      <HStack spacing={0} modifiers={[dynamicTypeSize({ max: 'large' }), frame({ width, height: 44 }), capsule, clipShape('capsule')]}>
-        {buttons.map(button => {
-          const look = [buttonStyle('plain'), accessibilityLabel(button.label)];
-          const content = <NavContent {...button} side={44} />;
-          const items = navItems(button);
-          return items
-            ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden')]}>{items}</Menu>
-            : <Button key={button.label} onPress={button.onPress} modifiers={look}>{content}</Button>;
-        })}
-      </HStack>
+      {glass ? <GlassEffectContainer>{row}</GlassEffectContainer> : row}
     </Host>
     {/* A download's ring sits inside its segment, round the symbol, clear of the capsule's edge. */}
     {buttons.map((button, index) => button.progress !== undefined && <View key={button.label} pointerEvents="none"
-      style={{ position: 'absolute', top: 0, left: index * 44, width: 44, height: 44 }}><NavProgress progress={button.progress} size={32} /></View>)}
+      style={{ position: 'absolute', top: 0, left: pillPadding + index * pillSegment + (pillSegment - 44) / 2, width: 44, height: 44 }}>
+      <NavProgress progress={button.progress} size={32} />
+    </View>)}
   </View>;
 }
+
+const pillSegment = 40;
+const pillPadding = 4;
 
 /**
  * A menu's choices as the system draws a picker's: the chosen one checked, each subtitle under
