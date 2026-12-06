@@ -48,7 +48,7 @@ describe('CarPlay browse templates', () => {
         { kind: 'album', album: album('Saved Album') },
         { kind: 'liked' },
         { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Artist', artworks: [art], trackCount: 1,
-          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null } },
+          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
       ],
     }] };
     const actions = homePage(home, presentation).actions;
@@ -61,7 +61,7 @@ describe('CarPlay browse templates', () => {
     const home: HomeResponse = { sections: [
       { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
         { kind: 'artist', artist }, { kind: 'liked' },
-        { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Daine', artworks: [], trackCount: 1, durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null } },
+        { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Daine', artworks: [], trackCount: 1, durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
         ...Array.from({ length: 8 }, (_, n) => ({ kind: 'album' as const, album: album(`Album ${n}`) })),
       ] },
       { kind: 'albums', id: 'recently-added', title: 'Recently Added', albums: ['First', 'Second'].map(album) },
@@ -134,6 +134,18 @@ describe('CarPlay browse templates', () => {
     expect(visibleRows(second).map(row => row.title)).toEqual(['Previous', 'D', 'More']);
     if (second.actions['next-page']?.type === 'run') second.actions['next-page'].run();
     expect(onPage).toHaveBeenLastCalledWith(4);
+  });
+
+  it('renders saved mixes in the library page', () => {
+    const savedMix: LibraryItem = {
+      kind: 'mix',
+      mix: { id: 'mix-1', name: 'Mix 1 · Ambient', description: 'Low Hum', artworks: [art], trackCount: 10, durationMs: 1_200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: true },
+      playedAt: null,
+      pinned: false,
+    };
+    const result = libraryPage([savedMix], presentation, firstPage);
+    expect(visibleRows(result)).toMatchObject([{ id: 'mix:mix-1', title: 'Mix 1 · Ambient', detail: 'Low Hum' }]);
+    expect(result.actions['mix:mix-1']).toEqual({ type: 'open', route: { type: 'mix', id: 'mix-1', title: 'Mix 1 · Ambient' } });
   });
 
   it('lists an artist’s top songs and releases', () => {

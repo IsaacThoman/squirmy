@@ -18,12 +18,13 @@
  * A mix is made on the first open of the day; `GET /mixes/:id` also makes one made on an
  * earlier day again. Rows not opened for `KEPT_DAYS` are deleted by `radio.similar-mixes-prune`.
  */
-import type { MixDetail, MixSeed, TrackSummary } from '@squirmy/contracts'
+import { queryKeys, type MixDetail, type MixSeed, type TrackSummary } from '@squirmy/contracts'
 import { and, eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { similarMixes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { invalidate, publishChanges } from '../../realtime/index.js'
 import { canonicalRelease } from '../catalog/availability.js'
 import { albumByBlockedArtist, blockedRecordingsFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
@@ -212,6 +213,12 @@ function remake(userId: string, key: SeedKey, seed: Seed, day: string): Promise<
         set: { artistIds, tracks, generatedAt: sql`now()`, openedAt: sql`now()` },
       })
       .returning()
+    const [saved] = await db.execute<{ found: boolean }>(sql`
+      select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${row!.id}) as found`)
+    if (saved?.found) {
+      await publishChanges({ user: userId }, [{ kind: 'updated', entity: 'mix', ids: [row!.id] }])
+      await invalidate({ user: userId }, [queryKeys.libraryItems()])
+    }
     return row!
   })().finally(() => making.delete(name))
   making.set(name, made)
@@ -261,10 +268,17 @@ export async function openedSimilarMix(userId: string, id: string): Promise<Simi
   }
 }
 
-/** Deletes the Similar songs mixes nobody opened in `KEPT_DAYS` (the daily `radio.similar-mixes-prune`). */
+/**
+ * Deletes Similar songs mixes nobody opened in `KEPT_DAYS` (the daily `radio.similar-mixes-prune`),
+ * sparing mixes the user saved to their library.
+ */
 export async function pruneSimilarMixes(): Promise<number> {
   const gone = await db.delete(similarMixes)
-    .where(sql`${similarMixes.openedAt} < now() - make_interval(days => ${KEPT_DAYS})`)
+    .where(sql`${similarMixes.openedAt} < now() - make_interval(days => ${KEPT_DAYS})
+      and not exists (
+        select 1 from likes l
+        where l.user_id = ${similarMixes.userId} and l.entity_type = 'mix' and l.entity_id = ${similarMixes.id}
+      )`)
     .returning({ id: similarMixes.id })
   return gone.length
 }

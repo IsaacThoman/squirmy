@@ -15,7 +15,7 @@ The technical conventions that implement this plan live in [architecture.md](./a
 - **MusicBrainz IDs identify everything.** Every other service is optional, cached and replaceable.
 - **Music plays even when identification fails.**
 - **User data points at catalog entries, not files.** Saves, playlists and history survive re-rips and retagging.
-- **One heart.** Hearting a song, album or artist saves it to your library, and nothing else does: no separate "Add to library", and playing, fetching or downloading never adds. Finishing an upload hearts its albums for the uploader, so your uploads are in your library. Liked Songs is the hearted songs.
+- **One heart.** Hearting a song, album, artist or mix saves it to your library, and nothing else does: no separate "Add to library", and playing, fetching or downloading never adds. Finishing an upload hearts its albums for the uploader, so your uploads are in your library. Liked Songs is the hearted songs, and a saved mix stays live as it refreshes each day.
 - **The repository bundles no content sources.** Acquisition providers are a generic interface and the repo names none.
 
 ## Stack and repo

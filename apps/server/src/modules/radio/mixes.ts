@@ -33,10 +33,10 @@ import { mixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { explicitAllowed } from '../catalog/explicit.js'
-import { completedPlay, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
+import { completedPlay, isoTime, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
-import { addGenre, cosine, genreKey, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, summaries, type MixTrack } from './mix-shared.js'
+import { addGenre, cosine, genreKey, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, summaries, type MixTrack, type StoredMix } from './mix-shared.js'
 import { isRequester, playable, suggest } from './ranking.js'
 import { similarArtists } from './similar.js'
 import { openedSimilarMix } from './similar-mixes.js'
@@ -298,18 +298,110 @@ export async function makeMixes(userId: string, day: string): Promise<MadeMix[]>
   return made
 }
 
-/** Stores the user's mixes in their slots, keeping each slot's id, and drops slots past them. */
-export async function saveMixes(userId: string, made: readonly MadeMix[]) {
-  await db.transaction(async (tx) => {
+export type SaveMixesResult = { savedUpdatedIds: string[]; savedDeletedIds: string[] }
+
+/**
+ * Stores the user's mixes in their slots, keeping each slot's id, and drops slots past them
+ * (cleaning up any saves and pins on deleted slots). Returns which of the user's saved mixes
+ * were updated or deleted so callers can notify clients and library sync.
+ */
+export async function saveMixes(userId: string, made: readonly MadeMix[]): Promise<SaveMixesResult> {
+  return db.transaction(async (tx) => {
+    const savedRows = await tx.execute<{ id: string }>(sql`
+      select entity_id as id from likes where user_id = ${userId} and entity_type = 'mix'`)
+    const saved = new Set(savedRows.map((row) => row.id))
+    const upsertedIds: string[] = []
     for (const [index, mix] of made.entries()) {
-      await tx.insert(mixes).values({ id: newId(), userId, position: index + 1, label: mix.label, artistIds: mix.artistIds, tracks: mix.tracks })
+      const [row] = await tx.insert(mixes).values({ id: newId(), userId, position: index + 1, label: mix.label, artistIds: mix.artistIds, tracks: mix.tracks })
         .onConflictDoUpdate({
           target: [mixes.userId, mixes.position],
           set: { label: mix.label, artistIds: mix.artistIds, tracks: mix.tracks, generatedAt: sql`now()` },
         })
+        .returning({ id: mixes.id })
+      if (row) upsertedIds.push(row.id)
     }
-    await tx.delete(mixes).where(and(eq(mixes.userId, userId), gt(mixes.position, made.length)))
+    const deleted = await tx.delete(mixes)
+      .where(and(eq(mixes.userId, userId), gt(mixes.position, made.length)))
+      .returning({ id: mixes.id })
+    const deletedIds = deleted.map((row) => row.id)
+    if (deletedIds.length > 0) {
+      await tx.execute(sql`delete from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(deletedIds)})`)
+      await tx.execute(sql`delete from library_pins where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(deletedIds)})`)
+    }
+    return {
+      savedUpdatedIds: upsertedIds.filter((id) => saved.has(id)),
+      savedDeletedIds: deletedIds.filter((id) => saved.has(id)),
+    }
   })
+}
+
+/** Whether `id` is one of `userId`'s mixes (Home's or Similar songs). */
+export async function userMixExists(userId: string, id: string): Promise<boolean> {
+  const [row] = await db.execute<{ found: boolean }>(sql`
+    select (
+      exists (select 1 from mixes where id = ${id} and user_id = ${userId})
+      or exists (select 1 from similar_mixes where id = ${id} and user_id = ${userId})
+    ) as found`)
+  return Boolean(row?.found)
+}
+
+/** The user's saved mixes (of either kind) with the sort keys Library's All needs. */
+export async function savedMixCollectionRows(userId: string): Promise<{ id: string; name: string; description: string; savedAt: string }[]> {
+  const saved = await db.execute<{ id: string; savedAt: string }>(sql`
+    select entity_id as id, ${isoTime('created_at')} as "savedAt" from likes
+    where user_id = ${userId} and entity_type = 'mix'`)
+  if (saved.length === 0) return []
+  const ids = saved.map((row) => row.id)
+  const savedAtOf = new Map(saved.map((row) => [row.id, row.savedAt]))
+  const [home, similar] = await Promise.all([
+    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
+    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+  ])
+  const listed = await summaries(userId, [...home, ...similar])
+  return listed.map((mix) => ({ id: mix.id, name: mix.name, description: mix.description, savedAt: savedAtOf.get(mix.id)! }))
+}
+
+/**
+ * Stored details of the user's saved mixes (all of them, or those in `ids`), without
+ * regenerating Similar songs mixes, for library sync.
+ */
+export async function storedMixDetails(userId: string, ids?: readonly string[]): Promise<MixDetail[]> {
+  if (ids && ids.length === 0) return []
+  const saved = await db.execute<{ id: string }>(sql`
+    select entity_id as id from likes
+    where user_id = ${userId} and entity_type = 'mix'
+      ${ids ? sql`and entity_id = any(${uuidArray([...ids])})` : sql``}
+    order by entity_id`)
+  if (saved.length === 0) return []
+  const savedIds = saved.map((row) => row.id)
+  const [home, similar] = await Promise.all([
+    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(savedIds)})`)),
+    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(savedIds)})`)),
+  ])
+  const byId = new Map<string, StoredMix>([...home, ...similar].map((row) => [row.id, row]))
+  const ordered = savedIds.flatMap((id) => byId.get(id) ?? [])
+  return Promise.all(ordered.map((row) => mixDetailOf(userId, row)))
+}
+
+/** Track refs in the user's saved mixes that name any of `recordingIds`, for library sync deltas. */
+export async function savedMixTrackRefs(userId: string, recordingIds: readonly string[]): Promise<{ id: string; albumId: string | null }[]> {
+  if (recordingIds.length === 0) return []
+  const wanted = new Set(recordingIds)
+  const saved = await db.execute<{ id: string }>(sql`
+    select entity_id as id from likes where user_id = ${userId} and entity_type = 'mix'`)
+  if (saved.length === 0) return []
+  const ids = saved.map((row) => row.id)
+  const [home, similar] = await Promise.all([
+    db.select({ tracks: mixes.tracks }).from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
+    db.select({ tracks: similarMixes.tracks }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+  ])
+  const refs: { id: string; albumId: string | null }[] = []
+  for (const row of [...home, ...similar]) {
+    for (const track of row.tracks) {
+      if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.albumId })
+    }
+  }
+  return refs
 }
 
 /** The user's mixes, Mix 1 first, with the artists each was made from (most played first). */

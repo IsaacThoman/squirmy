@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, libraryPins, likes, mediaFiles, playlists } from '../../database/schema.js'
+import { albums, libraryPins, likes, mediaFiles, mixes, playlists } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -27,7 +27,8 @@ describe('pins of the Library', () => {
 
   const label = (item: LibraryItem) => {
     const name = item.kind === 'liked' ? 'Liked Songs'
-      : names.get(item.kind === 'album' ? item.album.id : item.kind === 'artist' ? item.artist.id : item.playlist.id)!
+      : item.kind === 'mix' ? (names.get(item.mix.id) ?? item.mix.name)
+        : names.get(item.kind === 'album' ? item.album.id : item.kind === 'artist' ? item.artist.id : item.playlist.id)!
     return item.pinned ? `📌 ${name}` : name
   }
 
@@ -161,5 +162,23 @@ describe('pins of the Library', () => {
     // A deleted playlist's pin no longer counts.
     await db.delete(playlists).where(eq(playlists.id, owned[1]!.id))
     expect((await pin('liked', LIKED_SONGS_ID)).statusCode).toBe(200)
+  })
+
+  it('pins a saved mix and hides the pin once the mix is unhearted', async () => {
+    await db.delete(libraryPins).where(eq(libraryPins.userId, user.id))
+    const mixId = newId()
+    const otherUser = await createUser({ username: 'mix-pin-other' })
+    const otherMixId = newId()
+    await db.insert(mixes).values([
+      { id: mixId, userId: user.id, position: 1, label: 'Night Drive', artistIds: [moss.id], tracks: [] },
+      { id: otherMixId, userId: otherUser.id, position: 1, label: 'Secret', artistIds: [moss.id], tracks: [] },
+    ])
+    names.set(mixId, 'Night Drive')
+    expect(errorCode(await pin('mix', otherMixId), 404)).toBe('mix_not_found')
+    await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${mixId}`, headers: user.headers })
+    expect((await pin('mix', mixId)).statusCode).toBe(200)
+    expect((await walk('', 50))[0]).toBe('📌 Night Drive')
+    await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${mixId}`, headers: user.headers })
+    expect(await walk('', 50)).not.toContain('📌 Night Drive')
   })
 })

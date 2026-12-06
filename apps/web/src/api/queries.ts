@@ -159,6 +159,16 @@ export function usePlaylists() {
   })
 }
 
+/** Mixes the user saved to their library, newest save first. */
+export function useLikedMixes(enabled = true) {
+  const api = useApi()
+  return useQuery({
+    queryKey: [...queryKeys.likes(), 'mix'],
+    queryFn: () => everything(cursor => api.userdata.likes('mix', { cursor, limit: 200 })),
+    enabled,
+  })
+}
+
 export function useWants(enabled = true) {
   const api = useApi()
   return useQuery({ queryKey: queryKeys.wants(), queryFn: () => everything(cursor => api.userdata.wants({ cursor, limit: 200 })), enabled })

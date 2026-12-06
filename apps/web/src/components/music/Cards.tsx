@@ -299,8 +299,8 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
   )
 }
 
-/** A mix made for the user (Home's Made for you): its cover, name and leading artists. */
-export function MixCard({ mix, onPlay, menu }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu }) {
+/** A mix made for the user (Home's Made for you, or saved in Library): its cover, name and leading artists. */
+export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
   return (
     <Card
       to={`/mix/${mix.id}`}
@@ -308,7 +308,25 @@ export function MixCard({ mix, onPlay, menu }: { mix: MixSummary; onPlay?: () =>
       subtitle={mix.description}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
       onPlay={mix.trackCount ? onPlay : undefined}
+      pin={pin}
       menu={menu}
+      drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
+    />
+  )
+}
+
+/** A mix as a row, for the Library's list layout. */
+export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; className?: string; pin?: CardPin }) {
+  const subtitle = ['Mix', mix.description].filter(Boolean).join(' · ')
+  return (
+    <CollectionRow
+      to={`/mix/${mix.id}`}
+      title={mix.name}
+      subtitle={subtitle}
+      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} className={className} />}
+      onPlay={mix.trackCount ? onPlay : undefined}
+      menu={menu}
+      pin={pin}
       drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
     />
   )

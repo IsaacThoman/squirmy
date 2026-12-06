@@ -197,10 +197,11 @@ async function seedTitles(rows: SimilarMixRow[]): Promise<Map<string, string>> {
  */
 export async function summaries(userId: string, rows: StoredMix[]): Promise<MixSummary[]> {
   if (rows.length === 0) return []
+  const rowIds = rows.map((row) => row.id)
   const trackIds = [...new Set(rows.flatMap((row) => row.tracks.map((track) => track.id)))]
   const albumIds = [...new Set(rows.flatMap((row) => row.tracks.flatMap((track) => (track.albumId ? [track.albumId] : []))))]
   const artistIds = [...new Set(rows.flatMap((row) => row.artistIds))]
-  const [covers, names, blockedArtists, blockedTracks, titles] = await Promise.all([
+  const [covers, names, blockedArtists, blockedTracks, titles, saved] = await Promise.all([
     db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
       select al.id as "albumId", art.id, art.color, art.thumbhash
       from albums al join assets art on art.id = al.artwork_asset_id and ${servable('art')}
@@ -212,9 +213,13 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
     blockedArtistIds(userId).then((ids) => new Set(ids)),
     blockedRecordingsFor(userId, trackIds),
     seedTitles(rows.filter(isSimilar)),
+    db.execute<{ id: string }>(sql`
+      select entity_id as id from likes
+      where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(rowIds)})`),
   ])
   const coverOf = new Map(covers.map(({ albumId, ...artwork }) => [albumId, artwork]))
   const nameOf = new Map(names.map((row) => [row.id, row.name]))
+  const likedIds = new Set(saved.map((row) => row.id))
   return rows.map((row) => {
     const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId && !blockedTracks.has(track.id) ? [track.albumId] : [])))]
       .flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
@@ -229,6 +234,7 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
       durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
       generatedAt: row.generatedAt.toISOString(),
       seed: similar ? { type: row.seedType, id: row.seedId } : null,
+      liked: likedIds.has(row.id),
     }
   })
 }
