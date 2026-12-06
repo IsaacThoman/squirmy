@@ -85,19 +85,26 @@ final class SmokeUITests: XCTestCase {
     XCTAssertEqual(again.label.hasPrefix("Save"), !saving)
     again.tap()
 
-    // Up next replaces the menu in place; the close button takes the sheet away.
+    // Up next is the page below Now Playing: the menu's entry closes the menu and turns the
+    // player to it; the playing song's row turns back.
     tapMore(app)
     let queue = app.buttons["menu-queue"]
     XCTAssertTrue(queue.waitForExistence(timeout: 10))
     queue.tap()
-    // The sheet's close button sits over the player's; a tap there closes the sheet.
-    let close = app.buttons["Close"].firstMatch
-    XCTAssertTrue(close.waitForExistence(timeout: 10))
-    close.tap()
-    XCTAssertTrue(waitUntil { !app.buttons["menu-output"].exists && play.exists })
+    let current = app.buttons["queue-current"]
+    XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "Up next did not open")
+    XCTAssertFalse(app.buttons["menu-output"].exists, "the menu stayed up")
+    current.tap()
+    XCTAssertTrue(waitUntil(10) { play.exists && play.isHittable && !current.isHittable }, "the row did not turn back to Now Playing")
+    // A swipe up reaches it too, and a drag down from the top of its list comes back (a short
+    // flick only bounces the list, as on Apple's pages).
+    app.swipeUp()
+    XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "a swipe did not reach Up next")
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+    XCTAssertTrue(waitUntil(10) { play.isHittable }, "a drag did not come back")
 
     play.tap()
-    app.buttons["Close"].firstMatch.tap()
+    tapClose(app)
     XCTAssertTrue(app.buttons["root-home"].waitForExistence(timeout: 10))
   }
 
@@ -121,7 +128,20 @@ final class SmokeUITests: XCTestCase {
     if download.exists { download.tap() }
     // Its progress shows under the button.
     XCTAssertTrue(waitUntil(30) { !download.exists })
-    XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+    // Bring it on screen a little at a time, steering by where it is. Past it (Similar Songs, at
+    // the page's end, is showing), keep backing up; above it (the buttons show but not the row),
+    // go down. A list leaves rows off the screen out of the accessibility tree, and on the
+    // 49 mm watch a turn much under 0.2 does not scroll it.
+    let screen = app.frame
+    let onScreen = { state.exists && screen.contains(CGPoint(x: state.frame.midX, y: state.frame.midY)) }
+    var step = 0.2
+    for _ in 0..<24 where !onScreen() {
+      if state.exists { step = state.frame.midY < screen.midY ? -0.2 : 0.2 }
+      else if app.buttons["similar-0"].exists || app.buttons["seeAll-similar"].exists { step = -0.2 }
+      else if app.buttons["shuffle"].exists { step = 0.2 }
+      XCUIDevice.shared.rotateDigitalCrown(delta: step)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
     XCTAssertTrue(waitUntil(120) { state.exists && (state.value as? String ?? "").hasPrefix("done") }, "download stuck at \(state.exists ? state.value as? String ?? "" : "nothing")")
     // The downloads index is written a moment after a change: let it land before the next launch.
     RunLoop.current.run(until: Date().addingTimeInterval(2))
@@ -216,6 +236,13 @@ final class SmokeUITests: XCTestCase {
   }
 
   /// Opens Now Playing's menu, waking the player first if it is at rest.
+  /// The player's Close (each page has one; the one on screen).
+  @MainActor private func tapClose(_ app: XCUIApplication) {
+    let close = app.buttons.matching(NSPredicate(format: "label == 'Close'")).allElementsBoundByIndex.first { $0.isHittable }
+    XCTAssertNotNil(close, "no Close on screen")
+    close?.tap()
+  }
+
   @MainActor private func tapMore(_ app: XCUIApplication) {
     let more = app.buttons["nowPlayingMore"].firstMatch
     if !more.waitForExistence(timeout: 2) { app.tap() }

@@ -1,13 +1,62 @@
 import SwiftUI
 
-/// Now Playing as the root presents it: full screen, its own layer for the menu and toasts.
+/**
+ * Now Playing as the root presents it: full screen, its own layer for the menu and toasts
+ * (which rise at the top, over the cover). Two pages, one above the other as Apple's paged
+ * players are: Now Playing, and a swipe below it Up next with where the music plays.
+ */
 struct NowPlayingScreen: View {
   var body: some View {
     NavigationStack {
-      NowPlayingView()
+      PlayerPager()
         .modifier(DebugAlwaysOn())
     }
-    .presentationLayer()
+    .presentationLayer(toastEdge: .top)
+  }
+}
+
+/// Now Playing and Up next, paged vertically; the page dots by the crown say Up next is there.
+struct PlayerPager: View {
+  @Environment(Navigator.self) private var navigator
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    @Bindable var navigator = navigator
+    TabView(selection: $navigator.playerPage) {
+      NowPlayingView()
+        .tag(PlayerPagerPage.nowPlaying)
+      UpNextPage()
+        .tag(PlayerPagerPage.upNext)
+    }
+    .tabViewStyle(.verticalPage)
+    .sensoryFeedback(.selection, trigger: navigator.playerPage)
+    // Both pages lie over the cover's colours, drawn once behind them (a page's own
+    // container background does not show in a cover's stack); Up next darkens them for its rows.
+    .background {
+      ZStack {
+        ArtworkBackdrop(palette: app.playerPalette, animated: app.playingNow && navigator.playerPage == .nowPlaying)
+        Color.black.opacity(navigator.playerPage == .upNext ? 0.32 : 0)
+          .animation(.easeInOut(duration: 0.3), value: navigator.playerPage)
+      }
+      .ignoresSafeArea()
+    }
+  }
+}
+
+/// Up next as the player's second page: the queue over the cover's colours, with Close.
+private struct UpNextPage: View {
+  @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
+
+  var body: some View {
+    QueueView()
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button { navigator.closePlayer() } label: { Image(systemName: "xmark") }
+            .accessibilityLabel("Close")
+        }
+      }
+      .containerBackground(for: .tabView) { Color.clear }
   }
 }
 
@@ -29,10 +78,13 @@ private struct DebugAlwaysOn: ViewModifier {
 /**
  * Now Playing, laid out as Apple's player: the cover's colours full bleed, a close button and
  * the output/menu button by the clock, the cover, the title and artist, and the transport
- * with the song's progress round the play button. The crown is the volume: the system's when
- * the watch plays, the playing device's when another does. After eight seconds untouched
- * while playing (and in Always On) the controls fade and the cover grows; a tap or the crown
- * brings them back. Double Tap plays and pauses; holding a skip button scrubs.
+ * with the song's progress round the play button. Where it plays (another device), trouble,
+ * waiting, the sleep timer or a lossless format sit in a chip on the cover's lower edge, so
+ * the cover keeps its size and the line never changes under the wearer; the device's chip
+ * opens the devices. The crown is the volume: the system's when the watch plays, the playing
+ * device's when another does. After eight seconds untouched while playing (and in Always On)
+ * the controls fade and the cover grows; a tap or the crown brings them back. Double Tap plays
+ * and pauses; holding a skip button scrubs.
  */
 struct NowPlayingView: View {
   @Environment(AppModel.self) private var app
@@ -50,10 +102,12 @@ struct NowPlayingView: View {
   @State private var remoteVolumeReady = false
   @State private var scrub: Scrub?
   @State private var scrubTask: Task<Void, Never>?
-  /// The title, artist and status lines' height: the cover takes the room they leave.
+  /// The title and artist lines' height: the cover takes the room they leave.
   @State private var infoHeight: CGFloat = 40
   /// The cover grows into place as the player opens.
   @State private var arrived = false
+  /// The chip's height at this text size; half of it sits on the cover.
+  @ScaledMetric(relativeTo: .caption2) private var chipHeight: CGFloat = 19
 
   /// A skip button held down: where the scrub has got to.
   struct Scrub: Equatable {
@@ -66,21 +120,28 @@ struct NowPlayingView: View {
     let session = app.snapshot.session
     let current = session.current
     let summary = current.flatMap { app.summary(of: $0) }
-    let palette = current == nil ? ArtworkPalette.neutral : summary.map { ArtworkPalette.of($0.album?.artwork) } ?? .neutral
+    let palette = app.playerPalette
     let resting = (idle || dimmed) && current != nil && scrub == nil
+    let onPage = navigator.playerPage == .nowPlaying
 
     GeometryReader { outer in
       // Laid out on the whole screen, as Apple's: the cover rises between the toolbar's buttons,
       // over the transport in the bottom bar's corners and centre.
       let inset = outer.safeAreaInsets.top
       GeometryReader { proxy in
-        let metrics = Metrics(size: proxy.size, inset: inset, info: infoHeight, resting: resting)
+        let metrics = Metrics(size: proxy.size, inset: inset, info: infoHeight, chip: chipHeight, resting: resting)
         VStack(spacing: 0) {
           cover(summary, current: current, size: metrics.cover)
             .scaleEffect(arrived || reduceMotion ? 1 : 0.78)
             .accessibilityHidden(true)
             .padding(.top, metrics.top)
-          info(summary, current: current, palette: palette, resting: resting)
+          // Straddles the cover's lower edge: two thirds over the cover, the rest reserved
+          // whether or not it shows, so nothing moves when it comes and goes.
+          chip(current, palette: palette, maxWidth: proxy.size.width - 20)
+            .frame(height: chipHeight)
+            .padding(.top, -chipHeight * Metrics.chipOverlap)
+            .zIndex(1)
+          info(summary, current: current, palette: palette)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { infoHeight = $0 }
             .padding(.top, metrics.gap)
           Spacer(minLength: 0)
@@ -95,7 +156,7 @@ struct NowPlayingView: View {
     .overlay(alignment: .topTrailing) {
       if app.playsHere {
         if !dimmed {
-          SystemVolumeControl(focused: navigator.sheet == nil)
+          SystemVolumeControl(focused: navigator.sheet == nil && onPage)
             .frame(width: 32, height: 32)
             .opacity(volumeShown ? 1 : 0.02)
             .animation(.easeOut(duration: 0.25), value: volumeShown)
@@ -107,7 +168,7 @@ struct NowPlayingView: View {
           .animation(.easeOut(duration: 0.2), value: volumeShown)
       }
     }
-    .modifier(RemoteVolume(enabled: !app.playsHere && app.remoteDevice != nil, value: $remoteVolume))
+    .modifier(RemoteVolume(enabled: !app.playsHere && app.remoteDevice != nil && onPage, value: $remoteVolume))
     .toolbar {
       if !resting {
         transport(current: current, playing: app.playingNow, palette: palette, small: ScreenSize.isCompact)
@@ -125,13 +186,12 @@ struct NowPlayingView: View {
       }
     }
     .toolbarVisibility(resting ? .hidden : .automatic, for: .navigationBar)
-    .containerBackground(for: .navigation) {
-      ArtworkBackdrop(palette: palette, animated: app.playingNow)
-    }
+    .containerBackground(for: .tabView) { Color.clear }
     .contentShape(Rectangle())
     .simultaneousGesture(TapGesture().onEnded { wake() })
     .task(id: touches) { await countDownToIdle() }
     .onChange(of: app.playingNow) { _, playing in if !playing { wake() } }
+    .onChange(of: navigator.playerPage) { _, _ in wake() }
     .onChange(of: output.volume) { _, _ in if app.playsHere { showVolume() } }
     .onChange(of: remoteVolume) { _, value in
       guard remoteVolumeReady, let device = app.remoteDevice else { return }
@@ -179,7 +239,24 @@ struct NowPlayingView: View {
   }
 
   @ViewBuilder
-  private func info(_ summary: TrackSummary?, current: QueueEntry?, palette: ArtworkPalette, resting: Bool) -> some View {
+  private func chip(_ current: QueueEntry?, palette: ArtworkPalette, maxWidth: CGFloat) -> some View {
+    TimelineView(.periodic(from: .now, by: 1)) { _ in
+      ZStack {
+        if let status = status(current) {
+          StatusChip(status: status, palette: palette, opens: status.tone == .device && !dimmed) {
+            navigator.show(.devices)
+          }
+          .frame(maxWidth: maxWidth)
+          .fixedSize(horizontal: false, vertical: true)
+          .transition(.scale(scale: 0.85).combined(with: .opacity))
+        }
+      }
+      .animation(Motion.arrive(reduceMotion), value: status(current))
+    }
+  }
+
+  @ViewBuilder
+  private func info(_ summary: TrackSummary?, current: QueueEntry?, palette: ArtworkPalette) -> some View {
     VStack(spacing: 1) {
       if let summary {
         MarqueeText(text: summary.title, explicit: summary.explicit == true)
@@ -193,32 +270,11 @@ struct NowPlayingView: View {
           }
           .font(.footnote.weight(.medium))
           .foregroundStyle(palette.tint)
-        } else if sharesArtistLine && !resting {
-          // On the small watches the status takes turns with the artist rather than taking a
-          // line of its own, which would cost the cover a third of its size; trouble stays put.
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            let status = status(current)
-            let turn = Int(context.date.timeIntervalSinceReferenceDate / 4) % 2 == 1
-            let showsStatus = status.map { !$0.takesTurns || turn } ?? false
-            ZStack {
-              artistLine(summary, palette: palette).opacity(0)
-              if showsStatus, let status {
-                StatusLine(status: status, palette: palette, inline: true)
-                  .transition(.blurReplace)
-              } else {
-                artistLine(summary, palette: palette)
-                  .transition(.blurReplace)
-              }
-            }
-            .animation(reduceMotion ? Motion.fade : .easeInOut(duration: 0.45), value: showsStatus)
-          }
         } else {
-          artistLine(summary, palette: palette)
-        }
-        if !resting && !sharesArtistLine {
-          TimelineView(.periodic(from: .now, by: 1)) { _ in
-            StatusLine(status: status(current), palette: palette)
-          }
+          Text(summary.artistCredit)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.tint.opacity(dimmed ? 0.7 : 1))
+            .lineLimit(1)
         }
       } else {
         Text(current == nil ? "Not Playing" : "Loading…")
@@ -228,7 +284,7 @@ struct NowPlayingView: View {
         if current == nil {
           Text("Shuffle your Liked Songs or start a station.")
             .font(.footnote)
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(palette.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -236,16 +292,6 @@ struct NowPlayingView: View {
     }
     .padding(.horizontal, 6)
   }
-
-  private func artistLine(_ summary: TrackSummary, palette: ArtworkPalette) -> some View {
-    Text(summary.artistCredit)
-      .font(.footnote.weight(.medium))
-      .foregroundStyle(palette.tint.opacity(dimmed ? 0.7 : 1))
-      .lineLimit(1)
-  }
-
-  /// 40 and 41 mm: the status line shares the artist's (not with VoiceOver, which reads both).
-  private var sharesArtistLine: Bool { ScreenSize.isCompact && !voiceOver }
 
   /// The transport in the bottom bar's corners and centre, as Apple's; with nothing to play,
   /// ways to start something.
@@ -298,7 +344,8 @@ struct NowPlayingView: View {
       .frame(width: size, height: size)
       .contentShape(Circle())
     }
-    .buttonStyle(GlassCircleStyle(tint: palette.glass.opacity(0.35)))
+    .buttonStyle(PlayerDiscStyle())
+    .sensoryFeedback(.impact(weight: .light), trigger: playing)
     .handGestureShortcut(.primaryAction)
     .accessibilityLabel(playing ? "Pause" : "Play")
     .accessibilityValue(positionDescription)
@@ -314,7 +361,7 @@ struct NowPlayingView: View {
         .font(.system(size: size * 0.36, weight: .bold))
         .foregroundStyle(.white)
         .frame(width: size, height: size)
-        .glassEffect(.regular.tint(palette.glass.opacity(0.35)).interactive(), in: Circle())
+        .background(PlayerDiscStyle.fill(pressed: false), in: Circle())
     }
     .buttonStyle(HoldableButtonStyle(minimumDuration: 0.4, pressedScale: 0.9, onHold: { beginScrub(direction) }, onRelease: { endScrub() }))
     .accessibilityLabel(direction < 0 ? "Previous" : "Next")
@@ -356,10 +403,15 @@ struct NowPlayingView: View {
     if let sleep = app.sleepTimerText() {
       return PlayerStatus(symbol: "moon.zzz.fill", text: sleep, tone: .quiet, spoken: "Sleep timer, \(sleep)")
     }
-    if app.playsHere, let delivery = snapshot.signal?.delivery, delivery.lossless, let label = audioFormatLabel(snapshot.signal) {
-      return PlayerStatus(symbol: nil, text: label, tone: .format)
+    guard app.playsHere else { return nil }
+    // Where this watch plays (its speaker or headphones), a tap from the devices; a lossless
+    // stream's codec beside it where there is room.
+    var text = output.name
+    if !ScreenSize.isCompact, let delivery = snapshot.signal?.delivery, delivery.lossless,
+      let codec = audioFormatLabel(snapshot.signal)?.split(separator: " ").first {
+      text += " · \(codec)"
     }
-    return nil
+    return PlayerStatus(symbol: output.symbol, text: text, tone: .device, spoken: "\(app.playingNow ? "Playing" : "Paused") on \(output.name)", identifier: "playerOutput")
   }
 
   // MARK: Idle, volume, scrubbing
@@ -371,7 +423,7 @@ struct NowPlayingView: View {
 
   private func countDownToIdle() async {
     try? await Task.sleep(for: .seconds(8))
-    guard !Task.isCancelled, app.playingNow, !voiceOver, navigator.sheet == nil, scrub == nil else { return }
+    guard !Task.isCancelled, app.playingNow, !voiceOver, navigator.sheet == nil, navigator.playerPage == .nowPlaying, scrub == nil else { return }
     withAnimation(Motion.spring(reduceMotion)) { idle = true }
   }
 
@@ -414,6 +466,14 @@ struct NowPlayingView: View {
   }
 }
 
+extension AppModel {
+  /// The colours of what plays (Now Playing and Up next); a quiet neutral with nothing.
+  var playerPalette: ArtworkPalette {
+    guard let current = snapshot.session.current else { return .neutral }
+    return summary(of: current).map { ArtworkPalette.of($0.album?.artwork) } ?? .neutral
+  }
+}
+
 /// The sizes Now Playing lays out with, from the room it has.
 private struct Metrics {
   /// The whole screen.
@@ -421,84 +481,99 @@ private struct Metrics {
   /// The clock and toolbar's height.
   let inset: CGFloat
   let info: CGFloat
+  /// The status chip's height.
+  let chip: CGFloat
   let resting: Bool
+
+  /// How much of the chip lies over the cover.
+  static let chipOverlap: CGFloat = 0.68
 
   var small: Bool { size.width < 180 }
   /// The bottom bar's play button and the gap above it.
   var transport: CGFloat { small ? 44 + 6 : 52 + 8 }
-  var gap: CGFloat { resting ? 8 : 5 }
+  var gap: CGFloat { resting ? 6 : 2 }
   /// The cover's top: tucked up beside the toolbar's buttons, or under the clock at rest.
   var top: CGFloat { resting ? inset + 4 : max(0, inset - (small ? 8 : 10)) }
 
   /// The cover: nearly half the width (Apple's proportion), less when the text needs the room,
-  /// larger when the controls are away.
+  /// larger when the controls are away. The same whether or not the chip shows.
   var cover: CGFloat {
-    let room = size.height - info - gap - top - (resting ? 16 : transport)
+    let chipBelow = chip * (1 - Self.chipOverlap)
+    let room = size.height - info - gap - chipBelow - top - (resting ? 16 : transport)
     let widest = size.width * (resting ? 0.66 : 0.47)
     return max(36, min(widest, room))
   }
 }
 
-/// The line under the artist: trouble, where it plays, the sleep timer, or a lossless format.
+/// What the chip on the cover says: trouble, waiting, the device that plays, the sleep timer, or this watch's output.
 struct PlayerStatus: Equatable {
-  enum Tone { case error, busy, device, quiet, format }
+  enum Tone { case error, busy, device, quiet }
   var symbol: String?
   var text: String
   var tone: Tone
   var spoken: String?
-
-  /// Where it plays, the sleep timer and the format can take turns with the artist; trouble and waiting cannot.
-  var takesTurns: Bool { tone == .device || tone == .format || tone == .quiet }
+  /// `playerStatus`; `playerOutput` for this watch's own output, so tests can tell it from another device.
+  var identifier = "playerStatus"
 }
 
-private struct StatusLine: View {
-  let status: PlayerStatus?
+/// The chip on the cover's lower edge: dark, so it reads over any cover. The device's opens the devices.
+private struct StatusChip: View {
+  let status: PlayerStatus
   let palette: ArtworkPalette
-  /// In the artist's line: its size, no capsule.
-  var inline = false
+  var opens = false
+  let open: () -> Void
 
   var body: some View {
-    Group {
-      if let status {
-        HStack(spacing: 4) {
-          if status.tone == .busy {
-            ProgressView().controlSize(.mini).tint(.white)
-          } else if let symbol = status.symbol {
-            Image(systemName: symbol).imageScale(.small)
-          }
-          Text(status.text).lineLimit(1)
-        }
-        .font(inline ? .footnote.weight(.medium) : .caption2.weight(.semibold))
-        .foregroundStyle(inline && status.tone == .device ? palette.tint : color(status.tone))
-        .padding(.horizontal, !inline && (status.tone == .device || status.tone == .format) ? 7 : 0)
-        .padding(.vertical, !inline && (status.tone == .device || status.tone == .format) ? 2 : 0)
-        .background {
-          if inline {
-            EmptyView()
-          } else if status.tone == .device {
-            Capsule().fill(palette.tint.opacity(0.3))
-          } else if status.tone == .format {
-            Capsule().fill(.white.opacity(0.14))
-          }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(status.spoken ?? status.text)
-        .accessibilityIdentifier("playerStatus")
-        .transition(.opacity)
-      }
+    if opens {
+      Button(action: open) { label }
+        .buttonStyle(PlainRowStyle())
+        .accessibilityHint("Shows the playback devices")
+    } else {
+      label
     }
-    .padding(.top, inline ? 0 : 2)
-    .animation(Motion.fade, value: status)
   }
 
-  private func color(_ tone: PlayerStatus.Tone) -> Color {
-    switch tone {
-    case .error: Theme.danger
-    case .busy, .quiet: .white.opacity(0.75)
-    case .device: .white
-    case .format: .white.opacity(0.85)
+  private var label: some View {
+    HStack(spacing: 4) {
+      if status.tone == .busy {
+        ProgressView().controlSize(.mini).tint(.white)
+      } else if let symbol = status.symbol {
+        Image(systemName: symbol)
+          .imageScale(.small)
+          .foregroundStyle(status.tone == .error ? Theme.danger : status.tone == .device ? palette.tint : .white.opacity(0.85))
+      }
+      // A long name gives a little of its size before it loses its end.
+      Text(status.text).lineLimit(1).minimumScaleFactor(0.8)
+      if opens {
+        Image(systemName: "chevron.right").font(.system(size: 8, weight: .heavy)).foregroundStyle(.white.opacity(0.55))
+      }
     }
+    .font(.caption2.weight(.semibold))
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    .foregroundStyle(status.tone == .error ? Theme.danger : .white)
+    .padding(.horizontal, ScreenSize.isCompact ? 6 : 8)
+    .padding(.vertical, 3)
+    .background(Capsule().fill(.black.opacity(0.62)))
+    .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(status.spoken ?? status.text)
+    .accessibilityAddTraits(opens ? .isButton : [])
+    .accessibilityIdentifier(status.identifier)
   }
+}
+
+/// Now Playing's transport: soft translucent discs that take the backdrop's colour, as Apple's do,
+/// without glass rims competing with the cover. Solid with Reduce Transparency.
+struct PlayerDiscStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(.white)
+      .background(Self.fill(pressed: configuration.isPressed), in: Circle())
+      .scaleEffect(configuration.isPressed ? 0.92 : 1)
+      .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+  }
+
+  static func fill(pressed: Bool) -> Color { .white.opacity(pressed ? 0.26 : 0.15) }
 }
 
 /// The output button's glyph: the route or device, with a small "…" badge, as Apple's.

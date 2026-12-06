@@ -7,11 +7,61 @@ extension View {
    * A browsing screen's title, large and white as Apple's "Music" is: it sits under the clock
    * at the top of the list and tucks into the bar as the list scrolls. The app's lavender
    * accent stays for controls; a title is not one.
+   *
+   * At accessibility text sizes the bar between the back and Now Playing buttons has no room
+   * for a title ("Setting…"): with `inContent`, the bar's title is left empty there and the
+   * screen's first row, a `ContentTitle`, shows it whole.
    */
-  func browseTitle(_ title: String) -> some View {
-    navigationTitle(title)
-      .toolbarTitleDisplayMode(.large)
+  func browseTitle(_ title: String, inContent: Bool = false) -> some View {
+    modifier(BrowseTitle(title: title, inContent: inContent, large: true))
+  }
+
+  /// A menu page's title (Add to Playlist, Sleep Timer, Share) in the bar's usual place; at
+  /// accessibility sizes, where the bar would clip it, in a `ContentTitle` instead.
+  func pageTitle(_ title: String) -> some View {
+    modifier(BrowseTitle(title: title, inContent: true, large: false))
+  }
+}
+
+private struct BrowseTitle: ViewModifier {
+  let title: String
+  let inContent: Bool
+  let large: Bool
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  func body(content: Content) -> some View {
+    content
+      .navigationTitle(inContent && typeSize.isAccessibilitySize ? "" : title)
+      .toolbarTitleDisplayMode(large ? .large : .automatic)
       .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+  }
+}
+
+/**
+ * A screen's title as its first row, at accessibility text sizes only (where the bar has no room;
+ * see `browseTitle(_:inContent:)`): large, bold, wrapping as far as it needs.
+ */
+struct ContentTitle: View {
+  let title: String
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  init(_ title: String) {
+    self.title = title
+  }
+
+  var body: some View {
+    if typeSize.isAccessibilitySize {
+      Text(title)
+        .font(.title3.weight(.bold))
+        .foregroundStyle(Theme.text)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 4)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 2, trailing: 4))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("contentTitle")
+    }
   }
 }
 
@@ -62,11 +112,14 @@ struct CollectionRow: View {
   var faded = false
   var pinned = false
   var art: CollectionArt
+  /// A smaller cover and tighter padding, where many results should fit (Search).
+  var compact = false
 
   var body: some View {
-    HStack(spacing: 9) {
-      art.view(points: 38)
-        .frame(width: 38, height: 38)
+    let side: CGFloat = compact ? 32 : 38
+    HStack(spacing: compact ? 8 : 9) {
+      art.view(points: side)
+        .frame(width: side, height: side)
         .opacity(faded ? Theme.fadedOpacity : 1)
         .saturation(faded ? 0 : 1)
       VStack(alignment: .leading, spacing: 1) {
@@ -90,7 +143,7 @@ struct CollectionRow: View {
       }
       if subtitle?.isEmpty ?? true { glyphs }
     }
-    .padding(.vertical, 2)
+    .padding(.vertical, compact ? 0 : 2)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText)
     .accessibilityAddTraits(.isButton)
@@ -177,6 +230,8 @@ struct MosaicCover: View {
 /// A section's title in a browsing list: white and a little bold, as Apple's "Top Songs".
 struct BrowseHeader: View {
   let title: String
+  /// Less room above it, where results should fit (Search).
+  var compact = false
   var body: some View {
     Text(title)
       .font(.footnote.weight(.semibold))
@@ -184,7 +239,7 @@ struct BrowseHeader: View {
       .lineLimit(2)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.leading, 6)
-      .padding(.top, 10)
+      .padding(.top, compact ? 2 : 10)
       .accessibilityAddTraits(.isHeader)
   }
 }

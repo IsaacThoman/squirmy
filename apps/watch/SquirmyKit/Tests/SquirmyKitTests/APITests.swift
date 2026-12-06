@@ -53,6 +53,9 @@ struct EndpointTests {
   @Test func buildsURLs() {
     #expect(api.url(.album("a b")).absoluteString == "https://music.test/root/api/v1/albums/a%20b")
     #expect(api.url(.search("rock + roll", limit: 5)).absoluteString == "https://music.test/root/api/v1/search?limit=5&q=rock%20%2B%20roll")
+    // A See All's next page of one kind, and a library-only search.
+    #expect(api.url(.search("pale", limit: 30, scope: "server", type: "track", offset: 30)).absoluteString == "https://music.test/root/api/v1/search?limit=30&offset=30&q=pale&scope=server&type=track")
+    #expect(api.url(.search("pale", limit: 20, scope: "library", catalog: false)).absoluteString == "https://music.test/root/api/v1/search?catalog=false&limit=20&q=pale&scope=library")
     let playback = api.url(.playback("t1", PlaybackQuery(albumId: "a1", quality: .high)))
     #expect(playback.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?albumId=a1&codecs=flac,alac,aac,mp3,wav,aiff&engine=native&quality=high")
     let download = api.url(.playback("t1", .download(albumId: nil, quality: .high)))

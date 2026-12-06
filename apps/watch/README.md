@@ -60,7 +60,7 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 
 | Variable | What it enables |
 |---|---|
-| `TEST_RUNNER_SQUIRMY_SERVER`, `_USERNAME`, `_PASSWORD` | sign in and play an album; Now Playing (play, scrub, the menu, a toast, Up next); download an album; sign out |
+| `TEST_RUNNER_SQUIRMY_SERVER`, `_USERNAME`, `_PASSWORD` | sign in and play an album; Now Playing (play, scrub, the menu, a toast, Up next as the page below it); download an album; sign out |
 | `TEST_RUNNER_SQUIRMY_ALBUM=<title>` | the album to play (default "Afterglow Drive", the first by title in the demo library) |
 | `TEST_RUNNER_SQUIRMY_DEVICE=<name>` | hand playback to that Connect device, control it, take it back |
 | `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` | the album to download (default "Porchlight" in the smoke tests, "Afterglow Drive" in the browsing ones) |
@@ -69,7 +69,8 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 
 `UITests/BrowseUITests.swift` needs the same three variables and covers browsing: an album from the Library,
 played; a search typed into the field (the system keyboard: `.searchable` is a text field labelled "Search"),
-its See All and a song from it; a download from an album's page, listed in Downloads, and a
+its See All and a song from it; the All and Library scopes; Similar songs from an album's menu and page; titles
+kept whole at accessibility text sizes; a download from an album's page, listed in Downloads, and a
 swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches for (default "Pale") and
 `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` the album it downloads (default the demo library's "Afterglow Drive").
 Tests name albums, artists and songs by title and look their ids up over the API (`UITests/TestServer.swift`), so
@@ -78,7 +79,8 @@ For `testPlaysDownloadsOffline`, run `testDownloadsAnAlbumFromItsPage`, stop the
 `TEST_RUNNER_SQUIRMY_OFFLINE=1`: it plays the downloaded songs and searches them offline.
 
 `UITests/PlayerSystemUITests.swift` takes the same server variables and covers Playing Next (shuffle, repeat,
-autoplay, Remove, Play Next, Clear, jumping to a row), lyrics (a line, tapping one, the Now button), settings
+autoplay, Remove, Play Next, Clear, jumping to a row, Undo on a removal's toast), pinning the playing album from the
+Now Playing menu (`TEST_RUNNER_SQUIRMY_LIBRARY_ALBUM`, default Pale Fruit), lyrics (a line, tapping one, the Now button), settings
 (a switch, signing out) and signing in with a pairing code that the test approves over the API. With
 `TEST_RUNNER_SQUIRMY_DEVICE` it also moves playback to that device from the output page and back. The tests play
 through `SQUIRMY_INTENT` (below), which is also how they exercise the Siri intents.
@@ -167,12 +169,13 @@ nil.
 | `home/<section id>` | a Home section's See All |
 | `search/<songs\|artists\|albums\|playlists>?q=<text>` | every search result of one kind |
 | `artist/<id>/songs`, `artist/<id>/releases/<section>`, `artist/<id>/similar` | an artist's top songs, one kind of release, similar artists |
+| `similar/track/<id>`, `similar/album/<id>` | Similar songs: the server's mix of songs like a song or an album |
 | `downloads/songs` | every downloaded song |
 
-The last five are `Route.browse(BrowseRoute)` (`Features/Browse/BrowseRoute.swift`), shown by `BrowseDestination`.
+The last six are `Route.browse(BrowseRoute)` (`Features/Browse/BrowseRoute.swift`), shown by `BrowseDestination`.
 
-The player's routes open Now Playing over whatever is showing (and `queue`, `devices`, `lyrics` that page over
-it); the root's sections start the stack afresh; the others push onto it.
+The player's routes open Now Playing over whatever is showing (`queue` turns it to Up next, the page below it;
+`devices` and `lyrics` open over it); the root's sections start the stack afresh; the others push onto it.
 
 `xcrun simctl openurl` cannot open a custom scheme on the watch simulator (error 115), so use `SQUIRMY_ROUTE`
 there.
@@ -189,9 +192,10 @@ screens share the pieces in `Features/Browse` (below).
 
 | Call | Does |
 |---|---|
-| `navigator.open(route)` | goes to a route: pushes it, starts a section afresh, or opens the player (closing a menu or the player first when one covers the stack) |
+| `navigator.open(route)` | goes to a route: pushes it, starts a section afresh, or opens the player (closing a menu or the player first when one covers the stack; the push waits for them to finish going) |
 | `NavigationLink(value: Route.album(id))` | the usual push; every destination gets the Now Playing button |
-| `navigator.openPlayer()`, `openPlayer(.queue)` | Now Playing, optionally with Up next, devices or lyrics over it |
+| `navigator.openPlayer()`, `openPlayer(.queue)` | Now Playing, turned to Up next with `.queue`, or with devices or lyrics over it |
+| `navigator.showNowPlaying()` | turns the player back from Up next to Now Playing |
 | `navigator.showMenu(subject)` | the "…" menu, over the top layer (inside a sheet it pushes) |
 | `navigator.show(.devices)` | a player page over the top layer |
 | `navigator.dismissSheet()`, `closePlayer()` | close them |
@@ -199,16 +203,19 @@ screens share the pieces in `Features/Browse` (below).
 Deep links, widgets and `SQUIRMY_ROUTE` set `app.route`; `MainView` follows it. Now Playing opens by itself at
 launch when something plays and when the watch starts playing (`settings.autoOpenNowPlaying`).
 
-Layers: the root stack, Now Playing (a full-screen cover), and one sheet over either (the menu or a player page,
-with an X at the top left). Each is a `presentationLayer()`; a toast shows on the top one. Don't present sheets of
-your own for these; use the navigator.
+Layers: the root stack, the player (a full-screen cover: Now Playing and, a swipe or a crown turn below it, Up next,
+as vertical pages over one cover backdrop), and one sheet over either (the menu or a player page, with an X at the
+top left). Each is a `presentationLayer()`; a toast shows on the top one (at the top of the player, clear of its title
+and transport; at the bottom elsewhere). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
+rather than a fixed delay. Don't present sheets of your own for these; use the navigator.
 
 ### The "…" menu
 
 `MenuSubject` says what the menu is about: `.nowPlaying`, `.track(track, shownOn:)`, `.album(album, pinned:)`,
 `.playlist(playlist, pinned:)`, `.mix(mix)`, `.artist(artist, pinned:)`, `.liked(pinned:)`. Pass `pinned` when the
-screen knows it (Library items do), so the menu offers Pin or Unpin; pass `shownOn` on an album or artist page so the
-menu leaves out "Go to" that page.
+screen knows it (Library items do); otherwise the menu looks it up in the Library's first page
+(`app.libraryPins()`) and offers Pin or Unpin once it knows (Now Playing offers to pin the song's album). Pass
+`shownOn` on an album or artist page so the menu leaves out "Go to" that page.
 
 - `MenuButton(subject)`: the round "…" button (cards, bottom bars, page headers).
 - `.actionMenu(subject)` on a row or card: long press opens it, a trailing swipe offers More, VoiceOver gets a More
@@ -217,8 +224,9 @@ menu leaves out "Go to" that page.
 
 `MenuBuilder` (in `Design/Menu/MenuModel.swift`) decides the items, with the iPhone's wording and symbols: Play,
 Shuffle, Play next, Add to queue, Save to / Remove from library (the one heart), Add to playlist (a picker with
-New playlist), Download / Remove download / Cancel download, Start radio, Sleep timer, Share (makes a share link),
-Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu at once and answer with a toast.
+New playlist), Download / Remove download / Cancel download, Start radio, Similar songs, Sleep timer, Share (makes a
+share link), Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu at once and answer with a
+toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondary lines take the cover's palette.
 
 ### Components
 
@@ -226,7 +234,8 @@ Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu 
 |---|---|
 | `Theme` | colours (`accent` #CBC1FF, `surface`, `secondary`, `danger`…) and radii; `ScreenSize.isCompact` for 40–42 mm |
 | `CoverView(artwork:points:cornerRadius:circle:symbol:)` | a cover from `app.artwork`, with its ThumbHash or colour while it loads and a glyph tile when there is none |
-| `ArtworkPalette.of(artwork)` | a cover's colours: `mesh`, `tint` (artist lines, small labels), `glass` (controls over it) |
+| `ArtworkPalette.of(artwork)` | a cover's colours from SquirmyKit's `CoverPalette`: `mesh` (muted), `tint` (artist lines, small labels; 4.5:1 over the mesh), `secondary` (white at the opacity that reaches 4.5:1), `glass` (controls over it) |
+| `CoverPlatter`, `CoverPlatterStyle` | a flat translucent fill for rows and pills over a cover backdrop (solid with Reduce Transparency) |
 | `ArtworkBackdrop(palette:animated:)` | the drifting cover mesh behind a page: `.containerBackground(for: .navigation) { ArtworkBackdrop(…) }` |
 | `.nowPlayingButton()` | the Now Playing toolbar button (bars in a progress ring); pushed screens already have it |
 | `TintedCard(artwork:title:subtitle:…menu:)` | Home's big card tinted from its cover, with its "…" |
@@ -236,13 +245,14 @@ Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu 
 | `MarqueeText(text:explicit:)` | one line that scrolls when it does not fit (still with Reduce Motion and in Always On) |
 | `GlassCircleButton(symbol:label:action:)`, `GlassCircleStyle(tint:prominent:)` | round glass buttons |
 | `EmptyStateView(title:message:symbol:action:)`, `.failed(error, retry:)` | empty and error states with the worm |
-| `SkeletonRows(count:)`, `SkeletonCard()`, `.shimmering()` | first-load placeholders |
+| `SkeletonRows(count:compact:)`, `SkeletonCard()`, `.shimmering()` | placeholders for a first load and a next page |
 | `OfflineNote()` | the quiet "Offline · showing downloads" line |
 | `WormMark(size:bobbing:)` | the mascot |
 | `Motion.snappy/spring/arrive(reduceMotion)`, `.edgeScaling()` | animations that respect Reduce Motion; the scale-and-fade cards do at the list's edges |
 
 Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol: "text.badge.plus")`; the top
-layer shows it as a pill for two seconds and VoiceOver reads it.
+layer shows it as a pill for two seconds and VoiceOver reads it. With `action: Notice.Action(title: "Undo") { … }` it
+carries a button (`toastAction`) and stays for four and a half.
 
 ### Browsing pieces
 
@@ -250,8 +260,9 @@ layer shows it as a pill for two seconds and VoiceOver reads it.
 
 | Piece | Use |
 |---|---|
-| `.browseTitle(_:)` | a screen's large white title, as Apple's "Music" |
-| `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections |
+| `.browseTitle(_:inContent:)`, `.pageTitle(_:)`, `ContentTitle(_:)` | a screen's large white title, as Apple's "Music"; with `inContent` (and `pageTitle`, for a menu's pickers) the title moves out of the bar at accessibility text sizes and the screen's `ContentTitle` row shows it whole |
+| `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections. From the xxxLarge text size the first page stacks and scrolls: Play, the art (sized from what the measured title leaves) and the "…" in a row, then the whole title and subtitle |
+| `MixView(source:)`, `SimilarSongsSection(seed:id:)` | a mix page, for a mix or Similar songs; the first of a song's or album's similar songs under its page |
 | `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details |
 | `CollectionRow(title:subtitle:…art:)`, `CollectionArt` | an album, artist (round), playlist (mosaic) or Liked Songs row; gray when it can't play |
 | `PagedLoader { .endpoint(cursor: $0) }`, `LoadMoreRow(loader:)` | a cursor-paged list that loads its next page as the crown nears its end; `reset` re-sorts |
@@ -340,7 +351,10 @@ struct AlbumScreen: View {
 Endpoints (`Endpoint<Response>`, in `SquirmyKit/API/Endpoint.swift`) cover every route the watch uses:
 - **Home and library:** `.home()`, `.libraryItems()`, `.libraryAlbums()`, `.collectionAlbums()`, `.likedAlbums()`, `.libraryArtists()`, `.likedArtists()`, `.libraryTracks()`, `.likedTracks()`, `.playlists()`.
 - **Detail pages:** `.album(id)`, `.artist(id)`, `.artistReleases(id, section:)`, `.playlist(id)`, `.mix(id)`, `.trackMix(id)`, `.albumMix(id)`, `.track(id)`.
-- **Search and lyrics:** `.search(text)`, `.lyrics(trackId)`.
+- **Search and lyrics:** `.search(text, limit:, scope:, type:, offset:, catalog:)` (`scope` "server" or "library",
+  `catalog: false` to leave the catalog out; `type` and `offset` page one kind, the server stops at offset 450),
+  `.lyrics(trackId)`. Search's All and Library pills (`scope-all`, `scope-library`, remembered) pick between the
+  first two; its See All pages 30 at a time.
 - **Settings:** `.settings`.
 
 Lists take `limit` and `cursor`; `Page<Item>` has `items` and `nextCursor`.
@@ -398,6 +412,8 @@ commands applied.
 **Where it plays**
 - `app.playsHere`, or `app.remoteDevice` (a `DeviceInfo`: `name`, `kind`). Use `deviceKindSymbol(kind)` and
   `deviceKindLabel(kind)`.
+- Now Playing shows the device in a chip on the cover's lower edge (`playerStatus`, "Playing on …"), which opens the
+  devices; the room for it is kept whether it shows or not, so the cover never changes size.
 
 **Controls**
 - `app.togglePlay()`, `next()`, `previous()` (restart, or go back near the start), `seek(to:)`.
@@ -477,7 +493,12 @@ Rows are `QueueEntry`s. Get their titles with `app.summary(of:)`.
 
 Actions:
 - `app.jump(to: entry.id)` plays the entry, from the queue or the history.
-- `removeFromQueue(entry.id)`, `moveInQueue(entry.id, to: index)`, `clearQueue()`.
+- `removeFromQueue(entry.id)`, `moveInQueue(entry.id, to: index)`, `clearQueue()`; Up next uses
+  `removeFromQueueOfferingUndo` and `clearQueueOfferingUndo`, whose toast undoes the command by its id.
+
+Up next is the player's second page (`Features/Queue`): where the music plays (`queue-output`, opening the devices),
+Shuffle, Repeat and Autoplay, the playing song (`queue-current`, a tap turns back to Now Playing), then the parts.
+Rows that can move show a grip; holding one lifts it.
 
 ### Lyrics
 

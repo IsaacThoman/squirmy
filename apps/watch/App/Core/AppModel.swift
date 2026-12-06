@@ -628,15 +628,25 @@ struct PairingInfo: Equatable {
 /// A toast's message.
 struct Notice: Equatable, Identifiable {
   enum Kind { case info, success, error }
+  /// A button on the toast ("Undo"); the toast stays up a little longer for it.
+  struct Action {
+    var title: String
+    var perform: @MainActor () -> Void
+  }
+
   let id = UUID()
   var message: String
   var kind: Kind
   /// The SF Symbol the toast leads with; by default one for the kind.
   var symbol: String?
+  var action: Action?
 
-  init(_ message: String, kind: Kind = .info, symbol: String? = nil) {
+  init(_ message: String, kind: Kind = .info, symbol: String? = nil, action: Action? = nil) {
     self.message = message
     self.kind = kind
     self.symbol = symbol
+    self.action = action
   }
+
+  static func == (lhs: Notice, rhs: Notice) -> Bool { lhs.id == rhs.id }
 }

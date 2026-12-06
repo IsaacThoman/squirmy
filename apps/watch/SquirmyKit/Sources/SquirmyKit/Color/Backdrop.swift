@@ -51,12 +51,12 @@ public func backdropBand(_ appearance: BackdropAppearance) -> Double {
   appearance == .dark ? 0.085 : 0.62
 }
 
-private func toLinear(_ value: Double) -> Double {
+func toLinear(_ value: Double) -> Double {
   let c = value / 255
   return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
 }
 
-private func toByte(_ linear: Double) -> UInt8 {
+func toByte(_ linear: Double) -> UInt8 {
   let c = min(1, max(0, linear))
   return UInt8((255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055)).rounded())
 }

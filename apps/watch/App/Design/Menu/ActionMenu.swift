@@ -131,14 +131,22 @@ private struct SheetBackdrop: ViewModifier {
   let artwork: Artwork?
 
   func body(content: Content) -> some View {
-    content.containerBackground(for: .navigation) {
-      ZStack {
-        ArtworkBackdrop(palette: ArtworkPalette.of(artwork))
-        Color.black.opacity(0.32)
+    let palette = ArtworkPalette.of(artwork)
+    content
+      .environment(\.sheetPalette, palette)
+      .containerBackground(for: .navigation) {
+        ZStack {
+          ArtworkBackdrop(palette: palette)
+          Color.black.opacity(0.32)
+        }
+        .ignoresSafeArea()
       }
-      .ignoresSafeArea()
-    }
   }
+}
+
+extension EnvironmentValues {
+  /// The colours of the cover a sheet is drawn over: its rows' secondary text reads against them.
+  @Entry var sheetPalette: ArtworkPalette?
 }
 
 extension MenuSubject {
@@ -187,9 +195,10 @@ struct ActionMenuView: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
   @State private var output = AudioOutput.shared
+  @State private var pins: [String: Bool] = [:]
 
   var body: some View {
-    let builder = MenuBuilder(app: app, output: outputDescription)
+    let builder = MenuBuilder(app: app, output: outputDescription, pins: pins)
     let items = builder.items(for: subject)
     ScrollView {
       VStack(spacing: 8) {
@@ -207,6 +216,11 @@ struct ActionMenuView: View {
     }
     .scrollIndicators(.hidden)
     .accessibilityIdentifier("actionMenu")
+    .animation(.easeOut(duration: 0.2), value: pins)
+    .task {
+      guard subject.looksUpPins else { return }
+      pins = await app.libraryPins()
+    }
   }
 
   /// "AirPods Pro" on this watch, the device's name when another one plays.
@@ -225,7 +239,8 @@ struct ActionMenuView: View {
     case .open(let route):
       navigator.open(route)
     case .page(let page):
-      navigator.replaceSheetRoot(.page(page))
+      // Up next is the page below Now Playing: the menu goes and the player turns to it.
+      if page == .queue, navigator.isPlayerOpen { navigator.openPlayer(.queue) } else { navigator.replaceSheetRoot(.page(page)) }
     case .step(let step):
       navigator.push(step)
     }
@@ -253,7 +268,7 @@ struct MenuHeader: View {
       VStack(alignment: .leading, spacing: 0) {
         Text(title).font(.headline).lineLimit(2)
         if let subtitle, !subtitle.isEmpty {
-          Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+          Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
         }
       }
       Spacer(minLength: 0)
@@ -268,6 +283,7 @@ struct MenuRow: View {
   let item: MenuItem
   let action: () -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.sheetPalette) private var palette
 
   var body: some View {
     Button(action: action) {
@@ -281,7 +297,7 @@ struct MenuRow: View {
             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
           if let subtitle = item.subtitle {
-            Text(subtitle).font(.footnote).foregroundStyle(.white.opacity(0.62)).lineLimit(1)
+            Text(subtitle).font(.footnote).foregroundStyle(palette?.secondary ?? Theme.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
           }
         }
         Spacer(minLength: 4)
@@ -295,22 +311,17 @@ struct MenuRow: View {
       }
       .padding(.leading, 14)
       .padding(.trailing, 12)
-      .frame(minHeight: 52)
-      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
+      .padding(.vertical, 4)
+      .frame(minHeight: 50)
+      .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
     }
     .buttonStyle(MenuPillStyle())
     .accessibilityIdentifier("menu-\(item.id)")
   }
 }
 
-private struct MenuPillStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .glassEffect(.regular.tint(.white.opacity(0.06)).interactive(), in: RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
-      .scaleEffect(configuration.isPressed ? 0.97 : 1)
-      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
-  }
-}
+/// The menu's pills: the platter rows draw over a cover's colours, without glass rims.
+private typealias MenuPillStyle = CoverPlatterStyle
 
 // MARK: Pickers
 
@@ -325,6 +336,7 @@ struct AddToPlaylistView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 8) {
+        ContentTitle("Add to Playlist")
         TextFieldLink(prompt: Text("Playlist name")) {
           Label("New playlist", systemImage: "plus")
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -358,8 +370,7 @@ struct AddToPlaylistView: View {
         }
       }
     }
-    .navigationTitle("Add to Playlist")
-    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+    .pageTitle("Add to Playlist")
     .task { playlists = await app.editablePlaylists() }
   }
 
@@ -382,6 +393,7 @@ struct SleepTimerView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 8) {
+        ContentTitle("Sleep Timer")
         if app.snapshot.session.sleepTimer != nil {
           TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let left = app.sleepTimerText() {
@@ -406,8 +418,7 @@ struct SleepTimerView: View {
         }
       }
     }
-    .navigationTitle("Sleep Timer")
-    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+    .pageTitle("Sleep Timer")
   }
 }
 
@@ -438,13 +449,18 @@ struct ShareView: View {
         } else if failed {
           Text("Couldn’t make a link. Try again.").font(.footnote).foregroundStyle(Theme.danger)
         } else {
-          ProgressView()
+          // The link is on its way: the button's shape, shimmering, where it will be.
+          Capsule()
+            .fill(Theme.surface)
+            .frame(height: 44)
+            .shimmering()
+            .accessibilityLabel("Making a link")
         }
       }
       .padding(.horizontal, 4)
+      .animation(.easeOut(duration: 0.25), value: link)
     }
-    .navigationTitle("Share")
-    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+    .pageTitle("Share")
     .task {
       link = await app.shareLink(request.kind, request.id, albumId: request.albumId)
       failed = link == nil

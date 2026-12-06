@@ -79,8 +79,22 @@ struct HeroPage<Art: View>: View {
   /// The cover grows into place as the page arrives (watchOS pushes slide; this is the zoom's
   /// feel without replacing the system's navigation).
   @State private var arrived = false
+  /// The stacked layout's title and subtitle, measured: the art takes what they leave.
+  @State private var textHeight: CGFloat = 60
 
   var body: some View {
+    Group {
+      // At the largest text sizes the corners have no room for a readable title: the page
+      // stacks and scrolls instead, the whole title and subtitle wrapping under the art.
+      if typeSize >= .xxxLarge { stacked } else { cornered }
+    }
+    .onAppear {
+      guard !arrived else { return }
+      withAnimation(.spring(response: 0.55, dampingFraction: 0.8).delay(0.05)) { arrived = true }
+    }
+  }
+
+  private var cornered: some View {
     GeometryReader { outer in
       let top = outer.safeAreaInsets.top
       GeometryReader { proxy in
@@ -102,10 +116,65 @@ struct HeroPage<Art: View>: View {
       .ignoresSafeArea()
     }
     .accessibilityElement(children: .contain)
-    .onAppear {
-      guard !arrived else { return }
-      withAnimation(.spring(response: 0.55, dampingFraction: 0.8).delay(0.05)) { arrived = true }
+  }
+
+  /// Play, the art and the "…" in a row, then the title and subtitle in full under them: the
+  /// buttons always on the first screen, the art taking the height the measured title leaves
+  /// (down to a third of the width), and the page scrolling for a title longer than that.
+  private var stacked: some View {
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      let button: CGFloat = width < 180 ? 32 : 36
+      let beside = width - 2 * button - 20
+      let side = min(beside, max(width * 0.33, proxy.size.height - textHeight - 14))
+      ScrollView {
+        VStack(spacing: 6) {
+          HStack(spacing: 6) {
+            GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: button, tint: palette?.glass) { play() }
+              .disabled(!canPlay)
+              .opacity(canPlay ? 1 : 0.45)
+              .accessibilityIdentifier("playAlbum")
+            art()
+              .frame(width: side, height: side)
+              .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: side * 0.06, style: .continuous)))
+              .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+              .scaleEffect(arrived || reduceMotion ? 1 : 0.86)
+              .frame(maxWidth: .infinity)
+              .accessibilityHidden(true)
+            Group {
+              if let menu {
+                MenuButton(menu, size: button, tint: palette?.glass)
+                  .accessibilityIdentifier("pageMore")
+              } else {
+                Color.clear.frame(width: button, height: button)
+              }
+            }
+          }
+          VStack(spacing: 2) {
+            Text(explicit ? "\(title) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))" : "\(title)")
+              .font(.headline)
+              .foregroundStyle(.white)
+            if let subtitle, !subtitle.isEmpty {
+              Text(subtitle)
+                .font(.footnote)
+                .foregroundStyle(palette?.tint ?? Theme.secondary)
+            }
+          }
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { textHeight = $0 }
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel([title, explicit ? "Explicit" : nil, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+          .accessibilityAddTraits(.isHeader)
+          .accessibilitySortPriority(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 2)
+        .padding(.bottom, 6)
+      }
+      .scrollIndicators(.hidden)
     }
+    .accessibilityElement(children: .contain)
   }
 
   private func bottomRow(_ metrics: Metrics) -> some View {

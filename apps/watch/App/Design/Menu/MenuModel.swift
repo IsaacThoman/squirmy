@@ -15,6 +15,15 @@ enum MenuSubject: Hashable {
   case artist(ArtistSummary, pinned: Bool? = nil)
   case liked(pinned: Bool? = nil)
 
+  /// A menu whose screen does not say whether its subject is pinned: the menu looks it up
+  /// (`AppModel.libraryPins()`) and offers Pin or Unpin once it knows.
+  var looksUpPins: Bool {
+    switch self {
+    case .nowPlaying, .album(_, nil), .playlist(_, nil), .artist(_, nil), .liked(nil): true
+    default: false
+    }
+  }
+
   /// The page a song's row is on, which its menu does not offer to open again.
   struct ShownOn: Hashable {
     var albumId: String?
@@ -59,6 +68,9 @@ struct MenuBuilder {
   let app: AppModel
   /// Where the sound goes now (the menu's first row on Now Playing).
   var output: (name: String, symbol: String)?
+  /// What is in the Library and whether it is pinned (`AppModel.libraryPins()`), for menus
+  /// whose screen does not say.
+  var pins: [String: Bool] = [:]
 
   func items(for subject: MenuSubject) -> [MenuItem] {
     switch subject {
@@ -88,6 +100,16 @@ struct MenuBuilder {
     guard let current else { return items }
     var song = trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true)
     if !song.isEmpty { song[0].startsGroup = true }
+    // Songs are not pinned; the album they are on is, when it is in the Library.
+    if let album = current.album, let pinned = pins[Self.pinKey(.album, album.id)], online {
+      let item = MenuItem(id: "pin", title: pinned ? "Unpin album" : "Pin album to top", subtitle: album.title, symbol: pinned ? "pin.slash" : "pin", action: .run {
+        if await app.setPinned(.album, album.id, !pinned) {
+          app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top of your library", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
+        }
+      })
+      let at = song.firstIndex { $0.id == "share" } ?? song.endIndex
+      song.insert(item, at: at)
+    }
     return items + song
   }
 
@@ -118,6 +140,7 @@ struct MenuBuilder {
         app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
         await app.startRadio(.track(track.id))
       }))
+      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.track, track.id)))))
     }
     if isCurrent && app.snapshot.canSetSleepTimer {
       items.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: app.snapshot.session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", action: .step(.sleepTimer)))
@@ -192,8 +215,10 @@ struct MenuBuilder {
     }
   }
 
+  static func pinKey(_ kind: LibraryPinKind, _ id: String) -> String { "\(kind.rawValue):\(id)" }
+
   private func pinItem(_ kind: LibraryPinKind, _ id: String, pinned: Bool?) -> MenuItem? {
-    guard let pinned, online else { return nil }
+    guard let pinned = pinned ?? pins[Self.pinKey(kind, id)], online else { return nil }
     return MenuItem(id: "pin", title: pinned ? "Unpin" : "Pin to top", symbol: pinned ? "pin.slash" : "pin", action: .run {
       if await app.setPinned(kind, id, !pinned) {
         app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top of your library", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
@@ -213,6 +238,9 @@ struct MenuBuilder {
     }
     if let item = downloadItem(.album, album.id, title: album.title) { items.append(item) }
     if let item = pinItem(.album, album.id, pinned: pinned) { items.append(item) }
+    if online && !album.isFaded(app) {
+      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.album, album.id)))))
+    }
     if online {
       items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(ShareRequest(kind: .album, id: album.id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork)))))
     }
@@ -273,6 +301,23 @@ struct MenuBuilder {
 }
 
 extension AppModel {
+  /**
+   * What the Library's first page holds, pins first, as `MenuBuilder.pinKey` → pinned: what a
+   * menu needs to offer Pin or Unpin where its screen does not know. It shares the Library
+   * screen's cached page, and says nothing (no toast) when it cannot load. A pin change marks
+   * that page stale: the server's answer, which follows the kept one, is the one that counts.
+   */
+  func libraryPins() async -> [String: Bool] {
+    guard !isOffline else { return [:] }
+    var found: [String: Bool] = [:]
+    do {
+      for try await page in load(LibraryView.endpoint) {
+        found = Dictionary(page.value.items.map { (MenuBuilder.pinKey($0.pinTarget.kind, $0.pinTarget.id), $0.pinned) }) { first, _ in first }
+      }
+    } catch {}
+    return found
+  }
+
   /// A song's heart as the watch knows it now (the track store has the latest).
   func liked(_ track: TrackSummary) -> Bool {
     tracks?.peek(track.id, track.album?.id)?.liked ?? track.liked

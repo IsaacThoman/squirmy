@@ -255,6 +255,7 @@ struct HomeSectionView: View {
       case .tracks(let id, let title, let tracks)?:
         let context = PlaybackContext(type: .other, id: id, title: title)
         List {
+          ContentTitle(title)
           PlayShuffleButtons(tracks: tracks, context: context)
           ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
             Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: track) }
@@ -264,6 +265,7 @@ struct HomeSectionView: View {
       case let section?:
         ScrollView {
           LazyVStack(spacing: 8) {
+            ContentTitle(section.title)
             ForEach(section.cards) { HomeCard(item: $0) }
           }
         }
@@ -279,7 +281,7 @@ struct HomeSectionView: View {
         }
       }
     }
-    .browseTitle(section?.title ?? "Home")
+    .browseTitle(section?.title ?? "Home", inContent: section != nil)
     .task { await home.load(app, .home()) }
   }
 }

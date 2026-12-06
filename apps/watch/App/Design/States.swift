@@ -111,19 +111,23 @@ extension View {
 struct SkeletonRows: View {
   var count = 4
   var artwork = true
+  /// The shape of compact rows (Search).
+  var compact = false
 
   var body: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: compact ? 6 : 8) {
       ForEach(0..<count, id: \.self) { index in
         HStack(spacing: 8) {
-          if artwork { RoundedRectangle(cornerRadius: Theme.thumbRadius).fill(Theme.surface.opacity(1.6)).frame(width: 34, height: 34) }
+          if artwork {
+            RoundedRectangle(cornerRadius: Theme.thumbRadius).fill(Color.white.opacity(0.1)).frame(width: compact ? 32 : 34, height: compact ? 32 : 34)
+          }
           VStack(alignment: .leading, spacing: 5) {
             Capsule().fill(Color.white.opacity(0.13)).frame(width: [92, 74, 104, 66][index % 4], height: 9)
             Capsule().fill(Color.white.opacity(0.08)).frame(width: [58, 70, 48, 62][index % 4], height: 7)
           }
           Spacer(minLength: 0)
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
       }
     }

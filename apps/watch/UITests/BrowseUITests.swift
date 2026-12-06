@@ -82,6 +82,71 @@ final class BrowseUITests: XCTestCase {
     pause(app)
   }
 
+  /// After a search, Library narrows it to the user's library and All widens it again.
+  @MainActor func testSearchScope() throws {
+    let query = environment["SQUIRMY_SEARCH"] ?? "Pale"
+    let app = try signedIn(route: "search/\(query)")
+    let all = app.buttons["scope-all"]
+    let library = app.buttons["scope-library"]
+    XCTAssertTrue(library.waitForExistence(timeout: 30), "no scope after the search")
+    XCTAssertTrue(app.buttons["topResult-0"].waitForExistence(timeout: 30), "no Top Results")
+    library.tap()
+    XCTAssertTrue(waitUntil(10) { library.isSelected && !all.isSelected }, "Library was not chosen")
+    XCTAssertTrue(app.buttons["topResult-0"].waitForExistence(timeout: 30), "nothing found in the library")
+    all.tap()
+    XCTAssertTrue(waitUntil(10) { all.isSelected }, "All was not chosen")
+  }
+
+  /// An album's "…" offers Similar songs, a mix of songs like it; its page lists them too.
+  @MainActor func testOpensSimilarSongs() throws {
+    let id = try downloadAlbum()
+    let app = try signedIn(route: "album/\(id)")
+    let more = app.buttons["pageMore"]
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    more.tap()
+    let similar = app.buttons["menu-similar"]
+    XCTAssertTrue(find(app, similar, turns: 12), "no Similar songs in the album's menu")
+    similar.tap()
+    let title = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 30), "the mix did not open")
+    XCTAssertTrue(app.buttons["playAlbum"].waitForExistence(timeout: 10))
+
+    // Under the album's songs, last: the first of them, then See All, which opens the mix.
+    let page = try signedIn(route: "album/\(id)", page: 1)
+    XCTAssertTrue(page.buttons["track-0"].waitForExistence(timeout: 30))
+    let seeAll = page.buttons["seeAll-similar"]
+    XCTAssertTrue(find(page, seeAll, turns: 16, delta: 0.7), "no Similar Songs under the album")
+    XCTAssertTrue(page.buttons["similar-2"].exists, "See All without the songs above it")
+    seeAll.tap()
+    // The hook opens the mix on its songs too: the crown turns back up to its cover page.
+    XCTAssertTrue(waitUntil(30) { !seeAll.exists || !seeAll.isHittable }, "See All did not open the mix")
+    let mixTitle = page.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch
+    for _ in 0..<8 where !mixTitle.exists {
+      XCUIDevice.shared.rotateDigitalCrown(delta: -1)
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+    XCTAssertTrue(mixTitle.waitForExistence(timeout: 10), "the mix's page is not Similar to …")
+  }
+
+  /// At accessibility text sizes a long title is never cut: a list's goes into the list, and an
+  /// album's page stacks the whole name under the cover.
+  @MainActor func testKeepsTitlesWholeAtAccessibilitySizes() throws {
+    let server = try XCTUnwrap(TestServer.configured, "no server")
+    let artist = try server.artistId(named: environment["SQUIRMY_SHOTS_ARTIST"] ?? "Neon Harbor")
+    let list = try signedIn(route: "artist/\(artist)/similar", text: "UICTContentSizeCategoryAccessibilityL")
+    let heading = list.staticTexts["contentTitle"]
+    XCTAssertTrue(heading.waitForExistence(timeout: 30), "no title in the list")
+    XCTAssertEqual(heading.label, "Similar Artists")
+    XCTAssertLessThanOrEqual(heading.frame.maxX, list.frame.maxX + 1)
+
+    let album = try signedIn(route: "album/\(try downloadAlbum())", text: "UICTContentSizeCategoryAccessibilityL")
+    let play = album.buttons["playAlbum"]
+    XCTAssertTrue(play.waitForExistence(timeout: 30))
+    let name = album.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", environment["SQUIRMY_DOWNLOAD_ALBUM"] ?? "Afterglow Drive")).firstMatch
+    XCTAssertTrue(name.waitForExistence(timeout: 10), "the title is not on the page")
+    XCTAssertTrue(find(album, play, turns: 8), "Play is out of reach")
+  }
+
   /// Download from the album's songs page, see it finish, then find it in Downloads with its songs.
   @MainActor func testDownloadsAnAlbumFromItsPage() throws {
     let app = try signedIn(route: "album/\(try downloadAlbum())", page: 1)
@@ -186,10 +251,10 @@ final class BrowseUITests: XCTestCase {
   // MARK: Helpers
 
   /// Turns the crown a little at a time until `element` is on screen; false after `turns` turns without it.
-  @MainActor private func find(_ app: XCUIApplication, _ element: XCUIElement, turns: Int = 30) -> Bool {
+  @MainActor private func find(_ app: XCUIApplication, _ element: XCUIElement, turns: Int = 30, delta: CGFloat = 0.25) -> Bool {
     for _ in 0..<turns {
       if element.exists && element.isHittable { return true }
-      XCUIDevice.shared.rotateDigitalCrown(delta: 0.25)
+      XCUIDevice.shared.rotateDigitalCrown(delta: delta)
       RunLoop.current.run(until: Date().addingTimeInterval(0.6))
     }
     return element.exists && element.isHittable

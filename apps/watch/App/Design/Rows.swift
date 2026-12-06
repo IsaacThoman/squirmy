@@ -19,6 +19,8 @@ struct SongRow: View {
   /// The line under the title; the artists by default.
   var subtitle: String?
   var showsSubtitle = true
+  /// A smaller cover and tighter padding, where many results should fit (Search).
+  var compact = false
 
   @Environment(AppModel.self) private var app
 
@@ -50,7 +52,7 @@ struct SongRow: View {
       }
       if line == nil { DownloadGlyph(state: app.downloadState(of: track)) }
     }
-    .padding(.vertical, 2)
+    .padding(.vertical, compact ? 0 : 2)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText(playable: playable, isCurrent: isCurrent, playing: playing))
     .accessibilityAddTraits(.isButton)
@@ -66,8 +68,8 @@ struct SongRow: View {
   @ViewBuilder private func leadingView(isCurrent: Bool, playing: Bool, faded: Bool) -> some View {
     switch leading {
     case .artwork:
-      CoverView(artwork: track.album?.artwork, points: 34, cornerRadius: Theme.thumbRadius, faded: faded)
-        .frame(width: 34, height: 34)
+      CoverView(artwork: track.album?.artwork, points: compact ? 32 : 34, cornerRadius: Theme.thumbRadius, faded: faded)
+        .frame(width: compact ? 32 : 34, height: compact ? 32 : 34)
         .overlay {
           if isCurrent {
             RoundedRectangle(cornerRadius: Theme.thumbRadius).fill(.black.opacity(0.45))

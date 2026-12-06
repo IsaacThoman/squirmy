@@ -2,9 +2,12 @@ import SwiftUI
 
 /**
  * Search: the system's field (keyboard, dictation, Scribble), recent searches, then Top
- * Results and each kind (songs, artists, albums, playlists) with See All. It searches the
- * whole server, as the iPhone app does; music that cannot play shows gray and still opens.
- * Offline it searches what is downloaded.
+ * Results and each kind (songs, artists, albums, playlists) with See All. It searches
+ * everything on the server and the online catalog, as the iPhone app does, or only the
+ * library (the scope under the field); music that cannot play shows gray and still opens, and
+ * a catalog that could not answer says so. Once results show, the large title and the field
+ * tuck away (the crown brings the field back to edit the words) and the rows are compact, so
+ * several results fit on the first screen. Offline it searches what is downloaded.
  */
 struct SearchView: View {
   var initialQuery: String?
@@ -13,23 +16,48 @@ struct SearchView: View {
   /// The text the results are for; empty shows recent searches.
   @State private var searched = ""
   @State private var results = Loader<SearchResponse>()
+  @AppStorage("searchScope") private var scope: SearchScope = .all
 
   var body: some View {
-    List {
-      if searched.isEmpty {
-        RecentSearches { pick($0) }
-      } else if results.value == nil, app.isOffline || results.error?.isConnectivity == true {
-        OfflineResults(query: searched, offline: app.isOffline)
-      } else if let value = results.value {
-        SearchResultsList(query: searched, response: value)
-      } else if let error = results.error {
-        EmptyStateView.loadFailed(error) { Task { await run(refresh: true) } }.listRowBackground(Color.clear)
-      } else {
-        SkeletonRows(count: 4).listRowBackground(Color.clear)
+    ScrollViewReader { proxy in
+      List {
+        if searched.isEmpty {
+          RecentSearches { pick($0) }
+        } else {
+          if !app.isOffline {
+            SearchScopePicker(scope: $scope)
+              .listRowBackground(Color.clear)
+              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+              .id(Self.resultsTop)
+          }
+          if results.value == nil, app.isOffline || results.error?.isConnectivity == true {
+            OfflineResults(query: searched, offline: app.isOffline).id(app.isOffline ? Self.resultsTop : "offline")
+          } else if let value = results.value {
+            SearchResultsList(query: searched, response: value, scope: scope) { Task { await run(refresh: true) } }
+          } else if let error = results.error {
+            EmptyStateView.loadFailed(error) { Task { await run(refresh: true) } }.listRowBackground(Color.clear)
+          } else {
+            SkeletonRows(count: 4, compact: true).listRowBackground(Color.clear)
+          }
+        }
+      }
+      .listSectionSpacing(.compact)
+      .environment(\.defaultMinListRowHeight, 30)
+      .searchable(text: $query, prompt: "Search")
+      // The large title and the field are the way in; with results they make room for them,
+      // and the bar keeps the query in sight (the field, a turn of the crown up, edits it).
+      .navigationTitle(searched.isEmpty ? "Search" : "“\(searched)”")
+      .toolbarTitleDisplayMode(searched.isEmpty ? .large : .inline)
+      .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+      .onChange(of: searched) { _, text in
+        guard !text.isEmpty else { return }
+        Task { @MainActor in
+          // After the field's own text input has gone.
+          try? await Task.sleep(for: .milliseconds(150))
+          withAnimation(.snappy) { proxy.scrollTo(Self.resultsTop, anchor: .top) }
+        }
       }
     }
-    .searchable(text: $query, prompt: "Search")
-    .browseTitle("Search")
     .task(id: query) {
       let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
       guard text != searched else { return }
@@ -45,10 +73,17 @@ struct SearchView: View {
       results = Loader()
       await run()
     }
+    .onChange(of: scope) { _, _ in
+      Haptics.tap()
+      results = Loader()
+      Task { await run() }
+    }
     .onAppear {
       if let initialQuery, query.isEmpty { query = initialQuery }
     }
   }
+
+  private static let resultsTop = "results-top"
 
   private func pick(_ text: String) {
     Haptics.tap()
@@ -57,13 +92,62 @@ struct SearchView: View {
 
   private func run(refresh: Bool = false) async {
     let text = searched
+    let scope = scope
     guard !text.isEmpty else { return }
-    await results.load(app, .search(text, limit: 20, scope: "server"), maxAge: 120, refresh: refresh)
-    // The online catalog may still be answering: ask once more for its part.
-    if results.value?.catalogStatus == .pending, text == searched {
-      try? await Task.sleep(for: .seconds(2))
-      if text == searched { await results.load(app, .search(text, limit: 20, scope: "server"), refresh: true) }
+    await results.load(app, scope.endpoint(text, limit: 20), maxAge: 120, refresh: refresh)
+    // The online catalog may still be answering: ask again for its part, a few times.
+    for wait in [1.5, 2.5, 4.0] {
+      guard results.value?.catalogStatus == .pending, text == searched, scope == self.scope else { return }
+      try? await Task.sleep(for: .seconds(wait))
+      guard text == searched, scope == self.scope else { return }
+      await results.load(app, scope.endpoint(text, limit: 20), refresh: true)
     }
+  }
+}
+
+/**
+ * Where a search looks: everything (the server's music and the online catalog, whose music shows
+ * gray until it can play) or only what is in the user's library.
+ */
+enum SearchScope: String, CaseIterable, Hashable {
+  case all, library
+
+  var title: String { self == .all ? "All" : "Library" }
+
+  func endpoint(_ text: String, limit: Int, kind: BrowseRoute.SearchSection? = nil, offset: Int = 0) -> Endpoint<SearchResponse> {
+    switch self {
+    case .all: .search(text, limit: limit, scope: "server", type: kind?.apiType, offset: offset)
+    case .library: .search(text, limit: limit, scope: "library", type: kind?.apiType, offset: offset, catalog: false)
+    }
+  }
+}
+
+/// All or Library: two wide pills under the field, the chosen one filled light.
+private struct SearchScopePicker: View {
+  @Binding var scope: SearchScope
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    HStack(spacing: 6) {
+      ForEach(SearchScope.allCases, id: \.self) { option in
+        let on = option == scope
+        Button { scope = option } label: {
+          Text(option.title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(on ? Theme.onAccent : Theme.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .background(on ? Theme.accent : Theme.surface, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainRowStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityHint(option == .all ? "Searches everything on your server and the catalog" : "Searches only your library")
+        .accessibilityIdentifier("scope-\(option.rawValue)")
+      }
+    }
+    .animation(Motion.snappy(reduceMotion), value: scope)
   }
 }
 
@@ -107,20 +191,45 @@ private struct RecentSearches: View {
 private struct SearchResultsList: View {
   let query: String
   let response: SearchResponse
+  let scope: SearchScope
+  let retry: () -> Void
   @Environment(AppModel.self) private var app
 
   var body: some View {
     let merged = SearchMerge(response)
+    let catalogFailed = response.catalogStatus == .failed && scope == .all
     if merged.isEmpty {
-      EmptyStateView(title: "No results", message: "Nothing on your server matches “\(query)”.", symbol: "magnifyingglass").listRowBackground(Color.clear)
+      if response.catalogStatus == .pending && scope == .all {
+        SkeletonRows(count: 3, compact: true).listRowBackground(Color.clear)
+      } else if catalogFailed {
+        EmptyStateView(
+          title: "Couldn’t search the catalog", message: "Nothing on your server matches “\(query)”.", symbol: "wifi.exclamationmark",
+          action: ("Try Again", "arrow.clockwise", retry)
+        )
+        .listRowBackground(Color.clear)
+      } else {
+        EmptyStateView(
+          title: "No results",
+          message: scope == .library ? "Nothing in your library matches “\(query)”. Search All to look everywhere." : "Try a different song, album, or artist.",
+          symbol: "magnifyingglass"
+        )
+        .listRowBackground(Color.clear)
+      }
     } else {
+      if catalogFailed {
+        Label("Couldn’t search the catalog. Only music on your server is listed.", systemImage: "wifi.exclamationmark")
+          .font(.footnote)
+          .foregroundStyle(Theme.secondary)
+          .listRowBackground(Color.clear)
+          .accessibilityIdentifier("catalogFailed")
+      }
       if !merged.top.isEmpty {
         Section {
           ForEach(Array(merged.top.enumerated()), id: \.element) { offset, result in
             SearchResultRow(result: result, songs: merged.tracks, query: query, labelled: true)
               .accessibilityIdentifier("topResult-\(offset)")
           }
-        } header: { BrowseHeader(title: "Top Results") }
+        } header: { BrowseHeader(title: "Top Results", compact: true) }
       }
       ForEach(BrowseRoute.SearchSection.allCases, id: \.self) { kind in
         let rows = merged.results(kind)
@@ -135,46 +244,152 @@ private struct SearchResultsList: View {
                 .accessibilityIdentifier("seeAll-\(kind.rawValue)")
                 .seeAllRow()
             }
-          } header: { BrowseHeader(title: kind.title) }
+          } header: { BrowseHeader(title: kind.title, compact: true) }
         }
       }
-      if response.catalogStatus == .pending {
-        Label("Looking further…", systemImage: "globe").font(.footnote).foregroundStyle(Theme.secondary).listRowBackground(Color.clear)
+      if response.catalogStatus == .pending && scope == .all {
+        HStack(spacing: 6) {
+          ProgressView().controlSize(.mini)
+          Text("Searching the catalog…")
+        }
+        .font(.footnote)
+        .foregroundStyle(Theme.secondary)
+        .listRowBackground(Color.clear)
+      } else if merged.hasUnavailable(app) {
+        Label("Music in gray can’t play here.", systemImage: "circle.dashed")
+          .font(.footnote)
+          .foregroundStyle(Theme.quiet)
+          .listRowBackground(Color.clear)
       }
     }
   }
 }
 
-/// Every result of one kind (a See All of Search).
+/// Every result of one kind (a See All of Search), a page at a time as the crown nears the end.
 struct SearchKindView: View {
   let query: String
   let kind: BrowseRoute.SearchSection
   @Environment(AppModel.self) private var app
-  @State private var results = Loader<SearchResponse>()
+  @AppStorage("searchScope") private var scope: SearchScope = .all
+  @State private var pages = SearchPages()
 
   var body: some View {
-    let merged = results.value.map(SearchMerge.init)
     List {
-      if let merged {
-        let rows = merged.results(kind)
-        if kind == .songs, !rows.isEmpty { PlayShuffleButtons(tracks: merged.tracks, context: .search(query)) }
-        ForEach(Array(rows.enumerated()), id: \.element) { offset, result in
-          SearchResultRow(result: result, songs: merged.tracks, query: query).accessibilityIdentifier("\(kind.rawValue)-\(offset)")
+      if kind == .songs, !pages.tracks.isEmpty { PlayShuffleButtons(tracks: pages.tracks, context: .search(query)) }
+      ForEach(Array(pages.items.enumerated()), id: \.element) { offset, result in
+        SearchResultRow(result: result, songs: pages.tracks, query: query, compact: true)
+          .accessibilityIdentifier("\(kind.rawValue)-\(offset)")
+          .onAppear { if offset >= pages.items.count - 8 { Task { await pages.more(app) } } }
+      }
+      if pages.isLoadingMore {
+        SkeletonRows(count: 2, compact: true).listRowBackground(Color.clear)
+      } else if pages.moreFailed {
+        Button { Task { await pages.more(app) } } label: {
+          Label("Load More", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
         }
+        .buttonStyle(.glass)
+        .listRowBackground(Color.clear)
       }
       LoadState(
-        isLoading: results.value == nil, error: results.error, isEmpty: merged?.results(kind).isEmpty == true,
-        empty: EmptyStateView(title: "No \(kind.rawValue)", symbol: "magnifyingglass")
-      ) { Task { await results.load(app, .search(query, limit: 50, scope: "server"), refresh: true) } }
+        isLoading: !pages.hasLoaded, error: pages.error, isEmpty: pages.hasLoaded && pages.items.isEmpty && pages.error == nil,
+        empty: EmptyStateView(title: "No \(kind.rawValue)", symbol: "magnifyingglass"),
+        skeleton: AnyView(SkeletonRows(count: 5, compact: true))
+      ) { Task { await pages.start(app, query: query, kind: kind, scope: scope) } }
     }
+    .listSectionSpacing(.compact)
+    .environment(\.defaultMinListRowHeight, 30)
     .browseTitle(kind.title)
-    .task { await results.load(app, .search(query, limit: 50, scope: "server"), maxAge: 120) }
+    .task { await pages.start(app, query: query, kind: kind, scope: scope) }
+  }
+}
+
+/**
+ * One kind of search result, page after page (`type` and `offset`), the library's and the
+ * catalog's answers merged and each item once. The server pages up to 450 in.
+ */
+@MainActor
+@Observable
+final class SearchPages {
+  static let pageSize = 30
+  private(set) var items: [SearchResult] = []
+  private(set) var tracks: [TrackSummary] = []
+  private(set) var hasLoaded = false
+  private(set) var hasMore = false
+  private(set) var isLoadingMore = false
+  private(set) var moreFailed = false
+  private(set) var error: APIError?
+  @ObservationIgnored private var request: (query: String, kind: BrowseRoute.SearchSection, scope: SearchScope)?
+  @ObservationIgnored private var offset = 0
+
+  func start(_ app: AppModel, query: String, kind: BrowseRoute.SearchSection, scope: SearchScope) async {
+    request = (query, kind, scope)
+    offset = 0
+    do {
+      for try await cached in app.load(scope.endpoint(query, limit: Self.pageSize, kind: kind), maxAge: 120) {
+        items = []
+        tracks = []
+        take(cached.value, kind: kind)
+        hasLoaded = true
+        error = nil
+      }
+    } catch {
+      hasLoaded = true
+      if items.isEmpty { self.error = error.asAPIError }
+    }
+  }
+
+  func more(_ app: AppModel) async {
+    guard hasMore, !isLoadingMore, let request else { return }
+    isLoadingMore = true
+    moreFailed = false
+    defer { isLoadingMore = false }
+    let next = offset + Self.pageSize
+    do {
+      for try await cached in app.load(request.scope.endpoint(request.query, limit: Self.pageSize, kind: request.kind, offset: next), maxAge: 120) {
+        offset = next
+        take(cached.value, kind: request.kind)
+        break
+      }
+    } catch {
+      moreFailed = true
+    }
+  }
+
+  private func take(_ response: SearchResponse, kind: BrowseRoute.SearchSection) {
+    let merged = SearchMerge(response)
+    let known = Set(items)
+    items += merged.results(kind).filter { !known.contains($0) }
+    let knownTracks = Set(tracks.map(\.id))
+    tracks += merged.tracks.filter { !knownTracks.contains($0.id) }
+    let full = [response.library] + (response.catalog.map { [$0] } ?? [])
+    let fullPage = full.contains { kind.count(in: $0) >= Self.pageSize }
+    hasMore = fullPage && offset + Self.pageSize <= 450
   }
 }
 
 extension BrowseRoute.SearchSection {
   /// How many a search shows before See All.
   var preview: Int { self == .songs ? 4 : 3 }
+
+  /// The kind as the search API names it.
+  var apiType: String {
+    switch self {
+    case .songs: "track"
+    case .artists: "artist"
+    case .albums: "album"
+    case .playlists: "playlist"
+    }
+  }
+
+  /// How many of this kind one answer holds.
+  func count(in results: SearchResults) -> Int {
+    switch self {
+    case .songs: results.tracks.count
+    case .artists: results.artists.count
+    case .albums: results.albums.count
+    case .playlists: results.playlists.count
+    }
+  }
 }
 
 /// One result of any kind.
@@ -226,6 +441,11 @@ struct SearchMerge {
 
   var isEmpty: Bool { tracks.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty }
 
+  /// Some of it shows gray: it can't play for this account.
+  @MainActor func hasUnavailable(_ app: AppModel) -> Bool {
+    tracks.contains { !app.canPlay($0) } || albums.contains { $0.isFaded(app) }
+  }
+
   func results(_ kind: BrowseRoute.SearchSection) -> [SearchResult] {
     switch kind {
     case .songs: tracks.map(SearchResult.track)
@@ -243,33 +463,39 @@ struct SearchResultRow: View {
   let query: String
   /// Top Results say what kind each one is.
   var labelled = false
+  /// A line each for the title and the detail, and a smaller cover, as Apple's results: more fit.
+  var compact = true
   @Environment(AppModel.self) private var app
 
   var body: some View {
+    row.listRowInsets(compact ? EdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 9) : nil)
+  }
+
+  @ViewBuilder private var row: some View {
     switch result {
     case .track(let track):
       Button {
         if let index = songs.firstIndex(of: track) { app.play(songs, from: index, context: .search(query)) } else { app.play([track], context: .search(query)) }
       } label: {
-        SongRow(track: track, subtitle: labelled ? "Song · \(track.artistCredit)" : track.artistCredit)
+        SongRow(track: track, subtitle: labelled ? "Song · \(track.artistCredit)" : track.artistCredit, compact: compact)
       }
       .actionMenu(.track(track))
     case .album(let album):
       NavigationLink(value: Route.album(album.id)) {
         CollectionRow(
           title: album.title, subtitle: labelled ? "\(album.kindAndYear.components(separatedBy: " · ").first ?? "Album") · \(album.artistCredit)" : album.artistCredit,
-          download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork)
+          download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork), compact: compact
         )
       }
       .actionMenu(.album(album))
     case .artist(let artist):
       NavigationLink(value: Route.artist(artist.id)) {
-        CollectionRow(title: artist.name, subtitle: labelled ? "Artist" : nil, faded: artist.blocked, art: .portrait(artist.image))
+        CollectionRow(title: artist.name, subtitle: labelled ? "Artist" : nil, faded: artist.blocked, art: .portrait(artist.image), compact: compact)
       }
       .actionMenu(.artist(artist))
     case .playlist(let playlist):
       NavigationLink(value: Route.playlist(playlist.id)) {
-        CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks))
+        CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks), compact: compact)
       }
       .actionMenu(.playlist(playlist))
     }

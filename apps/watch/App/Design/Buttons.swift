@@ -96,3 +96,30 @@ struct PlainRowStyle: ButtonStyle {
       .animation(.snappy(duration: 0.15), value: configuration.isPressed)
   }
 }
+
+/**
+ * The fill of rows drawn over a cover's colours (the "…" menu, Up next): a translucent light
+ * platter, as Apple's are, with no glass rim to compete with the cover. Solid with Reduce
+ * Transparency.
+ */
+struct CoverPlatter: ShapeStyle {
+  /// The song playing, or a row under the finger.
+  var raised = false
+
+  func resolve(in environment: EnvironmentValues) -> Color {
+    if environment.accessibilityReduceTransparency { return raised ? Color(hex: 0x3A_36_44) : Theme.surface }
+    return .white.opacity(raised ? 0.2 : 0.12)
+  }
+}
+
+/// A row over a cover's colours that is a button: the platter, brighter and a little smaller under the finger.
+struct CoverPlatterStyle: ButtonStyle {
+  var cornerRadius: CGFloat = Theme.rowRadius
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(CoverPlatter(raised: configuration.isPressed), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+      .scaleEffect(configuration.isPressed ? 0.97 : 1)
+      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+  }
+}

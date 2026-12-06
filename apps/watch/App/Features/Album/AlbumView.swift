@@ -3,7 +3,7 @@ import SwiftUI
 /**
  * An album, as Apple's album page on the watch: the cover with Play and the "…", then its
  * songs (numbers, the playing one moving, gray ones that cannot play), Shuffle, the heart and
- * Download above them, and under them the details, more by the artist and other versions.
+ * Download under them, then the details, more by the artist, other versions and similar songs.
  */
 struct AlbumView: View {
   let id: String
@@ -89,6 +89,9 @@ private struct AlbumSongs: View {
         } header: {
           BrowseHeader(title: "Other Versions")
         }
+      }
+      if !app.isOffline && !album.summary.isFaded(app) {
+        SimilarSongsSection(seed: .album, id: album.id)
       }
     }
     .refreshable { await loader.load(app, .album(album.id), refresh: true) }

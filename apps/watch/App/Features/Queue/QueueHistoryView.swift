@@ -29,10 +29,20 @@ struct QueueHistoryView: View {
         rows(previous, part: .previous)
       }
       if !history.isEmpty {
-        QueueHeader(title: "History", action: HeaderAction(title: "Clear", spoken: "Clear listening history") { confirmClear = true })
-          .listRowBackground(Color.clear)
-          .listRowInsets(EdgeInsets(top: previous.isEmpty ? 4 : 10, leading: 12, bottom: 0, trailing: 8))
+        // The page is called History: the rest of it needs a heading only under "Previous from".
+        if !previous.isEmpty {
+          QueueHeader(title: "Earlier")
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 0, trailing: 8))
+        }
         rows(history, part: .history)
+        Button(role: .destructive) { confirmClear = true } label: {
+          Label("Clear History", systemImage: "trash").font(.footnote.weight(.semibold)).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 4, trailing: 8))
+        .accessibilityIdentifier("queue-clear-History")
       }
     }
     .listStyle(.plain)

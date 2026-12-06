@@ -10,6 +10,7 @@ import Foundation
  * | `home/<section id>` | every item of a Home section |
  * | `search/<songs|artists|albums|playlists>?q=<text>` | every result of one kind |
  * | `artist/<id>/songs`, `artist/<id>/releases/<section>`, `artist/<id>/similar` | an artist's lists |
+ * | `similar/track/<id>`, `similar/album/<id>` | songs like a song or an album (the server's mix) |
  * | `downloads/songs` | every song on the watch |
  */
 enum BrowseRoute: Hashable, Sendable {
@@ -18,7 +19,13 @@ enum BrowseRoute: Hashable, Sendable {
   case artistSongs(String)
   case artistReleases(String, ArtistSectionKey)
   case similarArtists(String)
+  case similarSongs(SimilarSeed, String)
   case downloadedSongs
+
+  /// What a Similar songs mix starts from.
+  enum SimilarSeed: String, Hashable, Sendable {
+    case track, album
+  }
 
   /// The kinds Search lists, each with its own See All.
   enum SearchSection: String, Hashable, Sendable, CaseIterable {
@@ -51,6 +58,9 @@ enum BrowseRoute: Hashable, Sendable {
       self = .artistSongs(parts[1])
     case 3 where parts[0] == "artist" && parts[2] == "similar":
       self = .similarArtists(parts[1])
+    case 3 where parts[0] == "similar":
+      guard let seed = SimilarSeed(rawValue: parts[1]) else { return nil }
+      self = .similarSongs(seed, parts[2])
     case 4 where parts[0] == "artist" && parts[2] == "releases":
       self = .artistReleases(parts[1], ArtistSectionKey(rawValue: parts[3]) ?? .album)
     default:
@@ -65,6 +75,7 @@ enum BrowseRoute: Hashable, Sendable {
     case .artistSongs(let id): "artist/\(id)/songs"
     case .artistReleases(let id, let key): "artist/\(id)/releases/\(key.rawValue)"
     case .similarArtists(let id): "artist/\(id)/similar"
+    case .similarSongs(let seed, let id): "similar/\(seed.rawValue)/\(id)"
     case .downloadedSongs: "downloads/songs"
     }
   }

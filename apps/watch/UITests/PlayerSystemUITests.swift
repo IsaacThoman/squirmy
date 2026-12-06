@@ -28,11 +28,69 @@ final class PlayerSystemUITests: XCTestCase {
 
   // MARK: Playing Next
 
+  /// A song removed from Up next comes back with the toast's Undo.
+  @MainActor func testUndoesARemoval() throws {
+    let album = try firstAlbum()
+    let app = signedIn(route: "queue", intent: "play:album:\(album)")
+    XCTAssertTrue(app.buttons["queue-current"].waitForExistence(timeout: 30), "no current song")
+    pauseFromNowPlaying(app)
+    // The first song after the playing one: in Next in queue when songs were queued by hand.
+    let part = app.buttons["queue-manual-0"].waitForExistence(timeout: 10) ? "manual" : "upNext"
+    let first = row(app, part, 0)
+    XCTAssertTrue(first.exists, "no songs after the playing one")
+    let removed = first.label
+    first.swipeLeft()
+    let remove = app.buttons["Remove"]
+    XCTAssertTrue(remove.waitForExistence(timeout: 5), "no Remove swipe action")
+    remove.tap()
+    let slot = app.buttons["queue-\(part)-0"]
+    XCTAssertTrue(waitUntil(10) { !slot.exists || slot.label != removed }, "the song stayed")
+    let undo = app.buttons["toastAction"]
+    XCTAssertTrue(undo.waitForExistence(timeout: 5), "no Undo on the toast")
+    XCTAssertEqual(undo.label, "Undo")
+    undo.tap()
+    XCTAssertTrue(waitUntil(10) { slot.exists && slot.label == removed }, "Undo did not put \(removed) back")
+  }
+
+  /// The Now Playing menu pins the playing song's album when it is in the Library, and unpins it.
+  @MainActor func testPinsThePlayingAlbum() throws {
+    // In the demo library.
+    let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
+    let app = signedIn(route: "now-playing", intent: "play:album:\(album)")
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    var labels: [String] = []
+    for round in 0..<2 {
+      more.tap()
+      let pin = app.buttons["menu-pin"]
+      // Below the song's actions: the menu asks the Library for its pins as it opens.
+      XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
+      for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.maxY < app.frame.maxY - 20) {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+      }
+      XCTAssertTrue(pin.exists && pin.isHittable, "no Pin on the menu")
+      labels.append(pin.label)
+      if round == 0 {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "menu-pin"
+        shot.lifetime = .keepAlways
+        add(shot)
+      }
+      pin.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 10), "no toast")
+      toastGone(app)
+    }
+    // The second round undid the first.
+    XCTAssertNotEqual(labels[0].hasPrefix("Unpin"), labels[1].hasPrefix("Unpin"), "\(labels)")
+  }
+
   /// The toggles, playing a song next, clearing the queue, removing a song and jumping to one.
   @MainActor func testQueue() throws {
     let album = try firstAlbum()
     let app = signedIn(route: "queue", intent: "play:album:\(album)")
     XCTAssertTrue(app.buttons["queue-current"].waitForExistence(timeout: 30), "no current song")
+    pauseFromNowPlaying(app)
     // Songs left in "Next in queue" (the demo session starts with two) stay ahead of the album's: clear them first.
     let clearFirst = app.buttons["queue-clear-Next in queue"]
     if clearFirst.waitForExistence(timeout: 3) {
@@ -73,11 +131,13 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(remove.waitForExistence(timeout: 5), "no Remove swipe action")
     remove.tap()
     XCTAssertTrue(waitUntil(10) { app.buttons["queue-upNext-1"].label != removed }, "the song stayed")
+    // Its toast offers Undo for a few seconds, over the rows at the top.
+    toastGone(app)
 
     // Another plays a song next: it moves up to "Next in queue", which Clear empties.
     let third = row(app, "upNext", 2)
     let title = third.label
-    third.swipeRight()
+    third.swipeLeft()
     let playNext = app.buttons["Play Next"]
     XCTAssertTrue(playNext.waitForExistence(timeout: 5), "no Play Next swipe action")
     playNext.tap()
@@ -90,13 +150,14 @@ final class PlayerSystemUITests: XCTestCase {
     clear.tap()
     XCTAssertTrue(waitUntil(10) { !app.buttons["queue-manual-0"].exists }, "Clear left the queue")
     XCTAssertTrue(app.buttons["queue-current"].exists || app.buttons["queue-upNext-0"].exists, "Clear left Playing Next")
+    toastGone(app)
 
-    // Tapping a song plays it and closes the sheet.
+    // Tapping a song plays it and turns back to Now Playing.
     let first = row(app, "upNext", 0)
     let next = first.label.components(separatedBy: ",").first ?? first.label
     first.tap()
     let nowPlaying = app.staticTexts["nowPlayingTitle"]
-    XCTAssertTrue(nowPlaying.waitForExistence(timeout: 15), "the sheet stayed")
+    XCTAssertTrue(waitUntil(15) { app.buttons["playPause"].isHittable }, "Up next stayed")
     XCTAssertTrue(waitUntil(15) { nowPlaying.label == next }, "playing \(nowPlaying.label), not \(next)")
   }
 
@@ -243,9 +304,32 @@ final class PlayerSystemUITests: XCTestCase {
     for _ in 0..<8 {
       let frame = element.frame
       if frame.minY > 56 && frame.maxY < app.frame.height - 8 { return }
+      // Never up past the top of Up next: the crown would turn the player back to Now Playing.
+      if frame.minY <= 56 && app.buttons["queue-output"].isHittable { return }
       XCUIDevice.shared.rotateDigitalCrown(delta: frame.minY <= 56 ? -0.15 : 0.15)
       RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     }
+  }
+
+  /**
+   * Pauses, so the demo's short songs don't move the queue on while a test edits it: the
+   * playing song's row turns to Now Playing, and a swipe up comes back to Up next.
+   */
+  @MainActor private func pauseFromNowPlaying(_ app: XCUIApplication) {
+    let current = app.buttons["queue-current"]
+    current.tap()
+    let play = app.buttons["playPause"]
+    XCTAssertTrue(waitUntil(10) { play.exists && play.isHittable }, "the playing song's row did not turn to Now Playing")
+    if play.label == "Pause" { play.tap() }
+    XCTAssertTrue(waitUntil(5) { play.label == "Play" }, "did not pause")
+    app.swipeUp()
+    XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "a swipe up did not come back to Up next")
+  }
+
+  /// Waits out a toast (one with Undo stays four and a half seconds).
+  @MainActor private func toastGone(_ app: XCUIApplication) {
+    let toast = app.descendants(matching: .any)["toast"].firstMatch
+    XCTAssertTrue(waitUntil(10) { !toast.exists }, "the toast stayed")
   }
 
   /// A queue row, scrolled into the middle of the screen with the crown.
@@ -253,8 +337,9 @@ final class PlayerSystemUITests: XCTestCase {
     let row = app.buttons["queue-\(part)-\(index)"]
     let screen = app.frame.height
     if row.exists && row.isHittable && row.frame.minY > 50 && row.frame.maxY < screen - 10 { return row }
-    // The list draws rows near the screen only: look above first (the parts higher up), then below.
-    for _ in 0..<6 where !row.exists {
+    // The list draws rows near the screen only: look above first (the parts higher up), then
+    // below. Not past the top: there the crown turns the player back to Now Playing.
+    for _ in 0..<6 where !row.exists && !app.buttons["queue-output"].isHittable {
       XCUIDevice.shared.rotateDigitalCrown(delta: -0.4)
     }
     for _ in 0..<10 {

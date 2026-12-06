@@ -184,6 +184,7 @@ struct ArtistSongsView: View {
 
   var body: some View {
     List {
+      ContentTitle("Top Songs")
       if let value = artist.value {
         let context = PlaybackContext.artist(value.summary)
         PlayShuffleButtons(tracks: value.topTracks, context: context)
@@ -196,7 +197,7 @@ struct ArtistSongsView: View {
         Task { await artist.load(app, .artist(id), refresh: true) }
       }
     }
-    .browseTitle("Top Songs")
+    .browseTitle("Top Songs", inContent: true)
     .task { await artist.load(app, .artist(id)) }
   }
 }
@@ -215,8 +216,13 @@ struct ArtistReleasesView: View {
     _releases = State(initialValue: PagedLoader { .artistReleases(id, section: key, limit: 50, cursor: $0) })
   }
 
+  private var title: String {
+    artist.value?.sections.first { $0.key == key }?.title ?? key.fallbackTitle
+  }
+
   var body: some View {
     List {
+      ContentTitle(title)
       ForEach(releases.items) { album in
         NavigationLink(value: Route.album(album.id)) {
           CollectionRow(
@@ -232,7 +238,7 @@ struct ArtistReleasesView: View {
         Task { await releases.load(app, refresh: true) }
       }
     }
-    .browseTitle(artist.value?.sections.first { $0.key == key }?.title ?? key.fallbackTitle)
+    .browseTitle(title, inContent: true)
     .task { await releases.load(app) }
     .task { await artist.load(app, .artist(id)) }
   }
@@ -246,6 +252,7 @@ struct SimilarArtistsView: View {
 
   var body: some View {
     List {
+      ContentTitle("Similar Artists")
       ForEach(artist.value?.similar ?? []) { similar in
         NavigationLink(value: Route.artist(similar.id)) {
           CollectionRow(title: similar.name, art: .portrait(similar.image))
@@ -256,7 +263,7 @@ struct SimilarArtistsView: View {
         Task { await artist.load(app, .artist(id), refresh: true) }
       }
     }
-    .browseTitle("Similar Artists")
+    .browseTitle("Similar Artists", inContent: true)
     .task { await artist.load(app, .artist(id)) }
   }
 }

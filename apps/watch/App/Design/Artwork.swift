@@ -4,18 +4,21 @@ import WatchKit
 
 /**
  * The colours a cover lends the page drawn over it: the backdrop's mesh (SquirmyKit's
- * `Backdrop`, from the ThumbHash), a tint for the artist line and small labels, and a tint
- * for glass buttons. Covers without a ThumbHash use their colour; no cover uses Squirmy's
- * violet. Made once per cover and kept.
+ * `CoverPalette`, from the ThumbHash: muted, never too bright for white), a tint for the
+ * artist line and small labels and an opacity for white secondary text, both measured to read
+ * at 4.5:1 over the brightest part of the backdrop, and a tint for glass buttons. Covers
+ * without a ThumbHash use their colour; no cover uses Squirmy's violet. Made once per cover and kept.
  */
 struct ArtworkPalette: Equatable {
   /// `3 × 3`, row-major, for `MeshGradient`.
   var mesh: [Color]
   var average: Color
-  /// The artist line and other tinted text: the cover's most colourful hue, light.
+  /// The artist line and other tinted text: the cover's most colourful hue, light enough to read.
   var tint: Color
   /// Glass controls drawn over the backdrop.
   var glass: Color
+  /// Secondary white text (a menu row's detail, a queue row's artist): readable over this backdrop.
+  var secondary: Color
   /// A light cover's backdrop: glyphs on filled controls go dark.
   var isLight: Bool
 
@@ -38,26 +41,11 @@ struct ArtworkPalette: Equatable {
   }
 
   private static func make(_ backdrop: Backdrop, tint fixed: RGB? = nil) -> ArtworkPalette {
-    // The backdrop is kept dark enough for white text; lift it a little toward the cover's own
-    // brightness so a page reads as the cover's colour, as Apple's players do, not as black.
-    let mesh = backdrop.mesh.map { lift($0) }
-    let colourful = backdrop.mesh.max { $0.hsb.saturation * $0.hsb.brightness < $1.hsb.saturation * $1.hsb.brightness } ?? backdrop.average
-    let hsb = colourful.hsb
-    let tint = fixed ?? (hsb.saturation < 0.12
-      ? RGB(hue: hsb.hue, saturation: hsb.saturation, brightness: 0.86)
-      : RGB(hue: hsb.hue, saturation: min(0.5, max(0.32, hsb.saturation)), brightness: 1))
-    let average = lift(backdrop.average)
+    let palette = CoverPalette(backdrop, tint: fixed)
     return ArtworkPalette(
-      mesh: mesh.map { Color($0) }, average: Color(average), tint: Color(tint), glass: Color(average.lightened(0.18)),
-      isLight: average.luminance > 0.35
+      mesh: palette.mesh.map { Color($0) }, average: Color(palette.average), tint: Color(palette.tint), glass: Color(palette.glass),
+      secondary: .white.opacity(palette.secondaryOpacity), isLight: palette.average.luminance > 0.35
     )
-  }
-
-  /// Toward a brighter, more saturated version of the same hue, staying under white text's contrast floor.
-  private static func lift(_ color: RGB) -> RGB {
-    let hsb = color.hsb
-    let saturation = hsb.saturation < 0.08 ? hsb.saturation : min(1, hsb.saturation * 1.35 + 0.04)
-    return RGB(hue: hsb.hue, saturation: saturation, brightness: min(0.62, hsb.brightness * 1.28 + 0.03))
   }
 }
 
