@@ -106,8 +106,8 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Mixes and autoplay rank with it ([sonic-analysis.md](./server/sonic-analysis.md))
 - [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
-- [x] **Similar songs** from a song or an album: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
-- [x] Save mixes (**Made for you** and **Similar songs**) to the library with the heart, pin them, browse them in **Library → All** and **Mixes**, and sync them offline (server, web, iOS, Apple TV and CarPlay)
+- [x] **Similar songs** from a song, album or artist: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [x] Save mixes (**Made for you**, **Most played**, **Rediscover** and **Similar songs**) to the library with the heart, pin them, browse them in **Library → All** and **Mixes**, and sync them offline (server, web, iOS, Apple TV and CarPlay)
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
