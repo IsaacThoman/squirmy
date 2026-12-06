@@ -981,7 +981,9 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (typeof next === 'string') return ack({ ok: false, error: next })
     rememberCommand(record, commandId)
     // A car's unsolicited Play must leave a remote device and its pending work alone.
-    if (command.type === 'play' && command.playHere && next === record.session) return ack({ ok: true, version: record.version })
+    if (command.type === 'play' && command.playHere && next === record.session && record.session.activeDeviceId !== device.id) {
+      return ack({ ok: true, version: record.version })
+    }
     const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
     if (step) record.undo = pushUndo(record.undo, step)
     // Something new to play starts a new count of failures, and nothing before it is undone.
@@ -1000,11 +1002,21 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     } else if (command.type === 'playTracks') {
       record.picked = null
     }
-    // Playing again asks again for what an outage left waiting.
+    // Playing again asks again for what an outage left waiting, or a preparing track whose
+    // acquisition outcome may have been missed.
     if (command.type === 'play' || command.type === 'playTracks') record.deferred.clear()
+    if (
+      (command.type === 'play' || command.type === 'playTracks' || command.type === 'playQueueEntry')
+      && next.current?.state === 'preparing'
+    ) {
+      record.requested.delete(next.current.trackId)
+    }
     const change = commit(record, next)
     ack({ ok: true, version: record.version })
-    if (!change) return
+    if (!change) {
+      if (command.type === 'play' && record.session.current?.state === 'preparing') requestUpcoming(record)
+      return
+    }
     broadcast(record, change)
     afterChange(record)
     // Starting a collection, or going on from it, is a play of it, for the Library's Recently played.
