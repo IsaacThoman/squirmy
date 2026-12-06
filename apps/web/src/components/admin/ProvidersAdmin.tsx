@@ -508,6 +508,9 @@ function PolicySettings({ policy, managedRoots, onSave, failure }: { policy: Acq
       <SettingRow label="Prefer lossless" description="When a provider offers several versions. Off picks the smaller lossy files.">
         {save => <Switch aria-label="Prefer lossless" checked={policy.preferLossless} onCheckedChange={preferLossless => void save(() => onSave({ preferLossless }))} />}
       </SettingRow>
+      <SettingRow label="Also fetch Dolby Atmos" description="When a provider offers Dolby Atmos alongside stereo, fetch it as an additional version.">
+        {save => <Switch aria-label="Also fetch Dolby Atmos" checked={policy.fetchDolbyAtmos ?? false} onCheckedChange={fetchDolbyAtmos => void save(() => onSave({ fetchDolbyAtmos }))} />}
+      </SettingRow>
       <SettingRow label="On-demand music in Subsonic clients" description="Include provider music in searches and fetch songs when played. Library sync stays local.">
         {save => <Switch aria-label="On-demand music in Subsonic clients" checked={policy.subsonicOnDemand} onCheckedChange={subsonicOnDemand => void save(() => onSave({ subsonicOnDemand }))} />}
       </SettingRow>
@@ -599,7 +602,7 @@ function JobsList({ jobs, more, status, onStatusChange, failure }: { jobs: Acqui
                   {job.albumId && !job.trackId ? <Link to={`/album/${job.albumId}`} className="underline-offset-4 hover:underline">{job.title}</Link> : job.title}
                 </p>
                 <p className="text-xs text-muted-foreground sm:truncate">
-                  {[job.trackId ? 'Song' : 'Album', job.providerName, job.requestedBy ? `@${job.requestedBy}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
+                  {[job.trackId ? 'Song' : 'Album', job.spatial === 'dolby_atmos' && 'Dolby Atmos', job.providerName, job.requestedBy ? `@${job.requestedBy}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
                 </p>
                 {job.error && <p className="mt-0.5 text-xs text-destructive">{job.error}</p>}
               </div>
