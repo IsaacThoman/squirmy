@@ -103,6 +103,9 @@ struct EngineConfig {
   var airPlayHistory = 12.0
   var airPlayEditLead = 1.5
   var airPlayStartTimeout = 3.0
+  /// How often to retry activating the audio session after a refusal, and when to give up and pause.
+  var activationRetryInterval = 0.2
+  var activationTimeout = 3.0
   /// The clock stops below this lead when nothing more is decoded, and starts again with
   /// this much decoded ahead (or the stream's end).
   var underrun = 0.06
@@ -271,6 +274,8 @@ final class Engine {
   private var playbackRate = 1.0
   private var effectiveRate: Double { airPlay ? 1 : playbackRate }
   private var startDeadline: TimeInterval?
+  private var activationDeadline: TimeInterval?
+  private var nextActivationAttempt: TimeInterval?
   private var editFlush: UUID?
   private var pcmHistory = PCMHistory()
   /// After a system flush, the next frame of history to hand back to the renderer.
@@ -484,7 +489,11 @@ final class Engine {
     }
     slot.gain = item.gain
     slot.heardGain = item.gain
-    restart(fadingOut: true)
+    rebuilds = 0
+    resetActivationRetry()
+    let outputFailed = output.failure != nil
+    if outputFailed { output.rebuild() }
+    restart(fadingOut: !outputFailed)
     if previous !== slot { previous?.pipeline.release() }
     current = slot
     interruptedEntryId = nil
@@ -532,7 +541,23 @@ final class Engine {
 
   private func doPlay() {
     advance()
-    guard current != nil, state != .error, state != .loading, state != .playing, state != .buffering else { return }
+    guard current != nil, state != .error else { return }
+    resetActivationRetry()
+    if output.failure != nil {
+      rebuilds = 0
+      output.rebuild()
+    }
+    if state == .loading {
+      interruptedEntryId = nil
+      systemInterrupted = false
+      let changed = !wantsPlay
+      wantsPlay = true
+      if changed { emit(.status(makeStatus())) }
+      resumeTicking()
+      tick()
+      return
+    }
+    guard state != .playing, state != .buffering else { return }
     interruptedEntryId = nil
     // The system may never say an interruption ended (another app kept the audio); the
     // user's play is the end of it.
@@ -552,6 +577,7 @@ final class Engine {
   private func doPause() {
     advance()
     guard current != nil else { return }
+    resetActivationRetry()
     cancelOutgoing()
     wantsPlay = false
     interruptedEntryId = nil
@@ -588,6 +614,7 @@ final class Engine {
   }
 
   private func doStop() {
+    resetActivationRetry()
     restart(fadingOut: true)
     current?.pipeline.release()
     next?.pipeline.release()
@@ -616,6 +643,7 @@ final class Engine {
 
   private func doInterruptionBegan() {
     advance()
+    resetActivationRetry()
     systemInterrupted = true
     log("interrupted")
     cancelOutgoing()
@@ -625,6 +653,7 @@ final class Engine {
   }
 
   private func doInterruptionEnded(_ shouldResume: Bool) {
+    resetActivationRetry()
     systemInterrupted = false
     let entryId = interruptedEntryId
     interruptedEntryId = nil
@@ -1127,8 +1156,32 @@ final class Engine {
         return startBuffering(current, playhead: playhead)
       }
       if startDeadline == nil {
-        guard session?.activate() ?? true else { return }
-        if let route = session?.route, updateRoute(route) { return }
+        if let session {
+          let time = now()
+          if let nextAttempt = nextActivationAttempt, time < nextAttempt {
+            if sounding && state == .playing { setState(.buffering) }
+            return
+          }
+          if !session.activate() {
+            let deadline = activationDeadline ?? time + config.activationTimeout
+            activationDeadline = deadline
+            if time >= deadline {
+              if let current, sounding {
+                resetActivationRetry()
+                log("audio session could not be activated; pausing")
+                systemPause(current)
+                return
+              }
+              nextActivationAttempt = time + config.activationRetryInterval
+              return
+            }
+            nextActivationAttempt = time + config.activationRetryInterval
+            if sounding && state == .playing { setState(.buffering) }
+            return
+          }
+          resetActivationRetry()
+          if updateRoute(session.route) { return }
+        }
       }
       if airPlay && !output.hasSufficientMediaDataForReliablePlaybackStart {
         let time = now()
@@ -1148,6 +1201,7 @@ final class Engine {
       output.setRate(rate, at: playhead)
     } else if !shouldRun {
       startDeadline = nil
+      resetActivationRetry()
       if output.rate != 0 { output.setRate(0, at: playhead) }
     }
   }
@@ -1522,6 +1576,11 @@ final class Engine {
 
   private func makeSlot(_ item: EngineItem) -> Slot {
     Slot(pipeline: Pipeline(item: item, factory: factory, engineRate: output.sampleRate) { [weak self] message in self?.log(message) }, gain: item.gain)
+  }
+
+  private func resetActivationRetry() {
+    activationDeadline = nil
+    nextActivationAttempt = nil
   }
 
   private func frames(ms: Double) -> Int64 { Int64((ms / 1000 * output.sampleRate).rounded()) }
