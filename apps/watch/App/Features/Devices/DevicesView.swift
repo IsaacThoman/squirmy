@@ -135,8 +135,7 @@ struct DevicesView: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(device.id == app.deviceId ? "This Watch" : device.name)
           .font(.footnote.weight(.semibold))
-          // A long name wraps to a second line at the size of the others, as the menu's labels do.
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+          .deviceNameFit(device.id == app.deviceId ? "This Watch" : device.name, typeSize)
           .fixedSize(horizontal: false, vertical: true)
         if let detail {
           Text(detail)
@@ -238,8 +237,7 @@ private struct CurrentOutputRow: View {
       VStack(alignment: .leading, spacing: 0) {
         Text(name)
           .font(.footnote.weight(.semibold))
-          // A long name wraps to a second line at the size of the others, as the menu's labels do.
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+          .deviceNameFit(name, typeSize)
           .fixedSize(horizontal: false, vertical: true)
         Text(state).font(.caption2).foregroundStyle(Theme.secondary)
       }
@@ -401,5 +399,18 @@ private struct DeviceVolume: View {
       guard !Task.isCancelled else { return }
       crown = false
     }
+  }
+}
+
+extension View {
+  /**
+   * A device's name in its row: a short one ("Living Room TV") stays on one line, a little
+   * smaller where the small watches need it; a long one wraps to a second line rather than
+   * losing its middle; at accessibility sizes it takes the lines it needs.
+   */
+  func deviceNameFit(_ name: String, _ typeSize: DynamicTypeSize) -> some View {
+    let short = name.count <= 16
+    return lineLimit(typeSize.isAccessibilitySize ? nil : short ? 1 : 2)
+      .minimumScaleFactor(short && !typeSize.isAccessibilitySize ? 0.82 : 1)
   }
 }
