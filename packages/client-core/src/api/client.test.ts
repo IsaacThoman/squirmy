@@ -70,7 +70,7 @@ describe('createApiClient', () => {
   })
 
   it('checks a snapshot page’s frame but takes its rows as they are', async () => {
-    const page = { seq: '4', library: null, albums: [{ id: 'kept as sent' }], artists: [], playlists: [], likes: [], tracks: [{ id: 'nope' }], nextCursor: null }
+    const page = { seq: '4', library: null, albums: [{ id: 'kept as sent' }], artists: [], playlists: [], mixes: [], likes: [], tracks: [{ id: 'nope' }], nextCursor: null }
     const api = createApiClient({ baseUrl: '', fetch: respond(200, page) })
     await expect(api.sync.snapshot()).resolves.toEqual(page)
     const broken = createApiClient({ baseUrl: '', fetch: respond(200, { ...page, seq: 4 }) })
