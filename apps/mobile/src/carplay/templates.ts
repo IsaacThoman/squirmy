@@ -44,7 +44,7 @@ export type CarPlayList = {
 
 export type BrowseRoute =
   | { type: 'album' | 'playlist'; id: string; title: string; downloaded?: boolean }
-  | { type: 'artist'; id: string; title: string; downloaded?: boolean }
+  | { type: 'artist'; id: string; title: string }
   | { type: 'mix'; id: string; title: string }
   | { type: 'liked'; title: string; downloaded?: boolean }
   | { type: 'downloaded-songs'; title: string };
