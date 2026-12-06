@@ -55,10 +55,12 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
  */
 function NavChoices({ choices }: Pick<Required<AlbumNavProps>, 'choices'>) {
   return choices.map((group, index) => <Section key={index} title={group.heading}>
-    {group.options.map(choice => <Toggle key={choice.id} isOn={choice.checked} onIsOnChange={choice.onPress}>
-      <Text>{choice.title}</Text>
-      {choice.subtitle ? <Text>{choice.subtitle}</Text> : null}
-    </Toggle>)}
+    {group.options.map(choice => choice.checked === undefined
+      ? <Button key={choice.id} label={choice.title} onPress={choice.onPress} />
+      : <Toggle key={choice.id} isOn={choice.checked} onIsOnChange={choice.onPress}>
+        <Text>{choice.title}</Text>
+        {choice.subtitle ? <Text>{choice.subtitle}</Text> : null}
+      </Toggle>)}
   </Section>);
 }
 

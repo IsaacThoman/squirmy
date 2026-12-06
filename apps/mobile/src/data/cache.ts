@@ -30,9 +30,12 @@ const indexKey = (buster: string) => `squirmy.query-cache.v4.index:${buster}`;
 const pagePrefix = (buster: string) => `squirmy.query-cache.v4.page:${buster}:`;
 const pageKey = (buster: string, hash: string) => `${pagePrefix(buster)}${hash}`;
 
-// The session and searches go stale at once; everything else opens the app instantly.
+// These queries are only useful while connected and don't count toward the offline page budget.
 const transient = new Set(['me', 'search', 'lyrics']);
-const isSaved = (query: Query) => !transient.has(String(query.queryKey[0]));
+const isSaved = (query: Query) => {
+  const [root, , subpage] = query.queryKey;
+  return !transient.has(String(root)) && !(root === 'album' && subpage === 'formats');
+};
 const shouldDehydrateQuery = (query: Query) => query.state.status === 'success' && isSaved(query);
 
 /** The detail pages saved for one account: the index of them (read after launch), by query hash. */
