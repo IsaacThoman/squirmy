@@ -6,13 +6,13 @@ import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { AlbumDetail, PlaybackDescriptor, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
 import { jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -375,4 +375,39 @@ describe('sessions with on-demand tracks', () => {
     expect(laptop.events.filter((event) => event.type === 'playback.unavailable')).toEqual([])
     expect(laptop.client.getSnapshot().session.current).toBeNull()
   }, 90_000)
+
+  it('re-requests a preparing track when play is pressed again after its file arrives without an outcome', async () => {
+    // Hold the provider so the track stays in `preparing` while marked as already requested.
+    mock.settings.delayMs = 20_000
+    const album = await remoteAlbum(1)
+    const phone = await device(await signIn({ canAcquire: true }))
+    play(phone, album)
+    await eventually(async () => expect((await jobsFor(album.ids)).length).toBe(1), 10_000)
+    expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: album.ids[0], state: 'preparing' })
+
+    // Simulate the recording becoming owned on disk while the session missed the outcome NOTIFY.
+    const [rec] = await db.select().from(recordings).where(eq(recordings.id, album.ids[0]!))
+    const root = await db.select().from(libraryRoots).limit(1)
+    await db.insert(mediaFiles).values({
+      id: newId(),
+      rootId: root[0]!.id,
+      relPath: `manual-${newId()}.flac`,
+      size: 1024,
+      mtime: new Date(),
+      container: 'flac',
+      codec: 'flac',
+      lossless: true,
+      durationMs: rec!.durationMs ?? 3000,
+      tags: {},
+      recordingId: rec!.id,
+      albumId: album.albumId,
+      matchStatus: 'matched',
+      matchSource: 'request',
+      probeStage: 1,
+    })
+
+    // Pressing play (including with playHere from CarPlay) must re-check acquisition and mark the entry ready.
+    phone.client.dispatch({ type: 'play', playHere: true })
+    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: album.ids[0], state: 'ready' }), 10_000)
+  }, 30_000)
 })
