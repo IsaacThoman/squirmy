@@ -117,9 +117,9 @@ private struct DebugAlwaysOn: ViewModifier {
  *   sleep timer or being offline; trouble and waiting ("Getting this song…") take the artist's
  *   line for as long as they last. Playing on this watch shows nothing more: the output button
  *   says where.
- * - The cover takes the room the text leaves, never less than about half the width: on the
- *   smallest watches and at large text sizes the artist joins the title's line before the
- *   cover gives way.
+ * - The cover takes the room the text leaves, never less than 45 % of the width (60 % at
+ *   rest): on the smallest watches and at large text sizes the artist joins the title's line
+ *   before the cover gives way.
  * - After eight seconds untouched while playing (and in Always On) it rests: the controls go
  *   first, then the cover grows to two thirds of the width under the clock, ringed by the
  *   song's progress in Squirmy's lavender. A tap anywhere, the crown or a new state wakes it:
@@ -346,7 +346,7 @@ struct NowPlayingView: View {
           // One line only: what is happening takes it while it lasts.
           if let scrub { scrubReadout(scrub, palette: palette) } else if let trouble { troubleLine(trouble, palette: palette) }
         } else {
-          MarqueeText(text: summary.title, explicit: summary.explicit == true, trailing: joined ? summary.artistCredit : nil, trailingColor: palette.tint)
+          MarqueeText(text: summary.title, explicit: summary.explicit == true, trailing: joined ? summary.artistCredit : nil, trailingColor: palette.tint, still: dimmed)
             .font(.system(.headline, weight: .semibold))
             .foregroundStyle(.white.opacity(dimmed ? 0.8 : 1))
             .privacySensitive()
@@ -403,13 +403,18 @@ struct NowPlayingView: View {
 
   /// Trouble or waiting in the artist's place: a spinner or a symbol, and what is happening.
   private func troubleLine(_ status: PlayerStatus, palette: ArtworkPalette) -> some View {
-    HStack(spacing: 4) {
-      if status.tone == .busy {
-        ProgressView().controlSize(.mini).tint(palette.tint)
-      } else if let symbol = status.symbol {
-        Image(systemName: symbol).imageScale(.small)
+    // Whole with its glyph, else without the glyph, else a little smaller: never cut off.
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) {
+        if status.tone == .busy {
+          ProgressView().controlSize(.mini).tint(palette.tint)
+        } else if let symbol = status.symbol {
+          Image(systemName: symbol).imageScale(.small)
+        }
+        Text(status.text).lineLimit(1)
       }
-      Text(status.text).lineLimit(1).minimumScaleFactor(0.8)
+      Text(status.text).lineLimit(1)
+      Text(status.text).lineLimit(1).minimumScaleFactor(0.7)
     }
     .font(.footnote.weight(.medium))
     .foregroundStyle(status.tone == .error ? Theme.danger : palette.tint)
@@ -725,7 +730,8 @@ struct PlayerLayout: Equatable {
     let bottom = resting ? 12 : transportHeight + transportMargin + 3
     let free = size.height - top - bottom - gap
     let widest = size.width * (resting ? 0.68 : 0.5)
-    let least = size.width * 0.45
+    // Below this the artist joins the title's line before the cover gives way more.
+    let least = size.width * (resting ? 0.6 : 0.45)
     let chipRoom = lines.chip + Self.chipGap
     let options: [(joined: Bool, chip: Bool)] = empty
       ? [(false, chip)]

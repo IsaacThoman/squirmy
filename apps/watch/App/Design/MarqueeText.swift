@@ -5,8 +5,8 @@ import SwiftUI
  * pass, as the titles on Apple's players do. A title only a little too long shrinks slightly
  * instead (to `minimumScale`), so a short one never scrolls. While it scrolls, both ends fade:
  * the far one always, the near one only while the text is moving, so the first letters are
- * crisp while it waits. It stays still (truncated) with Reduce Motion and in Always On. Give it
- * a font and colour with the usual modifiers.
+ * crisp while it waits. It stays still with Reduce Motion and in Always On, dropping a joined
+ * artist before it cuts the title short. Give it a font and colour with the usual modifiers.
  */
 struct MarqueeText: View {
   let text: String
@@ -23,6 +23,9 @@ struct MarqueeText: View {
   var gap: CGFloat = 32
   /// How far a line that nearly fits may shrink rather than scroll.
   var minimumScale: CGFloat = 0.9
+  /// Keeps it still, as in Always On, where the screen that owns it knows best (a page's
+  /// container may not pass the luminance down).
+  var still = false
 
   @State private var available: CGFloat = 0
   @State private var natural: CGFloat = 0
@@ -34,14 +37,18 @@ struct MarqueeText: View {
   private let fade: CGFloat = 12
 
   private var label: Text {
+    guard let trailing, !trailing.isEmpty else { return title }
+    return Text("\(title)\(Text("  ·  \(trailing)").foregroundStyle(trailingColor))")
+  }
+
+  private var title: Text {
     let badge = explicit ? Text(" \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))") : Text("")
-    guard let trailing, !trailing.isEmpty else { return Text("\(text)\(badge)") }
-    return Text("\(text)\(badge)\(Text("  ·  \(trailing)").foregroundStyle(trailingColor))")
+    return Text("\(text)\(badge)")
   }
 
   /// Too long even at the smallest size it may take.
   private var overflows: Bool { natural * minimumScale > available + 1 && available > 0 }
-  private var scrolls: Bool { overflows && !reduceMotion && !dimmed }
+  private var scrolls: Bool { overflows && !reduceMotion && !dimmed && !still }
 
   var body: some View {
     // The hidden copy sets the line's height and measures the room; the shown one is drawn over it.
@@ -66,6 +73,12 @@ struct MarqueeText: View {
             .frame(width: available, alignment: .leading)
             .clipped()
             .mask(edgeFade(leading: leadingFade(offset)))
+          }
+        } else if overflows {
+          // Still and too long: the title alone where the artist was joined to it, else cut short.
+          ViewThatFits(in: .horizontal) {
+            title.lineLimit(1)
+            title.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
           }
         } else {
           label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
