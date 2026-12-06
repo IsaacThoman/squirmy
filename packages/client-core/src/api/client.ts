@@ -28,6 +28,7 @@ import {
   AcquisitionProvider,
   AcquisitionProviderList,
   AcquisitionUsage,
+  AlbumAcquirableFormats,
   AlbumDetail,
   AlbumPage,
   AlbumSummary,
@@ -761,6 +762,8 @@ export function createApiClient(options: ApiClientOptions) {
       acquireTrack: (trackId: string, query: AcquireQuery = {}) => request('POST', `/tracks/${id(trackId)}/acquire`, { schema: AcquireResponse, query }),
       acquireAlbum: (albumId: string, query: Omit<AcquireQuery, 'albumId'> = {}) =>
         request('POST', `/albums/${id(albumId)}/acquire`, { schema: AcquireResponse, query }),
+      /** Lists formats enabled providers can supply for an album, with per-tier ownership counts. */
+      albumFormats: (albumId: string) => get(`/albums/${id(albumId)}/acquire/formats`, AlbumAcquirableFormats),
     },
   }
 }

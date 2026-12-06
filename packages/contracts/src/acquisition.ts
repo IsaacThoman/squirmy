@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { SpatialAudio } from './catalog.js'
+import { AudioTier, SpatialAudio, VersionQuality } from './catalog.js'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
 import { ImportFileResult } from './imports.js'
 
@@ -104,6 +104,8 @@ export const ProviderOffer = z.object({
   channels: z.number().int().min(1).max(16).nullable().optional(),
   /** Set for spatial/immersive mixes (e.g. `dolby_atmos`); omitted or null for stereo/mono. */
   spatial: SpatialAudio.nullable().optional(),
+  /** Optional display label supplied by the provider (e.g. "Dolby Atmos", "24-bit FLAC"). */
+  label: z.string().trim().min(1).max(80).nullable().optional(),
   bytes: z.number().int().nullable().optional(),
   /** Rough time to deliver, for the "preparing" UI. */
   etaSeconds: z.number().int().nullable().optional(),
@@ -287,6 +289,8 @@ export const AcquisitionJob = z.object({
   /** The import that received the delivery, once files arrived. */
   importId: Id.nullable(),
   origin: AcquisitionOrigin,
+  /** Target quality tier requested for this job, or null/omitted for the server's default stereo policy. */
+  tier: AudioTier.nullable().optional(),
   /** Spatial format requested for this job (`dolby_atmos`), or null/omitted for standard stereo. */
   spatial: SpatialAudio.nullable().optional(),
   createdAt: IsoDateTime,
@@ -310,10 +314,36 @@ export type AcquisitionJobList = z.infer<typeof AcquisitionJobList>
 export const AcquireQuery = z.object({
   albumId: Id.optional(),
   origin: z.enum(['library', 'download']).optional(),
-  /** Request an additional spatial format (`dolby_atmos`) instead of the standard stereo copy. */
+  /** Request a specific quality tier (`hi_res_lossless`, `lossless`, `dolby_atmos`, `lossy`) instead of the default policy. */
+  tier: AudioTier.optional(),
+  /** Request an additional spatial format (`dolby_atmos`); equivalent to `tier: 'dolby_atmos'`. */
   spatial: SpatialAudio.optional(),
 })
 export type AcquireQuery = z.infer<typeof AcquireQuery>
+
+/** One format an enabled provider can supply for an album (`GET /albums/:id/acquire/formats`). */
+export const AcquirableFormat = z.object({
+  tier: AudioTier,
+  /** Provider-supplied label when present; clients otherwise format `quality`. */
+  label: z.string().nullable().optional(),
+  quality: VersionQuality,
+  /** Tracks on the album's display edition. */
+  trackCount: z.number().int().nonnegative(),
+  /** Tracks already held on the server in this tier. */
+  ownedTrackCount: z.number().int().nonnegative(),
+  /** Tracks missing in this tier that can be requested. */
+  missingTrackCount: z.number().int().nonnegative(),
+  /** True while an acquisition job for this album and tier is already running. */
+  inFlight: z.boolean(),
+})
+export type AcquirableFormat = z.infer<typeof AcquirableFormat>
+
+/** `GET /albums/:id/acquire/formats`: formats providers can supply for an album. */
+export const AlbumAcquirableFormats = z.object({
+  albumId: Id,
+  items: z.array(AcquirableFormat),
+})
+export type AlbumAcquirableFormats = z.infer<typeof AlbumAcquirableFormats>
 
 /**
  * `POST /tracks/:id/acquire` and `POST /albums/:id/acquire` (202). The jobs now working on
