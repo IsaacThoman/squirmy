@@ -2,18 +2,27 @@ import SwiftUI
 
 /**
  * One line of text that scrolls sideways when it does not fit, pausing at the start of each
- * pass, as the titles on Apple's players do. It stays still (truncated) with Reduce Motion and
- * in Always On. Give it a font and colour with the usual modifiers.
+ * pass, as the titles on Apple's players do. A title only a little too long shrinks slightly
+ * instead (to `minimumScale`), so a short one never scrolls. While it scrolls, both ends fade:
+ * the far one always, the near one only while the text is moving, so the first letters are
+ * crisp while it waits. It stays still (truncated) with Reduce Motion and in Always On. Give it
+ * a font and colour with the usual modifiers.
  */
 struct MarqueeText: View {
   let text: String
   /// Ends with the explicit badge, which scrolls with the title.
   var explicit = false
+  /// Follows the title on the same line, in `trailingColor`: Now Playing's artist where there is
+  /// no room for its own line.
+  var trailing: String?
+  var trailingColor: Color = .secondary
   var alignment: HorizontalAlignment = .center
   /// Points a second.
   var speed: Double = 28
   var pause: Double = 2.2
   var gap: CGFloat = 32
+  /// How far a line that nearly fits may shrink rather than scroll.
+  var minimumScale: CGFloat = 0.9
 
   @State private var available: CGFloat = 0
   @State private var natural: CGFloat = 0
@@ -21,12 +30,18 @@ struct MarqueeText: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isLuminanceReduced) private var dimmed
 
+  /// The width of each faded end.
+  private let fade: CGFloat = 12
+
   private var label: Text {
-    guard explicit else { return Text(text) }
-    return Text("\(text) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))")
+    let badge = explicit ? Text(" \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))") : Text("")
+    guard let trailing, !trailing.isEmpty else { return Text("\(text)\(badge)") }
+    return Text("\(text)\(badge)\(Text("  ·  \(trailing)").foregroundStyle(trailingColor))")
   }
 
-  private var scrolls: Bool { natural > available + 1 && available > 0 && !reduceMotion && !dimmed }
+  /// Too long even at the smallest size it may take.
+  private var overflows: Bool { natural * minimumScale > available + 1 && available > 0 }
+  private var scrolls: Bool { overflows && !reduceMotion && !dimmed }
 
   var body: some View {
     // The hidden copy sets the line's height and measures the room; the shown one is drawn over it.
@@ -42,22 +57,24 @@ struct MarqueeText: View {
       .overlay(alignment: Alignment(horizontal: alignment, vertical: .center)) {
         if scrolls {
           TimelineView(.animation) { context in
+            let offset = offset(at: context.date)
             HStack(spacing: gap) {
               label.lineLimit(1).fixedSize()
               label.lineLimit(1).fixedSize()
             }
-            .offset(x: -offset(at: context.date))
+            .offset(x: -offset)
             .frame(width: available, alignment: .leading)
+            .clipped()
+            .mask(edgeFade(leading: leadingFade(offset)))
           }
-          .clipped()
-          .mask(edgeFade)
         } else {
-          label.lineLimit(1).truncationMode(.tail)
+          label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
         }
       }
       .onChange(of: text) { start = Date() }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(explicit ? "\(text), Explicit" : text)
+      .accessibilityValue(trailing ?? "")
       .accessibilityAddTraits(.isStaticText)
   }
 
@@ -69,7 +86,20 @@ struct MarqueeText: View {
     return elapsed < pause ? 0 : CGFloat((elapsed - pause) * speed)
   }
 
-  private var edgeFade: some View {
-    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+  /// The near end's fade, 0–1: none while the line waits at its start, eased in as it sets off
+  /// and out as the next pass arrives, so it never snaps.
+  private func leadingFade(_ offset: CGFloat) -> CGFloat {
+    let distance = natural + gap
+    return max(0, min(1, offset / fade, (distance - offset) / fade))
+  }
+
+  private func edgeFade(leading: CGFloat) -> some View {
+    let edge = available > 0 ? min(0.3, fade / available) : 0.1
+    return LinearGradient(stops: [
+      .init(color: .black.opacity(1 - leading), location: 0),
+      .init(color: .black, location: edge),
+      .init(color: .black, location: 1 - edge),
+      .init(color: .clear, location: 1),
+    ], startPoint: .leading, endPoint: .trailing)
   }
 }
