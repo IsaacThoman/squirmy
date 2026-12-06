@@ -75,7 +75,12 @@ export async function removeOrphans(tx: Executor, scope?: OrphanCandidates) {
   const albums = await column(tx, sql`
     select a.id from albums a
     where a.mbid is null and a.merged_into_id is null and a.detail_level > 0 and ${within(sql`a.id`, albumIds)}
-      and not exists (select 1 from media_files f where f.album_id = a.id)
+      and not exists (select 1 from media_files f where f.album_id = a.id or f.release_id in (select r.id from releases r where r.album_id = a.id))
+      and not exists (select 1 from external_ids e where e.entity_type = 'album' and e.entity_id = a.id)
+      and not exists (select 1 from releases r where r.album_id = a.id and (r.mbid is not null or r.fetched_at is not null))
+      and not exists (select 1 from albums merged where merged.merged_into_id = a.id)
+      and not exists (select 1 from recordings hinted where hinted.album_hint_id = a.id)
+      and not exists (select 1 from acquisition_jobs j where j.album_id = a.id and j.status not in ('completed', 'failed', 'rejected'))
       and ${noUserData('album', sql`a.id`)}`)
   if (albums.length > 0) {
     freedRecordings.push(...await column(tx, sql`
@@ -106,6 +111,8 @@ export async function removeOrphans(tx: Executor, scope?: OrphanCandidates) {
       and not exists (select 1 from media_files f where f.recording_id = rec.id)
       and not exists (select 1 from release_tracks rt where rt.recording_id = rec.id)
       and not exists (select 1 from external_ids e where e.entity_type = 'recording' and e.entity_id = rec.id)
+      and not exists (select 1 from recordings merged where merged.merged_into_id = rec.id)
+      and not exists (select 1 from acquisition_jobs j where (j.recording_id = rec.id or rec.id = any(j.recording_ids)) and j.status not in ('completed', 'failed', 'rejected'))
       and ${noUserData('recording', sql`rec.id`)}`)
   if (recordings.length > 0) {
     freedArtists.push(...await column(tx, sql`
@@ -122,6 +129,8 @@ export async function removeOrphans(tx: Executor, scope?: OrphanCandidates) {
     delete from artists ar
     where ar.mbid is null and ar.merged_into_id is null and ar.detail_level > 0
       and ${sweep ? sql`true` : within(sql`ar.id`, ids([...artistIds!, ...freedArtists]))}
+      and not exists (select 1 from external_ids e where e.entity_type = 'artist' and e.entity_id = ar.id)
+      and not exists (select 1 from artists merged where merged.merged_into_id = ar.id)
       and not exists (select 1 from album_artists aa where aa.artist_id = ar.id)
       and not exists (select 1 from recording_artists ra where ra.artist_id = ar.id)
       and not exists (select 1 from recording_credits rc where rc.artist_id = ar.id)
