@@ -1,17 +1,20 @@
 import SwiftUI
 
 /**
- * Now Playing as the root presents it: full screen, its own layer for the menu and toasts
- * (which rise at the top, over the cover). Two pages, one above the other as Apple's paged
- * players are: Now Playing, and a swipe below it Up next with where the music plays.
+ * Now Playing as the root presents it: full screen, its own layer for the menu and toasts.
+ * Two pages, one above the other as Apple's paged players are: Now Playing, and a swipe below
+ * it Up next with where the music plays. Toasts rise at the top over the cover on Now Playing,
+ * clear of the title and transport, and at the foot of Up next, clear of the song playing.
  */
 struct NowPlayingScreen: View {
+  @Environment(Navigator.self) private var navigator
+
   var body: some View {
     NavigationStack {
       PlayerPager()
         .modifier(DebugAlwaysOn())
     }
-    .presentationLayer(toastEdge: .top)
+    .presentationLayer(toastEdge: navigator.playerPage == .upNext ? .bottom : .top)
   }
 }
 

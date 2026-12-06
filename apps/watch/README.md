@@ -205,8 +205,8 @@ launch when something plays and when the watch starts playing (`settings.autoOpe
 
 Layers: the root stack, the player (a full-screen cover: Now Playing and, a swipe or a crown turn below it, Up next,
 as vertical pages over one cover backdrop), and one sheet over either (the menu or a player page, with an X at the
-top left). Each is a `presentationLayer()`; a toast shows on the top one (at the top of the player, clear of its title
-and transport; at the bottom elsewhere). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
+top left). Each is a `presentationLayer()`; a toast shows on the top one (at the top of Now Playing, clear of its title
+and transport; at the bottom elsewhere, Up next included, clear of the song playing). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
 rather than a fixed delay. Don't present sheets of your own for these; use the navigator.
 
 ### The "…" menu

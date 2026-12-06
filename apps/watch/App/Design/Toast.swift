@@ -6,7 +6,7 @@ import SwiftUI
  * has one ("Undo", then four and a half). It shows `app.notice` and clears it. VoiceOver reads
  * it. Every presentation layer has one (`presentationLayer()`), at the bottom of the screen
  * or, on Now Playing, at the top over the cover, where it never hides the title or the
- * transport. Screens only set `app.notice`.
+ * transport (Up next, the page below, has it at the bottom again). Screens only set `app.notice`.
  */
 struct ToastOverlay: View {
   var edge: VerticalEdge = .bottom
