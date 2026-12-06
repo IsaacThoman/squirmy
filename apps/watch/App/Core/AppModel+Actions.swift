@@ -318,10 +318,17 @@ extension AppModel {
 
   // MARK: Downloads
 
-  func download(_ kind: DownloadKind, _ id: String, title: String? = nil) async {
+  /// `announce: false` where the page shows the download's progress itself (an album's header).
+  func download(_ kind: DownloadKind, _ id: String, title: String? = nil, announce: Bool = true) async {
     do {
       try await downloads.add(kind, id, title: title)
-      notice = Notice("Downloading", kind: .success)
+      if announce, !downloads.showsProgressOnItsPage(kind, id) { notice = Notice("Downloading", kind: .success) }
+    } catch let wontFit as DownloadWontFit {
+      notice = Notice(
+        "Needs \(formatBytes(wontFit.needed)), \(formatBytes(max(0, wontFit.free))) free", kind: .error, symbol: "externaldrive.badge.exclamationmark",
+        action: Notice.Action(title: "Free up space") { [weak self] in self?.route = .downloads }
+      )
+      Haptics.failure()
     } catch {
       guard error.asAPIError != .cancelled else { return }
       notice = Notice(error.asAPIError.userMessage, kind: .error)

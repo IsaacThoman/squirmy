@@ -20,7 +20,7 @@ struct PlaylistsView: View {
               .foregroundStyle(Theme.accent)
               .frame(width: 38, height: 38)
               .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            Text("New Playlist").foregroundStyle(Theme.text)
+            Text("New playlist").foregroundStyle(Theme.text)
             Spacer(minLength: 0)
             if creating { ProgressView().controlSize(.small).frame(width: 20) }
           }
@@ -135,8 +135,8 @@ struct SongsView: View {
       if !tracks.isEmpty { PlayShuffleButtons(tracks: tracks, context: context) }
       SortPicker(sort: $sort, options: [.recent, .title, .artist])
       ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-        Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: track) }
-          .actionMenu(.track(track))
+        Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: track) }
+          .actionMenu(.track(track, in: tracks, at: index, context: context))
           .accessibilityIdentifier("track-\(index)")
           .onAppear { songs.appeared(track, app) }
       }
@@ -163,7 +163,7 @@ enum LibraryListSort: String, CaseIterable, Identifiable {
 
   var label: String {
     switch self {
-    case .recent: "Recently Added"
+    case .recent: "Recently added"
     case .title: "Title"
     case .artist: "Artist"
     case .year: "Year"

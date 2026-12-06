@@ -53,7 +53,7 @@ struct SettingsView: View {
           Picker(selection: $settings.cellularQuality) {
             ForEach(qualities, id: \.self) { Text($0.label).tag($0) }
           } label: {
-            SettingLabel(title: "Cellular Quality", symbol: "speedometer")
+            SettingLabel(title: "Cellular quality", symbol: "speedometer")
           }
           .accessibilityIdentifier("setting-cellularQuality")
         }
@@ -71,7 +71,7 @@ struct SettingsView: View {
         }
         .accessibilityIdentifier("setting-downloadQuality")
         Toggle(isOn: $settings.downloadOnCellular) {
-          SettingLabel(title: "Use Cellular", symbol: "antenna.radiowaves.left.and.right")
+          SettingLabel(title: "Use cellular", symbol: "antenna.radiowaves.left.and.right")
         }
         .tint(Theme.accent)
         .accessibilityIdentifier("setting-downloadOnCellular")
@@ -88,11 +88,11 @@ struct SettingsView: View {
       Section {
         Picker(selection: $settings.normalization) {
           Text("Automatic").tag(NormalizationMode.auto)
-          Text("Per Song").tag(NormalizationMode.track)
-          Text("Per Album").tag(NormalizationMode.album)
+          Text("Per song").tag(NormalizationMode.track)
+          Text("Per album").tag(NormalizationMode.album)
           Text("Off").tag(NormalizationMode.off)
         } label: {
-          SettingLabel(title: "Volume Normalization", symbol: "waveform")
+          SettingLabel(title: "Volume normalization", symbol: "waveform")
         }
         .accessibilityIdentifier("setting-normalization")
       } header: {
@@ -105,7 +105,7 @@ struct SettingsView: View {
         Button {
           confirmClearCache = true
         } label: {
-          SettingLabel(title: "Clear Cached Pages", symbol: "arrow.counterclockwise")
+          SettingLabel(title: "Clear cached pages", symbol: "arrow.counterclockwise")
         }
         .accessibilityIdentifier("setting-clearCache")
       } footer: {
@@ -113,16 +113,23 @@ struct SettingsView: View {
       }
 
       Section {
-        SettingLabel(title: "Connect Name", symbol: "applewatch", detail: DeviceIdentity.name)
+        SettingLabel(title: "Connect name", symbol: "applewatch", detail: DeviceIdentity.name)
         AboutRow(server: server)
           .listRowBackground(Color.clear)
       }
+
+      #if DEBUG
+        Section {
+          NavigationLink { WidgetGallery() } label: { SettingLabel(title: "Widget gallery", symbol: "square.grid.2x2") }
+            .accessibilityIdentifier("setting-widgetGallery")
+        }
+      #endif
 
       Section {
         Button(role: .destructive) {
           confirmSignOut = true
         } label: {
-          Text("Sign Out")
+          Text("Sign out")
             .font(.body.weight(.semibold))
             .foregroundStyle(Theme.danger)
             .frame(maxWidth: .infinity)
@@ -137,7 +144,7 @@ struct SettingsView: View {
     .browseTitle(typeSize.isAccessibilitySize ? "" : "Settings")
     .onChange(of: settings.normalization) { _, mode in app.applyNormalization(mode) }
     .confirmationDialog("Sign out of Squirmy?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-      Button("Sign Out", role: .destructive) {
+      Button("Sign out", role: .destructive) {
         Task { await app.signOut() }
       }
       Button("Cancel", role: .cancel) {}

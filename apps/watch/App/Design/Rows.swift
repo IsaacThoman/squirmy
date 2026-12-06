@@ -38,7 +38,7 @@ struct SongRow: View {
       let line = showsSubtitle ? subtitle ?? (track.artistCredit.isEmpty ? nil : track.artistCredit) : nil
       VStack(alignment: .leading, spacing: 1) {
         title
-          .font(.body)
+          .font(compact ? .subheadline : .body)
           .foregroundStyle(playable ? (isCurrent ? Theme.accent : Theme.text) : Theme.quiet)
           .lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,6 +50,8 @@ struct SongRow: View {
               .font(.footnote)
               .foregroundStyle(playable ? Theme.secondary : Theme.quiet.opacity(0.8))
               .lineLimit(1)
+              // Where many rows must fit (Search), a little smaller before the kind and artist are cut.
+              .minimumScaleFactor(compact ? 0.85 : 1)
             Spacer(minLength: 0)
             DownloadGlyph(state: app.downloadState(of: track))
           }

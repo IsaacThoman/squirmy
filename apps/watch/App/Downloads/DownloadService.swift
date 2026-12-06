@@ -20,10 +20,24 @@ final class DownloadService {
   private(set) var index = OfflineIndex()
   /// Why nothing is downloading now, when something waits.
   private(set) var pausedReason: DownloadPauseReason?
+
+  /// A page for `kind`/`id` came on screen (`visible`) or left it; it draws the download's progress itself.
+  func pageShowsProgress(_ kind: DownloadKind, _ id: String, visible: Bool) {
+    let key = "\(kind.rawValue):\(id)"
+    let count = (pagesShowingProgress[key] ?? 0) + (visible ? 1 : -1)
+    pagesShowingProgress[key] = count > 0 ? count : nil
+  }
+
+  func showsProgressOnItsPage(_ kind: DownloadKind, _ id: String) -> Bool {
+    pagesShowingProgress["\(kind.rawValue):\(id)"] != nil
+  }
   /// Bytes of saved songs and covers.
   private(set) var storageBytes: Int64 = 0
 
   @ObservationIgnored private var account: Account?
+  /// Collections whose page is on screen and shows their progress in its header (`HeroPage`): a download started
+  /// from there needs no toast, which would cover the title.
+  @ObservationIgnored private var pagesShowingProgress: [String: Int] = [:]
   @ObservationIgnored private var cache: ResponseCache?
   @ObservationIgnored private var tracks: TrackStore?
   @ObservationIgnored private let settings: WatchSettings
@@ -164,8 +178,23 @@ final class DownloadService {
     let revision = revisions.begin(DownloadCollection.id(kind, id))
     let collection = try await readCollection(kind, id, title: title)
     guard revisions.isCurrent(revision) else { throw APIError.cancelled }
+    try checkFits(collection.0, summaries: collection.1)
     apply(collection.0, summaries: collection.1)
     Haptics.success()
+  }
+
+  /**
+   * Says before the download starts that the songs it still has to fetch would not fit in what
+   * the watch has free (an estimate from their length and the download quality), rather than
+   * filling the watch and then waiting for room.
+   */
+  private func checkFits(_ collection: DownloadCollection, summaries: [TrackSummary]) throws {
+    let durations = Dictionary(summaries.map { ($0.id, $0.durationMs) }, uniquingKeysWith: { first, _ in first })
+    let needed = collection.tracks
+      .filter { index.file(trackId: $0.trackId, albumId: $0.albumId) == nil }
+      .reduce(Int64(0)) { $0 + estimatedDownloadBytes(durationMs: durations[$1.trackId] ?? 0, quality: settings.downloadQuality) }
+    guard needed > 0, let free = freeBytes, !downloadFits(bytes: needed, free: free, incoming: incomingBytes) else { return }
+    throw DownloadWontFit(needed: needed, free: free)
   }
 
   /**
@@ -547,19 +576,29 @@ final class DownloadService {
   private var manifestURL: URL { accountFolder!.appendingPathComponent("manifest.json") }
 
   private var networkPause: DownloadPauseReason? {
-    .network(online: network.isOnline, cellular: network.isCellular, allowsCellular: settings.downloadOnCellular)
+    #if DEBUG
+      // `SQUIRMY_HOLD_DOWNLOADS=1`: songs wait as if for Wi-Fi, so a screen's download progress can be held on screen.
+      if ProcessInfo.processInfo.environment["SQUIRMY_HOLD_DOWNLOADS"] == "1" { return .cellular }
+    #endif
+    return .network(online: network.isOnline, cellular: network.isCellular, allowsCellular: settings.downloadOnCellular)
   }
 
-  private func canFit(_ bytes: Int64) -> Bool {
-    let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
-    guard let free = (attributes?[.systemFreeSize] as? NSNumber)?.int64Value else { return true }
-    let incoming = transfers.values.map { transfer -> Int64 in
+  /// What the watch has free for new files, if it says.
+  var freeBytes: Int64? { DeviceStorage.freeBytes }
+
+  /// What the transfers under way still have to receive.
+  private var incomingBytes: [Int64] {
+    transfers.values.map { transfer -> Int64 in
       if case .downloading(let received, let expected) = index.pending[transfer.ref.key] {
         return max(0, (expected ?? 0) - received)
       }
       return Int64(transfer.descriptor.bytes ?? 0)
     }
-    return downloadFits(bytes: bytes, free: free, incoming: incoming)
+  }
+
+  private func canFit(_ bytes: Int64) -> Bool {
+    guard let free = freeBytes else { return true }
+    return downloadFits(bytes: bytes, free: free, incoming: incomingBytes)
   }
 
   private func waitForSpace(_ ref: TrackRef, bytes: Int64) {

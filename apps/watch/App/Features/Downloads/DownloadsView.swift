@@ -39,14 +39,14 @@ struct DownloadsView: View {
         if !songs.isEmpty {
           PlayShuffleButtons(tracks: songs, context: DownloadedSongsView.context)
           NavigationLink(value: Route.browse(.downloadedSongs)) {
-            NavigationRow(title: "All Songs", symbol: "music.note", detail: "\(songs.count)")
+            NavigationRow(title: "All songs", symbol: "music.note", detail: "\(songs.count)")
           }
           .accessibilityIdentifier("downloadedSongs")
         }
         if !collections.isEmpty {
           Section {
             ForEach(collections) { DownloadRow(collection: $0) }
-          } header: { BrowseHeader(title: "Albums & Playlists") }
+          } header: { BrowseHeader(title: "Albums & playlists") }
         }
         if !singles.isEmpty {
           Section {
@@ -59,12 +59,12 @@ struct DownloadsView: View {
               downloads.retryFailed()
               Haptics.tap()
             } label: {
-              Label("Try Failed Again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+              Label("Try failed again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
             }
             .buttonStyle(.glass)
           }
           Button(role: .destructive) { confirmRemoveAll = true } label: {
-            Label("Remove All", systemImage: "trash").frame(maxWidth: .infinity)
+            Label("Remove all", systemImage: "trash").frame(maxWidth: .infinity)
           }
           .buttonStyle(.glass)
           .accessibilityIdentifier("removeAll")
@@ -78,7 +78,7 @@ struct DownloadsView: View {
     }
     .browseTitle("Downloads")
     .confirmationDialog("Remove every download from this watch?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
-      Button("Remove All", role: .destructive) {
+      Button("Remove all", role: .destructive) {
         downloads.removeAll()
         app.session?.forgetPlayback()
         Haptics.success()
@@ -87,13 +87,21 @@ struct DownloadsView: View {
   }
 }
 
-/// How much the downloads take, as a line and a bar of the watch's free space.
+/**
+ * How much the downloads take against what the watch has: their size, a bar of the whole storage
+ * (other things dim, Squirmy's downloads lavender, the rest free), and what is free. Below a
+ * gigabyte it warns, since a download that will not fit is refused before it starts.
+ */
 private struct StorageSummary: View {
   let bytes: Int64
   let songs: Int
+  /// Free space the watch counts as low.
+  static let lowBytes: Int64 = 1_000_000_000
 
   var body: some View {
-    let free = Self.freeBytes
+    let free = DeviceStorage.freeBytes
+    let total = DeviceStorage.totalBytes
+    let low = free.map { $0 < Self.lowBytes } ?? false
     VStack(alignment: .leading, spacing: 5) {
       HStack(alignment: .firstTextBaseline) {
         Text(formatBytes(bytes)).font(.headline.monospacedDigit())
@@ -101,26 +109,32 @@ private struct StorageSummary: View {
         Text(plural(songs, "song")).font(.footnote).foregroundStyle(Theme.secondary)
       }
       if let free {
-        GeometryReader { proxy in
-          let share = Double(bytes) / Double(max(1, bytes + free))
-          ZStack(alignment: .leading) {
-            Capsule().fill(Theme.surface)
-            Capsule().fill(Theme.accent).frame(width: max(4, proxy.size.width * share))
+        if let total, total > 0 {
+          GeometryReader { proxy in
+            let width = proxy.size.width
+            let squirmy = max(4, width * Double(bytes) / Double(total))
+            let other = max(0, width * Double(max(0, total - free - bytes)) / Double(total))
+            ZStack(alignment: .leading) {
+              Capsule().fill(Theme.surface)
+              Capsule().fill(Theme.quiet.opacity(0.55)).frame(width: min(width, other + squirmy))
+              Capsule().fill(low ? Theme.danger : Theme.accent).frame(width: min(width, squirmy))
+            }
           }
+          .frame(height: 5)
         }
-        .frame(height: 5)
-        Text("\(formatBytes(free)) free on this watch").font(.footnote).foregroundStyle(Theme.secondary)
+        Label {
+          Text(low ? "Low on space · \(formatBytes(free)) free" : "\(formatBytes(free)) free" + (total.map { " of \(formatBytes($0))" } ?? ""))
+        } icon: {
+          if low { Image(systemName: "exclamationmark.triangle.fill") }
+        }
+        .font(.footnote)
+        .foregroundStyle(low ? Theme.danger : Theme.secondary)
       }
     }
     .padding(.vertical, 4)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Downloads use \(formatBytes(bytes)), \(plural(songs, "song"))" + (free.map { ". \(formatBytes($0)) free" } ?? ""))
+    .accessibilityLabel("Downloads use \(formatBytes(bytes)), \(plural(songs, "song"))" + (free.map { ". \(formatBytes($0)) free" + (total.map { " of \(formatBytes($0))" } ?? "") + (low ? ". Low on space" : "") } ?? ""))
     .accessibilityIdentifier("storage")
-  }
-
-  private static var freeBytes: Int64? {
-    let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
-    return (attributes?[.systemFreeSize] as? NSNumber)?.int64Value
   }
 }
 
@@ -142,12 +156,12 @@ private struct DownloadRow: View {
     }
     .swipeActions(edge: .leading) {
       if state == .failed {
-        Button { app.downloads.retryFailed() } label: { Label("Try Again", systemImage: "arrow.clockwise") }.tint(Theme.accent)
+        Button { app.downloads.retryFailed() } label: { Label("Try again", systemImage: "arrow.clockwise") }.tint(Theme.accent)
       }
     }
     .accessibilityActions {
-      Button("Remove Download") { confirmRemove = true }
-      if state == .failed { Button("Try Download Again") { app.downloads.retryFailed() } }
+      Button("Remove download") { confirmRemove = true }
+      if state == .failed { Button("Try download again") { app.downloads.retryFailed() } }
     }
     .confirmationDialog("Remove “\(collection.title)” from this watch?", isPresented: $confirmRemove, titleVisibility: .visible) {
       Button("Remove", role: .destructive) { remove() }
@@ -189,8 +203,8 @@ struct DownloadedSongsView: View {
     List {
       if !songs.isEmpty { PlayShuffleButtons(tracks: songs, context: Self.context) }
       ForEach(Array(songs.enumerated()), id: \.element.id) { offset, track in
-        Button { app.play(songs, from: offset, context: Self.context) } label: { SongRow(track: track) }
-          .actionMenu(.track(track))
+        Button { app.tapSong(songs, at: offset, context: Self.context) } label: { SongRow(track: track) }
+          .actionMenu(.track(track, in: songs, at: offset, context: Self.context))
           .accessibilityIdentifier("track-\(offset)")
       }
       if songs.isEmpty {

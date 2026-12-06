@@ -95,8 +95,8 @@ private struct HomeSongs: View {
 
   var body: some View {
     ForEach(Array(tracks.prefix(shown).enumerated()), id: \.element.id) { index, track in
-      Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: track).platter() }
-        .actionMenu(.track(track))
+      Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: track).platter() }
+        .actionMenu(.track(track, in: tracks, at: index, context: context))
     }
   }
 }
@@ -258,8 +258,8 @@ struct HomeSectionView: View {
           ContentTitle(title)
           PlayShuffleButtons(tracks: tracks, context: context)
           ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-            Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: track) }
-              .actionMenu(.track(track))
+            Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: track) }
+              .actionMenu(.track(track, in: tracks, at: index, context: context))
           }
         }
       case let section?:

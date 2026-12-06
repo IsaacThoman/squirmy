@@ -41,11 +41,11 @@ struct LibraryView: View {
       if !recent.isEmpty {
         Section {
           CoverGrid(items: recent)
-        } header: { BrowseHeader(title: "Recently Added") }
+        } header: { BrowseHeader(title: "Recently added") }
       } else if items.value == nil, items.error == nil {
         Section {
           CoverGridSkeleton()
-        } header: { BrowseHeader(title: "Recently Added") }
+        } header: { BrowseHeader(title: "Recently added") }
       }
     }
     .browseTitle("Library")
@@ -81,28 +81,38 @@ private struct LikedHero: View {
   }
 }
 
-/// Two columns of covers, as Apple's Recently Added: each opens its page, a hold opens its menu.
+/**
+ * Two columns of tiles, one shape for everything (a rounded square: an artist's portrait is
+ * cropped to it, a playlist is its mosaic), each with its name under it. A pin shows as a small
+ * chip on a dark disc, so it reads over any cover. Each opens its page, a hold opens its menu.
+ */
 struct CoverGrid: View {
   let items: [LibraryItem]
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  private let columns = [GridItem(.flexible(), spacing: 6, alignment: .top), GridItem(.flexible(), spacing: 6, alignment: .top)]
 
   var body: some View {
-    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+    LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : columns, spacing: 8) {
       ForEach(items) { item in
         NavigationLink(value: item.route) {
-          item.art.view(points: ScreenSize.width / 2, cornerRadius: item.art.isRound ? nil : 8)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay(alignment: .topTrailing) {
-              if item.pinned {
-                Image(systemName: "pin.fill")
-                  .font(.system(size: 9, weight: .bold))
-                  .padding(4)
-                  .background(.black.opacity(0.5), in: Circle())
-                  .padding(4)
-              }
-            }
+          VStack(alignment: .leading, spacing: 3) {
+            item.art.view(points: ScreenSize.width / 2, cornerRadius: 9, square: true)
+              .aspectRatio(1, contentMode: .fit)
+              .overlay(alignment: .topTrailing) { if item.pinned { PinChip() } }
+            Text(item.title)
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(Theme.text)
+              .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
+        .buttonStyle(.plain)
         .actionMenu(item.menu)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.accessibilityLabel)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("libraryTile")
       }
     }
     .listRowBackground(Color.clear)
@@ -110,11 +120,24 @@ struct CoverGrid: View {
   }
 }
 
+/// A pinned tile's mark: the pin on a dark disc, so it shows over a light cover as well as a dark one.
+private struct PinChip: View {
+  var body: some View {
+    Image(systemName: "pin.fill")
+      .font(.system(size: 10, weight: .bold))
+      .foregroundStyle(Theme.accent)
+      .frame(width: 20, height: 20)
+      .background(.black.opacity(0.7), in: Circle())
+      .padding(4)
+      .accessibilityHidden(true)
+  }
+}
+
 private struct CoverGridSkeleton: View {
   var body: some View {
     LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
       ForEach(0..<4, id: \.self) { _ in
-        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface).aspectRatio(1, contentMode: .fit)
+        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface).aspectRatio(1, contentMode: .fit)
       }
     }
     .shimmering()

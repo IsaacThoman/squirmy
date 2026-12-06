@@ -20,7 +20,6 @@ final class WatchSettings {
   /// Opens Now Playing when playback starts and at launch while something plays.
   var autoOpenNowPlaying: Bool { didSet { save() } }
   var normalization: NormalizationMode { didSet { save() } }
-  var recentSearches: [String] { didSet { save() } }
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored private var loading = true
@@ -36,7 +35,6 @@ final class WatchSettings {
     streamOnCellular = stored.streamOnCellular ?? true
     autoOpenNowPlaying = stored.autoOpenNowPlaying ?? true
     normalization = stored.normalization ?? .auto
-    recentSearches = stored.recentSearches ?? []
     loading = false
   }
 
@@ -44,12 +42,6 @@ final class WatchSettings {
   func adopt(_ settings: UserSettings) {
     let stored = (defaults.data(forKey: "settings")).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
     if stored.normalization == nil { normalization = settings.normalization }
-  }
-
-  func rememberSearch(_ query: String) {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    recentSearches = Array(([trimmed] + recentSearches.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }).prefix(10))
   }
 
   func reset() {
@@ -64,14 +56,13 @@ final class WatchSettings {
     var streamOnCellular: Bool?
     var autoOpenNowPlaying: Bool?
     var normalization: NormalizationMode?
-    var recentSearches: [String]?
   }
 
   private func save() {
     guard !loading else { return }
     let stored = Stored(
       streamQuality: streamQuality, cellularQuality: cellularQuality, downloadQuality: downloadQuality, downloadOnCellular: downloadOnCellular,
-      streamOnCellular: streamOnCellular, autoOpenNowPlaying: autoOpenNowPlaying, normalization: normalization, recentSearches: recentSearches
+      streamOnCellular: streamOnCellular, autoOpenNowPlaying: autoOpenNowPlaying, normalization: normalization
     )
     if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: "settings") }
   }

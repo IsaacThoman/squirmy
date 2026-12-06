@@ -129,7 +129,7 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
   }
 }
 
-/// The end of a paged list: the next rows' shapes while they come, Load More when they failed.
+/// The end of a paged list: the next rows' shapes while they come, Load more when they failed.
 struct LoadMoreRow<Item: Codable & Sendable & Identifiable>: View where Item.ID: Sendable {
   let loader: PagedLoader<Item>
   @Environment(AppModel.self) private var app
@@ -138,7 +138,7 @@ struct LoadMoreRow<Item: Codable & Sendable & Identifiable>: View where Item.ID:
     Group {
       if loader.moreFailed {
         Button { Task { await loader.loadMore(app) } } label: {
-          Label("Load More", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+          Label("Load more", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
       } else if loader.hasMore {

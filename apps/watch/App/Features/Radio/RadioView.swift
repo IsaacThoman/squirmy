@@ -22,7 +22,7 @@ struct RadioView: View {
           )
         }
         if let playing = playingRadio {
-          BrowseHeader(title: "From What’s Playing")
+          BrowseHeader(title: "From what’s playing")
           HomeCard(item: playing)
         }
         if !suggested.isEmpty {

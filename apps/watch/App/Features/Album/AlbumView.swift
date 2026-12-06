@@ -17,7 +17,8 @@ struct AlbumView: View {
         DetailPager(palette: palette) {
           HeroPage(
             title: value.title, subtitle: value.artistCredit, explicit: value.tracks.contains { $0.explicit == true }, palette: palette,
-            canPlay: value.tracks.contains(where: app.canPlay), play: { app.play(value.tracks, context: .album(value.summary)) },
+            canPlay: value.tracks.contains(where: app.canPlay), download: (.album, value.id),
+            play: { app.play(value.tracks, context: .album(value.summary)) },
             menu: .album(value.summary)
           ) {
             CoverView(artwork: value.artwork, points: 140, cornerRadius: 0)
@@ -50,10 +51,10 @@ private struct AlbumSongs: View {
         Section {
           ForEach(disc.tracks) { track in
             let index = tracks.firstIndex(of: track) ?? 0
-            Button { app.play(tracks, from: index, context: context) } label: {
+            Button { app.tapSong(tracks, at: index, context: context) } label: {
               SongRow(track: track, leading: .number(track.position), subtitle: track.artistCredit, showsSubtitle: track.artistCredit != album.artistCredit)
             }
-            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(albumId: album.id)))
+            .actionMenu(.track(track, in: tracks, at: index, context: context, shownOn: MenuSubject.ShownOn(albumId: album.id)))
             .accessibilityIdentifier("track-\(index)")
           }
         } header: {
@@ -72,7 +73,7 @@ private struct AlbumSongs: View {
             .actionMenu(.album(other))
           }
           if more.albums.count > 4 {
-            SeeAllLink(route: .artist(more.artist.id), label: "See All", subject: "by \(more.artist.name)").seeAllRow()
+            SeeAllLink(route: .artist(more.artist.id), label: "See all", subject: "by \(more.artist.name)").seeAllRow()
           }
         } header: {
           BrowseHeader(title: "More by \(more.artist.name)")
@@ -87,7 +88,7 @@ private struct AlbumSongs: View {
             .actionMenu(.album(version))
           }
         } header: {
-          BrowseHeader(title: "Other Versions")
+          BrowseHeader(title: "Other versions")
         }
       }
       if !app.isOffline && !album.summary.isFaded(app) {

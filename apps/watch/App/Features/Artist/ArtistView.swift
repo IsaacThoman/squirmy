@@ -71,21 +71,21 @@ private struct ArtistSections: View {
       }
       if let latest = artist.latestRelease {
         Section {
-          albumRow(latest)
-        } header: { BrowseHeader(title: "Latest Release") }
+          LatestReleaseCard(album: latest)
+        } header: { BrowseHeader(title: "Latest release") }
       }
       if !artist.topTracks.isEmpty {
         Section {
           ForEach(Array(artist.topTracks.prefix(topSongs).enumerated()), id: \.element.id) { index, track in
-            Button { app.play(artist.topTracks, from: index, context: context) } label: {
+            Button { app.tapSong(artist.topTracks, at: index, context: context) } label: {
               SongRow(track: track, subtitle: track.album?.title)
             }
-            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: artist.id)))
+            .actionMenu(.track(track, in: artist.topTracks, at: index, context: context, shownOn: MenuSubject.ShownOn(artistId: artist.id)))
           }
           if artist.topTracks.count > topSongs {
             SeeAllLink(route: .browse(.artistSongs(artist.id)), subject: "top songs").seeAllRow()
           }
-        } header: { BrowseHeader(title: "Top Songs") }
+        } header: { BrowseHeader(title: "Top songs") }
       }
       actions
       ForEach(orderedSections, id: \.key) { section in
@@ -107,7 +107,7 @@ private struct ArtistSections: View {
           if artist.similar.count > releases {
             SeeAllLink(route: .browse(.similarArtists(artist.id)), subject: "similar artists").seeAllRow()
           }
-        } header: { BrowseHeader(title: "Similar Artists") }
+        } header: { BrowseHeader(title: "Similar artists") }
       }
       if let bio = artist.bio?.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
         Section {
@@ -176,6 +176,53 @@ private struct ArtistSections: View {
   }
 }
 
+/**
+ * The artist's newest release as a block of its own, as Apple's: the cover large, tinted from its
+ * colours, with its title, what it is and when. A tap opens it, a hold has its menu.
+ */
+private struct LatestReleaseCard: View {
+  let album: AlbumSummary
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let palette = ArtworkPalette.of(album.artwork)
+    NavigationLink(value: Route.album(album.id)) {
+      HStack(spacing: 10) {
+        CoverView(artwork: album.artwork, points: 64, cornerRadius: 9, symbol: "square.stack")
+          .frame(width: 64, height: 64)
+          .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+          .opacity(album.isFaded(app) ? Theme.fadedOpacity : 1)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(album.title)
+            .font(.headline)
+            .foregroundStyle(album.isFaded(app) ? Theme.quiet : .white)
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 4) {
+            Text(album.kindAndYear).font(.footnote).foregroundStyle(palette.tint).lineLimit(1)
+            Spacer(minLength: 0)
+            DownloadGlyph(state: app.downloadState(.album, album.id), color: .white.opacity(0.55))
+          }
+        }
+      }
+      .padding(8)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Latest release: \(album.title), \(album.kindAndYear)")
+      .accessibilityAddTraits(.isButton)
+    }
+    .listRowBackground(
+      ZStack {
+        MeshGradient(width: 3, height: 3, points: ArtworkBackdrop.points(at: 0), colors: palette.mesh)
+        LinearGradient(colors: [.white.opacity(0.1), .clear, .black.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    )
+    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
+    .actionMenu(.album(album))
+    .accessibilityIdentifier("latestRelease")
+  }
+}
+
 /// An artist's top songs, all of them.
 struct ArtistSongsView: View {
   let id: String
@@ -184,20 +231,20 @@ struct ArtistSongsView: View {
 
   var body: some View {
     List {
-      ContentTitle("Top Songs")
+      ContentTitle("Top songs")
       if let value = artist.value {
         let context = PlaybackContext.artist(value.summary)
         PlayShuffleButtons(tracks: value.topTracks, context: context)
         ForEach(Array(value.topTracks.enumerated()), id: \.element.id) { index, track in
-          Button { app.play(value.topTracks, from: index, context: context) } label: { SongRow(track: track, subtitle: track.album?.title) }
-            .actionMenu(.track(track, shownOn: MenuSubject.ShownOn(artistId: value.id)))
+          Button { app.tapSong(value.topTracks, at: index, context: context) } label: { SongRow(track: track, subtitle: track.album?.title) }
+            .actionMenu(.track(track, in: value.topTracks, at: index, context: context, shownOn: MenuSubject.ShownOn(artistId: value.id)))
         }
       }
       LoadState(isLoading: artist.value == nil, error: artist.error, isEmpty: artist.value?.topTracks.isEmpty == true, empty: EmptyStateView(title: "No songs yet")) {
         Task { await artist.load(app, .artist(id), refresh: true) }
       }
     }
-    .browseTitle("Top Songs", inContent: true)
+    .browseTitle("Top songs", inContent: true)
     .task { await artist.load(app, .artist(id)) }
   }
 }
@@ -252,7 +299,7 @@ struct SimilarArtistsView: View {
 
   var body: some View {
     List {
-      ContentTitle("Similar Artists")
+      ContentTitle("Similar artists")
       ForEach(artist.value?.similar ?? []) { similar in
         NavigationLink(value: Route.artist(similar.id)) {
           CollectionRow(title: similar.name, art: .portrait(similar.image))
@@ -263,7 +310,7 @@ struct SimilarArtistsView: View {
         Task { await artist.load(app, .artist(id), refresh: true) }
       }
     }
-    .browseTitle("Similar Artists", inContent: true)
+    .browseTitle("Similar artists", inContent: true)
     .task { await artist.load(app, .artist(id)) }
   }
 }
@@ -275,11 +322,11 @@ extension ArtistSectionKey {
     case .mixtape: "Mixtapes"
     case .ep: "EPs"
     case .single: "Singles"
-    case .live: "Live Albums"
+    case .live: "Live albums"
     case .compilation: "Compilations"
     case .soundtrack: "Soundtracks"
-    case .other: "Other Releases"
-    case .appearsOn: "Appears On"
+    case .other: "Other releases"
+    case .appearsOn: "Appears on"
     }
   }
 }

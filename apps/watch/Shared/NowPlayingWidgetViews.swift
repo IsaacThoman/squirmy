@@ -4,7 +4,7 @@ import WidgetKit
 
 /*
  * The widgets' faces, shared with the app so a DEBUG gallery can show them (Settings › Widget
- * Gallery). The widget extension draws them from `SharedNowPlaying`; nothing here reads the app.
+ * gallery). The widget extension draws them from `SharedNowPlaying`; nothing here reads the app.
  */
 
 /// What a Now Playing widget shows at `date`.
@@ -68,7 +68,10 @@ struct NowPlayingWidgetEntry: TimelineEntry, Sendable {
 /// The song playing: cover, title and artist, its progress and a play or pause button; Squirmy's worm when nothing plays.
 struct NowPlayingWidgetView: View {
   let entry: NowPlayingWidgetEntry
-  @Environment(\.widgetFamily) private var family
+  /// Set by the DEBUG gallery, which is not on a face; on one the system's family is used.
+  var familyOverride: WidgetFamily?
+  @Environment(\.widgetFamily) private var systemFamily
+  private var family: WidgetFamily { familyOverride ?? systemFamily }
 
   var body: some View {
     content
@@ -89,7 +92,9 @@ struct NowPlayingWidgetView: View {
 
 /// The worm, as Squirmy's launcher: a round app icon on the face.
 struct LauncherWidgetView: View {
-  @Environment(\.widgetFamily) private var family
+  var familyOverride: WidgetFamily?
+  @Environment(\.widgetFamily) private var systemFamily
+  private var family: WidgetFamily { familyOverride ?? systemFamily }
 
   var body: some View {
     Group {

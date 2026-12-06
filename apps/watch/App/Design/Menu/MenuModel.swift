@@ -28,9 +28,12 @@ enum MenuSubject: Hashable {
   struct ShownOn: Hashable {
     var albumId: String?
     var artistId: String?
-    init(albumId: String? = nil, artistId: String? = nil) {
+    /// The list the row is in (`ContinueList`), for "Continue from here" when it is the song playing from another one.
+    var continueList: ContinueList?
+    init(albumId: String? = nil, artistId: String? = nil, continueList: ContinueList? = nil) {
       self.albumId = albumId
       self.artistId = artistId
+      self.continueList = continueList
     }
   }
 }
@@ -119,6 +122,9 @@ struct MenuBuilder {
     let playable = app.canPlay(track)
     let available = online && playable
     var items: [MenuItem] = []
+    if let list = shownOn.continueList, playable, !isCurrent, app.isPlayingElsewhere(track, in: list.context) {
+      items.append(MenuItem(id: "continue", title: "Continue from here", symbol: "arrow.turn.down.right", action: .run { app.continueFrom(list) }))
+    }
     if playable && !isCurrent {
       items.append(MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run { app.playNext([track]) }))
       items.append(MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run { app.addToQueue([track]) }))

@@ -73,20 +73,19 @@ struct OnboardingView: View {
       NavigationLink {
         CodeSignInView()
       } label: {
-        Label("Use a Code", systemImage: "qrcode")
+        Label("Use a code", systemImage: "qrcode")
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(OnboardingButtonStyle(prominent: !phoneAvailable))
       .accessibilityIdentifier("signInWithCode")
+      // A button as large as the others: the way in for a watch that has no iPhone near and no second device to approve a code.
       NavigationLink {
         PasswordSignInView()
       } label: {
-        Text("Sign In Manually")
-          .font(.footnote.weight(.semibold))
-          .foregroundStyle(Theme.accent)
-          .frame(maxWidth: .infinity, minHeight: 32)
+        Label("Sign in manually", systemImage: "keyboard")
+          .frame(maxWidth: .infinity)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(OnboardingButtonStyle())
       .accessibilityIdentifier("signInManually")
       if !phoneAvailable {
         Text("Or open Squirmy on your iPhone to sign in from there.")
@@ -113,6 +112,7 @@ struct CodeSignInView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var server = ""
   @State private var editedServer = false
+  @State private var discovery = ServerDiscovery()
 
   var body: some View {
     ScrollView {
@@ -133,12 +133,13 @@ struct CodeSignInView: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
           if case .failed(let message) = app.signIn { SignInError(message: message) }
+          ServerChoices(discovery: discovery, current: server) { server = $0; editedServer = true }
           OnboardingField(title: "Server", prompt: "music.example.com", text: Binding(get: { server }, set: { server = $0; editedServer = true }), kind: .server)
             .accessibilityIdentifier("server")
           Button {
             Task { await app.startPairing(server: server) }
           } label: {
-            Text("Get Code").frame(maxWidth: .infinity)
+            Text("Get code").frame(maxWidth: .infinity)
           }
           .buttonStyle(OnboardingButtonStyle(prominent: true))
           .disabled(server.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -148,12 +149,14 @@ struct CodeSignInView: View {
       .padding(.horizontal, 4)
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
-    .navigationTitle("Use a Code")
+    .navigationTitle("Use a code")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onChange(of: app.phone.context, initial: true) { _, context in
       if !editedServer { server = OnboardingMemory.suggestion(context) }
     }
+    .onAppear { discovery.start() }
+    .onDisappear { discovery.stop() }
     .onDisappear {
       // Back to the start: a code left waiting is no use.
       if case .pairing(let info) = app.signIn, !info.viaPhone { app.cancelSignIn() }
@@ -212,10 +215,10 @@ struct PairingCodeView: View {
         Button {
           Task { await app.startPairing(server: info.server.absoluteString) }
         } label: {
-          Label("New Code", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+          Label("New code", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
         }
         .buttonStyle(OnboardingButtonStyle())
-        .accessibilityLabel("New Code")
+        .accessibilityLabel("New code")
         .accessibilityIdentifier("newCode")
         Button("Cancel") { app.cancelSignIn() }
           .buttonStyle(OnboardingButtonStyle())
@@ -260,6 +263,7 @@ struct PasswordSignInView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var server = ""
   @State private var editedServer = false
+  @State private var discovery = ServerDiscovery()
   @State private var username = ""
   @State private var password = ""
   @State private var code = ""
@@ -274,6 +278,7 @@ struct PasswordSignInView: View {
           SignInProgress(text: text) { app.cancelSignIn() }
         default:
           if case .failed(let message) = app.signIn { SignInError(message: message) }
+          ServerChoices(discovery: discovery, current: server) { server = $0; editedServer = true }
           OnboardingField(title: "Server", prompt: "music.example.com", text: Binding(get: { server }, set: { server = $0; editedServer = true }), kind: .server)
             .accessibilityIdentifier("server")
           OnboardingField(title: "Username", prompt: "Username", text: $username, kind: .username)
@@ -283,7 +288,7 @@ struct PasswordSignInView: View {
           Button {
             Task { await app.signIn(server: server, username: username.trimmingCharacters(in: .whitespaces), password: password) }
           } label: {
-            Text("Sign In").frame(maxWidth: .infinity)
+            Text("Sign in").frame(maxWidth: .infinity)
           }
           .buttonStyle(OnboardingButtonStyle(prominent: true))
           .disabled(server.trimmingCharacters(in: .whitespaces).isEmpty || username.isEmpty || password.isEmpty)
@@ -293,12 +298,14 @@ struct PasswordSignInView: View {
       .padding(.horizontal, 4)
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
-    .navigationTitle(isTwoFactor ? "Two-Factor" : "Sign In")
+    .navigationTitle(isTwoFactor ? "Two-factor" : "Sign in")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onChange(of: app.phone.context, initial: true) { _, context in
       if !editedServer { server = OnboardingMemory.suggestion(context) }
     }
+    .onAppear { discovery.start() }
+    .onDisappear { discovery.stop() }
     .onDisappear {
       if isTwoFactor { app.cancelSignIn() }
     }
@@ -343,17 +350,115 @@ struct PasswordSignInView: View {
 
 // MARK: Pieces
 
-/// The last server signed in to here, offered next time.
+/// The servers signed in to here lately, newest first, offered next time.
 @MainActor
 enum OnboardingMemory {
+  static let recentLimit = 3
+
+  /// The last one signed in to; setting it puts it first among the recent ones.
   static var server: String {
-    get { UserDefaults.standard.string(forKey: "onboarding.server") ?? "" }
-    set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "onboarding.server") }
+    get { recent.first ?? "" }
+    set {
+      let address = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !address.isEmpty else { return }
+      recent = Array(([address] + recent.filter { !sameServer($0, address) }).prefix(recentLimit))
+    }
+  }
+
+  static var recent: [String] {
+    get { UserDefaults.standard.stringArray(forKey: "onboarding.servers") ?? [] }
+    set { UserDefaults.standard.set(newValue, forKey: "onboarding.servers") }
+  }
+
+  /// Two addresses of one server: the same scheme, host and port, whatever the case or trailing slash.
+  static func sameServer(_ a: String, _ b: String) -> Bool {
+    func key(_ text: String) -> String {
+      var value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      while value.hasSuffix("/") { value.removeLast() }
+      return value.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+    }
+    return key(a) == key(b)
+  }
+
+  /// The servers to offer, each once: the iPhone's, then those found on the network, then the recent ones.
+  static func choices(phone: PhoneLink.PhoneContext?, found: [ServerDiscovery.Found]) -> [ServerChoice] {
+    var all: [ServerChoice] = []
+    func add(_ choice: ServerChoice) {
+      if !all.contains(where: { sameServer($0.address, choice.address) }) { all.append(choice) }
+    }
+    if let phone, phone.signedIn, let address = phone.serverURL?.absoluteString {
+      add(ServerChoice(address: address, title: hostName(address), detail: "From your iPhone", symbol: "iphone"))
+    }
+    for server in found { add(ServerChoice(address: server.url.absoluteString, title: server.name, detail: "On your network", symbol: "wifi")) }
+    for address in recent { add(ServerChoice(address: address, title: hostName(address), detail: "Used before", symbol: "clock")) }
+    return all
+  }
+
+  /// `music.example.com` for `https://music.example.com/`.
+  static func hostName(_ address: String) -> String {
+    URL(string: address)?.host(percentEncoded: false).map { host in
+      (URL(string: address)?.port).map { "\(host):\($0)" } ?? host
+    } ?? address
   }
 
   static func suggestion(_ context: PhoneLink.PhoneContext?) -> String {
     if let context, context.signedIn, let address = context.serverURL { return address.absoluteString }
     return server
+  }
+}
+
+/// One server to pick instead of typing its address.
+struct ServerChoice: Identifiable, Hashable {
+  var address: String
+  var title: String
+  /// Where it came from: "From your iPhone", "On your network", "Used before".
+  var detail: String
+  var symbol: String
+  var id: String { address }
+}
+
+/// The servers to pick from instead of typing: the iPhone's, those on the local network, those used before.
+private struct ServerChoices: View {
+  let discovery: ServerDiscovery
+  let current: String
+  let pick: (String) -> Void
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let choices = OnboardingMemory.choices(phone: app.phone.context, found: discovery.servers).prefix(4)
+    if !choices.isEmpty {
+      VStack(spacing: 4) {
+        Text("Servers")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(Theme.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityAddTraits(.isHeader)
+        ForEach(Array(choices)) { choice in
+          let chosen = OnboardingMemory.sameServer(current, choice.address)
+          Button { pick(choice.address) } label: {
+            HStack(spacing: 8) {
+              Image(systemName: choice.symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 18)
+              VStack(alignment: .leading, spacing: 0) {
+                Text(choice.title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Text(choice.detail).font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
+              }
+              Spacer(minLength: 0)
+              if chosen { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.accent) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("\(choice.title), \(choice.detail)")
+          .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+          .accessibilityIdentifier("serverChoice")
+        }
+      }
+    }
   }
 }
 
