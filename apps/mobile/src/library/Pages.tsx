@@ -30,7 +30,7 @@ import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
-import { AlbumNavButton, AlbumNavPill, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavItem, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
+import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
@@ -115,7 +115,7 @@ type DetailProps = {
   artistLinks?: AlbumMetadataProps['artistLinks'];
   info: string;
   buttons?: AlbumPlaybackProps['actions'];
-  nav: readonly (AlbumNavItem | false)[];
+  nav: readonly (AlbumNavProps | false)[];
   /** Lines under the buttons, such as why something did not work. */
   status?: ReactNode;
   /** The download's status, the last of the lines under the facts. */
@@ -178,19 +178,12 @@ function DetailPageContent({
   const floatingNav = useFloatingNav(6);
   const { contentTop: top } = floatingNav;
   const { width, fontScale } = useWindowDimensions();
-  // A group of one is a plain round button.
-  const navItems = nav.flatMap((item): (AlbumNavProps | { group: AlbumNavProps[] })[] => {
-    if (!item) return [];
-    if (!('group' in item)) return [item];
-    const buttons = item.group.filter((button): button is AlbumNavProps => Boolean(button));
-    return buttons.length > 1 ? [{ group: buttons }] : buttons;
-  });
+  const navButtons = nav.filter((button): button is AlbumNavProps => Boolean(button));
   const tablet = Platform.OS === 'ios' && Platform.isPad;
   const [navHeight, setNavHeight] = useState(albumNavSize);
   // The system tabs take the middle of the top row. Move a wide action group below
   // them if its buttons cannot fit entirely on their side.
-  const actionsWidth = navItems.reduce((sum, item) => sum + ('group' in item ? item.group.length : 1) * albumNavSize, 0)
-    + (navItems.length - 1) * navActionGap;
+  const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
   const banner = hero && Boolean(item.artwork);
@@ -287,10 +280,8 @@ function DetailPageContent({
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
-      {navItems.length > 0 && <View style={styles.navActions}>
-        {navItems.map((item, index) => 'group' in item
-          ? <AlbumNavPill key={`group ${index}`} buttons={item.group} />
-          : <AlbumNavButton key={item.label} {...item} />)}
+      {navButtons.length > 0 && <View style={styles.navActions}>
+        {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
       </View>}
     </View>
   </View>;
@@ -957,13 +948,10 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     download={control.line}
     status={downloadError && !kept ? <FailureLine message={downloadError} /> : undefined}
     nav={[
-      // Saving and downloading the artist share one pill.
-      { group: [
-        // The heart saves (follows) the artist, which puts it in the library. The placeholder
-        // does not know whether the artist is saved.
-        !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
-        !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
-      ] },
+      !blocked && (startingDownload ? { icon: 'arrow.down.circle', label: `Finding songs by ${title} to download`, busy: true, onPress: noop } : control.nav),
+      // The heart saves (follows) the artist, which puts it in the library. The placeholder
+      // does not know whether the artist is saved.
+      !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
       moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
     ]}
     onBack={onBack} onScrollBegin={scrolled ? undefined : () => setScrolled(true)} bottomInset={bottomInset}>
