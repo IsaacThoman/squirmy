@@ -8,7 +8,7 @@ import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSample
  * and the versions in Track info.
  */
 
-const tierRank: Record<AudioTier, number> = { lossy: 0, lossless: 1, hi_res_lossless: 2 }
+const tierRank: Record<AudioTier, number> = { lossy: 0, dolby_atmos: 1, lossless: 2, hi_res_lossless: 3 }
 
 /**
  * The format line of an album's header ("FLAC", "MP3 320kbps"): the format of the version that
@@ -22,7 +22,7 @@ export function albumFormat(album: Pick<AlbumDetail, 'ownedVersions' | 'versionI
   const complete = versions.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
   const candidates = picked ? [picked] : complete.length > 0 ? complete : versions.filter(version => version.ownedTrackCount > 0)
   const best = candidates.reduce<AlbumVersion | null>((best, version) => !best || better(version.quality, best.quality) ? version : best, null)
-  return best ? audioFormat({ codec: best.quality.codec, lossless: best.quality.tier !== 'lossy', bitrate: best.quality.bitrate }) : null
+  return best ? audioFormat({ codec: best.quality.codec, lossless: best.quality.tier === 'lossless' || best.quality.tier === 'hi_res_lossless', bitrate: best.quality.bitrate, tier: best.quality.tier }) : null
 }
 
 const better = (a: VersionQuality, b: VersionQuality) =>
@@ -65,6 +65,7 @@ export function versionDetail(version: Edition): string | null {
  */
 export function versionQuality(quality: VersionQuality): string {
   const codec = codecLabel(quality.codec)
+  if (quality.tier === 'dolby_atmos') return quality.bitrate ? `Dolby Atmos · ${codec} · ${formatBitrate(quality.bitrate)}` : `Dolby Atmos · ${codec}`
   if (quality.tier === 'lossy') return quality.bitrate ? `${codec} · ${formatBitrate(quality.bitrate)}` : codec
   const resolution = [quality.bitDepth ? `${quality.bitDepth}-bit` : null, quality.sampleRate ? formatSampleRate(quality.sampleRate) : null].filter(Boolean).join('/')
   return `${audioQualityLabel(quality.tier)} · ${resolution ? `${codec} ${resolution}` : codec}`
