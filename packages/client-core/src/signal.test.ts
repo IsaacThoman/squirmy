@@ -146,6 +146,22 @@ describe('formatting', () => {
     expect(formatGain(0)).toBe('0.0 dB')
     expect(formatLoudness(-14)).toBe('−14 LUFS')
     expect(codecLabel('alac')).toBe('Apple Lossless')
+    expect(codecLabel('eac3')).toBe('E-AC-3')
     expect(codecLabel('wv')).toBe('WV')
+  })
+
+  it('formats multichannel E-AC-3 as Dolby Atmos', () => {
+    expect(audioFormat({ codec: 'eac3', lossless: false, bitrate: 768_000, channels: 6 })).toEqual({
+      label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos',
+    })
+    expect(audioFormat({ codec: 'eac3', lossless: false, bitrate: 256_000, channels: 2 })).toEqual({
+      label: 'E-AC-3 256kbps', accessibilityLabel: 'E-AC-3, 256 kilobits per second',
+    })
+    const atmos = signalReport('e1', descriptor({
+      codec: 'eac3', lossless: false, bitrate: 768_000, sampleRate: 48_000, bitDepth: 16,
+      source: { ...descriptor().source, codec: 'eac3', lossless: false, bitrate: 768_000, sampleRate: 48_000, bitDepth: 16, channels: 6 },
+    }), off, false)
+    expect(streamFormat(atmos)).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
+    expect(streamFormat({ ...atmos, delivery: { ...atmos.delivery, channels: undefined } })).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
   })
 })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { SpatialAudio } from './catalog.js'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
 import { ImportFileResult } from './imports.js'
 
@@ -100,6 +101,9 @@ export const ProviderOffer = z.object({
   bitrate: z.number().int().nullable().optional(),
   sampleRate: z.number().int().nullable().optional(),
   bitDepth: z.number().int().nullable().optional(),
+  channels: z.number().int().min(1).max(16).nullable().optional(),
+  /** Set for spatial/immersive mixes (e.g. `dolby_atmos`); omitted or null for stereo/mono. */
+  spatial: SpatialAudio.nullable().optional(),
   bytes: z.number().int().nullable().optional(),
   /** Rough time to deliver, for the "preparing" UI. */
   etaSeconds: z.number().int().nullable().optional(),
@@ -283,6 +287,8 @@ export const AcquisitionJob = z.object({
   /** The import that received the delivery, once files arrived. */
   importId: Id.nullable(),
   origin: AcquisitionOrigin,
+  /** Spatial format requested for this job (`dolby_atmos`), or null/omitted for standard stereo. */
+  spatial: SpatialAudio.nullable().optional(),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   completedAt: IsoDateTime.nullable(),
@@ -304,6 +310,8 @@ export type AcquisitionJobList = z.infer<typeof AcquisitionJobList>
 export const AcquireQuery = z.object({
   albumId: Id.optional(),
   origin: z.enum(['library', 'download']).optional(),
+  /** Request an additional spatial format (`dolby_atmos`) instead of the standard stereo copy. */
+  spatial: SpatialAudio.optional(),
 })
 export type AcquireQuery = z.infer<typeof AcquireQuery>
 
@@ -322,6 +330,8 @@ export type AcquireResponse = z.infer<typeof AcquireResponse>
 export const AcquisitionPolicy = z.object({
   /** Prefer lossless offers when a provider returns several. */
   preferLossless: z.boolean().default(true),
+  /** Also queue a Dolby Atmos copy when a provider offers one alongside stereo. */
+  fetchDolbyAtmos: z.boolean().default(false),
   subsonicOnDemand: z.boolean().default(false),
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120).default(30),
   /** Reject deliveries larger than this per file. */
@@ -401,6 +411,7 @@ export type ClearAcquisitionCacheResponse = z.infer<typeof ClearAcquisitionCache
 /** `PATCH /admin/acquisition/policy`. Keys left out keep their value. */
 export const UpdateAcquisitionPolicy = z.object({
   preferLossless: z.boolean(),
+  fetchDolbyAtmos: z.boolean(),
   subsonicOnDemand: z.boolean(),
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120),
   maxFileBytes: z.number().int().min(0),

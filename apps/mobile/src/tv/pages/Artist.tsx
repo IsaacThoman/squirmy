@@ -76,7 +76,7 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
   }, [actions, blocked, context, top]);
   const playable = !blocked && top.some(canPlay);
   const heart = heartButton(liked, artist.name, likeFailure);
-  const facts = artistFacts(artist, { blocked, placeholder, viewer, lead: false });
+  const facts = artistFacts(artist, { blocked, placeholder, viewer });
   const hasImage = Boolean(artist.image);
 
   return <View style={styles.page}>

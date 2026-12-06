@@ -1,4 +1,5 @@
 import Accelerate
+import CoreMedia
 import Foundation
 @testable import SquirmyAudioCore
 
@@ -215,6 +216,10 @@ final class FakeLoader: ByteLoader {
   var startFrame: Int64?
   /// The first sequential download stops with a network error at this byte.
   var failAt: Int64?
+  /// The first sequential download ends cleanly (without error) at this byte, simulating a truncated response.
+  var truncateAt: Int64?
+  /// HTTP status codes returned for the first sequential attempts before falling back to `status`.
+  var transientStatuses: [Int] = []
   private let lock = NSLock()
   private var log: [(from: Int64, to: Int64?)] = []
 
@@ -236,11 +241,17 @@ final class FakeLoader: ByteLoader {
     let start = ranged ? offset : 0
     let stop = ranged ? min(total, end ?? total) : total
     let failure = failAt
-    if offset == 0 && end == nil { failAt = nil }
+    let truncation = truncateAt
+    var responseStatus = status
+    if offset == 0 && end == nil {
+      failAt = nil
+      truncateAt = nil
+      if !transientStatuses.isEmpty { responseStatus = transientStatuses.removeFirst() }
+    }
     // Each request on its own queue, as concurrent connections are.
     DispatchQueue(label: "fake.loader.\(offset)").async { [self] in
       guard !task.cancelled else { return handler.complete(EngineError.cancelled) }
-      let head = ByteResponse(status: status == 200 && ranged ? 206 : status, start: start, total: sendsLength || ranged ? total : nil,
+      let head = ByteResponse(status: responseStatus == 200 && ranged ? 206 : responseStatus, start: start, total: sendsLength || ranged ? total : nil,
                               acceptsRanges: ranges, contentType: mimeType(forExtension: url.pathExtension), startFrame: startFrame)
       guard handler.response(head) else { return handler.complete(EngineError.cancelled) }
       var position = start
@@ -249,6 +260,9 @@ final class FakeLoader: ByteLoader {
         if task.cancelled { return handler.complete(EngineError.cancelled) }
         if let failure, offset == 0, end == nil, position >= failure {
           return handler.complete(URLError(.networkConnectionLost))
+        }
+        if let truncation, offset == 0, end == nil, position >= truncation {
+          return handler.complete(nil)
         }
         let next = min(stop, position + Int64(chunk))
         handler.data(data.subdata(in: Int(position)..<Int(next)))
@@ -291,6 +305,8 @@ final class FakeTask: ByteLoadTask {
  */
 final class FakeOutput: AudioOutput {
   var sampleRate: Double
+  var volume: Float = 1
+  private(set) var compressed: [CMSampleBuffer] = []
   var onEvent: ((OutputEvent) -> Void)?
   private(set) var rate: Float = 0
   private var time: Int64 = 0
@@ -300,6 +316,8 @@ final class FakeOutput: AudioOutput {
   private(set) var heardFrom: Int64?
   private(set) var starved = 0
   var failure: Error?
+  /// When set, `rebuild()` leaves the output failed with this error (a renderer that fails immediately).
+  var persistentFailure: Error?
   private(set) var rebuilt = 0
   private(set) var fullFlushes = 0
   private(set) var partialFlushes: [Int64] = []
@@ -354,6 +372,14 @@ final class FakeOutput: AudioOutput {
     queued.append((frame, Array(samples)))
   }
 
+  func enqueueCompressed(_ packets: CompressedPackets, format: CMAudioFormatDescription, at time: CMTime, from frame: Int64) throws {
+    let sample = try packets.sampleBuffer(format: format, at: time, from: frame)
+    compressed.append(sample)
+    let start = Int64((time.seconds * sampleRate).rounded())
+    let end = Int64(((time + sample.outputDuration).seconds * sampleRate).rounded())
+    enqueue([Float](repeating: 0, count: 2 * Int(end - start))[...], at: start)
+  }
+
   func flush() {
     fullFlushes += 1
     queued.removeAll()
@@ -382,8 +408,10 @@ final class FakeOutput: AudioOutput {
   var isReadyForMoreMediaData: Bool { true }
   func rebuild() {
     rebuilt += 1
-    failure = nil
+    failure = persistentFailure
     queued.removeAll()
+    dropTaken()
+    volume = 1
     rate = 0
   }
 

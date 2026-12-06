@@ -1,6 +1,7 @@
 import { hasVersions, versionDetail, versionQuality, versionSongs, versionTitle } from '@squirmy/client-core';
 import type { AlbumDetail } from '@squirmy/contracts';
 import type { AlbumNavProps } from './AlbumButtons';
+import type { RowAction } from './BrowseControls';
 
 type Album = Pick<AlbumDetail, 'title' | 'ownedVersions' | 'versionId'>;
 
@@ -19,7 +20,7 @@ export function versionFailure(title: string): string {
  * the last one.
  */
 export function versionsButton(album: Album, { busy, failed }: { busy: boolean; failed: boolean },
-  choose: (versionId: string | null) => void): AlbumNavProps | false {
+  choose: (versionId: string | null) => void, acquireAtmos?: RowAction): AlbumNavProps | false {
   if (!hasVersions(album)) return false;
   const versions = album.ownedVersions;
   const picked = versions.find(version => version.id === album.versionId);
@@ -40,6 +41,7 @@ export function versionsButton(album: Album, { busy, failed }: { busy: boolean; 
           onPress: pick(version.id),
         })),
       },
+      ...(acquireAtmos ? [{ options: [{ id: 'get-dolby-atmos', title: acquireAtmos.title, checked: false, onPress: acquireAtmos.onPress }] }] : []),
     ],
   };
 }

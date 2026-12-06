@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 
 /// One queue entry as the engine gets it.
@@ -27,8 +28,15 @@ protocol SourceFactory: AnyObject {
   func discard(_ source: ByteSource)
 }
 
+/// Original packets and their range in item frames at the engine rate.
+struct CompressedChunk {
+  let packets: CompressedPackets
+  let start: Int64
+  let end: Int64
+}
+
 /**
- * One item's decoding: its bytes, its decoder and its PCM at the engine's rate, decoded on
+ * One item's decoding: its bytes and its PCM or compressed packets, read on
  * the item's own serial queue so that a stream that is slow to arrive holds up nothing else
  * (the next item's server may still be encoding while the current one plays).
  *
@@ -47,12 +55,15 @@ final class Pipeline {
   // Owned by `queue`.
   private var source: ByteSource?
   private var decoder: AudioDecoder?
+  private var compressedDecoder: CompressedDecoder?
   private var resampler: Resampler?
   private var engineRate: Double
   private var decodedTo: Int64 = 0
 
   // Shared, under `lock`.
   private var samples: [Float] = []
+  private var compressedChunks: [CompressedChunk] = []
+  private var format: CMAudioFormatDescription?
   private var base: Int64 = 0
   private var end: Int64 = 0
   private var ended = false
@@ -103,11 +114,23 @@ final class Pipeline {
     return opened
   }
 
+  var compressedFormat: CMAudioFormatDescription? {
+    lock.lock()
+    defer { lock.unlock() }
+    return format
+  }
+
+  func compressedChunk(at frame: Int64) -> CompressedChunk? {
+    lock.lock()
+    defer { lock.unlock() }
+    return compressedChunks.first { $0.start <= frame && frame < $0.end }
+  }
+
   /// Up to `count` frames from `frame`, if decoded and kept; empty otherwise.
   func copy(from frame: Int64, count: Int) -> ArraySlice<Float> {
     lock.lock()
     defer { lock.unlock() }
-    guard frame >= base, frame < end else { return [] }
+    guard format == nil, frame >= base, frame < end else { return [] }
     let start = Int(frame - base) * 2
     let stop = start + min(count, Int(end - frame)) * 2
     return samples[start..<stop]
@@ -125,15 +148,23 @@ final class Pipeline {
     lock.lock()
     wanted = frame
     let start = !pumping && !released && !ended && failure == nil && end < wanted
+    let serial = generation
     if start { pumping = true }
     lock.unlock()
-    if start { queue.async { self.pump() } }
+    if start { queue.async { self.pump(serial) } }
   }
 
   /// Drops decoded frames before `frame`, which will not be read again.
   func forget(before frame: Int64) {
     lock.lock()
     defer { lock.unlock() }
+    if format != nil {
+      if let last = compressedChunks.lastIndex(where: { $0.end <= frame }) {
+        base = compressedChunks[last].end
+        compressedChunks.removeFirst(last + 1)
+      }
+      return
+    }
     let drop = Int(min(max(0, frame - base), end - base))
     // In large steps only: removing from the front copies what is left.
     guard drop >= chunkFrames * 4 else { return }
@@ -148,6 +179,7 @@ final class Pipeline {
     generation += 1
     let serial = generation
     samples.removeAll()
+    compressedChunks.removeAll()
     base = frame
     end = frame
     ended = false
@@ -167,6 +199,9 @@ final class Pipeline {
         self.makeResampler()
       }
       self.decodedTo = frame
+      if let compressed = self.compressedDecoder {
+        self.seekCompressed(compressed, to: frame, serial: serial)
+      }
       if let decoder = self.decoder {
         if rate != nil {
           let estimated = decoder.estimatedFrames.map { Int64((Double($0) * self.engineRate / decoder.sampleRate).rounded()) }
@@ -182,7 +217,7 @@ final class Pipeline {
           return
         }
       }
-      self.pump()
+      self.pump(serial)
     }
   }
 
@@ -197,6 +232,7 @@ final class Pipeline {
     queue.async {
       if let source = self.source { self.factory.discard(source) }
       self.decoder = nil
+      self.compressedDecoder = nil
       self.source = nil
     }
   }
@@ -212,8 +248,8 @@ final class Pipeline {
     Int64((Double(frame) * decoder.sampleRate / engineRate).rounded())
   }
 
-  private func open() throws {
-    if decoder != nil { return }
+  private func open(_ serial: Int) throws {
+    if decoder != nil || compressedDecoder != nil { return }
     let source = try factory.source(for: item)
     self.source = source
     lock.lock()
@@ -221,9 +257,23 @@ final class Pipeline {
     cancellable = source
     lock.unlock()
     guard stillWanted else { throw EngineError.cancelled }
-    let decoder: AudioDecoder = switch item.decoder {
-    case .file: try FileDecoder(source: source)
-    case .stream: try StreamDecoder(source: source, gapless: item.gapless, canRestart: canRestart)
+    let decoder: AudioDecoder
+    switch item.decoder {
+    case .file:
+      let file = try OpenAudioFile(source: source)
+      if let compressed = try CompressedDecoder(file: file) {
+        compressedDecoder = compressed
+        seekCompressed(compressed, to: decodedTo, serial: serial)
+        lock.lock()
+        format = compressed.format
+        opened = true
+        lock.unlock()
+        log("\(item.entryId) reading compressed audio at \(Int(compressed.sampleRate)) Hz")
+        return
+      }
+      decoder = try FileDecoder(file: file)
+    case .stream:
+      decoder = try StreamDecoder(source: source, gapless: item.gapless, canRestart: canRestart)
     }
     self.decoder = decoder
     makeResampler()
@@ -234,6 +284,39 @@ final class Pipeline {
     estimated = decoder.estimatedFrames.map { Int64((Double($0) * engineRate / decoder.sampleRate).rounded()) }
     lock.unlock()
     log("\(item.entryId) decoding at \(Int(decoder.sampleRate)) Hz\(resampler == nil ? "" : ", resampled to \(Int(engineRate)) Hz")")
+  }
+
+  private func seekCompressed(_ decoder: CompressedDecoder, to frame: Int64, serial: Int) {
+    decoder.seek(to: Int64((Double(frame) * decoder.sampleRate / engineRate).rounded()))
+    let length = engineFrame(decoder.lengthFrames, sourceRate: decoder.sampleRate)
+    decodedTo = min(frame, length)
+    lock.lock()
+    if serial == generation {
+      base = decodedTo
+      end = decodedTo
+      ended = decodedTo == length
+      estimated = length
+    }
+    lock.unlock()
+  }
+
+  private func engineFrame(_ frame: Int64, sourceRate: Double) -> Int64 {
+    Int64((Double(frame) * engineRate / sourceRate).rounded())
+  }
+
+  private func readCompressed(_ decoder: CompressedDecoder, serial: Int) throws {
+    let packets = try decoder.readPackets(maxPackets: max(1, chunkFrames / Int(decoder.framesPerPacket)))
+    let finished = decoder.position == decoder.lengthFrames
+    lock.lock()
+    defer { lock.unlock() }
+    guard serial == generation else { return }
+    if let packets {
+      let endFrame = engineFrame(packets.end, sourceRate: decoder.sampleRate)
+      compressedChunks.append(CompressedChunk(packets: packets, start: decodedTo, end: endFrame))
+      decodedTo = endFrame
+      end = endFrame
+    }
+    ended = finished
   }
 
   /// A transcode from the server, which can send it again from a time.
@@ -284,24 +367,25 @@ final class Pipeline {
     lock.lock()
     if serial == generation, !released {
       failure = error
+      pumping = false
       log("\(item.entryId) failed: \(error.message)")
     }
-    pumping = false
     lock.unlock()
   }
 
-  private func pump() {
-    lock.lock()
-    let serial = generation
-    lock.unlock()
+  private func pump(_ serial: Int) {
     do {
-      try open()
+      try open(serial)
       while true {
         lock.lock()
         let stop = serial != generation || released || ended || end >= wanted
-        if stop { pumping = false }
+        if stop, serial == generation { pumping = false }
         lock.unlock()
         if stop { return }
+        if let compressedDecoder {
+          try readCompressed(compressedDecoder, serial: serial)
+          continue
+        }
         guard let decoder else { return }
         var chunk = try decoder.read(maxFrames: chunkFrames)
         let atEnd = chunk.isEmpty

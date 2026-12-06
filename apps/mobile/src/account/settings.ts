@@ -1,5 +1,5 @@
 import {
-  isLastFmReturn, queryKeys, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
+  isLastFmReturn, queryKeys, type DolbyAtmosMode, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
   type UpdateUserSettings, type UserSettings,
 } from '@squirmy/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -40,6 +40,13 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
   { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data Saver' },
 ];
+
+export const dolbyAtmosOptions: readonly { value: DolbyAtmosMode; label: string }[] = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'off', label: 'Off' },
+];
+
+export const dolbyAtmosNote = 'Play Dolby Atmos when available on devices that support it natively.';
 
 /**
  * What turning songs up comes to: `boosts` when the engine playing can (the native one, which

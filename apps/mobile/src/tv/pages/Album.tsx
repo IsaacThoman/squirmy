@@ -20,6 +20,7 @@ import { albumFooter, discHeading } from '../../library/pageText';
 import { reportQueued } from '../../library/queued';
 import { useOverdue } from '../../library/useOverdue';
 import { useVersionPick } from '../../library/useVersionPick';
+import { useDolbyAtmos } from '../../library/useDolbyAtmos';
 import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
 import { Artwork } from '../Artwork';
@@ -50,6 +51,7 @@ const similarLimit = 16;
 export function AlbumPage({ id }: { id: string }) {
   const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
+  const atmos = useDolbyAtmos(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
   const actions = usePlaybackActions();
   const liked = useLiked('album', id, album.data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -107,6 +109,7 @@ export function AlbumPage({ id }: { id: string }) {
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.
   }).slice(playable ? 2 : 0);
+  if (atmos.action) rows.push(atmos.action);
   const more = {
     actions: rowMenu(rows, playlists, addRow),
     onAction: (choice: string) => {
@@ -120,7 +123,7 @@ export function AlbumPage({ id }: { id: string }) {
   const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, versionId => {
     versionFailures.drop('version');
     versionPicks.run('version', () => pickVersion('album', data.id, versionId).catch(() => versionFailures.fail('version', true)));
-  });
+  }, atmos.action);
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
   const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
@@ -148,6 +151,7 @@ export function AlbumPage({ id }: { id: string }) {
           {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
         </View>
         {failure && <Text style={styles.failure}>{failure}</Text>}
+        {atmos.status && <Text style={styles.status}>{atmos.status}</Text>}
         <Tracks album={data} tracks={tracks} awaiting={awaiting && !overdue} overdue={overdue} offline={offline} checking={checking}
           onCheck={checkNow} onPlay={start => play(false, start)} />
         <AlbumFooter album={data} tracks={tracks} />
@@ -231,6 +235,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
   spacer: { flex: 1 },
   failure: { ...type.callout, color: colors.danger, marginTop: -16, marginBottom: 24 },
+  status: { ...type.callout, color: artworkInk.secondary, marginTop: -16, marginBottom: 24 },
   tracks: { marginHorizontal: -30 },
   disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
   note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },

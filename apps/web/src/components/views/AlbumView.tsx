@@ -1,9 +1,12 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, MixDetail } from '@squirmy/contracts'
-import { albumFormat, songCountLabel } from '@squirmy/client-core'
-import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
+import { queryKeys, type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
+import { ApiError, albumFormat, canFetch, songCountLabel } from '@squirmy/client-core'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Download, MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { errorMessage } from '@/api/errors'
 import { TRACK_LIST_FOLLOW_MS } from '@/api/queries'
+import { useApi } from '@/api/services'
 import { useCurrentUser } from '@/auth/session'
 import { TagEditor } from '@/components/admin/TagEditor'
 import { FixMatch } from '@/components/admin/FixMatch'
@@ -58,12 +61,27 @@ type AlbumViewProps = {
  */
 export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: AlbumViewProps) {
   const navigate = useNavigate()
+  const api = useApi()
+  const queryClient = useQueryClient()
   const library = useLibrary()
   const viewer = useViewer()
   const user = useCurrentUser()
   const controls = usePlayerControls()
   const [editingTags, setEditingTags] = useState(false)
   const [fixing, setFixing] = useState(false)
+  const atmos = useMutation({
+    mutationFn: (id: string) => api.acquisition.acquireAlbum(id, { origin: 'library', spatial: 'dolby_atmos' }),
+    onSettled: (_response, _error, id) => { void queryClient.invalidateQueries({ queryKey: queryKeys.album(id) }) },
+  })
+  const requestingAtmos = atmos.variables === album.id && atmos.isPending
+  const atmosAction = canFetch(viewer) && album.dolbyAtmosAvailable ? {
+    label: 'Get Dolby Atmos', icon: <Download />, disabled: requestingAtmos,
+    onSelect: () => atmos.mutate(album.id),
+  } : undefined
+  const atmosStatus = atmos.variables === album.id
+    ? requestingAtmos ? 'Fetching Dolby Atmos…'
+      : atmos.isSuccess ? 'Dolby Atmos requested.' : atmosFailure(atmos.error)
+    : null
   const tracks = album.discs.flatMap(disc => disc.tracks)
   const target = { kind: 'album', summary: album } as const
   const download = useDownloadMenu(target, () => tracks, tracks.some(track => track.availability === 'server' && isPlayable(track, viewer)))
@@ -139,16 +157,18 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
                 ...download,
+                ...(atmosAction ? [atmosAction] : []),
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
               trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
             />
-            <VersionsMenu album={album} />
+            <VersionsMenu album={album} acquireAtmos={atmosAction} />
           </PlayActions>
         )}
       />
 
       <div className="px-(--gutter) pb-10">
+        {atmosStatus && <p role="status" className="mb-3 text-sm text-muted-foreground">{atmosStatus}</p>}
         {listing
           ? <div role="status" aria-label="Loading songs" className="px-2 pt-2"><TrackRowsSkeleton rows={Math.min(Math.max(album.trackCount, 6), 14)} /></div>
           : tracks.length
@@ -196,6 +216,15 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
       )}
     </div>
   )
+}
+
+function atmosFailure(error: unknown): string | null {
+  if (!error) return null
+  if (error instanceof ApiError) {
+    if (error.code === 'not_available') return 'Dolby Atmos isn’t available for this album.'
+    if (error.code === 'already_available') return 'Dolby Atmos is already on the server.'
+  }
+  return `Couldn’t fetch Dolby Atmos. ${errorMessage(error)}`
 }
 
 /**

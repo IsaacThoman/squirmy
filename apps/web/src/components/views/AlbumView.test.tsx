@@ -1,5 +1,5 @@
 import { ApiError, songCountLabel } from '@squirmy/client-core'
-import type { AlbumDetail } from '@squirmy/contracts'
+import type { AcquireResponse, AlbumDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -105,6 +105,52 @@ describe('album page', () => {
   })
 
   describe('versions', () => {
+    it('requests Dolby Atmos from Versions and reloads the album', async () => {
+      const { services, api } = fakeServices()
+      const available = { ...blueHour, ownedVersions: [lp, remaster], dolbyAtmosAvailable: true }
+      api.catalog.album.mockResolvedValue(available)
+      let finish!: (response: AcquireResponse) => void
+      api.acquisition.acquireAlbum.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
+      const action = screen.getByRole('menuitem', { name: 'Get Dolby Atmos' })
+      expect(Array.from(screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(action)
+      await userEvent.click(action)
+      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', spatial: 'dolby_atmos' })
+      expect(await screen.findByText('Fetching Dolby Atmos…')).toBeInTheDocument()
+
+      api.catalog.album.mockResolvedValue({ ...available, dolbyAtmosAvailable: false })
+      finish({ items: [] })
+      expect(await screen.findByText('Dolby Atmos requested.')).toBeInTheDocument()
+      await waitFor(() => expect(api.catalog.album).toHaveBeenCalledTimes(2))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+    })
+
+    it.each([
+      [404, 'not_available', 'Dolby Atmos isn’t available for this album.'],
+      [409, 'already_available', 'Dolby Atmos is already on the server.'],
+    ])('reports %s %s after requesting Dolby Atmos from the overflow menu', async (status, code, message) => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], dolbyAtmosAvailable: true })
+      api.acquisition.acquireAlbum.mockRejectedValueOnce(new ApiError(status, code, 'Server response'))
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await albumMenuItem('Get Dolby Atmos'))
+      expect(api.acquisition.acquireAlbum).toHaveBeenCalledWith(blueHour.id, { origin: 'library', spatial: 'dolby_atmos' })
+      expect(await screen.findByText(message)).toHaveAttribute('role', 'status')
+    })
+
+    it('hides Dolby Atmos requests from viewers who cannot fetch', async () => {
+      const { services, api } = fakeServices({ user: robin })
+      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], dolbyAtmosAvailable: true })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
+      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      expect(screen.queryByRole('menuitem', { name: 'Get Dolby Atmos' })).not.toBeInTheDocument()
+    })
+
     it('shows no Versions control for one copy', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })

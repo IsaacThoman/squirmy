@@ -243,6 +243,10 @@ describe('acquired tracks and their album', () => {
 
     expect((await albumsWithFiles(album.artist.id)).map((item) => [item.id, item.title, item.year])).toEqual([[album.albumId, 'Plain Title', 1997]])
     expect(await albumsNamed('Plain Title (Deluxe Edition)', album.artist.name)).toEqual([])
+    // The temporary tags-built album row left by ingest redirects to the placed album instead of 404ing.
+    const redirected = await db.select().from(albums).where(and(eq(albums.matchKey, creditKey(album.artist.name, 'Plain Title (Deluxe Edition)')), eq(albums.mergedIntoId, album.albumId)))
+    expect(redirected).toHaveLength(1)
+    expect((await albumPage(redirected[0]!.id)).id).toBe(album.albumId)
     const [file] = await filesOf(wanted.recordingId)
     expect(file).toMatchObject({ albumId: album.albumId, releaseTrackId: wanted.releaseTrackId, relPath: `_Fetched/${album.artist.name}/Plain Title (1997)/02 Second Song.flac` })
     const page = await albumPage(album.albumId)
