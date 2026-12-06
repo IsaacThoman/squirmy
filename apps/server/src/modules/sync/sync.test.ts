@@ -7,13 +7,14 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { likes } from '../../database/schema.js'
+import { likes, mixes } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { listLibraryItems } from '../catalog/library-items.js'
+import { saveMixes } from '../radio/index.js'
 import { pinLibraryItem } from '../userdata/library-pins.js'
 import { likeEntity, setRating, unlikeEntity } from '../userdata/likes.js'
 import { addPlaylistItems, createPlaylist, createPlaylistFolder, deletePlaylist, deletePlaylistFolder, removePlaylistItem, setPlaylistCollaborator, updatePlaylist } from '../userdata/playlists.js'
@@ -25,6 +26,7 @@ function itemId(item: LibraryItem) {
     case 'album': return item.album.id
     case 'artist': return item.artist.id
     case 'playlist': return item.playlist.id
+    case 'mix': return item.mix.id
   }
 }
 
@@ -348,6 +350,44 @@ describe('library sync', () => {
       expect((await app.inject({ url })).statusCode).toBe(401)
     }
     expect((await app.inject({ method: 'POST', url: '/api/v1/sync/tracks', payload: { keys: [] } })).statusCode).toBe(401)
+  })
+
+  it('syncs saved mixes in snapshot, deltas, row hydration and slot removal', async () => {
+    const user = await signIn()
+    const artist = await createArtist({ name: 'Mora' })
+    const album = await createAlbum({ artist, title: 'Harbor', owned: true, tracks: [{ title: 'Wave' }] })
+    const mixTrack = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 180_000 }
+    const mixId = newId()
+    await db.insert(mixes).values({ id: mixId, userId: user.id, position: 1, label: 'Ambient', artistIds: [artist.id], tracks: [mixTrack] })
+    await likeEntity(user.id, 'mix', mixId)
+
+    const pages = await walkSnapshot(user.headers)
+    const syncedMixes = pages.flatMap((page) => page.mixes)
+    expect(syncedMixes).toEqual([expect.objectContaining({ id: mixId, name: 'Mix 1 · Ambient', liked: true, tracks: [`${mixTrack.id}|${album.albumId}`] })])
+    expect(pages.flatMap((page) => page.tracks).map((track) => track.id)).toContain(mixTrack.id)
+    expect(pages[0]!.library!.order.played).toContain(mixId)
+
+    // Hydrating missing mix rows via POST /sync/rows.
+    const rows = body(await app.inject({ method: 'POST', url: '/api/v1/sync/rows', headers: user.headers, payload: { mixes: [mixId, newId()] } }), SyncRows)
+    expect(rows.mixes.map((mix) => mix.id)).toEqual([mixId])
+    expect(rows.tracks.map((track) => track.id)).toEqual([mixTrack.id])
+
+    // Unliking reports the mix removed and drops it from library order.
+    const since = pages[0]!.seq
+    await unlikeEntity(user.id, 'mix', mixId)
+    const afterUnlike = await getChanges(user.headers, since, pages[0]!.library!.hash)
+    expect(afterUnlike.removedMixes).toEqual([mixId])
+    expect(afterUnlike.library?.order.played).not.toContain(mixId)
+
+    // Re-saving and shrinking slots cleans up the saved mix.
+    await likeEntity(user.id, 'mix', mixId)
+    const afterRelike = await getChanges(user.headers, afterUnlike.seq)
+    expect(afterRelike.mixes.map((mix) => mix.id)).toEqual([mixId])
+    const saved = await saveMixes(user.id, [])
+    expect(saved.savedDeletedIds).toEqual([mixId])
+    await publishChanges({ user: user.id }, [{ kind: 'deleted', entity: 'mix', ids: saved.savedDeletedIds }])
+    const afterDrop = await getChanges(user.headers, afterRelike.seq)
+    expect(afterDrop.removedMixes).toEqual([mixId])
   })
 
   it.skipIf(process.env.SQUIRMY_TEST_SYNC_TIMING !== '1')('times a 300-album, 10,000-like snapshot', async () => {

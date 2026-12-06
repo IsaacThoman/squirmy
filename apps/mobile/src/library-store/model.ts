@@ -1,8 +1,8 @@
 import type { ChangePlan } from '@squirmy/client-core';
 import {
   LIKED_SONGS_ID, syncTrackKey,
-  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type PlaylistDetail, type PlaylistSummary,
-  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
+  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaylistDetail, type PlaylistSummary,
+  type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
 /**
@@ -16,12 +16,13 @@ export type Dirty = {
   albums: Set<string>;
   artists: Set<string>;
   playlists: Set<string>;
+  mixes: Set<string>;
   tracks: Set<string>;
   likes: Set<string>;
   state: boolean;
 };
 
-const emptyDirty = (): Dirty => ({ albums: new Set(), artists: new Set(), playlists: new Set(), tracks: new Set(), likes: new Set(), state: false });
+const emptyDirty = (): Dirty => ({ albums: new Set(), artists: new Set(), playlists: new Set(), mixes: new Set(), tracks: new Set(), likes: new Set(), state: false });
 
 /** Likes newest first, as the server lists Liked Songs. */
 const newestFirst = (a: SyncLike, b: SyncLike) => (a.likedAt < b.likedAt ? 1 : a.likedAt > b.likedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -37,6 +38,11 @@ const artistSummaryOf = (row: SyncArtist): ArtistSummary => ({
 
 const playlistSummaryOf = (row: PlaylistHead): PlaylistSummary => {
   const { collaborative: _collaborative, rules: _rules, ...summary } = row;
+  return summary;
+};
+
+const mixSummaryOf = (row: SyncMix): MixSummary => {
+  const { tracks: _tracks, ...summary } = row;
   return summary;
 };
 
@@ -63,6 +69,7 @@ export class LibraryIndex {
   readonly albums = new Map<string, SyncAlbum>();
   readonly artists = new Map<string, SyncArtist>();
   readonly playlists = new Map<string, PlaylistHead>();
+  readonly mixes = new Map<string, SyncMix>();
   /** Items of each playlist, read after the rest at launch. */
   readonly items = new Map<string, SyncPlaylist['items']>();
   /** Track rows by `syncTrackKey`. */
@@ -106,7 +113,7 @@ export class LibraryIndex {
   }
 
   restoreDirty(dirty: Dirty): void {
-    for (const table of ['albums', 'artists', 'playlists', 'tracks', 'likes'] as const) for (const id of dirty[table]) this.dirty[table].add(id);
+    for (const table of ['albums', 'artists', 'playlists', 'mixes', 'tracks', 'likes'] as const) for (const id of dirty[table]) this.dirty[table].add(id);
     this.dirty.state ||= dirty.state;
   }
 
@@ -147,6 +154,12 @@ export class LibraryIndex {
     this.dirty.playlists.add(playlist.id);
   }
 
+  putMix(mix: SyncMix): void {
+    if (same(this.mixes.get(mix.id), mix)) return;
+    this.mixes.set(mix.id, mix);
+    this.dirty.mixes.add(mix.id);
+  }
+
   putLike(like: SyncLike): void {
     this.likes.set(like.id, like);
     this.dirty.likes.add(like.id);
@@ -177,13 +190,14 @@ export class LibraryIndex {
     for (const album of page.albums) this.putAlbum(album);
     for (const artist of page.artists) this.putArtist(artist);
     for (const playlist of page.playlists) this.putPlaylist(playlist);
+    for (const mix of page.mixes) this.putMix(mix);
     for (const like of page.likes) this.putLike(like);
     this.dirty.state = true;
   }
 
   /**
    * The server's answer to `GET /sync/changes`. Track rows first, so pages composed from the
-   * albums and playlists here find them. The Library's order, when it came, says what is in
+   * albums, playlists and mixes here find them. The Library's order, when it came, says what is in
    * the library: rows it no longer lists are dropped.
    */
   applyChanges(changes: SyncChanges): void {
@@ -191,9 +205,11 @@ export class LibraryIndex {
     for (const album of changes.albums) this.putAlbum(album);
     for (const artist of changes.artists) this.putArtist(artist);
     for (const playlist of changes.playlists) this.putPlaylist(playlist);
+    for (const mix of changes.mixes) this.putMix(mix);
     for (const id of changes.removedAlbums) this.dropRow('albums', id);
     for (const id of changes.removedArtists) this.dropRow('artists', id);
     for (const id of changes.removedPlaylists) this.dropRow('playlists', id);
+    for (const id of changes.removedMixes) this.dropRow('mixes', id);
     for (const like of changes.likes) {
       if (like.likedAt) this.putLike({ id: like.id, key: like.key, likedAt: like.likedAt });
       else this.dropLike(like.id);
@@ -206,42 +222,44 @@ export class LibraryIndex {
     this.setSeq(changes.seq);
   }
 
-  private dropRow(table: 'albums' | 'artists' | 'playlists', id: string): void {
+  private dropRow(table: 'albums' | 'artists' | 'playlists' | 'mixes', id: string): void {
     if (!this[table].delete(id)) return;
     if (table === 'playlists') this.items.delete(id);
     this.dirty[table].add(id);
   }
 
-  /** Drops albums, artists and playlists the Library no longer lists. */
+  /** Drops albums, artists, playlists and mixes the Library no longer lists. */
   private keepListed(library: SyncLibrary): void {
     const listed = new Set([...library.pins, ...Object.values(library.order).flat()]);
-    for (const table of ['albums', 'artists', 'playlists'] as const) {
+    for (const table of ['albums', 'artists', 'playlists', 'mixes'] as const) {
       for (const id of [...this[table].keys()]) if (!listed.has(id)) this.dropRow(table, id);
     }
   }
 
-  /** Albums, artists and playlists the Library's order lists that the index holds no row of. */
+  /** Albums, artists, playlists and mixes the Library's order lists that the index holds no row of. */
   missingRows(): string[] {
     if (!this.library) return [];
     const ids = new Set([...this.library.pins, ...Object.values(this.library.order).flat()]);
     ids.delete(LIKED_SONGS_ID);
-    return [...ids].filter(id => !this.albums.has(id) && !this.artists.has(id) && !this.playlists.has(id));
+    return [...ids].filter(id => !this.albums.has(id) && !this.artists.has(id) && !this.playlists.has(id) && !this.mixes.has(id));
   }
 
-  /** Track rows a playlist lists that the index does not hold, to ask the server for. */
+  /** Track rows a playlist, album, mix or like lists that the index does not hold, to ask the server for. */
   missingKeys(): string[] {
     const missing = new Set<string>();
     for (const items of this.items.values()) for (const item of items) if (!this.tracks.has(item.key)) missing.add(item.key);
     for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) if (!this.tracks.has(track.key)) missing.add(track.key);
+    for (const mix of this.mixes.values()) for (const key of mix.tracks) if (!this.tracks.has(key)) missing.add(key);
     for (const like of this.likes.values()) if (!this.tracks.has(like.key)) missing.add(like.key);
     return [...missing];
   }
 
-  /** Track rows no album, playlist or like lists any more, so they are not kept for nothing. */
+  /** Track rows no album, playlist, mix or like lists any more, so they are not kept for nothing. */
   dropUnlisted(): void {
     const listed = new Set<string>();
     for (const items of this.items.values()) for (const item of items) listed.add(item.key);
     for (const album of this.albums.values()) for (const disc of album.discs) for (const track of disc.tracks) listed.add(track.key);
+    for (const mix of this.mixes.values()) for (const key of mix.tracks) listed.add(key);
     for (const like of this.likes.values()) listed.add(like.key);
     for (const [key, track] of [...this.tracks]) {
       if (listed.has(key)) continue;
@@ -280,6 +298,15 @@ export class LibraryIndex {
     return true;
   }
 
+  /** A mix page the server answered, when the mix is saved in the library. */
+  absorbMix(detail: MixDetail): boolean {
+    if (!this.mixes.has(detail.id)) return false;
+    const { tracks, ...head } = detail;
+    for (const track of tracks) this.putTrack(track);
+    this.putMix({ ...head, tracks: tracks.map(syncTrackKey) });
+    return true;
+  }
+
   /**
    * The socket's patches (a heart, a rating, a block, availability), set on every row that
    * carries the field, as `patchEntities` does on cached answers. A heart on a song also
@@ -310,7 +337,7 @@ export class LibraryIndex {
           }
         }
       }
-      for (const table of ['albums', 'artists'] as const) {
+      for (const table of ['albums', 'artists', 'mixes'] as const) {
         const row = this[table].get(id);
         if (!row) continue;
         const next = withFields(row, fields);
@@ -381,6 +408,23 @@ export class LibraryIndex {
     }));
   }
 
+  /** A saved mix's page as the server answers it; undefined unless it is saved and every song is held. */
+  mix(id: string): MixDetail | undefined {
+    if (!this.loaded) return undefined;
+    const row = this.mixes.get(id);
+    if (!row) return undefined;
+    const tracks: TrackSummary[] = [];
+    for (const key of row.tracks) {
+      const track = this.tracks.get(key);
+      if (!track) return undefined;
+      tracks.push(track);
+    }
+    return this.compose(`mix:${id}`, [row, ...tracks], () => {
+      const { tracks: _keys, ...head } = row;
+      return { ...head, tracks };
+    });
+  }
+
   /** Liked Songs, newest first, whole; undefined until synced or while a song is missing. */
   likedTracks(): readonly TrackSummary[] | undefined {
     if (!this.loaded || !this.synced) return undefined;
@@ -402,7 +446,7 @@ export class LibraryIndex {
     if (!library || !this.synced) return undefined;
     const ids = [...library.pins, ...library.order[sort] ?? []];
     const pins = new Set(library.pins);
-    const rows = ids.map(id => this.albums.get(id) ?? this.artists.get(id) ?? this.playlists.get(id) ?? id);
+    const rows = ids.map(id => this.albums.get(id) ?? this.artists.get(id) ?? this.playlists.get(id) ?? this.mixes.get(id) ?? id);
     return this.compose(`items:${sort}`, [library, ...rows], () => rows.flatMap((row, index): LibraryItem[] => {
       const id = ids[index]!;
       const playedAt = library.playedAt[id] ?? null;
@@ -413,6 +457,7 @@ export class LibraryIndex {
       return [this.libraryItem(row, playedAt, pinned, (): LibraryItem => {
         if ('discs' in row) return { kind: 'album', album: albumSummaryOf(row), playedAt, pinned };
         if ('ownerId' in row) return { kind: 'playlist', playlist: playlistSummaryOf(row), playedAt, pinned };
+        if ('generatedAt' in row) return { kind: 'mix', mix: mixSummaryOf(row), playedAt, pinned };
         return { kind: 'artist', artist: artistSummaryOf(row), playedAt, pinned };
       })];
     }));

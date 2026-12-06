@@ -143,8 +143,9 @@ export type SessionPlayer = {
   limiter?: boolean
   /**
    * This device's entry in the session's `volumes` is the system's output volume, which the
-   * platform applies and keeps in step itself (iOS): the engine's gain leaves it out and
-   * plays at full volume, with only normalization applied. Defaults to false.
+   * platform applies and keeps in step itself (iOS, and Apple TV on routes with controllable
+   * output volume): the engine's gain leaves it out and plays at full volume, with only
+   * normalization applied. Can be changed later with `setSystemVolume`. Defaults to false.
    */
   systemVolume?: boolean
   /**
@@ -359,6 +360,7 @@ export class SessionClient {
 
   private normalization: NormalizationMode
   private normalizationTarget: number
+  private systemVolume: boolean
   private loadToken = 0
   private loadingEntryId: string | null = null
   /** The entry whose stream could not be had yet (offline), and where its first try would have started. */
@@ -400,6 +402,7 @@ export class SessionClient {
     this.jamAlignIntervalMs = options.jamAlignIntervalMs ?? 2000
     this.normalization = options.player?.normalization ?? 'auto'
     this.normalizationTarget = options.player?.normalizationTarget ?? REFERENCE_LUFS
+    this.systemVolume = options.player?.systemVolume ?? false
     this.onDetachedEnded = options.onDetachedEnded
     this.onJamEvent = options.onJamEvent
     if (options.restore) this.restore(options.restore)
@@ -643,6 +646,16 @@ export class SessionClient {
     this.normalizationTarget = targetLufs
     if (this.isActive() && this.local.current) this.applyGain(this.local.current)
     this.publish()
+  }
+
+  /**
+   * Changes whether this device's volume is applied by the system rather than the engine
+   * (e.g. on Apple TV as audio routes gain or lose controllable system volume), at once.
+   */
+  setSystemVolume(enabled: boolean): void {
+    if (!this.player || this.systemVolume === enabled) return
+    this.systemVolume = enabled
+    if (this.isActive() && this.local.current) this.applyGain(this.local.current)
   }
 
   // Sync
@@ -1363,7 +1376,7 @@ export class SessionClient {
   }
 
   private gainOf(entry: QueueEntry, descriptor: PlaybackDescriptor | undefined, session: Session): number {
-    const volume = this.player?.systemVolume ? 1 : session.volumes[this.device.id] ?? 1
+    const volume = this.systemVolume ? 1 : session.volumes[this.device.id] ?? 1
     const albumContext = this.inAlbumContext(entry, session)
     // An engine that fades everything itself gets the sleep timer's fade on its own (`applyGain`).
     const fade = entry.id === session.current?.id && !this.player?.engine.setFade ? this.fadeOf(session) : 1

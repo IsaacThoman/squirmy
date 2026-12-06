@@ -166,6 +166,20 @@ describe('mix page', () => {
     }))
   })
 
+  it('saves and removes a mix from the library with the heart', async () => {
+    const fake = fakeServices()
+    const mix = mixes[0]!
+    renderWithApp(<AppRoutes />, `/mix/${mix.id}`, fake.services)
+    const heart = await screen.findByRole('button', { name: 'Save to library' })
+    await userEvent.click(heart)
+    await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', mix.id))
+    expect(await screen.findByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove from library' }))
+    await waitFor(() => expect(fake.api.userdata.unlike).toHaveBeenCalledWith('mix', mix.id))
+    expect(await screen.findByRole('button', { name: 'Save to library' })).toBeInTheDocument()
+  })
+
   it('says a mix that is gone is not here', async () => {
     renderWithApp(<AppRoutes />, '/mix/00000000-0000-4000-8600-0000000000ff', fakeServices().services)
     expect(await screen.findByRole('heading', { name: 'Nothing here' })).toBeInTheDocument()

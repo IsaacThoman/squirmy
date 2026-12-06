@@ -299,6 +299,7 @@ export function libraryPage(items: readonly LibraryItem[], ui: BrowsePresentatio
       case 'album': return albumRow(item.album, `album:${item.album.id}`, ui);
       case 'artist': return artistRow(item.artist, `artist:${item.artist.id}`, ui);
       case 'playlist': return playlistRow(item.playlist, `playlist:${item.playlist.id}`, ui);
+      case 'mix': return routeRow({ type: 'mix', id: item.mix.id, title: item.mix.name }, `mix:${item.mix.id}`, item.mix.description, 'music.note.list', item.mix.artworks[0], ui);
     }
   });
   return page(libraryTab, [{ rows: allRows(rows, ui, paging) }], ui, { title: 'Your library is empty' });

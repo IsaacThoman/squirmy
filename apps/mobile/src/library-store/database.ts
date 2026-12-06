@@ -1,11 +1,11 @@
 import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
-import type { SyncAlbum, SyncArtist, SyncLibrary, SyncPlaylist, TrackSummary } from '@squirmy/contracts';
+import type { SyncAlbum, SyncArtist, SyncLibrary, SyncMix, SyncPlaylist, TrackSummary } from '@squirmy/contracts';
 import type { Dirty, LibraryIndex, PlaylistHead } from './model';
 
 let opening: Promise<SQLiteDatabase> | undefined;
 
 /** The tables' layout. A change of layout raises it. */
-const schemaVersion = 1;
+const schemaVersion = 2;
 
 /**
  * The synced library, one row per entity and account: albums (with their songs' keys),
@@ -25,7 +25,7 @@ function open(): Promise<SQLiteDatabase> {
     if (version?.user_version !== schemaVersion) {
       await db.execAsync(`
         DROP TABLE IF EXISTS sync_state; DROP TABLE IF EXISTS albums; DROP TABLE IF EXISTS artists;
-        DROP TABLE IF EXISTS playlists; DROP TABLE IF EXISTS tracks; DROP TABLE IF EXISTS likes;
+        DROP TABLE IF EXISTS playlists; DROP TABLE IF EXISTS mixes; DROP TABLE IF EXISTS tracks; DROP TABLE IF EXISTS likes;
         PRAGMA user_version = ${schemaVersion};
       `);
     }
@@ -34,6 +34,7 @@ function open(): Promise<SQLiteDatabase> {
       CREATE TABLE IF NOT EXISTS albums (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS artists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS playlists (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, items TEXT NOT NULL, PRIMARY KEY (account, id));
+      CREATE TABLE IF NOT EXISTS mixes (account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, id));
       CREATE TABLE IF NOT EXISTS tracks (account TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (account, key));
       CREATE TABLE IF NOT EXISTS likes (account TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, liked_at TEXT NOT NULL, PRIMARY KEY (account, id));
     `);
@@ -87,6 +88,10 @@ export function libraryStorage(account: string): LibraryStorage {
     for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM playlists WHERE account = ?', account)) {
       const playlist = JSON.parse(row.data) as PlaylistHead;
       index.playlists.set(playlist.id, playlist);
+    }
+    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM mixes WHERE account = ?', account)) {
+      const mix = JSON.parse(row.data) as SyncMix;
+      index.mixes.set(mix.id, mix);
     }
     if (stale()) return false;
     // The Library can be drawn from here on; the songs follow.
@@ -152,6 +157,9 @@ export function libraryStorage(account: string): LibraryStorage {
     await insert(db, 'playlists', ['account', 'id', 'data', 'items'],
       playlists.present.map(([id, head]) => [account, id, JSON.stringify(head), JSON.stringify(index.items.get(id) ?? [])]));
     await remove(db, 'playlists', 'id', playlists.gone);
+    const mixes = split(dirty.mixes, id => index.mixes.get(id));
+    await insert(db, 'mixes', ['account', 'id', 'data'], mixes.present.map(([id, mix]) => [account, id, JSON.stringify(mix)]));
+    await remove(db, 'mixes', 'id', mixes.gone);
     const tracks = split(dirty.tracks, key => index.tracks.get(key));
     await insert(db, 'tracks', ['account', 'key', 'data'], tracks.present.map(([key, track]) => [account, key, JSON.stringify(track)]));
     await remove(db, 'tracks', 'key', tracks.gone);
@@ -174,19 +182,19 @@ export function libraryStorage(account: string): LibraryStorage {
       const db = await open();
       const all: Dirty = {
         albums: new Set(index.albums.keys()), artists: new Set(index.artists.keys()), playlists: new Set(index.playlists.keys()),
-        tracks: new Set(index.tracks.keys()), likes: new Set(index.likes.keys()), state: true,
+        mixes: new Set(index.mixes.keys()), tracks: new Set(index.tracks.keys()), likes: new Set(index.likes.keys()), state: true,
       };
       // Taken before the write: what changes while it runs is left for the next save.
       index.takeDirty();
       await db.withExclusiveTransactionAsync(async txn => {
-        for (const table of ['albums', 'artists', 'playlists', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
+        for (const table of ['albums', 'artists', 'playlists', 'mixes', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
         await write(txn, index, all);
       });
     },
     remove: async () => {
       const db = await open();
       await db.withExclusiveTransactionAsync(async txn => {
-        for (const table of ['sync_state', 'albums', 'artists', 'playlists', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
+        for (const table of ['sync_state', 'albums', 'artists', 'playlists', 'mixes', 'tracks', 'likes']) await txn.runAsync(`DELETE FROM ${table} WHERE account = ?`, [account]);
       });
     },
   };

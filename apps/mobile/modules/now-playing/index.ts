@@ -88,16 +88,24 @@ export const SliderBar: ComponentType<SliderBarProps> | null = (globalThis as Ex
   : null;
 
 type SystemVolumeModule = {
-  /** The phone's output volume, 0 to 1. */
+  /** This device's output volume, 0 to 1. */
   getVolume(): number;
+  /**
+   * Whether the current audio route exposes controllable system output volume. Always true on
+   * iOS; on Apple TV, true for HomePod, AirPlay and Bluetooth outputs and false for fixed-level
+   * HDMI outputs (where Squirmy falls back to engine gain).
+   */
+  isAvailable(): boolean;
   /** Moves the output volume; the system shows its volume indicator. */
   setVolume(volume: number): Promise<void>;
   addListener(event: 'onVolumeChange', listener: (change: { volume: number }) => void): EventSubscription;
+  addListener(event: 'onAvailabilityChange', listener: (change: { available: boolean }) => void): EventSubscription;
 };
 
 /**
- * The phone's own output volume, which the side buttons and Control Center change. iOS only;
- * `null` elsewhere, the TV included.
+ * This device's own output volume: the phone's side buttons and Control Center on iOS, and
+ * controllable system outputs (HomePod, AirPlay, Bluetooth) on Apple TV. `null` on Android
+ * and without native modules.
  */
 export const SystemVolume = requireOptionalNativeModule<SystemVolumeModule>('SquirmySystemVolume');
 
