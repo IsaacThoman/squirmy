@@ -114,15 +114,15 @@ export function rowsOfTrack(rows: readonly SongRowItem[], trackId: string | null
 
 /** The playback actions song rows use. */
 type RowPlayback = {
-  toggleIfCurrent: (trackId: string, context?: PlaybackContext) => boolean;
+  restartIfCurrent: (trackId: string, context?: PlaybackContext) => boolean;
   continueFrom: (tracks: readonly TrackSummary[], index: number, context: PlaybackContext) => void;
 };
 
 /**
  * Stable handlers that always reach the latest props. Pressing the song that is playing (or
- * paused) pauses or resumes it, as on the web, rather than starting it over: `toggleIfCurrent`
- * is the playback action of that name, which says whether it did. In another list than the one
- * playing (`context`), it starts that list from the song.
+ * paused) restarts it from the beginning while keeping the queue: `restartIfCurrent` is the
+ * playback action of that name, which says whether it did. In another list than the one playing
+ * (`context`), it starts that list from the song.
  */
 export function useSongRowHandlers(
   { tracks, onPlay, onUnavailable, onTrackMenu, playlist, context, onContinue }: Pick<SongListProps, 'tracks' | 'onPlay' | 'onUnavailable' | 'onTrackMenu' | 'playlist' | 'context' | 'onContinue'>,
@@ -133,7 +133,7 @@ export function useSongRowHandlers(
   return useMemo(() => ({
     play: index => {
       const track = latest.current.tracks[index];
-      if (track && latest.current.playback.toggleIfCurrent(track.id, latest.current.context)) return;
+      if (track && latest.current.playback.restartIfCurrent(track.id, latest.current.context)) return;
       latest.current.onPlay(index);
     },
     unavailable: index => latest.current.onUnavailable?.(index),
@@ -175,9 +175,9 @@ export function gridSections<T extends { key: string }>(sections: readonly GridS
   return entries;
 }
 
-/** What pressing a playable row does, for VoiceOver: the current song pauses or resumes. */
+/** What pressing a playable row does, for VoiceOver: the current song restarts from the beginning. */
 export function pressVerb(current: 'playing' | 'paused' | null): string {
-  return current === 'playing' ? 'Pause' : current === 'paused' ? 'Resume' : 'Play';
+  return current ? 'Restart' : 'Play';
 }
 
 /** Whether two rows show the same thing. */

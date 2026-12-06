@@ -184,8 +184,8 @@ function TrackResult({ track, matchDetail, term, stale, onViewed }: {
   return <SongCard track={track} detail={matchDetail} width={cardWidth} onPress={() => {
     if (stale) return;
     onViewed({ type: 'track', track });
-    // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
-    if (actions.toggleIfCurrent(track.id)) return;
+    // The song playing (or paused) restarts from the beginning, as its row does.
+    if (playable && actions.restartIfCurrent(track.id)) return;
     // As on the web, a song that can't play opens its album, where there may be more to say or want.
     if (!playable) {
       if (track.album) open('album', track.album.id);
