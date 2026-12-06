@@ -13,6 +13,10 @@ import { announceAvailability, cachedOffers, coveredRecordings, FRESH_OFFER_MS, 
 
 export { queueAlbumResolve, resolveSearchRecordings } from './resolve.js'
 
+export async function hasActiveAcquisitionProvider(): Promise<boolean> {
+  return (await activeProviders()).length > 0
+}
+
 /**
  * Of the given unowned recordings (ids already redirect-resolved), the ones an enabled
  * provider can supply. Called by every list, so it reads only the coverage caches; with no
