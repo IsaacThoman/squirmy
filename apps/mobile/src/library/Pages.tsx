@@ -1270,10 +1270,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   section: { marginTop: 28 },
   // The name as large as a tab's title, over the banner's foot or, with no picture, where it would be.
   heroTitle: { color: colors.text, fontSize: 40, lineHeight: 44, letterSpacing: -1.2, fontWeight: '800' },
-  heroTitleOver: { position: 'absolute', left: gutter, right: gutter, bottom: 10 },
+  // On the banner's foot, with the facts close under it: the name and its lines read as one block.
+  heroTitleOver: { position: 'absolute', left: gutter, right: gutter, bottom: 0 },
   heroTitleAlone: { marginHorizontal: gutter },
   heroScrim: { position: 'absolute', top: 0, left: 0, right: 0 },
-  heroFacts: { flexDirection: 'row', paddingHorizontal: gutter, marginTop: 6 },
+  heroFacts: { flexDirection: 'row', paddingHorizontal: gutter, marginTop: 1 },
   heroStatus: { paddingHorizontal: gutter },
   genreBody: { paddingHorizontal: gutter },
   genreTitle: { color: colors.text, fontSize: 34, letterSpacing: -1.4, fontWeight: '800', marginTop: 10, marginBottom: 18 },
