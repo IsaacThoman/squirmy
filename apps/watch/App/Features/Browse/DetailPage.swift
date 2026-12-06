@@ -118,22 +118,38 @@ struct HeroPage<Art: View>: View {
     .accessibilityElement(children: .contain)
   }
 
-  /// Art, then the title and subtitle in full, then Play and the "…": one screen when the art can
-  /// shrink to make room (to two fifths of the width), scrolling past that.
+  /// Play, the art and the "…" in a row, then the title and subtitle in full under them: the
+  /// buttons always on the first screen, the art taking the height the measured title leaves
+  /// (down to a third of the width), and the page scrolling for a title longer than that.
   private var stacked: some View {
     GeometryReader { proxy in
       let width = proxy.size.width
-      let button: CGFloat = width < 180 ? 34 : 38
-      let room = proxy.size.height - textHeight - button - 22
-      let side = min(width * (round ? 0.7 : 0.62), max(width * 0.4, room))
+      let button: CGFloat = width < 180 ? 32 : 36
+      let beside = width - 2 * button - 20
+      let side = min(beside, max(width * 0.33, proxy.size.height - textHeight - 14))
       ScrollView {
-        VStack(spacing: 8) {
-          art()
-            .frame(width: side, height: side)
-            .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: side * 0.06, style: .continuous)))
-            .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
-            .scaleEffect(arrived || reduceMotion ? 1 : 0.86)
-            .accessibilityHidden(true)
+        VStack(spacing: 6) {
+          HStack(spacing: 6) {
+            GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: button, tint: palette?.glass) { play() }
+              .disabled(!canPlay)
+              .opacity(canPlay ? 1 : 0.45)
+              .accessibilityIdentifier("playAlbum")
+            art()
+              .frame(width: side, height: side)
+              .clipShape(round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: side * 0.06, style: .continuous)))
+              .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+              .scaleEffect(arrived || reduceMotion ? 1 : 0.86)
+              .frame(maxWidth: .infinity)
+              .accessibilityHidden(true)
+            Group {
+              if let menu {
+                MenuButton(menu, size: button, tint: palette?.glass)
+                  .accessibilityIdentifier("pageMore")
+              } else {
+                Color.clear.frame(width: button, height: button)
+              }
+            }
+          }
           VStack(spacing: 2) {
             Text(explicit ? "\(title) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))" : "\(title)")
               .font(.headline)
@@ -150,19 +166,10 @@ struct HeroPage<Art: View>: View {
           .accessibilityElement(children: .combine)
           .accessibilityLabel([title, explicit ? "Explicit" : nil, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
           .accessibilityAddTraits(.isHeader)
-          HStack(spacing: 12) {
-            GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: button, tint: palette?.glass) { play() }
-              .disabled(!canPlay)
-              .opacity(canPlay ? 1 : 0.45)
-              .accessibilityIdentifier("playAlbum")
-            if let menu {
-              MenuButton(menu, size: button, tint: palette?.glass)
-                .accessibilityIdentifier("pageMore")
-            }
-          }
+          .accessibilitySortPriority(1)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 2)
         .padding(.bottom, 6)
       }
       .scrollIndicators(.hidden)
