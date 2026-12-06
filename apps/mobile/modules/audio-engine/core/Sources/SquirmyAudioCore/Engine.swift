@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 
 /// The `PlayerEngine` states of `packages/client-core/src/engine.ts`.
@@ -223,6 +224,11 @@ private enum Run {
   case mix(Crossfade, count: Int)
 }
 
+private enum RenderFormat: Equatable {
+  case pcm
+  case compressed(CMAudioFormatDescription)
+}
+
 /// Frames about to be queued, at their entries' gains, and whose they are.
 private struct Chunk {
   var samples: [Float]
@@ -244,7 +250,7 @@ private struct Chunk {
  * falls silent, which is not played past it, and the incoming one starts past its own silence.
  *
  * Everything runs on `queue`, the feed queue, which never waits for bytes: it takes decoded
- * PCM from each entry's `Pipeline` and keeps the output a short lead ahead of the playhead
+ * PCM or compressed packets from each entry's `Pipeline` and keeps a lead ahead of the playhead
  * (`tick`, every 20 ms). Commands arrive on any thread and are queued there; `status()` reads
  * the clock at once. It follows the `PlayerEngine` contract in client-core: it never plays,
  * pauses or seeks on its own, apart from moving to the preloaded entry at a natural end, and
@@ -278,6 +284,8 @@ final class Engine {
   private var nextActivationAttempt: TimeInterval?
   private var editFlush: UUID?
   private var pcmHistory = PCMHistory()
+  /// The renderer keeps its format across a flush.
+  private var renderFormat: RenderFormat?
   /// After a system flush, the next frame of history to hand back to the renderer.
   private var replayFrame: Int64?
   /// A de-click tail belongs to the output clock, outside the new entry's position.
@@ -378,7 +386,12 @@ final class Engine {
   func play() { perform(ordered: true) { self.doPlay() } }
   func pause() { perform(ordered: true) { self.doPause() } }
   func seek(toMs positionMs: Double) { perform(ordered: true) { self.doSeek(positionMs) } }
-  func setGain(_ gain: Float) { perform { self.current?.gain = gain } }
+  func setGain(_ gain: Float) {
+    perform {
+      self.current?.gain = gain
+      self.updateCompressedVolume()
+    }
+  }
   func stop() { perform(ordered: true) { self.doStop() } }
   func holdAudioSession(_ hold: Bool) { perform { self.doHold(hold) } }
   /// The equalizer's curve, or `nil` for none, crossfaded over 10 ms.
@@ -406,9 +419,13 @@ final class Engine {
       self.flushAheadForEdit()
     }
   }
-  /// A level from 0 to 1 over everything that plays, whichever entries those are: the sleep
-  /// timer's fade. Heard after the lead.
-  func setFade(_ level: Float) { perform { self.fadeLevel = min(1, max(0, level)) } }
+  /// The sleep timer's fade, applied to PCM as it queues and to Dolby at the renderer.
+  func setFade(_ level: Float) {
+    perform {
+      self.fadeLevel = min(1, max(0, level))
+      self.updateCompressedVolume()
+    }
+  }
 
   /**
    * The status now, with the position read from the clock. It never waits for the feed queue's
@@ -492,7 +509,7 @@ final class Engine {
     rebuilds = 0
     resetActivationRetry()
     let outputFailed = output.failure != nil
-    if outputFailed { output.rebuild() }
+    if outputFailed { resetRenderer() }
     restart(fadingOut: !outputFailed)
     if previous !== slot { previous?.pipeline.release() }
     current = slot
@@ -530,7 +547,7 @@ final class Engine {
     if let old {
       if crossfade?.to === old { crossfade = nil }
       old.pipeline.release()
-      if !airPlay, segments.contains(where: { $0.slot === old }) {
+      if (!airPlay || old.pipeline.compressedFormat != nil), segments.contains(where: { $0.slot === old }) {
         // Its start is queued already: what follows the loaded entry has to be rendered again.
         flushAndRender(from: Int64(output.currentFrame()))
       }
@@ -545,7 +562,8 @@ final class Engine {
     resetActivationRetry()
     if output.failure != nil {
       rebuilds = 0
-      output.rebuild()
+      rebuildOutput()
+      guard state != .error else { return }
     }
     if state == .loading {
       interruptedEntryId = nil
@@ -700,6 +718,7 @@ final class Engine {
     checkUnderrun()
     noteDryOutput()
     fill()
+    updateCompressedVolume()
     runClock()
     spectrum?.setClock(frame: output.currentFrame(), rate: Double(output.rate), sampleRate: output.sampleRate, at: now())
     requestDecoding()
@@ -712,17 +731,15 @@ final class Engine {
   private func advance() {
     let playhead = Int64(output.currentFrame())
     if let current, let next, let first = segments.first(where: { $0.slot === next }), playhead >= first.start {
-      self.current = next
-      self.next = nil
-      // Past its leading silence, after a crossfade.
-      anchor = first.itemStart
-      // Fading out under the next one, it plays on until its last frame.
-      if crossfade?.from !== current { current.pipeline.release() }
-      segments.removeAll { $0.slot === current }
-      log("\(current.entryId) ended; \(next.entryId) playing")
-      state = .playing
-      emit(.ended(entryId: current.entryId))
-      emit(.status(makeStatus()))
+      enter(next, after: current, at: first.itemStart)
+    } else if let current, let next, wantsPlay, playhead >= enqueued, awaitingFormatChange(current, next) {
+      // The old format drained. Establish the new queue at the same point on the timeline.
+      output.setRate(0, at: enqueued)
+      restart()
+      let decoded = next.pipeline.decoded
+      buffering = decoded.end == 0 && !decoded.ended
+      seeking = false
+      enter(next, after: current, at: 0)
     }
     if let fade = crossfade, fade.from !== self.current, fade.isQueued, playhead >= fade.end {
       crossfade = nil
@@ -730,7 +747,7 @@ final class Engine {
     }
     guard editFlush == nil, replayFrame == nil, let current, wantsPlay, state == .playing, !seeking else { return }
     let decoded = current.pipeline.decoded
-    if decoded.ended, current.nextFrame >= decoded.end, next == nil, playhead >= enqueued {
+    if decoded.ended, current.nextFrame >= decoded.end, next == nil, Int64(output.currentFrame()) >= enqueued {
       wantsPlay = false
       output.setRate(0, at: enqueued)
       log("\(current.entryId) ended")
@@ -738,6 +755,20 @@ final class Engine {
       emit(.ended(entryId: current.entryId))
       emit(.status(makeStatus()))
     }
+  }
+
+  private func enter(_ next: Slot, after current: Slot, at start: Int64) {
+    self.current = next
+    self.next = nil
+    // Past its leading silence, after a crossfade.
+    anchor = start
+    // Fading out under the next one, it plays on until its last frame.
+    if crossfade?.from !== current { current.pipeline.release() }
+    segments.removeAll { $0.slot === current }
+    log("\(current.entryId) ended; \(next.entryId) playing")
+    state = buffering ? .buffering : .playing
+    emit(.ended(entryId: current.entryId))
+    emit(.status(makeStatus()))
   }
 
   private func checkFailures() {
@@ -798,7 +829,9 @@ final class Engine {
   /// Less is queued than the route takes ahead and the underrun margin, and nothing more is
   /// decoded to queue: the clock must not run on, or start.
   private func starving(_ current: Slot, playhead: Int64) -> Bool {
-    let atEnd = current.pipeline.decoded.ended && current.nextFrame >= current.pipeline.decoded.end && next == nil
+    let decoded = current.pipeline.decoded
+    let atEnd = decoded.ended && current.nextFrame >= decoded.end &&
+      (next.map { requiresFormatChange(current, $0) } ?? true)
     return (replayFrame ?? enqueued) - playhead < withLatency(config.underrun) && !atEnd && nextRun(planning: false) == nil
   }
 
@@ -828,6 +861,7 @@ final class Engine {
         replayFrame = nil
         break
       }
+      prepareRenderer(for: .pcm, at: frame)
       output.enqueue(chunk.slice(from: frame, to: chunk.end), at: frame)
       replayFrame = chunk.end < enqueued ? chunk.end : nil
     }
@@ -839,17 +873,22 @@ final class Engine {
     }
     // A paused replacement must not be queued while the clock is still playing the tail.
     if outgoing != nil && !wantsPlay && current != nil { return }
-    if seeking, let current, current.pipeline.decoded.ended, current.nextFrame >= current.pipeline.decoded.end {
+    if let current, current.pipeline.decoded.ended, current.nextFrame >= current.pipeline.decoded.end,
+       seeking || (state == .loading && current.pipeline.compressedFormat != nil) {
       // Sought to the very end.
-      seeking = false
-      emit(.status(makeStatus()))
+      anchor = min(anchor, current.pipeline.decoded.end)
+      if state == .loading {
+        setState(wantsPlay ? .playing : .paused)
+      } else {
+        didEnqueue(current)
+      }
     }
     while enqueued < playhead + lead, output.isReadyForMoreMediaData {
-      if let chunk = takeChunk(maxFrames: Int(playhead + lead - enqueued)) {
-        enqueue(chunk)
-        continue
-      }
-      let waitingToSound = current != nil && wantsPlay && current!.pipeline.error == nil && (state == .loading || seeking)
+      if enqueueNext(maxFrames: Int(playhead + lead - enqueued)) { continue }
+      let waitingToSound = current.map { slot in
+        wantsPlay && slot.pipeline.error == nil && slot.pipeline.compressedFormat == nil &&
+          (state == .loading || seeking) && (slot.pipeline.isOpen || renderFormat == nil || renderFormat == .pcm)
+      } ?? false
       let holdingOnly = current == nil && holding
       guard (waitingToSound || holdingOnly) && !systemInterrupted && enqueued < playhead + silenceLead else { break }
       let count = config.chunkFrames / 4
@@ -916,8 +955,19 @@ final class Engine {
       }
       return .solo(current, count: most)
     }
-    guard decoded.ended, !seeking, let next, next.pipeline.error == nil, next.nextFrame < next.pipeline.decoded.end else { return nil }
+    guard decoded.ended, !seeking, let next, next.pipeline.error == nil, next.nextFrame < next.pipeline.decoded.end,
+          !requiresFormatChange(current, next) else { return nil }
     return .solo(next, count: most)
+  }
+
+  private func requiresFormatChange(_ current: Slot, _ next: Slot) -> Bool {
+    next.pipeline.isOpen && current.pipeline.compressedFormat != next.pipeline.compressedFormat
+  }
+
+  private func awaitingFormatChange(_ current: Slot, _ next: Slot) -> Bool {
+    let decoded = current.pipeline.decoded
+    return editFlush == nil && replayFrame == nil && decoded.ended && current.nextFrame >= decoded.end &&
+      next.pipeline.error == nil && requiresFormatChange(current, next)
   }
 
   /// The loaded entry's frames where a crossfade into the preloaded one begins and ends, and
@@ -926,6 +976,7 @@ final class Engine {
   /// (decoding runs further ahead while a crossfade is set).
   private func crossfadePlan(_ slot: Slot) -> (start: Int64, end: Int64, incomingStart: Int64)? {
     guard crossfadeSeconds > 0, crossfade == nil, let next, !next.albumRun, next.nextFrame == 0, next.pipeline.error == nil else { return nil }
+    guard slot.pipeline.compressedFormat == nil, next.pipeline.isOpen, next.pipeline.compressedFormat == nil else { return nil }
     let decoded = slot.pipeline.decoded
     guard decoded.ended else { return nil }
     let plan = TransitionPlan.make(
@@ -950,22 +1001,27 @@ final class Engine {
     return fade
   }
 
-  private func takeChunk(maxFrames: Int) -> Chunk? {
+  private func enqueueNext(maxFrames: Int) -> Bool {
     switch nextRun(planning: true, maxFrames: maxFrames) {
     case nil:
-      return nil
+      return false
     case .solo(let slot, let count):
+      if let format = slot.pipeline.compressedFormat {
+        guard outgoing == nil, let chunk = slot.pipeline.compressedChunk(at: slot.nextFrame) else { return false }
+        return enqueueCompressed(chunk, format: format, slot: slot)
+      }
       let samples = Array(slot.pipeline.copy(from: slot.nextFrame, count: count))
-      guard !samples.isEmpty else { return nil }
+      guard !samples.isEmpty else { return false }
       // At unity gain (normalization off) and with no equalizer, an entry plays as the file
       // is; any other gain, a boost above all, goes through the limiter.
       var chunk = Chunk(samples: samples, slot: slot, itemStart: slot.nextFrame, limited: slot.gain != 1 || slot.heardGain != 1)
       shape(&chunk.samples, slot)
       slot.nextFrame += Int64(samples.count / 2)
-      return chunk
+      enqueue(chunk)
     case .mix(let fade, let count):
-      return mix(fade, count: count)
+      enqueue(mix(fade, count: count))
     }
+    return true
   }
 
   /// `count` frames of a crossfade, each entry at its own gain along its curve. The sum of
@@ -1028,7 +1084,46 @@ final class Engine {
     append(Segment(start: enqueued, end: enqueued + Int64(count), slot: chunk.slot, itemStart: chunk.itemStart, mix: chunk.mix, mixStart: chunk.mixStart))
     enqueued += Int64(count)
     // The loaded entry's first frames since a load or seek, alone or fading out.
-    guard chunk.slot === current || chunk.mix === current, let current else { return }
+    if let current, chunk.slot === current || chunk.mix === current { didEnqueue(current) }
+  }
+
+  private func enqueueCompressed(_ chunk: CompressedChunk, format: CMAudioFormatDescription, slot: Slot) -> Bool {
+    if renderFormat == .pcm, slot === current, state == .loading || seeking,
+       !segments.contains(where: { $0.slot != nil }) {
+      // The load started with PCM silence before the file's format was known.
+      enqueued = Int64(output.currentFrame())
+      timelineStart = enqueued
+      segments.removeAll()
+      pcmHistory.reset()
+      marks.removeAll()
+      spectrum?.reset()
+    }
+    prepareRenderer(for: .compressed(format), at: enqueued)
+    updateCompressedVolume()
+    let itemStart = slot.nextFrame
+    let timeScale = CMTimeScale(output.sampleRate)
+    let packets = chunk.packets
+    let nativeFrame = CMTimeConvertScale(CMTime(value: itemStart, timescale: timeScale),
+                                         timescale: packets.timescale, method: .roundHalfAwayFromZero).value
+    let start = max(packets.start, min(nativeFrame, packets.end - 1))
+    // Use the source timestamps for consecutive packets, to avoid accumulating rounding at
+    // routes with a different rate. The offset converts item time to the renderer timeline.
+    let time = CMTime(value: enqueued - itemStart, timescale: timeScale) + CMTime(value: start, timescale: packets.timescale)
+    do {
+      try output.enqueueCompressed(packets, format: format, at: time, from: start)
+    } catch {
+      fail(slot, EngineError.wrapping(error))
+      return false
+    }
+    slot.nextFrame = chunk.end
+    let end = enqueued + chunk.end - itemStart
+    append(Segment(start: enqueued, end: end, slot: slot, itemStart: itemStart))
+    enqueued = end
+    if slot === current { didEnqueue(slot) }
+    return true
+  }
+
+  private func didEnqueue(_ current: Slot) {
     if state == .loading {
       log("\(current.entryId) \(wantsPlay ? "playing" : "ready") at \(Int(Double(anchor) / output.sampleRate * 1000)) ms")
       setState(wantsPlay ? (airPlay && output.rate == 0 && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing) : .paused)
@@ -1039,9 +1134,29 @@ final class Engine {
   }
 
   private func enqueuePCM(_ samples: ArraySlice<Float>, at frame: Int64) {
+    prepareRenderer(for: .pcm, at: frame)
     pcmHistory.append(samples, at: frame)
     spectrum?.analyze(samples, at: frame, sampleRate: output.sampleRate)
     output.enqueue(samples, at: frame)
+  }
+
+  private func prepareRenderer(for format: RenderFormat, at frame: Int64) {
+    guard renderFormat != format else { return }
+    if renderFormat != nil {
+      output.setRate(0, at: frame)
+      resetRenderer()
+      output.setRate(0, at: frame)
+      startDeadline = nil
+    }
+    renderFormat = format
+    if format == .pcm { output.volume = 1 }
+  }
+
+  private func updateCompressedVolume() {
+    guard case .compressed = renderFormat, let current, current.pipeline.compressedFormat != nil else { return }
+    let volume = min(1, max(0, current.gain)) * fadeLevel
+    if output.volume != volume { output.volume = volume }
+    heardFade = fadeLevel
   }
 
   /// The fade over everything, moving to a new level over `fadeRamp`.
@@ -1210,13 +1325,17 @@ final class Engine {
     let ahead = frames(seconds: airPlay ? config.airPlayDecodeAhead : config.decodeAhead * effectiveRate)
     // A crossfade starts that long before the loaded entry's end, which has to be known by then.
     let fade = crossfadeSeconds > 0 ? frames(seconds: crossfadeSeconds * effectiveRate) : 0
-    if let current { current.pipeline.want(current.nextFrame + ahead + fade) }
+    if let current {
+      let mayCrossfade = current.pipeline.compressedFormat == nil && next?.pipeline.compressedFormat == nil
+      current.pipeline.want(current.nextFrame + ahead + (mayCrossfade ? fade : 0))
+    }
     if let next { next.pipeline.want(max(next.nextFrame, plannedStart(next)) + ahead) }
   }
 
   /// Where a crossfade would start the preloaded entry, past its leading silence: decoded by the time it does.
   private func plannedStart(_ next: Slot) -> Int64 {
-    guard crossfadeSeconds > 0, !next.albumRun, next.nextFrame == 0 else { return 0 }
+    guard crossfadeSeconds > 0, !next.albumRun, next.nextFrame == 0,
+          current?.pipeline.compressedFormat == nil, next.pipeline.compressedFormat == nil else { return 0 }
     return frames(ms: TransitionPlan.incomingStart(incomingMs: next.pipeline.lengthFrames.frames.map(ms), incoming: next.pipeline.item.timing))
   }
 
@@ -1311,8 +1430,13 @@ final class Engine {
   /// from what was heard.
   private func rebuildOutput() {
     let playhead = Int64(output.currentFrame())
-    output.rebuild()
+    resetRenderer()
     recoverOutput(from: playhead)
+  }
+
+  private func resetRenderer() {
+    output.rebuild()
+    renderFormat = nil
   }
 
   private func flushOutput() {
@@ -1327,6 +1451,7 @@ final class Engine {
   private func flushAheadForEdit() {
     let playhead = Int64(output.currentFrame())
     guard airPlay, current != nil, enqueued > playhead, editFlush == nil else { return }
+    if case .compressed = renderFormat { return }
     let source = playhead + frames(seconds: config.airPlayEditLead)
     let boundary = min(enqueued, pcmHistory.boundary(at: source))
     let id = UUID()
@@ -1358,15 +1483,15 @@ final class Engine {
     renderAgain(from: frame)
   }
 
-  /// The output has discarded its queue. Restore the same PCM on that timeline, including
-  /// gain ramps, filters and mixes that may have changed since that audio was rendered.
+  /// The output has discarded its queue. Restore rendered PCM or rewind to the Dolby
+  /// packets spanning that frame, which can be enqueued with a leading trim.
   private func recoverOutput(from frame: Int64) {
     let hadEdit = editFlush != nil
     let frame = max(timelineStart, min(frame, enqueued))
     output.setRate(0, at: frame)
     // A buffer submitted before delivery of the notification can still be in the renderer.
     flushOutput()
-    if !hadEdit, pcmHistory.chunk(at: frame) != nil {
+    if !hadEdit, current?.pipeline.compressedFormat == nil, pcmHistory.chunk(at: frame) != nil {
       replayFrame = frame
     } else {
       renderAgain(from: frame)
@@ -1374,7 +1499,7 @@ final class Engine {
     tick()
   }
 
-  /// Replaces the suffix with newly rendered PCM, from the item positions at the cut.
+  /// Replaces the suffix from the item positions at the cut.
   private func renderAgain(from frame: Int64) {
     let position = itemFrame(at: frame)
     if let replayFrame, replayFrame >= frame { self.replayFrame = nil }
@@ -1415,7 +1540,8 @@ final class Engine {
   private func rewind(_ slot: Slot, to frame: Int64) {
     slot.nextFrame = frame
     if !slot.pipeline.holds(frame) {
-      log("\(slot.entryId) frame \(frame) outside PCM history, seeking the decoder")
+      let history = slot.pipeline.compressedFormat == nil ? "PCM history" : "packet history"
+      log("\(slot.entryId) frame \(frame) outside \(history), seeking the decoder")
       slot.pipeline.seek(to: frame)
     }
   }

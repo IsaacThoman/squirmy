@@ -50,12 +50,56 @@ func audioFileType(contentType: String?) -> AudioFileTypeID {
   }
 }
 
-/// Holds what the file reader's callbacks need, since they get one pointer.
-private final class CallbackContext {
-  let source: ByteSource
-  var size: Int64 = 0
-  var error: Error?
-  init(source: ByteSource) { self.source = source }
+/// One Core Audio file reader over a local file or sparse network cache.
+final class OpenAudioFile {
+  /// The callbacks keep this pointer for the life of the file reader.
+  private final class Context {
+    let source: ByteSource
+    let size: Int64
+    var error: Error?
+    init(source: ByteSource, size: Int64) {
+      self.source = source
+      self.size = size
+    }
+  }
+
+  let id: AudioFileID
+  private let context: Context
+  var readError: Error? { context.error }
+
+  init(source: ByteSource) throws {
+    let info = try source.info()
+    let context = Context(source: source, size: try source.length())
+    let client = Unmanaged.passUnretained(context).toOpaque()
+    var file: AudioFileID?
+    let status = AudioFileOpenWithCallbacks(client, { client, position, count, buffer, actual in
+      let context = Unmanaged<Context>.fromOpaque(client).takeUnretainedValue()
+      do {
+        actual.pointee = UInt32(try context.source.read(at: position, count: Int(count), into: buffer))
+        return noErr
+      } catch {
+        context.error = error
+        actual.pointee = 0
+        return kAudioFileUnspecifiedError
+      }
+    }, nil, { client in
+      Unmanaged<Context>.fromOpaque(client).takeUnretainedValue().size
+    }, nil, audioFileType(contentType: info.contentType), &file)
+    if let error = context.error {
+      if let file { AudioFileClose(file) }
+      throw error
+    }
+    guard status == noErr, let file else { throw EngineError.status(status, "This file’s format can’t be decoded (open)") }
+    self.context = context
+    id = file
+  }
+
+  deinit { AudioFileClose(id) }
+
+  func check(_ status: OSStatus, _ message: String) throws {
+    if let readError { throw readError }
+    guard status == noErr else { throw EngineError.status(status, message) }
+  }
 }
 
 /**
@@ -68,42 +112,23 @@ private final class CallbackContext {
 final class FileDecoder: AudioDecoder {
   let sampleRate: Double
   let estimatedFrames: Int64?
-  private let context: CallbackContext
-  private var file: AudioFileID?
-  private var ext: ExtAudioFileRef?
+  private let file: OpenAudioFile
+  private let ext: ExtAudioFileRef
   private let channels: Int
   private var buffer: [Float] = []
 
-  init(source: ByteSource) throws {
-    let info = try source.info()
-    context = CallbackContext(source: source)
-    context.size = try source.length()
-    let client = Unmanaged.passUnretained(context).toOpaque()
-    var file: AudioFileID?
-    var status = AudioFileOpenWithCallbacks(client, { client, position, count, buffer, actual in
-      let context = Unmanaged<CallbackContext>.fromOpaque(client).takeUnretainedValue()
-      do {
-        actual.pointee = UInt32(try context.source.read(at: position, count: Int(count), into: buffer))
-        return noErr
-      } catch {
-        context.error = error
-        actual.pointee = 0
-        return kAudioFileUnspecifiedError
-      }
-    }, nil, { client in
-      Unmanaged<CallbackContext>.fromOpaque(client).takeUnretainedValue().size
-    }, nil, audioFileType(contentType: info.contentType), &file)
-    if let error = context.error { throw error }
-    guard status == noErr, let file else { throw EngineError.status(status, "This file’s format can’t be decoded (open)") }
+  convenience init(source: ByteSource) throws {
+    try self.init(file: OpenAudioFile(source: source))
+  }
+
+  init(file: OpenAudioFile) throws {
     self.file = file
 
     var ext: ExtAudioFileRef?
-    status = ExtAudioFileWrapAudioFileID(file, false, &ext)
+    var status = ExtAudioFileWrapAudioFileID(file.id, false, &ext)
     guard status == noErr, let ext else {
-      AudioFileClose(file)
       throw EngineError.status(status, "This file’s format can’t be decoded (wrap)")
     }
-    self.ext = ext
 
     var fileFormat = AudioStreamBasicDescription()
     var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -125,22 +150,18 @@ final class FileDecoder: AudioDecoder {
     status = ExtAudioFileSetProperty(ext, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &clientFormat)
     guard status == noErr else {
       ExtAudioFileDispose(ext)
-      AudioFileClose(file)
       throw EngineError.status(status, "This file’s format can’t be decoded")
     }
+    self.ext = ext
     var frames: Int64 = 0
     size = UInt32(MemoryLayout<Int64>.size)
     ExtAudioFileGetProperty(ext, kExtAudioFileProperty_FileLengthFrames, &size, &frames)
     estimatedFrames = frames > 0 ? frames : nil
   }
 
-  deinit {
-    if let ext { ExtAudioFileDispose(ext) }
-    if let file { AudioFileClose(file) }
-  }
+  deinit { ExtAudioFileDispose(ext) }
 
   func read(maxFrames: Int) throws -> [Float] {
-    guard let ext else { return [] }
     if buffer.count < maxFrames * channels { buffer = [Float](repeating: 0, count: maxFrames * channels) }
     var frames = UInt32(maxFrames)
     let status = buffer.withUnsafeMutableBytes { raw -> OSStatus in
@@ -148,7 +169,7 @@ final class FileDecoder: AudioDecoder {
         mNumberChannels: UInt32(channels), mDataByteSize: UInt32(maxFrames * channels * 4), mData: raw.baseAddress))
       return ExtAudioFileRead(ext, &frames, &list)
     }
-    if let error = context.error { throw error }
+    if let error = file.readError { throw error }
     // Some readers report an error at the very end; what was read still counts.
     guard status == noErr || frames > 0 else {
       if status == kAudioFileEndOfFileError { return [] }
@@ -158,9 +179,7 @@ final class FileDecoder: AudioDecoder {
   }
 
   func seek(to frame: Int64) throws {
-    guard let ext else { return }
     let status = ExtAudioFileSeek(ext, frame)
-    if let error = context.error { throw error }
-    guard status == noErr else { throw EngineError.status(status, "Couldn’t seek in this file") }
+    try file.check(status, "Couldn’t seek in this file")
   }
 }

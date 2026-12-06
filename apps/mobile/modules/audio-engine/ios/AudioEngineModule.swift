@@ -90,7 +90,7 @@ public class AudioEngineModule: Module {
 
     // Makes the engine on the module's queue, not the JavaScript thread: the first use of the
     // engine sets up the renderer and asks the audio session for its rate and route, which
-    // takes 60 to 130 ms while the app launches. The Opus probe (about 10 ms) runs beside it,
+    // takes 60 to 130 ms while the app launches. The codec probes run beside it,
     // so `probeCodecs` has its answer by the first playback request.
     AsyncFunction("start") {
       let probe = DispatchGroup()
@@ -118,7 +118,7 @@ public class AudioEngineModule: Module {
     Function("getStatus") { () -> [String: Any] in
       Self.payload(SharedEngine.shared.engine.status())
     }
-    // What to ask the server for: Opus only where Apple's decoder has it (`OpusProbe`).
+    // What to ask the server for, based on the codecs available on this system.
     Function("probeCodecs") { () -> [String] in
       OpusProbe.codecs
     }

@@ -75,7 +75,7 @@ struct PCMHistory {
 }
 
 /**
- * Where the PCM goes, on one clock counted in frames at `sampleRate`. `RendererOutput` in the
+ * Where the audio goes, on one clock counted in frames at `sampleRate`. `RendererOutput` in the
  * app; tests use one with a clock they move. Used from the feed queue only.
  */
 protocol AudioOutput: AnyObject {
@@ -91,6 +91,9 @@ protocol AudioOutput: AnyObject {
   func setRate(_ rate: Float, at frame: Int64)
   /// Queues interleaved stereo frames to play from `frame`.
   func enqueue(_ samples: ArraySlice<Float>, at frame: Int64)
+  /// Queues the original Dolby packets, with any leading trim applied by the renderer.
+  func enqueueCompressed(_ packets: CompressedPackets, format: CMAudioFormatDescription, at time: CMTime, from frame: Int64) throws
+  var volume: Float { get set }
   /// Throws away everything queued.
   func flush()
   /// Throws away buffers starting at or after the given frame, if the route supports it.
@@ -137,6 +140,11 @@ final class RendererOutput: AudioOutput {
     // The engine gates AirPlay starts itself so it can bound the wait.
     synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
     renderer.audioTimePitchAlgorithm = .spectral
+    #if os(iOS) || os(tvOS)
+    if #available(iOS 15.0, tvOS 15.0, *) {
+      renderer.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+    }
+    #endif
     synchronizer.addRenderer(renderer)
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     let center = NotificationCenter.default
@@ -185,6 +193,11 @@ final class RendererOutput: AudioOutput {
 
   var failure: Error? { renderer.status == .failed ? (renderer.error ?? EngineError(message: "The audio output failed")) : nil }
 
+  var volume: Float {
+    get { renderer.volume }
+    set { renderer.volume = newValue }
+  }
+
   func enqueue(_ samples: ArraySlice<Float>, at frame: Int64) {
     guard let format, !samples.isEmpty else { return }
     let frames = samples.count / 2
@@ -200,6 +213,10 @@ final class RendererOutput: AudioOutput {
                                                                presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &sample) == noErr,
           let sample else { return }
     renderer.enqueue(sample)
+  }
+
+  func enqueueCompressed(_ packets: CompressedPackets, format: CMAudioFormatDescription, at time: CMTime, from frame: Int64) throws {
+    renderer.enqueue(try packets.sampleBuffer(format: format, at: time, from: frame))
   }
 
   func flush() {
