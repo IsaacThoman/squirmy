@@ -74,8 +74,10 @@ export function audioFormat(facts: FormatFacts | null | undefined): AudioFormat 
  * The pill for what is playing: what reaches the device, after any transcode, so a FLAC file
  * played as AAC says "AAC 256kbps".
  */
-export function streamFormat(signal: Pick<SignalReport, 'delivery'> | null | undefined): AudioFormat | null {
-  return audioFormat(signal?.delivery)
+export function streamFormat(signal: (Pick<SignalReport, 'delivery'> & Partial<Pick<SignalReport, 'source'>>) | null | undefined): AudioFormat | null {
+  if (!signal) return null
+  const channels = signal.delivery.channels ?? (!signal.delivery.transcoded ? signal.source?.channels : undefined)
+  return audioFormat({ ...signal.delivery, channels })
 }
 
 /**
