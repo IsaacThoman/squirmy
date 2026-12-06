@@ -1,3 +1,4 @@
+import { audioTierLabel } from '@squirmy/client-core'
 import {
   AcquisitionJobStatus, CreateAcquisitionProviderRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
   type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
@@ -602,7 +603,7 @@ function JobsList({ jobs, more, status, onStatusChange, failure }: { jobs: Acqui
                   {job.albumId && !job.trackId ? <Link to={`/album/${job.albumId}`} className="underline-offset-4 hover:underline">{job.title}</Link> : job.title}
                 </p>
                 <p className="text-xs text-muted-foreground sm:truncate">
-                  {[job.trackId ? 'Song' : 'Album', job.spatial === 'dolby_atmos' && 'Dolby Atmos', job.providerName, job.requestedBy ? `@${job.requestedBy}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
+                  {[job.trackId ? 'Song' : 'Album', job.tier ? audioTierLabel(job.tier) : job.spatial === 'dolby_atmos' && 'Dolby Atmos', job.providerName, job.requestedBy ? `@${job.requestedBy}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
                 </p>
                 {job.error && <p className="mt-0.5 text-xs text-destructive">{job.error}</p>}
               </div>
