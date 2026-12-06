@@ -193,6 +193,15 @@ describe('NativeEngine', () => {
     expect(native.preloaded).toMatchObject({ entryId: 'b', cacheKey: 'file-b:opus_mp4_192' });
   });
 
+  it('loads and preloads original E-AC-3 with the native file decoder', () => {
+    const { native, engine } = setup();
+    const media = { profile: 'original', mime: 'audio/mp4', codec: 'eac3', transcoded: false } as const;
+    engine.load({ ...load, media });
+    expect(native.loaded).toMatchObject({ entryId: 'a', decoder: 'file' });
+    engine.preload({ entryId: 'b', url: 'https://music.test/stream/b', gain: 1, media });
+    expect(native.preloaded).toMatchObject({ entryId: 'b', decoder: 'file' });
+  });
+
   it('loads and autoplays, reporting loading at once, then playing', () => {
     const { native, engine, states } = setup();
     engine.load(load);

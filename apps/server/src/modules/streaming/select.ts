@@ -3,6 +3,7 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
 import { filePreferences } from '../catalog/versions.js'
+import { getUserSettings } from '../userdata/settings.js'
 import { codecFamily, outputBitDepth, outputSampleRate, parseCodecs, profiles, type LegacyProfile, type MediaFile } from './profiles.js'
 
 /** Transcode profiles in order of preference for each quality; the first the client decodes wins. */
@@ -43,7 +44,7 @@ export function chooseProfile(file: Source, quality: StreamQuality, codecs: Read
 
 function chooseFragmentedProfile(file: Source, quality: StreamQuality, codecs: ReadonlySet<string>, engine: Delivery['engine']): StreamProfile {
   const opus = codecs.has('opus')
-  const mse = engine === 'mse' || (engine === undefined && !opus)
+  const mse = engine === 'mse' || (engine === undefined && !opus && !codecs.has('eac3'))
   const family = codecFamily(file)
   let direct: StreamProfile | undefined
   if (!mse && codecs.has(family)) direct = 'original'
@@ -86,7 +87,8 @@ function delivered(file: MediaFile, profile: StreamProfile) {
 /**
  * Picks the file to play for a recording and the profile to serve it with. Among present
  * files, in order: the one in the user's pick for the song; those on `albumId`; those in
- * the user's pick for their own album; the best the client receives (lossless first, then
+ * the user's pick for their own album; the client's and user's Atmos preference;
+ * the best the client receives (lossless first, then
  * finer, then the file as it is over a transcode); then lossless, higher bitrate, newest.
  * The album comes before quality so a hi-res single never takes over a song mid-album.
  * See docs/architecture.md, "Editions and versions". Null when the recording has no
@@ -94,22 +96,29 @@ function delivered(file: MediaFile, profile: StreamProfile) {
  */
 export async function selectFile(
   recordingId: string,
-  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string } & Delivery,
+  options: { albumId?: string; codecs?: string; quality: StreamQuality; originalOnly?: boolean; userId?: string; versionUserId?: string } & Delivery,
 ): Promise<FileSelection | null> {
   const files = await db.select().from(mediaFiles)
     .where(and(eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince)))
     .orderBy(desc(mediaFiles.lossless), sql`${mediaFiles.bitrate} desc nulls last`, desc(mediaFiles.addedAt), mediaFiles.id)
   if (files.length === 0) return null
   const codecs = parseCodecs(options.codecs)
-  const preferences = await filePreferences(options.userId, recordingId, files.map((file) => file.id))
+  const [preferences, settings] = await Promise.all([
+    filePreferences(options.versionUserId ?? options.userId, recordingId, files.map((file) => file.id)),
+    options.userId && codecs.has('eac3') ? getUserSettings(options.userId) : undefined,
+  ])
+  const supportsAtmos = codecs.has('eac3') && settings?.dolbyAtmos !== 'off'
   const ranked = files.map((file, order) => {
     const profile = options.originalOnly ? 'original' : chooseProfile(file, options.quality, codecs, options)
     const preference = preferences.get(file.id)
     const reaches = delivered(file, profile)
+    const atmos = codecFamily(file) === 'eac3' && (file.channels ?? 0) > 2
+    const spatialRank = !supportsAtmos ? Number(atmos) : atmos && options.quality === 'original' && profile === 'original' ? -1 : 0
     const key = [
       preference?.songPick ? 0 : 1,
       options.albumId && file.albumId !== options.albumId ? 1 : 0,
       preference?.albumPick ? 0 : 1,
+      spatialRank,
       reaches.lossless ? 0 : 1,
       -reaches.fineness,
       profile === 'original' ? 0 : 1,

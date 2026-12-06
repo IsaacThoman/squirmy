@@ -1,4 +1,5 @@
 import Accelerate
+import CoreMedia
 import Foundation
 @testable import SquirmyAudioCore
 
@@ -304,6 +305,8 @@ final class FakeTask: ByteLoadTask {
  */
 final class FakeOutput: AudioOutput {
   var sampleRate: Double
+  var volume: Float = 1
+  private(set) var compressed: [CMSampleBuffer] = []
   var onEvent: ((OutputEvent) -> Void)?
   private(set) var rate: Float = 0
   private var time: Int64 = 0
@@ -369,6 +372,14 @@ final class FakeOutput: AudioOutput {
     queued.append((frame, Array(samples)))
   }
 
+  func enqueueCompressed(_ packets: CompressedPackets, format: CMAudioFormatDescription, at time: CMTime, from frame: Int64) throws {
+    let sample = try packets.sampleBuffer(format: format, at: time, from: frame)
+    compressed.append(sample)
+    let start = Int64((time.seconds * sampleRate).rounded())
+    let end = Int64(((time + sample.outputDuration).seconds * sampleRate).rounded())
+    enqueue([Float](repeating: 0, count: 2 * Int(end - start))[...], at: start)
+  }
+
   func flush() {
     fullFlushes += 1
     queued.removeAll()
@@ -399,6 +410,8 @@ final class FakeOutput: AudioOutput {
     rebuilt += 1
     failure = persistentFailure
     queued.removeAll()
+    dropTaken()
+    volume = 1
     rate = 0
   }
 
