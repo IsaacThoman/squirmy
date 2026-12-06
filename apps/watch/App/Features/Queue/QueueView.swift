@@ -229,8 +229,9 @@ struct QueueOutputRow: View {
     let remote = app.remoteDevice
     let name = remote?.name ?? output.name
     let symbol = remote.map { deviceKindSymbol($0.kind) } ?? output.symbol
-    // Says Paused when it is: the row names where the music is, not that it sounds.
-    let state = "\(app.playingNow ? "Playing" : "Paused") on\(remote == nil ? "" : " another device")"
+    // Says Paused when it is: the row names where the music is, not that it sounds. The device's
+    // own name and glyph say when that is somewhere else, on two lines on every watch.
+    let state = "\(app.playingNow ? "Playing" : "Paused") on"
     Button { navigator.show(.devices) } label: {
       HStack(spacing: 8) {
         Image(systemName: symbol)
