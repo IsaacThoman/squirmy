@@ -186,8 +186,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           baseUrl: serverUrl,
           canBoost: engine.canBoost,
           limiter: engine.limiter,
-          // On iOS this phone's volume is the system's; the player stays at full volume.
-          systemVolume: SystemVolume !== null,
+          // On iOS, and Apple TV on routes with controllable output volume, the system
+          // applies volume and the player stays at full volume.
+          systemVolume: SystemVolume?.isAvailable?.() ?? (SystemVolume !== null),
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
@@ -353,10 +354,16 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             const subscription = systemVolume.addListener('onVolumeChange', ({ volume }) => listener(volume));
             return () => subscription.remove();
           },
+          isAvailable: () => systemVolume.isAvailable?.() ?? true,
+          subscribeAvailability: listener => {
+            const subscription = systemVolume.addListener('onAvailabilityChange', ({ available }) => listener(available));
+            return () => subscription.remove();
+          },
         },
         session: client,
         deviceId: device.id,
         send,
+        onAvailabilityChange: available => client.setSystemVolume(available),
       }) : () => undefined;
 
       // A file that will not play is skipped. When the next one fails as well, the
