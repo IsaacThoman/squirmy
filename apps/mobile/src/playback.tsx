@@ -30,6 +30,7 @@ import {
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
+import { backgroundHoldState, canCarPlayPlay } from './player/backgroundHold';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
 import { nextClock, type Clock, type ClockReading } from './player/clock';
@@ -255,10 +256,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         };
       }, {
         onPlay: () => {
-          const { connection, isActiveDevice } = client.getSnapshot();
+          const snapshot = client.getSnapshot();
           if (!getCarPlayState().connected) return send({ type: 'play' });
-          // Resuming this phone can wake a parked socket, just as it can on the lock screen.
-          if (isActiveDevice || connection === 'online' || live.current.offline) {
+          // Resuming this phone (or an unowned session) can wake a parked or reconnecting socket.
+          if (canCarPlayPlay(snapshot, live.current.offline)) {
             send({ type: 'play', playHere: true });
           }
         },
@@ -320,16 +321,22 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         else nowPlaying.refreshFavorite();
       });
 
-      // While the server fetches the current song, the phone keeps its audio session (and
-      // so keeps running when locked) and the lock screen shows the song as buffering.
-      const holdWhilePreparing = () => {
-        const { session, isActiveDevice } = client.getSnapshot();
-        const preparing = isActiveDevice && session.playing && session.current?.state === 'preparing' ? session.current.id : null;
-        engine.holdAudioSession(preparing !== null);
-        nowPlaying.hold(preparing);
+      // While this phone is actively playing, keep its audio session held across
+      // preparing -> ready -> resolvePlayback -> load and retry gaps so iOS does not
+      // deactivate AVAudioSession or suspend the backgrounded app (e.g. in CarPlay).
+      let holdingBackgroundTime = false;
+      const holdWhilePlaying = () => {
+        const hold = backgroundHoldState(client.getSnapshot(), engine.getStatus());
+        engine.holdAudioSession(hold.audioSession);
+        nowPlaying.hold(hold.entryId);
+        if (hold.backgroundTime !== holdingBackgroundTime) {
+          holdingBackgroundTime = hold.backgroundTime;
+          void NowPlaying?.holdBackgroundTime(hold.backgroundTime);
+        }
         refreshQueuePosition();
       };
-      const stopHolding = client.subscribe(holdWhilePreparing);
+      const stopHolding = client.subscribe(holdWhilePlaying);
+      const stopHoldingEngine = engine.subscribe(holdWhilePlaying);
 
       // A song the server just fetched has its album and cover now; the summary shown since
       // it was queued has neither, so the player and the lock screen would keep a blank cover.
@@ -459,7 +466,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       client.start();
       followPlaying();
-      holdWhilePreparing();
+      holdWhilePlaying();
       setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true });
       teardown = () => {
@@ -473,8 +480,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopSaving();
         stopPreparing();
         stopHolding();
+        stopHoldingEngine();
         stopRefreshing();
         engine.holdAudioSession(false);
+        if (holdingBackgroundTime) {
+          holdingBackgroundTime = false;
+          void NowPlaying?.holdBackgroundTime(false);
+        }
         stopAudioSession();
         stopOutput();
         stopErrors();
