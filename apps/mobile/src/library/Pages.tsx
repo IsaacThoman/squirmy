@@ -47,7 +47,8 @@ import { albumPlaylistSheet, useCollectionActions } from './collectionActions';
 import { albumActions, albumMixAvailable, playActions } from './albumActions';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { useVersionPick } from './useVersionPick';
-import { useDolbyAtmos } from './useDolbyAtmos';
+import { AcquireFormatsPicker } from './AcquireFormatsPicker';
+import { useAcquireFormats } from './useAcquireFormats';
 import { versionFailure, versionsButton } from './versions';
 import { reportQueued } from './queued';
 import { uniqueTracks } from './loadAll';
@@ -398,7 +399,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
-  const atmos = useDolbyAtmos(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const acquire = useAcquireFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
   const download = useDownloadActions();
   const liked = useLiked('album', id, data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -503,7 +504,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
     share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
   });
-  if (atmos.action) menu.push(atmos.action);
+  if (acquire.action) menu.push(acquire.action);
 
   // Which edition plays by default, for every song of the album. The page is read again with the
   // pick, whose edition may list other songs; the songs already loaded to play are loaded again.
@@ -518,7 +519,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   };
   // Only from the server's answer, never from a download kept offline: the versions are the server's.
   const versions = album.data && !album.isPlaceholderData && !offline
-    ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion, atmos.action) : false;
+    ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion, acquire.action) : false;
 
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
@@ -528,7 +529,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
   });
-  return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
+  const page = <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
@@ -537,7 +538,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       format && { text: format.label, spoken: format.accessibilityLabel },
       note ? { text: note } : null,
       tracks.length > 0 && { text: songCount(tracks, data.durationMs) },
-      atmos.status ? { text: atmos.status } : null,
+      acquire.status ? { text: acquire.status } : null,
     ]}
     buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
@@ -575,6 +576,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
               action={offline ? undefined : { title: 'Check again', onPress: () => void checkNow(), busy: checking }} />}
     </View>}
   </DetailPage>;
+  return <>{page}<AcquireFormatsPicker {...acquire.picker} /></>;
 }
 
 /** Rows of a Similar songs column, and columns shown before See all. */

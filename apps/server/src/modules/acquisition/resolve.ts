@@ -12,7 +12,7 @@
  *   `acquisition.resolve` jobs, and the screens showing them are invalidated when the
  *   answer arrives.
  */
-import type { ProviderOffer, ProviderRecordingQuery, SpatialAudio } from '@squirmy/contracts'
+import type { AudioTier, ProviderOffer, ProviderRecordingQuery } from '@squirmy/contracts'
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
@@ -237,7 +237,7 @@ async function resolveUncached(provider: ActiveProvider, targets: Map<string, st
   const answered = new Set(misses.filter((miss) => miss.providerId === provider.id).map((miss) => miss.id))
   for (const row of offers) if (usableOffers(row.offers).some((offer) => !offer.spatial)) answered.add(row.recordingId)
   for (const id of ids) if (owned.has(id) || answered.has(id)) targets.delete(id)
-  return resolveRecordings(provider, targets, timeoutMs)
+  return resolveRecordings(provider, targets, { timeoutMs })
 }
 
 const searchingProviders = new Set<string>()
@@ -261,16 +261,16 @@ export async function resolveSearchRecordings(tracks: readonly RecordingTarget[]
 }
 
 /** Uses the background cache, resolving neighbouring prefetch entries in the same call. */
-export async function recordingOffers(provider: ActiveProvider, id: string, albumId: string | null, upcoming: readonly RecordingTarget[] = [], spatial?: SpatialAudio | null): Promise<ProviderOffer[]> {
-  const cached = await freshOffers(provider.id, id, spatial)
+export async function recordingOffers(provider: ActiveProvider, id: string, albumId: string | null, upcoming: readonly RecordingTarget[] = [], targetTier?: AudioTier | null): Promise<ProviderOffer[]> {
+  const cached = await freshOffers(provider.id, id, targetTier)
   if (cached) {
-    if (!spatial && !cached.some((offer) => !offer.spatial)) {
+    if (!targetTier && !cached.some((offer) => !offer.spatial)) {
       await recordMisses(db, provider.id, 'recording', [id], 'The provider has no free stereo offer for it', { keepOffers: supportsDolbyAtmos(provider) })
     }
     return cached
   }
-  if (spatial || provider.coverage === 'must_resolve') {
-    return (await resolveRecordings(provider, new Map([[id, albumId]]), undefined, spatial)).get(id) ?? []
+  if (targetTier || provider.coverage === 'must_resolve') {
+    return (await resolveRecordings(provider, new Map([[id, albumId]]), { updateStereoAvailability: !targetTier })).get(id) ?? []
   }
   const { answers, offers } = await withRecordingResolve(provider, async () => {
     const targets = new Map(upcoming.map((track) => [track.recordingId, track.albumId]))
@@ -285,10 +285,12 @@ export async function recordingOffers(provider: ActiveProvider, id: string, albu
 
 /**
  * Asks a provider about recordings and stores each answer: usable offers in the positive
- * cache, nothing usable as a miss. Returns the usable offers by recording; recordings the
- * provider did not answer for are left out. Throws `ProviderCallError`.
+ * cache, and stereo availability when requested. Returns the usable offers by recording;
+ * recordings the provider did not answer for are left out. Throws `ProviderCallError`.
  */
-async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>, timeoutMs?: number, spatial?: SpatialAudio | null): Promise<Map<string, ProviderOffer[]>> {
+export async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>, { timeoutMs, updateStereoAvailability = true }: {
+  timeoutMs?: number; updateStereoAvailability?: boolean
+} = {}): Promise<Map<string, ProviderOffer[]>> {
   const queries = await recordingQueries(targets)
   const entries = [...queries]
   const answers = new Map<string, ProviderOffer[]>()
@@ -301,11 +303,11 @@ async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<
       if (offers) answers.set(id, usableOffers(offers))
     }
   }
-  await storeAnswers(provider, answers, spatial)
+  await storeAnswers(provider, answers, updateStereoAvailability)
   return answers
 }
 
-async function storeAnswers(provider: ActiveProvider, answers: Map<string, ProviderOffer[]>, spatial?: SpatialAudio | null) {
+async function storeAnswers(provider: ActiveProvider, answers: Map<string, ProviderOffer[]>, updateStereoAvailability: boolean) {
   if (answers.size === 0) return
   const { id: providerId, missEpoch } = provider
   const now = new Date()
@@ -320,7 +322,7 @@ async function storeAnswers(provider: ActiveProvider, answers: Map<string, Provi
       await tx.insert(acquisitionOffers).values(cache.map(([recordingId, offers]) => ({ providerId, recordingId, offers, resolvedAt: now })))
         .onConflictDoUpdate({ target: [acquisitionOffers.providerId, acquisitionOffers.recordingId], set: { offers: sql`excluded.offers`, resolvedAt: now } })
     }
-    if (spatial) return
+    if (!updateStereoAvailability) return
     const positive: string[] = []
     const negative: string[] = []
     for (const [id, offers] of answers) (offers.some((offer) => !offer.spatial) ? positive : negative).push(id)
@@ -335,11 +337,11 @@ async function storeAnswers(provider: ActiveProvider, answers: Map<string, Provi
 }
 
 /** Usable offers a provider returned for a recording within the last hour. */
-async function freshOffers(providerId: string, recordingId: string, spatial?: SpatialAudio | null): Promise<ProviderOffer[] | null> {
+async function freshOffers(providerId: string, recordingId: string, targetTier?: AudioTier | null): Promise<ProviderOffer[] | null> {
   const [row] = await cachedOffers([providerId], [recordingId], FRESH_OFFER_MS)
   if (!row) return null
   const offers = usableOffers(row.offers)
-  if (spatial) return offers.length === row.offers.length ? offers : null
+  if (targetTier) return offers.length === row.offers.length ? offers : null
   return offers.length ? offers : null
 }
 

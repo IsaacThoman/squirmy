@@ -20,7 +20,7 @@ export function versionFailure(title: string): string {
  * the last one.
  */
 export function versionsButton(album: Album, { busy, failed }: { busy: boolean; failed: boolean },
-  choose: (versionId: string | null) => void, acquireAtmos?: RowAction): AlbumNavProps | false {
+  choose: (versionId: string | null) => void, acquireFormat?: RowAction): AlbumNavProps | false {
   if (!hasVersions(album)) return false;
   const versions = album.ownedVersions;
   const picked = versions.find(version => version.id === album.versionId);
@@ -41,7 +41,7 @@ export function versionsButton(album: Album, { busy, failed }: { busy: boolean; 
           onPress: pick(version.id),
         })),
       },
-      ...(acquireAtmos ? [{ options: [{ id: 'get-dolby-atmos', title: acquireAtmos.title, checked: false, onPress: acquireAtmos.onPress }] }] : []),
+      ...(acquireFormat ? [{ options: [{ id: 'get-another-format', title: acquireFormat.title, onPress: acquireFormat.onPress }] }] : []),
     ],
   };
 }

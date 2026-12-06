@@ -26,7 +26,7 @@
  * `discardUnrequested` uses the same deletion for delivered files that are not what the
  * job asked for (docs/provider-protocol.md, "Verification"): they are not kept for review.
  */
-import { queryKeys, type AcquisitionUsage, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type SpatialAudio } from '@squirmy/contracts'
+import { queryKeys, type AcquisitionUsage, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse } from '@squirmy/contracts'
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
@@ -36,11 +36,12 @@ import { invalidate } from '../../realtime/index.js'
 import { saversOf } from '../catalog/availability.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
-import { isDolbyAtmosFile } from '../catalog/versions.js'
+import { tierMatchesFile } from '../catalog/versions.js'
 import { incomingFolder } from '../imports/service.js'
 import { deleteLibraryFile } from '../library/delete.js'
 import { isPinned, pinnedFile, playingRecordings, queuedRecordings, type PinPolicy } from '../userdata/pins.js'
 import { getAcquisitionPolicy } from './policy.js'
+import { requestedTier, type TierRequest } from './tiers.js'
 import { announceAvailability, forgetAskedRecordings } from './resolve.js'
 
 /** Eviction stops once the cache is this share of the limit, so it does not run on every delivery. */
@@ -284,21 +285,21 @@ async function announceDeleted(recordingIds: string[], albumIds: string[]) {
 
 /**
  * Deletes the delivered files of an ended job's import that are not a recording the job
- * asked for (after following merges): wrong songs, extras, files nothing identified. A
+ * asked for (after following merges), or that are in the wrong tier for an explicit job. A
  * delivery is never left for review, and a file the provider sent under the identity of a
  * track the server already has never stays to play as that track.
  *
  * An extra that is the only file of its recording may already be serving: while the import
  * ran it made the track playable, so it may be queued, liked or saved, another job may have
  * counted it as its own delivery (`work.copies`), or another job may be fetching it. Such a
- * file is kept, as cache like any other, and eviction decides about it later.
+ * file of the requested tier is kept, as cache like any other, and eviction decides about it later.
  *
  * Only provider-delivered files of the job's own import in a managed root are touched;
  * library files the import kept instead of duplicates are not, and neither are files an
  * admin fixed the match of. Does nothing while the import is still running. Returns how
  * many files it deleted.
  */
-export async function discardUnrequested(job: { id?: string; recordingIds: string[]; importId: string | null; spatial?: SpatialAudio | null }): Promise<number> {
+export async function discardUnrequested(job: { id?: string; recordingIds: string[]; importId: string | null } & TierRequest): Promise<number> {
   if (!job.importId) return 0
   const [done] = await db.select({ status: imports.status, rootId: imports.targetRootId }).from(imports).where(eq(imports.id, job.importId))
   if (!done || (done.status !== 'completed' && done.status !== 'failed')) return 0
@@ -306,7 +307,8 @@ export async function discardUnrequested(job: { id?: string; recordingIds: strin
   // A range on the byte-ordered path index (`media_files_scan_order`), not a scan.
   const inFolder = done.rootId ? and(eq(mediaFiles.rootId, done.rootId),
     sql`${mediaFiles.relPath} collate "C" >= ${folder} and ${mediaFiles.relPath} collate "C" < ${`${folder.slice(0, -1)}0`}`) : undefined
-  const matchesFormat = job.spatial ? isDolbyAtmosFile('media_files') : sql`true`
+  const targetTier = requestedTier(job)
+  const matchesFormat = targetTier ? tierMatchesFile('media_files', targetTier) : sql`true`
   const files = await db.select({ id: mediaFiles.id, recordingId: mediaFiles.recordingId, matchesFormat: sql<boolean>`${matchesFormat}` }).from(mediaFiles).where(and(
     eq(mediaFiles.cached, true), present, eq(mediaFiles.matchLocked, false),
     or(eq(mediaFiles.importId, job.importId), inFolder),
@@ -320,7 +322,7 @@ export async function discardUnrequested(job: { id?: string; recordingIds: strin
   const albums: string[] = []
   let deleted = 0
   for (const file of unwanted) {
-    if (file.recordingId && await stillServing(file.id, file.recordingId, job.id)) continue
+    if (file.matchesFormat && file.recordingId && await stillServing(file.id, file.recordingId, job.id)) continue
     const gone = await deleteCachedFile(file.id, { recordingId: file.recordingId }).catch((error: unknown) => {
       report(error)
       return null

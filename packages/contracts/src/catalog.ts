@@ -338,6 +338,12 @@ export const AlbumDetail = AlbumSummary.extend({
    * Absent or false otherwise.
    */
   dolbyAtmosAvailable: z.boolean().optional(),
+  /**
+   * True when the viewer may trigger acquisition and at least one enabled provider can be
+   * queried for additional formats of this album (`GET /albums/:id/acquire/formats`).
+   * Absent or false otherwise.
+   */
+  canAcquireFormats: z.boolean().optional(),
 })
 export type AlbumDetail = z.infer<typeof AlbumDetail>
 

@@ -57,13 +57,13 @@ describe('the album page’s Versions button', () => {
     expect(choose.mock.calls).toEqual([[remaster.id], [null]]);
   });
 
-  it('adds an available Dolby Atmos request at the bottom, when Versions is shown', () => {
+  it('adds the format picker action at the bottom when Versions is shown', () => {
     const choose = vi.fn();
     const onPress = vi.fn();
-    const action = { title: 'Get Dolby Atmos', icon: 'arrow.down.circle', onPress };
+    const action = { title: 'Get another format…', icon: 'arrow.down.circle', onPress };
     expect(versionsButton({ ...album, ownedVersions: [lp] }, idle, choose, action)).toBe(false);
     const options = shown(versionsButton(album, idle, choose, action)).choices!.at(-1)?.options;
-    expect(options).toEqual([{ id: 'get-dolby-atmos', title: 'Get Dolby Atmos', checked: false, onPress }]);
+    expect(options).toEqual([{ id: 'get-another-format', title: 'Get another format…', onPress }]);
     options![0]!.onPress();
     expect(onPress).toHaveBeenCalledOnce();
     expect(choose).not.toHaveBeenCalled();

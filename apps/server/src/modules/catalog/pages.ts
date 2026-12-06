@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
-import { albumDolbyAtmosAvailable, queueAlbumResolve } from '../acquisition/coverage.js'
+import { albumDolbyAtmosAvailable, hasActiveAcquisitionProvider, queueAlbumResolve } from '../acquisition/coverage.js'
 import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
@@ -244,6 +244,7 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   const hasCompleteAtmos = shown.versions.some((version) => version.quality.tier === 'dolby_atmos'
     && version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
   const dolbyAtmosAvailable = online && mayAcquire && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
+  const canAcquireFormats = online && mayAcquire && await hasActiveAcquisitionProvider()
   // Its other versions are a tap away.
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 
@@ -269,6 +270,7 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
     ...summary, ...details, wanted: wantlistEnabled && details.wanted, durationMs, discs, ...related,
     ownedVersions: shown.versions, versionId: shown.pickedId,
     ...(dolbyAtmosAvailable ? { dolbyAtmosAvailable } : {}),
+    ...(canAcquireFormats ? { canAcquireFormats } : {}),
     ...(settled ? {} : { detailPending: true as const }),
   }
 }

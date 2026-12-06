@@ -1,4 +1,4 @@
-import type { AlbumDetail, AlbumVersion, AudioTier, TrackVersion, VersionQuality } from '@squirmy/contracts'
+import type { AcquirableFormat, AlbumDetail, AlbumVersion, AudioTier, TrackVersion, VersionQuality } from '@squirmy/contracts'
 import { plural } from './format.js'
 import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioFormat } from './signal.js'
 
@@ -81,4 +81,28 @@ export function versionSongs(version: Pick<AlbumVersion, 'trackCount' | 'ownedTr
 /** One line for a version in a menu: its title, then its quality. */
 export function versionLabel(version: AlbumVersion | TrackVersion): string {
   return `${versionTitle(version)} — ${versionQuality(version.quality)}`
+}
+
+/** Display label for an acquirable format option: provider's label when set, else `versionQuality`. */
+export function acquirableFormatLabel(format: Pick<AcquirableFormat, 'label' | 'quality'>): string {
+  return format.label?.trim() || versionQuality(format.quality)
+}
+
+/** Secondary status line for an acquirable format option. */
+export function acquirableFormatDetail(format: Pick<AcquirableFormat, 'ownedTrackCount' | 'missingTrackCount' | 'inFlight'>): string {
+  if (format.inFlight) return 'Fetching…'
+  if (format.missingTrackCount === 0) return 'On server'
+  return format.ownedTrackCount > 0 ? `${plural(format.missingTrackCount, 'song')} to fetch` : plural(format.missingTrackCount, 'song')
+}
+
+const tierNames: Record<AudioTier, string> = {
+  hi_res_lossless: 'Hi-Res Lossless',
+  lossless: 'Lossless',
+  dolby_atmos: 'Dolby Atmos',
+  lossy: 'Lossy',
+}
+
+/** Short human-readable label for a quality tier (for job badges and status notices). */
+export function audioTierLabel(tier: AudioTier): string {
+  return tierNames[tier]
 }
