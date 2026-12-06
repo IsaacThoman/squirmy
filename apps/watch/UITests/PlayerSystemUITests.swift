@@ -67,7 +67,7 @@ final class PlayerSystemUITests: XCTestCase {
     RunLoop.current.run(until: Date().addingTimeInterval(2.5))
     XCTAssertFalse(app.buttons["playPause"].exists && app.buttons["playPause"].isHittable, "a swipe to the right turned to Now Playing")
     XCTAssertEqual(app.buttons["queue-upNext-1"].label, label, "a swipe to the right played the row")
-    for _ in 0..<6 where !app.buttons["queue-current"].isHittable && !app.buttons["queue-output"].isHittable {
+    for _ in 0..<6 where !app.buttons["queue-current"].isHittable && !app.buttons["toggle-shuffle"].isHittable {
       nudge(app, up: false)
     }
     XCTAssertEqual(app.buttons["queue-current"].label, playing, "the song playing changed")
@@ -379,7 +379,7 @@ final class PlayerSystemUITests: XCTestCase {
       let frame = element.frame
       if frame.minY > 56 && frame.maxY < app.frame.height - 8 { return }
       // Never up past the top of Up next: a drag there turns the player back to Now Playing.
-      if frame.minY <= 56 && app.buttons["queue-output"].isHittable { return }
+      if frame.minY <= 56 && app.buttons["toggle-shuffle"].isHittable { return }
       nudge(app, up: frame.minY > 56)
     }
   }
@@ -434,7 +434,7 @@ final class PlayerSystemUITests: XCTestCase {
       }
       if above {
         // Not past the top: there a drag turns the player back to Now Playing.
-        if app.buttons["queue-output"].isHittable { break }
+        if app.buttons["toggle-shuffle"].isHittable { break }
         nudge(app, up: false)
       } else {
         nudge(app, up: true)

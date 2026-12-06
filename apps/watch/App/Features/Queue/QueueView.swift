@@ -1,8 +1,8 @@
 import SwiftUI
 
 /**
- * Up next, laid out as Apple's Playing Next: where the music plays (a tap opens the devices),
- * Shuffle, Repeat and Autoplay as three wide pills over the song playing, then Next in queue
+ * Up next, laid out as Apple's Playing Next: the device the music plays on when it isn't this
+ * watch (a tap opens the devices), Shuffle, Repeat and Autoplay as three wide pills over the song playing, then Next in queue
  * (the songs queued by hand, with Clear), Next from <what plays> and the Autoplay suggestions.
  * What already played is a page of its own, behind the clock button by the clock
  * (`QueueHistoryView`). A tap plays a row and goes back to Now Playing (a swipe to the right
@@ -25,9 +25,14 @@ struct QueueView: View {
     let nothing = session.current == nil && queue.manual.isEmpty && queue.queue.isEmpty
 
     List {
-      QueueOutputRow()
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+      // Where the music plays, when that is another device: on this watch the page opens as
+      // Apple's does, the pills over the song playing and the first songs to come (the menu's
+      // first row and Now Playing's chip say where it plays).
+      if app.remoteDevice != nil {
+        QueueOutputRow()
+          .listRowBackground(Color.clear)
+          .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+      }
       QueueToggles(session: session)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
@@ -229,8 +234,8 @@ struct QueueOutputRow: View {
     let remote = app.remoteDevice
     let name = remote?.name ?? output.name
     let symbol = remote.map { deviceKindSymbol($0.kind) } ?? output.symbol
-    // Says Paused when it is: the row names where the music is, not that it sounds. The device's
-    // own name and glyph say when that is somewhere else, on two lines on every watch.
+    // Says Paused when it is: the row names where the music is, not that it sounds, on two lines
+    // on every watch.
     let state = "\(app.playingNow ? "Playing" : "Paused") on"
     Button { navigator.show(.devices) } label: {
       HStack(spacing: 8) {

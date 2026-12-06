@@ -500,8 +500,9 @@ Actions:
 - `removeFromQueue(entry.id)`, `moveInQueue(entry.id, to: index)`, `clearQueue()`; Up next uses
   `removeFromQueueOfferingUndo` and `clearQueueOfferingUndo`, whose toast undoes the command by its id.
 
-Up next is the player's second page (`Features/Queue`): where the music plays (`queue-output`, opening the devices),
-Shuffle, Repeat and Autoplay, the playing song (`queue-current`, a tap turns back to Now Playing), then the parts.
+Up next is the player's second page (`Features/Queue`): the device the music plays on when it isn't this watch
+(`queue-output`, opening the devices), Shuffle, Repeat and Autoplay (`toggle-shuffle` is at the top otherwise), the
+playing song (`queue-current`, a tap turns back to Now Playing), then the parts.
 Rows that can move show a grip; holding one lifts it.
 
 ### Lyrics
