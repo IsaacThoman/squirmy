@@ -13,7 +13,7 @@ import { handedOff } from './handoff';
 import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
 import type { LibraryStore } from '../library-store/store';
-import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredMix, useStoredPlaylist } from '../library-store/hooks';
 import { useTrackStore } from './library';
 import { useScreenQueries } from '../screenVisibility';
 
@@ -117,10 +117,27 @@ export function useHome(enabled = true) {
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
 }
 
-/** A mix by its id, from Home's Made for you or Jump back in. Under Home's key for refreshes. */
+/** A mix by its id, from Home's Made for you, Jump back in, or the Library. Saved mixes open from the library store. */
 export function useMix(id: string, enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.mix(id), async api => prime(await api.radio.mix(id), mix => mix.tracks), { enabled });
+  const api = useSignedInApi();
+  const store = useLibraryStore();
+  const stored = useStoredMix(id);
+  useScreenQueries(queryKeys.mix(id));
+  const query = useQuery({
+    queryKey: queryKeys.mix(id),
+    queryFn: async () => {
+      const mix = await api!.radio.mix(id);
+      store?.absorbMix(mix);
+      return prime(mix, value => value.tracks);
+    },
+    enabled: Boolean(api) && enabled,
+    initialData: stored,
+    initialDataUpdatedAt: store?.freshAt(),
+  });
+  const tracks = query.data?.tracks;
+  usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
+  return query;
 }
 
 /** The request behind a song's or album's Similar songs mix, shared by its page and by `usePagePrefetch`. */
@@ -223,6 +240,22 @@ export function useLikedTracks(enabled = true) {
   const query = usePagedQuery([...queryKeys.likes(), 'track'],
     async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
   return useStoredPages(query, enabled ? stored : undefined, likedStep);
+}
+
+/** Saved mixes, newest first: mixes the user hearted to keep in their library. */
+export function useLikedMixes(enabled = true) {
+  return usePagedQuery([...queryKeys.likes(), 'mix'],
+    (api, cursor) => api.userdata.likes('mix', { cursor, limit: pageSize }), enabled);
+}
+
+/** Every saved mix, for filtering and finding one by name in the Library. */
+export function useAllLikedMixes(enabled = true) {
+  const list = useLikedMixes(enabled);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  return { ...list, complete: Boolean(list.data) && !hasNextPage };
 }
 
 export function useHistory() {

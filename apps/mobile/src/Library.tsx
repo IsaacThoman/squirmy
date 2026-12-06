@@ -1,12 +1,12 @@
 import { albumPresentation, canFetch, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
-import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
-  libraryMatchLimit, libraryMatchMinLength, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
+  libraryMatchLimit, libraryMatchMinLength, useAllLikedMixes, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
   useLibraryItems, useLibraryList, useLibraryMatches, useServerAlbums,
 } from './data/queries';
 import { useLibraryActions, useLikeFailures } from './data/library';
@@ -37,7 +37,7 @@ import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
   albumCollection, artistCollection, EmptyState, gutter, largeTextScale, likedCollection, matches,
-  OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
+  mixCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
 import { homeEmpty } from './library/homeEmpty';
@@ -186,7 +186,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 
 
 // What the Library shows, chosen from its title. 'Library' is everything.
-const libraryCategories = ['Library', 'Playlists', 'Albums', 'Artists', 'Songs'] as const;
+const libraryCategories = ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'] as const;
 type LibraryCategory = typeof libraryCategories[number];
 const librarySections = [{ options: libraryCategories }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
@@ -227,6 +227,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const [query, setQuery] = useState('');
   const [folderId, setFolderId] = useState<string | null>(null);
   const playlistScope = category === 'Playlists';
+  const mixScope = category === 'Mixes';
   const folders = usePlaylistFolders(playlistScope);
   const currentFolder = folders.data?.find(folder => folder.id === folderId);
   const sort = sortOptions[sortName];
@@ -239,13 +240,14 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // A single character narrows what is loaded. Longer queries search the server's library, or
   // offline what the phone holds of it (`useLocalSearch`), ranked the same way.
   const searching = [...query.trim()].length >= libraryMatchMinLength;
-  const libraryFound = useLibraryMatches(offline || playlistScope ? '' : query);
-  const localFound = useLocalSearch(query, server ? 'all' : 'library', searching && offline && !playlistScope);
-  // Every playlist, so one far down the list is found too.
+  const libraryFound = useLibraryMatches(offline || playlistScope || mixScope ? '' : query);
+  const localFound = useLocalSearch(query, server ? 'all' : 'library', searching && offline && !playlistScope && !mixScope);
+  // Every playlist and saved mix, so one far down the list is found too.
   const playlists = useAllPlaylists((playlistScope || (searching && category === 'Library')) && !server);
+  const likedMixes = useAllLikedMixes((mixScope || (searching && category === 'Library')) && !server);
   // The search finds albums with any file on the server; the Albums list's own membership
   // decides which of them are in the library (`libraryAlbumMatches`). On this server keeps them all.
-  const needsAlbumMembership = !server && !playlistScope && !showSongs && category !== 'Artists';
+  const needsAlbumMembership = !server && !playlistScope && !mixScope && !showSongs && category !== 'Artists';
   const albumIds = useLibraryAlbumIds(searching && needsAlbumMembership);
   // A list that could not be read cannot rule a match out.
   const membership = useMemo(() => albumIds.data ?? (albumIds.isError ? { ids: [], complete: false } : undefined), [albumIds.data, albumIds.isError]);
@@ -254,7 +256,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     : libraryFound.data && shownMatches(libraryFound.data, server ? 'server' : 'library', membership),
   [libraryFound.data, localFound, membership, server]);
   // Offline, the saved list stands for the search: it has its answer already.
-  const active = playlistScope ? playlists : searching && !offline ? libraryFound : library;
+  const active = playlistScope ? playlists : mixScope ? likedMixes : searching && !offline ? libraryFound : library;
 
   // Sorted by year, the year says why an album is where it is.
   const albumSubtitle = useCallback((album: AlbumSummary) => sort === 'year' && album.year ? `${album.artistCredit} · ${album.year}` : album.artistCredit, [sort]);
@@ -267,10 +269,12 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       case 'playlist': return { ...playlistCollection(item.playlist, link), ...pinned };
       case 'album': return { ...albumCollection(item.album, link, albumSubtitle(item.album)), ...pinned };
       case 'artist': return { ...artistCollection(item.artist, link), ...pinned };
+      case 'mix': return { ...mixCollection(item.mix, link), ...pinned };
     }
   }, [albumSubtitle, link]));
   const serverCollection = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link, albumSubtitle(album)), [albumSubtitle, link]));
   const playlistItem = useMadeOnce(useCallback((playlist: PlaylistSummary) => playlistCollection(playlist, link), [link]));
+  const mixItem = useMadeOnce(useCallback((mix: MixSummary) => mixCollection(mix, link), [link]));
   const albumItem = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link), [link]));
   const artistItem = useMadeOnce(useCallback((artist: ArtistSummary) => artistCollection(artist, link), [link]));
   const liked = useMemo(() => likedCollection(link), [link]);
@@ -289,16 +293,25 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
       return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins);
     }
+    if (mixScope) {
+      if (offline && !likedMixes.data) {
+        return allItems.filter(item => item.kind === 'mix' && found(item)).map(collectionDim);
+      }
+      const pins = new Set(allItems.filter(item => item.pinned && item.kind === 'mix').map(item => item.key));
+      return pinnedFirst(likedMixes.items.map(mix => ({ ...mixItem(mix), pinned: pins.has(mix.id) })).filter(found).map(collectionDim), pins);
+    }
     const categoryMatches = (item: Collection) => category === 'Library' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
     if (!searching) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
     const matchingPlaylists = server ? [] : [liked, ...playlists.items.map(playlistItem)].filter(found);
+    const matchingMixes = server ? [] : likedMixes.items.map(mixItem).filter(found);
     return [
       ...matchingPlaylists,
+      ...matchingMixes,
       ...(matched?.albums ?? []).map(albumItem),
       ...(matched?.artists ?? []).map(artistItem),
     ].filter(categoryMatches).map(collectionDim);
-  }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, matched, offline, playlistItem, playlistScope,
-    playlists.data, playlists.items, query, searching, server, showSongs]);
+  }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
+    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
   const tracks = useMemo(() => {
     if (searching) return category === 'Library' || showSongs ? matched?.tracks ?? [] : [];
     if (!showSongs) return [];
@@ -317,7 +330,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
 
   const title = server ? 'On this server' : currentFolder?.name ?? category;
   const scrollToTop = () => list.current?.scrollToTop(false);
-  const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
+  const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
   const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
@@ -368,7 +381,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         <View style={styles.sortRow}>
           {/* Matches from the server come best first, whatever the sort. */}
-          {!playlistScope && !searching && (showSongs
+          {!playlistScope && !mixScope && !searching && (showSongs
             ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
             : server
             ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
@@ -380,8 +393,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           </View>
         </View>
         {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && serverEmpty && <EmptyState {...emptyServer} />}
-        {!playlistScope && category !== 'Library' && !query && active.data && empty && !loadMore
+        {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
+        {mixScope && !query && active.data && empty
+          && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
+        {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
           && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
             description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
         {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
@@ -389,12 +404,12 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           description="Try another search." />}
       </>}
       footer={<>
-        {(!playlistScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <ActivityIndicator style={styles.more} />}
+        {(!playlistScope && !mixScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <ActivityIndicator style={styles.more} />}
         {loadMore && !library.isFetchingNextPage && (library.isFetchNextPageError || (category !== 'Library' && !showSongs)) && <View style={styles.sortRow}>
           <BrowseButton label={library.isFetchNextPageError ? 'Try again' : 'Load more'}
             title={library.isFetchNextPageError ? 'Try again' : 'Load more'} onPress={library.loadMore} />
         </View>}
-        {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
+        {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
     {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />

@@ -1,5 +1,5 @@
 import {
-  LIKED_SONGS_ID, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
+  LIKED_SONGS_ID, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
 /** A UUID-shaped id from a short name, so fixtures read well and still match `Id`. */
@@ -37,6 +37,15 @@ export function playlist(name: string, tracks: readonly TrackSummary[], extra: P
   };
 }
 
+export function mix(name: string, tracks: readonly TrackSummary[], extra: Partial<SyncMix> = {}): SyncMix {
+  return {
+    id: id(name), name: `Mix ${name}`, description: 'Mira Vale', artworks: [], trackCount: tracks.length,
+    durationMs: tracks.length * 4000, generatedAt: '2026-11-30T10:00:00.000Z', seed: null, liked: true,
+    tracks: tracks.map(syncTrackKey),
+    ...extra,
+  };
+}
+
 /** The Library holding `ids`, `pins` (some of them) first and left out of the orders, as the server sends it. */
 export function library(ids: string[], pins: string[] = []): SyncLibrary {
   const listed = ids.filter(one => !pins.includes(one));
@@ -45,13 +54,13 @@ export function library(ids: string[], pins: string[] = []): SyncLibrary {
 }
 
 export function page(extra: Partial<SyncSnapshotPage>): SyncSnapshotPage {
-  return { seq: '10', library: null, albums: [], artists: [], playlists: [], likes: [], tracks: [], nextCursor: null, ...extra };
+  return { seq: '10', library: null, albums: [], artists: [], playlists: [], mixes: [], likes: [], tracks: [], nextCursor: null, ...extra };
 }
 
 export function changes(extra: Partial<SyncChanges>): SyncChanges {
   return {
     seq: '11', resync: false, albums: [], removedAlbums: [], artists: [], removedArtists: [], playlists: [], removedPlaylists: [],
-    tracks: [], likes: [], liked: null, library: null, ...extra,
+    mixes: [], removedMixes: [], tracks: [], likes: [], liked: null, library: null, ...extra,
   };
 }
 

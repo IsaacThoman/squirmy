@@ -1,4 +1,4 @@
-import type { AlbumDetail, ArtistSummary, LibraryItem, LibraryItemsSort, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, ArtistSummary, LibraryItem, LibraryItemsSort, MixDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { LibraryIndex } from './model';
 import type { LibraryStore } from './store';
@@ -36,6 +36,11 @@ export function useStoredArtist(id: string): ArtistSummary | undefined {
 /** A playlist the user can see, from the device. */
 export function useStoredPlaylist(id: string): PlaylistDetail | undefined {
   return useStoreRead(index => (id ? index.playlist(id) : undefined));
+}
+
+/** A saved mix, from the device; undefined unless it is saved in the library. */
+export function useStoredMix(id: string): MixDetail | undefined {
+  return useStoreRead(index => (id ? index.mix(id) : undefined));
 }
 
 /**

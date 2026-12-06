@@ -3,7 +3,7 @@ import { categories, categorySort, categorySorts, countLabel, genreCategory, gen
 
 describe('library categories', () => {
   it('lists the kinds in the phone’s order', () => {
-    expect(categories.map(category => category.title)).toEqual(['All', 'Playlists', 'Albums', 'Artists', 'Songs']);
+    expect(categories.map(category => category.title)).toEqual(['All', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs']);
   });
 
   it('offers Recently played only on All, and no year for songs', () => {
@@ -13,6 +13,7 @@ describe('library categories', () => {
     expect(categorySorts('songs')).toEqual(['Recently added', 'Title', 'Artist']);
     expect(categorySorts('artists')).toEqual([]);
     expect(categorySorts('playlists')).toEqual([]);
+    expect(categorySorts('mixes')).toEqual([]);
     expect(categorySorts('genre:Jazz')).toEqual([]);
   });
 
