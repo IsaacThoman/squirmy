@@ -30,30 +30,31 @@ struct DevicesView: View {
             .padding(.horizontal, 8)
             .id("devices-progress")
           }
-          if let lost = app.disconnectedOutput {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("\(lost.name) disconnected")
-                .font(.footnote.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("devices-disconnected")
-              Button("Play here") {
-                pick(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch), resume: true)
+          VStack(alignment: .leading, spacing: 0) {
+            if let lost = app.disconnectedOutput {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("\(lost.name) disconnected")
+                  .font(.footnote.weight(.semibold))
+                  .fixedSize(horizontal: false, vertical: true)
+                  .accessibilityIdentifier("devices-disconnected")
+                Button("Play here") {
+                  pick(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch), resume: true)
+                }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("devices-play-here")
+                Button("Try again") {
+                  pick(DeviceTarget(id: lost.id, name: lost.name, kind: lost.kind), resume: true)
+                }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("devices-reconnect")
               }
-              .buttonStyle(.glass)
-              .accessibilityIdentifier("devices-play-here")
-              Button("Try again") {
-                pick(DeviceTarget(id: lost.id, name: lost.name, kind: lost.kind), resume: true)
-              }
-              .buttonStyle(.glass)
-              .accessibilityIdentifier("devices-reconnect")
+              .padding(.horizontal, 8)
+              .disabled(moving != nil)
+            } else {
+              CurrentOutputRow(remote: remote, activeId: activeId)
             }
-            .padding(.horizontal, 8)
-            .disabled(moving != nil)
-            .id("devices-top")
-          } else {
-            CurrentOutputRow(remote: remote, activeId: activeId)
-              .id("devices-top")
           }
+          .id("devices-top")
           if let failure {
             VStack(alignment: .leading, spacing: 5) {
               Text(failure.message)
