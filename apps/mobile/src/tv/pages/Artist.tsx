@@ -159,7 +159,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
   artistId: string; items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
   onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
 }) {
-  const { toggleIfCurrent } = usePlaybackActions();
+  const { restartIfCurrent } = usePlaybackActions();
   // On the artist's own page their songs' menus offer neither Go to artist nor Block artist for them.
   const menuOptions = useMemo(() => ({ artist: artistId }), [artistId]);
   const render = useCallback(({ item }: { item: TopRowItem }) => {
@@ -173,8 +173,8 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
         <View style={styles.songColumn}>
           {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
             subtitle={track.album ? track.album.title : track.artistCredit}
-            // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
-            onPress={() => { if (!blocked && !toggleIfCurrent(track.id)) onPlay(item.start + index); }} />)}
+            // The song playing (or paused) restarts from the beginning, as its row does.
+            onPress={() => { if (!blocked && !restartIfCurrent(track.id)) onPlay(item.start + index); }} />)}
         </View>
       </View>;
       case 'all': return <View>
@@ -182,7 +182,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
         <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
       </View>;
     }
-  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
+  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
   return <View style={styles.topRow}>
     <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />

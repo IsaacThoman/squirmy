@@ -8,7 +8,7 @@ export type SongListProps = {
   numbered?: boolean;
   /** Said before each artist, where songs are listed among other kinds of result ("Song"). */
   kind?: string;
-  /** Called with the index of the track in `tracks`. Pressing the current song pauses or resumes it instead. */
+  /** Called with the index of the track in `tracks`. Pressing the current song restarts it instead. */
   onPlay: (index: number) => void;
   /**
    * Called with the index of a song that can't play and has an album, when it is pressed, as
@@ -34,7 +34,7 @@ export type SongListProps = {
   noSwipes?: boolean;
   /**
    * Where the list plays from (what `onPlay` passes as the context). The row of the song
-   * playing from another list starts this one when pressed, rather than pausing it, and offers
+   * playing from another list starts this one when pressed, rather than restarting it, and offers
    * "Continue from here".
    */
   context?: PlaybackContext;
