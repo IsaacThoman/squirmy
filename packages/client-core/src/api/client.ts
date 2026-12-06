@@ -97,6 +97,8 @@ import {
   WebhookDelivery,
   type HomeQuery,
   MixDetail,
+  MixPage,
+  MixSummary,
   Import,
   ImportAlbumList,
   ImportFilesResponse,
@@ -124,6 +126,7 @@ import {
   MatchReviewList,
   type MatchReviewQuery,
   type MovePlaylistItemRequest,
+  type RatingEntityType,
   type RatingRequest,
   Ok,
   PublicShare,
@@ -311,13 +314,13 @@ const DeviceList = page(DeviceInfo)
  * checking each cost a phone about as much as reading the JSON, for a read made once.
  */
 const SyncSnapshotFrame = SyncSnapshotPage.extend({
-  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
+  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), mixes: z.array(z.unknown()).default([]), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
 }).transform((page) => page as SyncSnapshotPage)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
-const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
+const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage, mix: MixPage } as const
 type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
-type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary }
+type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary; mix: MixSummary }
 
 /**
  * Typed client for the native API, one method per route of the architecture's HTTP
@@ -593,7 +596,7 @@ export function createApiClient(options: ApiClientOptions) {
        */
       unlike: (type: LikeEntityType, entityId: string) => send('DELETE', `/me/likes/${type}/${id(entityId)}`, UnlikeResponse),
       /** The user's 1 to 5 stars for a track, album or artist; 0 removes them. */
-      rate: (type: LikeEntityType, entityId: string, rating: number) => send('PUT', `/me/ratings/${type}/${id(entityId)}`, Ok, { rating } satisfies RatingRequest),
+      rate: (type: RatingEntityType, entityId: string, rating: number) => send('PUT', `/me/ratings/${type}/${id(entityId)}`, Ok, { rating } satisfies RatingRequest),
       likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}) =>
         get(`/me/likes/${type}`, likedPages[type] as unknown as z.ZodType<Page<LikedItems[T]>>, query),
       /** Pins an item to the top of the Library's All, on every device; Liked Songs by `LIKED_SONGS_ID`. */

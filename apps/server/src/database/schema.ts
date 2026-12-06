@@ -50,7 +50,8 @@ export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passke
 export type PairingDeviceKind = 'tv' | 'speaker'
 export type AuthChallengeKind = 'two_factor' | 'passkey_register' | 'passkey_login' | 'sso' | 'sso_exchange'
 export type CatalogEntityType = 'artist' | 'album' | 'release' | 'recording'
-export type LikeEntityType = 'recording' | 'album' | 'artist'
+export type LikeEntityType = 'recording' | 'album' | 'artist' | 'mix'
+export type RatingEntityType = 'recording' | 'album' | 'artist'
 export type LibraryRootMode = 'read_only' | 'managed'
 export type MatchStatus = 'pending' | 'matched' | 'review' | 'unmatched'
 /** How a file's links were decided. `request`: the file was delivered for an acquisition request that named them. */
@@ -973,7 +974,7 @@ export const likes = pgTable('likes', {
 /** 1..5 stars. Exists for Subsonic clients. */
 export const ratings = pgTable('ratings', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<LikeEntityType>().notNull(),
+  entityType: text('entity_type').$type<RatingEntityType>().notNull(),
   entityId: uuid('entity_id').notNull(),
   rating: smallint('rating').notNull(),
   updatedAt: updatedAt(),
@@ -1192,13 +1193,13 @@ export const collectionPlays = pgTable('collection_plays', {
 
 /**
  * What each user pinned to the top of the Library's All (`userdata/library-pins.ts`, read by
- * `catalog/library-items.ts`): an album, artist or playlist, or Liked Songs under
+ * `catalog/library-items.ts`): an album, artist, playlist or saved mix, or Liked Songs under
  * `LIKED_SONGS_ID`. A pin shows while its item is in the user's library. Album and artist
  * rows follow merges.
  */
 export const libraryPins = pgTable('library_pins', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked'>().notNull(),
+  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix'>().notNull(),
   entityId: uuid('entity_id').notNull(),
   pinnedAt: at('pinned_at').notNull().defaultNow(),
 }, (t) => [

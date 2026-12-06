@@ -603,7 +603,7 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, props }: {
+function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, props }: {
   item: Collection;
   title: string;
   info: string;
@@ -617,6 +617,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   loadMore: () => void;
   loadingMore: boolean;
   download?: ReturnType<typeof useDownloadControl>;
+  nav?: readonly (AlbumNavProps | false)[];
   props: PageProps;
 }) {
   const styles = useStyles();
@@ -645,6 +646,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
     details={[tracks.length > 0 && { text: songCount(tracks, undefined, complete) }]}
     nav={[
+      ...nav ?? [],
       download?.nav ?? false,
       menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
     ]} download={download?.line} status={playAll?.failed && <FailureLine message={playAllFailure} />}
@@ -1039,11 +1041,15 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
   return <MixScreen mix={useSimilarMix(seed)} props={props} />;
 }
 
-/** A mix made for the user, read-only: Play and Shuffle, and its songs. */
+/** A mix made for the user: Play, Shuffle, its songs, and a heart to save it to the library. */
 function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
-  if (!mix.data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   const data = mix.data;
+  const liked = useLiked('mix', data?.id, data?.liked);
+  const likeFailure = useLikeFailure('mix', data?.id);
+  const { setLiked } = useLibraryActions();
+  if (!data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
   return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}
+    nav={[{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
     empty={emptyMix} props={props} />;
 }
