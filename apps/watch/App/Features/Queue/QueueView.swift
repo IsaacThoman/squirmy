@@ -242,22 +242,21 @@ struct QueueOutputRow: View {
         Image(systemName: symbol)
           .font(.system(size: 15, weight: .semibold))
           .foregroundStyle(remote == nil ? .white : app.playerPalette.tint)
-          .frame(width: 22)
+          .frame(width: ScreenSize.isCompact ? 18 : 22)
         VStack(alignment: .leading, spacing: 0) {
           Text(state)
             .font(.caption2)
             .foregroundStyle(app.playerPalette.secondary)
-          Text(name)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white)
-            .lineLimit(2)
+          Text(name).lineLimit(2)
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(.white)
         }
         Spacer(minLength: 2)
         Image(systemName: "chevron.right")
           .font(.system(size: 11, weight: .bold))
           .foregroundStyle(.white.opacity(0.5))
       }
-      .padding(.horizontal, 12)
+      .padding(.horizontal, ScreenSize.isCompact ? 9 : 12)
       .padding(.vertical, 6)
       .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
       .background(CoverPlatter(), in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
@@ -387,8 +386,8 @@ struct QueueRow: View {
 
   var body: some View {
     let playable = summary.map { app.canPlay($0) } ?? entry.isPlayable
-    // At accessibility sizes a title wraps rather than losing its middle.
-    let lines = typeSize.isAccessibilitySize ? 3 : 1
+    // A long title takes a second line (a third at accessibility sizes) rather than losing letters.
+    let lines = typeSize.isAccessibilitySize ? 3 : 2
     let gray = !playable || entry.state == .failed
     HStack(spacing: 8) {
       CoverView(artwork: summary?.album?.artwork, points: 32, cornerRadius: Theme.thumbRadius, faded: gray)
@@ -406,7 +405,6 @@ struct QueueRow: View {
             Text(summary.title)
               .font(.system(.body, weight: current ? .semibold : .regular))
               .lineLimit(lines)
-              .truncationMode(lines == 1 ? .middle : .tail)
               .layoutPriority(1)
             if summary.explicit == true { ExplicitBadge(color: .white.opacity(0.6)) }
           }
@@ -414,7 +412,7 @@ struct QueueRow: View {
           Text(summary.artistCredit)
             .font(.footnote)
             .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : app.playerPalette.secondary)
-            .lineLimit(lines)
+            .lineLimit(lines - 1)
         }
       } else {
         VStack(alignment: .leading, spacing: 5) {

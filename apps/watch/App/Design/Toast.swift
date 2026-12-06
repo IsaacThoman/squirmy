@@ -25,7 +25,7 @@ struct ToastOverlay: View {
       }
     }
     .padding(edge == .top ? .top : .bottom, 2)
-    .padding(.horizontal, 6)
+    .padding(.horizontal, ScreenSize.isCompact ? 3 : 6)
     .animation(Motion.arrive(reduceMotion), value: shown)
     .onChange(of: app.notice, initial: true) { _, notice in
       guard let notice else { return }
@@ -100,8 +100,9 @@ struct ToastPill: View {
     }
     .font(.system(.footnote, weight: .semibold))
     .foregroundStyle(.white)
-    .padding(.leading, 14)
-    .padding(.trailing, notice.action == nil ? 14 : 6)
+    // Tighter on the small watches, where a short message then stays on one line.
+    .padding(.leading, ScreenSize.isCompact ? 10 : 14)
+    .padding(.trailing, notice.action == nil ? (ScreenSize.isCompact ? 10 : 14) : 6)
     .padding(.vertical, notice.action == nil ? 10 : 6)
     // A capsule on one line, a rounded card when the message wraps.
     .glassEffect(.regular.tint(.black.opacity(0.5)), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
