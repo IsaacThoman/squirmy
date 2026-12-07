@@ -3,10 +3,12 @@ import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
+import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen } from './frontScreen';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
@@ -131,7 +133,16 @@ export function PageRoute({ tab, page }: { tab: Tab; page: Page }) {
   const props = useBrowseProps(tab);
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  // Android: opened from a tile, the page grows out of its cover (`ZoomLink`); the native
+  // transition finds the page and its `ZoomTarget` by this key. iOS zooms on its own.
+  const [zoom] = useState(() => Platform.OS === 'android' ? takeZoom(pageHref(tab, page, id)) : null);
   const Screen = pages[page];
-  return <InFront><Screen key={id} id={id} onBack={() => router.back()} {...props} /></InFront>;
+  const screen = <Screen key={id} id={id} onBack={() => router.back()} {...props} />;
+  if (!zoom) return <InFront>{screen}</InFront>;
+  return <InFront><ZoomPageContext value={zoom}>
+    <View nativeID={zoomPageId(zoom)} collapsable={false} style={styles.page}>{screen}</View>
+  </ZoomPageContext></InFront>;
 }
+
+const styles = StyleSheet.create({ page: { flex: 1 } });
 

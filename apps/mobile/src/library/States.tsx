@@ -24,7 +24,7 @@ export function EmptyState({ icon, title, description, action, actions = action 
     <View style={[styles.emptyIcon, { backgroundColor: colors.secondaryContainer }]}>
       <Icon name={icon} size={32} color={colors.onSecondaryContainer} />
     </View>
-    <Text variant="headlineSmall" maxFontSizeMultiplier={displayFontScale} style={styles.center}>{title}</Text>
+    <Text variant="headlineSmallEmphasized" maxFontSizeMultiplier={displayFontScale} style={styles.center}>{title}</Text>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.center}>{description}</Text>
     {actions.length > 0 && <View style={styles.emptyAction}>{actions.map(item => item.busy
       ? <LoadingIndicator key={item.title} size={40} accessibilityLabel={`${item.title}…`} />

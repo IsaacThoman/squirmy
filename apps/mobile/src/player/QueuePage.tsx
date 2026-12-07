@@ -490,7 +490,7 @@ const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: 
     <View style={[styles.emptyIcon, { backgroundColor: colors.secondaryContainer }]}>
       <Icon name="music.note.list" size={28} color={colors.onSecondaryContainer} />
     </View>
-    <Text variant="titleMedium" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
+    <Text variant="titleMediumEmphasized" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={3} style={styles.emptyText}>
       {autoplay ? 'Songs you add to the queue appear here.' : 'Songs you add to the queue appear here. Turn on Autoplay to keep the music going.'}
     </Text>
@@ -769,12 +769,12 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
     <View style={[styles.rowSong, unavailable && styles.unavailable]}>
       {/* Until its song arrives, a tonal square holds the cover's place. */}
       {track
-        ? <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} style={{ backgroundColor: colors.surfaceContainerHighest }} />
+        ? <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} style={{ backgroundColor: track.album?.artwork?.color ?? colors.surfaceContainerHighest }} />
         : <View style={[styles.coverPlaceholder, { backgroundColor: colors.surfaceContainerHighest }]}>
           <Icon name="music.note" size={20} color={colors.onSurfaceVariant} />
         </View>}
       <View style={styles.rowCopy}>
-        <Text variant="bodyLarge" numberOfLines={1} color={pending ? colors.onSurfaceVariant : colors.onSurface}>{title}</Text>
+        <Text variant="bodyLargeEmphasized" numberOfLines={1} color={pending ? colors.onSurfaceVariant : colors.onSurface}>{title}</Text>
         {detail ? <Text variant="bodyMedium" numberOfLines={1} color={colors.onSurfaceVariant}>{detail}</Text> : null}
       </View>
     </View>

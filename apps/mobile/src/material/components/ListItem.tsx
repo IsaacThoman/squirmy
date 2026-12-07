@@ -5,7 +5,7 @@ import { Cover, Icon } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Colors } from '../MaterialTheme';
 import { withAlpha } from '../scheme';
-import { list, shape, state, type as typeScale } from '../tokens';
+import { list, listPressDelay, shape, state, type as typeScale } from '../tokens';
 
 export type ListLeading =
   | { icon: string; color?: string }
@@ -84,6 +84,7 @@ export const ListItem = memo(function ListItem({
           onLongPress(event);
         })}
         disabled={disabled}
+        unstable_pressDelay={listPressDelay}
         android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}

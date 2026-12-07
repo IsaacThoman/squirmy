@@ -74,8 +74,11 @@ export function LibraryList({ handle, mode, items, songs: songProps, showSongHea
         id: String(column), title: item.title, subtitle: item.subtitle, size,
         cover: <CollectionCover item={item} size={size} radius={item.round ? size / 2 : shape.medium} />, href: item.href, preview: item.preview, dim: item.dim, pinned: item.pinned, actions: collectionActions(item),
       }))} />;
-      case 'row': return <CollectionRow title={row.item.title} subtitle={row.item.subtitle} size={56} dim={row.item.dim} pinned={row.item.pinned}
-        cover={<CollectionCover item={row.item} size={56} radius={row.item.round ? 28 : shape.small} />} href={row.item.href} preview={row.item.preview} actions={collectionActions(row.item)} />;
+      // Placed as a song row is: the row pads its own cover in, as a song row does.
+      case 'row': return <View style={styles.songs}>
+        <CollectionRow title={row.item.title} subtitle={row.item.subtitle} size={56} dim={row.item.dim} pinned={row.item.pinned}
+          cover={<CollectionCover item={row.item} size={56} radius={row.item.round ? 28 : shape.small} />} href={row.item.href} preview={row.item.preview} actions={collectionActions(row.item)} />
+      </View>;
     }
   }, [collectionActions, renderSong, size]);
 

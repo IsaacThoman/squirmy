@@ -54,7 +54,7 @@ function ShareLinkDialog({ request }: { request: ShareLinkRequest }) {
     <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(colors.scrim, 0.32) }]} accessibilityLabel="Close" onPress={dismiss} />
     <View pointerEvents="box-none" style={[styles.center, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
       <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.surfaceContainerHigh, width: Math.min(560, Math.max(280, window.width - 48)) }]}>
-        <Text variant="headlineSmall" accessibilityRole="header" style={styles.inset}>{`Share “${request.title}”`}</Text>
+        <Text variant="headlineSmallEmphasized" accessibilityRole="header" style={styles.inset}>{`Share “${request.title}”`}</Text>
         <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
           <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.inset}>{shareLinkMessage}</Text>
           <View accessibilityRole="radiogroup" accessibilityLabel="How long the link works">
