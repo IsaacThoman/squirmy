@@ -5,7 +5,7 @@ import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
 import { BrandMark } from './BrandMark';
 import { displayFontScale } from './fontScale';
 import {
-  Button, ChoiceDialog, IconButton, Slider, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
+  Button, ChoiceDialog, IconButton, ShownPageScheme, Slider, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
 } from './material';
 import { Cover, Icon } from './ui';
 
@@ -59,6 +59,21 @@ export type SheetPickerRowProps<T extends string | number> = {
  * ends something, and a filled button for the sheet's one action. The API is the iOS sheets'
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
+
+/**
+ * A sheet route in the scheme of what it was opened from: Now Playing while it is open (the
+ * device picker, Listen together), else the cover-coloured page on screen, else the app's
+ * (`ShownPageScheme`). The sheet's own window is filled in the app's colours by the stack, so
+ * its content paints the sheet's container in the scheme it takes.
+ */
+export function SheetScheme({ children }: { children: ReactNode }) {
+  return <ShownPageScheme sheet><SchemeFill>{children}</SchemeFill></ShownPageScheme>;
+}
+
+function SchemeFill({ children }: { children: ReactNode }) {
+  const colors = useM3Colors();
+  return <View style={{ backgroundColor: colors.surfaceContainerLow }}>{children}</View>;
+}
 
 /**
  * The handle and title; content taller than the screen scrolls under them. The

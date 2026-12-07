@@ -13,13 +13,13 @@ import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
   appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, MaterialShape, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
-  useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type M3Colors, type PageMesh,
+  tileColor, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
 } from '../material';
 import { ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
 import { sentenceCase } from '../dialogButtons';
 import { usePlaybackActions } from '../playback';
-import { Icon } from '../ui';
+import { Cover, Icon } from '../ui';
 import { unavailableOpacity } from '../theme';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
@@ -144,7 +144,7 @@ function DetailPageContent({
 }: DetailProps) {
   const colors = useM3Colors();
   const mesh = usePageMesh(backdrop);
-  const tint = heroTint(colors, mesh, useM3Scheme().dark);
+  const tint = heroTint(mesh);
   // The navigation bar and the mini-player take the page's colours while it shows.
   usePageScheme(backdrop);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
@@ -298,12 +298,12 @@ function PageBackdrop({ mesh }: { mesh: Mesh }) {
 }
 
 /**
- * An artist's page is one even tint, which the picture's foot fades into: the mesh's top, half
- * over the surface in light (a photo's colours are louder than an album's, and a page of them
- * shouts) and mostly itself in dark, where the tone keeps it quiet.
+ * An artist's page is one even tint, which the picture's foot fades into: the mesh's top, a quiet
+ * surface in the picture's hue (`pageMesh` keeps it near-neutral; a photo's colours at full
+ * chroma made a page one flat cyan or violet slab).
  */
-function heroTint(colors: M3Colors, mesh: PageMesh, dark: boolean): string {
-  return mix(colors.surface, mesh.top, dark ? 0.8 : 0.5);
+function heroTint(mesh: PageMesh): string {
+  return mesh.top;
 }
 
 /**
@@ -520,9 +520,25 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * A titled grid of tiles (a genre's albums, one heading of a discography) under a medium
  * flexible app bar whose big title scrolls away into the bar.
  */
-export function CollectionGridPage({ title, detail, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: {
+export function CollectionGridPage(props: CollectionGridProps) {
+  return props.genre === undefined ? <GridPage {...props} />
+    : <ContentScheme artwork={props.genre}><GenreScheme artwork={props.genre} /><GridPage {...props} /></ContentScheme>;
+}
+
+/** While a genre's page is on screen, the chrome takes its cover's scheme, as a collection's page does. */
+function GenreScheme({ artwork }: { artwork: Artwork | null }) {
+  usePageScheme(artwork);
+  return null;
+}
+
+type CollectionGridProps = {
   title: string;
   detail?: string;
+  /**
+   * A genre's page: its cover (null while there is none), whose scheme the page takes, headed
+   * by the genre's card from Search grown large (`GenreHero`), which the card zooms into.
+   */
+  genre?: Artwork | null;
   sections: readonly GridSection<Collection>[];
   header?: ReactNode;
   footer?: ReactNode;
@@ -530,7 +546,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
   onEndReached?: () => void;
   loadingMore?: boolean;
   bottomInset: number;
-}) {
+};
+
+function GridPage({ title, detail, genre, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: CollectionGridProps) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
@@ -556,16 +574,41 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
       showsVerticalScrollIndicator={false}
       onEndReached={onEndReached} onEndReachedThreshold={1.5}
       ListHeaderComponent={<>
-        <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
-          {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
-          <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
-        </View>
+        {genre !== undefined ? <GenreHero title={title} artwork={genre} width={width - gutter * 2} />
+          : <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
+            {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
+            <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
+          </View>}
         {header}
       </>}
       ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <View style={styles.more}><LoadingIndicator size={40} /></View>}</> : undefined} />
-    <TopAppBar title={title} variant="medium" scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-      trailing={<OfflineMark />} />
+    {/* Under a genre's card, the bar's title shows once the card's has gone under it. */}
+    <TopAppBar title={title} variant={genre !== undefined ? 'small' : 'medium'} collapseAt={genre !== undefined ? genreHeroHeight - 40 : undefined}
+      scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark />} />
   </View>;
+}
+
+const genreHeroHeight = 184;
+
+/**
+ * The head of a genre's page: its card from Search grown large, in the same colour (`tileColor`,
+ * the cover's dominant colour at full chroma, deep enough for white text in light and dark),
+ * with the genre's name in white and its cover tucked into the corner. The card zooms into it
+ * (`ZoomTarget`), so the colour carries from Search into the page and back.
+ */
+function GenreHero({ title, artwork, width }: { title: string; artwork: Artwork | null; width: number }) {
+  const { dark } = useM3Scheme();
+  const { fontScale } = useWindowDimensions();
+  const cover = Math.round(Math.min(width * 0.42, 160));
+  return <ZoomTarget style={[styles.genreHero, {
+    minHeight: genreHeroHeight + 40 * (Math.min(fontScale, 2) - 1), backgroundColor: tileColor(artwork?.thumbhash, artwork?.color, dark),
+  }]}>
+    <View pointerEvents="none" style={[styles.genreHeroCover, { bottom: -cover * 0.22, right: -cover * 0.08 }]}>
+      <Cover artwork={artwork} size={cover} radius={shape.medium} />
+    </View>
+    <Text variant="displaySmallEmphasized" color="#FFFFFF" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
+      style={{ maxWidth: width - cover * 0.8 - 40 }}>{title}</Text>
+  </ZoomTarget>;
 }
 
 /** Beside More under a biography: where the whole of it comes from. */
@@ -638,6 +681,8 @@ const styles = StyleSheet.create({
   blockedButton: { alignSelf: 'flex-start', marginTop: 4 },
   gridBody: { paddingHorizontal: gutter },
   gridTitle: { justifyContent: 'flex-end', paddingBottom: 16, gap: 2 },
+  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 8, borderRadius: shape.extraLarge, overflow: 'hidden' },
+  genreHeroCover: { position: 'absolute', transform: [{ rotate: '19deg' }] },
   gridHeading: { paddingHorizontal: 0 },
   gridHeadingAfter: { marginTop: 10 },
   more: { alignItems: 'center', marginVertical: 20 },

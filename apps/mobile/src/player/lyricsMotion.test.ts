@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blurReach, lineLook } from './lyrics';
-import { followedLook, lookIndex, lookTable, unsungScale, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
+import { followedLook, lookIndex, lookTable, sharpAhead, unsungScale, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
 
 describe('wordFadeMs', () => {
   const words = [{ startMs: 1000, endMs: 1300 }, { startMs: 1400, endMs: 1400 }, { startMs: 1450 }, { startMs: 3000 }];
@@ -56,9 +56,13 @@ describe('lookTable', () => {
 describe('followedLook', () => {
   const look = (distance: number) => followedLook(distance, { blur: true, reach: blurReach });
 
-  it('leaves the sung line bright and sharp, and the next one sharp and readable', () => {
+  it('leaves the sung line bright and sharp, and the next two sharp and readable', () => {
     expect(look(0)).toEqual({ opacity: 1, blur: 0 });
     expect(look(1)).toEqual(upcoming);
+    expect(sharpAhead).toBe(2);
+    expect(look(2).blur).toBe(0);
+    expect(look(2).opacity).toBeGreaterThanOrEqual(0.5);
+    expect(look(3).blur).toBeGreaterThan(0);
   });
 
   it('dims and blurs lines in steps as they get farther away, the sung ones sooner', () => {
