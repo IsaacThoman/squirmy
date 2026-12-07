@@ -15,6 +15,7 @@ import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
 import { materialGalleryEnabled } from '../src/dev/gallery';
 import { MaterialThemeProvider } from '../src/material/MaterialTheme';
+import { ShareLinkDialogHost } from '../src/library/ShareLinkDialog';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
 import { PlaybackProvider } from '../src/playback';
@@ -92,6 +93,9 @@ function Routes() {
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const sheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  // The song sheets draw a Compose bottom sheet on Android (src/library/TrackSheets.tsx), which
+  // opens in its own window: above Now Playing, with its drag, scrim and predictive back.
+  const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
@@ -113,16 +117,16 @@ function Routes() {
         <Stack.Screen name="(tabs)" options={authOptions} />
         <Stack.Screen name="devices" options={sheet} />
         <Stack.Screen name="listen-together" options={sheet} />
-        <Stack.Screen name="track-actions" options={sheet} />
-        <Stack.Screen name="track-info" options={sheet} />
-        <Stack.Screen name="track-credits" options={sheet} />
-        <Stack.Screen name="add-to-playlist" options={sheet} />
+        <Stack.Screen name="track-actions" options={trackSheet} />
+        <Stack.Screen name="track-info" options={trackSheet} />
+        <Stack.Screen name="track-credits" options={trackSheet} />
+        <Stack.Screen name="add-to-playlist" options={trackSheet} />
         <Stack.Screen name="account" options={sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="downloads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="your-uploads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="name-playlist" options={sheet} />
+        <Stack.Screen name="name-playlist" options={trackSheet} />
         <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Protected guard={__DEV__}>
@@ -135,6 +139,7 @@ function Routes() {
       </Stack.Protected>
     </Stack>
     {signedIn && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
+    {signedIn && <ShareLinkDialogHost />}
   </>;
 }
 
@@ -145,4 +150,15 @@ const sheetOptions = {
   sheetAllowedDetents: 'fitToContents',
   sheetGrabberVisible: true,
   sheetCornerRadius: 34,
+} as const;
+
+/**
+ * A route whose screen only hosts a sheet in its own window: it shows nothing itself and leaves
+ * the screen beneath it attached (react-native-screens keeps the screen under a transparent
+ * modal), so neither appears nor goes with an animation of its own.
+ */
+const composeSheetHost = {
+  presentation: 'transparentModal',
+  animation: 'none',
+  contentStyle: { backgroundColor: 'transparent' },
 } as const;
