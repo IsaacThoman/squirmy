@@ -184,7 +184,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     const unresolved = notReady.filter((id) => !working.has(id))
     // A track that already has another file on disk (e.g. Dolby Atmos) falls back to playing it
     // instead of failing when a default stereo fetch could not supply a stereo copy.
-    const existingFallback = unresolved.length > 0 ? await ownedRecordings(unresolved, null) : new Set<string>()
+    const existingFallback = await ownedRecordings(unresolved, null, { executor: tx })
     const readyWithFallback = [...ready, ...unresolved.filter((id) => existingFallback.has(id))]
     const failed = unresolved.filter((id) => !existingFallback.has(id))
     const cause = health.outage || ending.outage ? 'outage' : ending.cause

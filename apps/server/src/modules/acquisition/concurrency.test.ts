@@ -12,6 +12,7 @@ import { resetConfig } from '../../config.js'
 import { closeDb, db, poolSize } from '../../database/client.js'
 import { acquisitionJobs, imports } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -21,7 +22,7 @@ import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { acquisitionModule } from './index.js'
-import { configureAcquisition } from './jobs.js'
+import { configureAcquisition, finishJob } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { createProvider } from './providers.js'
 
@@ -53,6 +54,7 @@ describe.each([
   let app: FastifyInstance
   let mock: MockProvider
   let rootDir = ''
+  let providerId: string
 
   beforeAll(async () => {
     process.env.SQUIRMY_DB_POOL_SIZE = String(pool)
@@ -73,7 +75,8 @@ describe.each([
     await updateAcquisitionPolicy({ deliveryBaseUrl: url })
     // More slots than the pool has connections, so every delivery imports at once.
     mock = createMockProvider({ secret, maxConcurrent: 8, onError: () => {} })
-    await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret, enabled: true, priority: 0 })
+    const provider = await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret, enabled: true, priority: 0 })
+    providerId = provider.id
   }, 60_000)
 
   afterAll(async () => {
@@ -102,4 +105,19 @@ describe.each([
     const done = await db.select({ status: imports.status }).from(imports).where(inArray(imports.acquisitionJobId, ids))
     expect(done.map((row) => row.status)).toEqual(ids.map(() => 'completed'))
   }, 60_000)
+
+  it('finishes simultaneous provider failures when each connection is needed by a transaction', async () => {
+    const album = await createAlbum({ tracks: Array.from({ length: pool }, (_, index) => ({ title: `Failed ${index + 1}` })) })
+    const pending = album.tracks.map(({ recordingId }) => ({
+      id: newId(), providerId, recordingId, recordingIds: [recordingId], idempotencyKey: `recording:${recordingId}`,
+    }))
+    await db.insert(acquisitionJobs).values(pending)
+
+    // The first finisher holds the provider lock while the others wait for it. All pool
+    // connections can be occupied, so the ownership fallback must use the same transaction.
+    const failed = await Promise.all(pending.map(({ id, recordingId }) => finishJob(id, {
+      status: 'failed', providerFailure: 'Provider unavailable', missed: [recordingId],
+    })))
+    expect(failed).toEqual(pending.map(({ id }) => expect.objectContaining({ id, status: 'failed', completedAt: expect.any(Date) })))
+  }, 10_000)
 })

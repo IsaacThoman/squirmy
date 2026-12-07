@@ -1,19 +1,23 @@
 /** The catalog facts acquisition needs: ownership after merges, and an album's track list. */
 import type { AudioTier, ProviderAlbumQuery } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { canonicalRelease, recordingOwned } from '../catalog/availability.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { tierMatchesFile, tierOf } from '../catalog/versions.js'
 
 /** Of the given recording ids, those whose recording (after merges) has a present file. */
-export async function ownedRecordings(ids: readonly string[], tier?: AudioTier | null, { stereoOnly = false } = {}): Promise<Set<string>> {
+export async function ownedRecordings(
+  ids: readonly string[],
+  tier?: AudioTier | null,
+  { stereoOnly = false, executor = db }: { stereoOnly?: boolean; executor?: Executor } = {},
+): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
-  const resolved = await resolveMerged('recordings', ids)
+  const resolved = await resolveMerged('recordings', ids, executor)
   const targets = [...new Set(resolved.values())]
   if (targets.length === 0) return new Set()
-  const rows = await db.execute<{ id: string }>(sql`
+  const rows = await executor.execute<{ id: string }>(sql`
     select distinct f.recording_id as id from media_files f where f.recording_id = any(${uuidArray(targets)}) and f.missing_since is null
       ${tier ? sql`and ${tierMatchesFile('f', tier)}` : stereoOnly ? sql`and coalesce(f.channels, 2) <= 2` : sql``}`)
   const owned = new Set(rows.map((row) => row.id))
