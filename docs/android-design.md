@@ -57,7 +57,7 @@ Predictive back is on (`android.predictiveBackGestureEnabled`), and back closes 
 4. Library and Search go back to Home.
 5. At Home's root `AppBackPolicy` turns React Native's own back callback off, so Android shows its back-to-home preview and leaves the app.
 
-The account sheet replaces itself with Settings, Downloads or Your uploads rather than pushing them, so back from those pages reveals the app, not the sheet.
+The account sheet replaces itself with Settings, Downloads, Your uploads or the Sign in a TV sheet rather than pushing them, so back from those reveals the app, not the account sheet.
 
 ## Now Playing
 
