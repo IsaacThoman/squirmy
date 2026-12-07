@@ -203,8 +203,10 @@ function DetailPageContent({
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
   </>;
 
-  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    {hero ? <View style={[StyleSheet.absoluteFill, { backgroundColor: heroTint(colors) }]} /> : <PageBackdrop />}
+  // The page's colour is its first layer, not one more full-screen fill over the surface: an
+  // artist's tint, or the opaque backdrop.
+  return <View style={[styles.page, hero && { backgroundColor: heroTint(colors) }]}>
+    {hero ? null : <PageBackdrop />}
     {songs ? (
       <SongListPage sections={started ? songs.sections : withoutRows(songs.sections)} header={header} footer={started && songs.footer}
         rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
@@ -227,13 +229,19 @@ function DetailPageContent({
 /**
  * The cover's colours behind the whole page, fixed while it scrolls: `primaryContainer` at the
  * top, still a tint of it at the bottom, so the page never fades to plain surface as iOS's
- * artwork backdrop does not. One gradient, drawn once (it does not move with the list).
+ * artwork backdrop does not. Its colours are mixed over the surface, so it is opaque and is the
+ * page's background.
+ *
+ * A view that stays put is still redrawn on every frame of a scroll over it, so a gradient across
+ * the screen would be shaded again each frame (about a quarter more raster work per frame of a
+ * fling, measured on a software-rendered emulator). Drawn once into a hardware layer, each frame
+ * only copies that texture.
  */
 function PageBackdrop() {
   const colors = useM3Colors();
   const primary = pageTone(colors, colors.primaryContainer);
-  return <LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill} locations={[0, 0.42, 1]}
-    colors={[withAlpha(primary, 0.92), withAlpha(primary, 0.4), withAlpha(pageTone(colors, colors.secondaryContainer), 0.3)]} />;
+  return <LinearGradient pointerEvents="none" renderToHardwareTextureAndroid style={StyleSheet.absoluteFill} locations={[0, 0.42, 1]}
+    colors={[mix(colors.surface, primary, 0.92), mix(colors.surface, primary, 0.4), mix(colors.surface, pageTone(colors, colors.secondaryContainer), 0.3)]} />;
 }
 
 /** An artist's page is one even tint of the picture's colours, which the picture's foot fades into. */
