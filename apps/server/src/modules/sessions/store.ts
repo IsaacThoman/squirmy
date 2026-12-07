@@ -85,6 +85,13 @@ export type SessionRecord = {
    * passed on only while it is about the current entry on the active device.
    */
   signal: SignalPath | null
+  /**
+   * Current entry that moved from `preparing` to `ready` and has not yet been reported
+   * playing by the active device (or sought). Until then, the active device cannot have
+   * played through it while away, so going offline freezes it at 0 and returning does not
+   * advance the clock past time spent disconnected.
+   */
+  unconfirmedReadyEntryId: string | null
   persistTimer: ReturnType<typeof setTimeout> | null
   /** The last write, so writes of one session never overtake each other. */
   writing: Promise<void>
@@ -163,6 +170,7 @@ function newRecord(userId: string, deviceId: string | null, fields: Pick<Session
     picked: null,
     undo: [],
     signal: null,
+    unconfirmedReadyEntryId: null,
     persistTimer: null,
     writing: Promise.resolve(),
     lastSeenAt: 0,
