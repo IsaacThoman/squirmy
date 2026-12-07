@@ -10,6 +10,8 @@ import { withAlpha } from '../scheme';
 import { elevation, gutter, motion, shape, state } from '../tokens';
 import { BottomSheet, type ModalBottomSheetRef } from './Compose';
 import { ListItem } from './ListItem';
+import { QuickActions } from './QuickActions';
+import { splitQuick } from '../splitQuick';
 import { Text } from './Text';
 
 /**
@@ -17,7 +19,12 @@ import { Text } from './Text';
  * starts a group: an anchored menu draws a divider and the heading (labelLarge,
  * `onSurfaceVariant`) above the entry, as Material's grouped menus do.
  */
-export type MenuEntry = { title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string; onPress: () => void };
+export type MenuEntry = {
+  title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string;
+  /** In a sheet, drawn in the button row at its top (`QuickActions`) rather than as a list item. */
+  quick?: boolean;
+  onPress: () => void;
+};
 
 /**
  * A menu of any length as a modal bottom sheet (Compose's, with the drag handle and predictive
@@ -38,22 +45,25 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
     onClose();
     entry?.onPress();
   };
+  const choose = (entry: MenuEntry) => {
+    const hiding = sheet.current?.hide();
+    if (hiding) hiding.then(() => finish(entry), () => finish(entry));
+    else finish(entry);
+  };
+  const { quick, rest } = splitQuick(entries);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.header}>
       <Text variant="titleMediumEmphasized" numberOfLines={2} accessibilityRole="header">{title}</Text>
       {message ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{message}</Text> : null}
     </View>
+    {quick.length > 0 && <QuickActions actions={quick.map(entry => ({ key: entry.title, title: entry.title, icon: entry.icon ?? 'play.fill', onPress: () => choose(entry) }))} />}
     <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
-      {entries.map(entry => {
+      {rest.map(entry => {
         const tone = entry.destructive ? colors.error : undefined;
         return <ListItem key={`${entry.title}\n${entry.subtitle ?? ''}`} headline={entry.title} supporting={entry.subtitle}
           headlineColor={tone} selected={entry.selected}
           leading={entry.icon ? { icon: entry.icon, color: tone ?? colors.onSurfaceVariant } : undefined}
-          onPress={() => {
-            const hiding = sheet.current?.hide();
-            if (hiding) hiding.then(() => finish(entry), () => finish(entry));
-            else finish(entry);
-          }} />;
+          onPress={() => choose(entry)} />;
       })}
     </ScrollView>
   </BottomSheet>;
