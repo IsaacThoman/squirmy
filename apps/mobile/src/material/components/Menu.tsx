@@ -12,8 +12,12 @@ import { BottomSheet, type ModalBottomSheetRef } from './Compose';
 import { ListItem } from './ListItem';
 import { Text } from './Text';
 
-/** One entry of a menu: `icon` an SF Symbol name; `destructive` draws it in `error`. */
-export type MenuEntry = { title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; onPress: () => void };
+/**
+ * One entry of a menu: `icon` an SF Symbol name; `destructive` draws it in `error`. `heading`
+ * starts a group: an anchored menu draws a divider and the heading (labelLarge,
+ * `onSurfaceVariant`) above the entry, as Material's grouped menus do.
+ */
+export type MenuEntry = { title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string; onPress: () => void };
 
 /**
  * A menu of any length as a modal bottom sheet (Compose's, with the drag handle and predictive
@@ -99,7 +103,9 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   if (!visible || !frame) return null;
   const width = matchAnchorWidth ? Math.max(112, Math.min(frame.width, window.width - gutter)) : 224;
   const below = frame.y + frame.height + 4;
-  const estimated = entries.length * itemHeight + 8;
+  // A titled group adds its divider and heading above its first item.
+  const headingsBefore = (index: number) => entries.slice(0, index).filter(entry => entry.heading).length;
+  const estimated = entries.length * itemHeight + 8 + headingsBefore(entries.length) * headingHeight;
   // Opens down when it fits, else up when it fits there; a list too long for either side (a
   // rule's fields, decades) takes the roomier one and scrolls.
   const roomBelow = window.height - insets.bottom - 8 - below;
@@ -107,6 +113,7 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   const opensUp = estimated > roomBelow && (estimated <= roomAbove || roomAbove > roomBelow);
   const maxHeight = Math.max(itemHeight + 8, opensUp ? roomAbove : roomBelow);
   const selectedIndex = entries.findIndex(entry => entry.selected);
+  const selectedTop = selectedIndex * itemHeight + headingsBefore(selectedIndex + 1) * headingHeight;
   // Start-aligned with the anchor; end-aligned when that would run off the screen.
   const fitsStart = frame.x + width <= window.width - gutter / 2;
   const left = Math.max(gutter / 2, fitsStart ? frame.x : frame.x + frame.width - width);
@@ -116,11 +123,11 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
     <Animated.View style={[styles.menu, { left, width, maxHeight, backgroundColor: colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
       <ScrollView bounces={false} contentContainerStyle={styles.menuItems} onContentSizeChange={(_, height) => {
         // A long list opens scrolled to the current choice.
-        if (selectedIndex > 0 && height > maxHeight) list.current?.scrollTo({ y: Math.max(0, (selectedIndex + 0.5) * itemHeight - maxHeight / 2), animated: false });
+        if (selectedIndex > 0 && height > maxHeight) list.current?.scrollTo({ y: Math.max(0, selectedTop + itemHeight / 2 - maxHeight / 2), animated: false });
       }} ref={list}>
       {entries.map((entry, index) => {
         const tone = entry.destructive ? colors.error : entry.selected ? colors.onTertiaryContainer : colors.onSurface;
-        return <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
+        const item = <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
           accessibilityState={{ selected: entry.selected }}
           android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
           style={[styles.item, entry.selected && { backgroundColor: colors.tertiaryContainer, borderRadius: shape.medium }]}>
@@ -128,6 +135,12 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
           <Text variant="bodyLarge" color={tone} numberOfLines={1} style={styles.itemText}>{entry.title}</Text>
           {entry.selected ? <Icon name="checkmark" size={20} color={colors.onTertiaryContainer} /> : null}
         </Pressable>;
+        if (!entry.heading) return item;
+        return <View key={`${entry.heading}${index}`}>
+          <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
+          <Text variant="labelLarge" color={colors.onSurfaceVariant} accessibilityRole="header" numberOfLines={1} style={styles.heading}>{entry.heading}</Text>
+          {item}
+        </View>;
       })}
       </ScrollView>
     </Animated.View>
@@ -140,6 +153,8 @@ export function MenuAnchor({ anchorRef, children }: { anchorRef: RefObject<ViewT
 }
 
 const itemHeight = 44;
+/** A titled group's divider (1 + 8 margin) and heading (40). */
+const headingHeight = 49;
 
 const styles = StyleSheet.create({
   header: { paddingHorizontal: 24, paddingBottom: 12, gap: 4 },
@@ -148,4 +163,6 @@ const styles = StyleSheet.create({
   menuItems: { paddingVertical: 4, paddingHorizontal: 4 },
   item: { minHeight: itemHeight, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, overflow: 'hidden', borderRadius: shape.extraSmall },
   itemText: { flex: 1 },
+  divider: { height: 1, marginVertical: 4, marginHorizontal: -4 },
+  heading: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12, minHeight: 40, textAlignVertical: 'center' },
 });

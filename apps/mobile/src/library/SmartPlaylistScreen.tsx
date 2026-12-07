@@ -206,10 +206,12 @@ function Field({ label, value, onChange, maxLength, numeric, multiline, supporti
   multiline?: boolean;
   supporting?: string; error?: string | null; notch?: string;
 }) {
+  const colors = useM3Colors();
   const reveal = useContext(RevealContext);
   const box = useRef<ViewRef>(null);
   return <View ref={box} collapsable={false}>
-    <TextField label={label} value={value} onChangeText={onChange} maxLength={maxLength} supporting={supporting} error={error} notch={notch}
+    <TextField label={label} value={value} onChangeText={onChange} maxLength={maxLength} supportingText={error ?? supporting} error={Boolean(error)}
+      background={notch ?? colors.surfaceContainerLow}
       multiline={multiline} keyboardType={numeric ? 'decimal-pad' : 'default'} returnKeyType={multiline ? 'default' : 'done'} onFocus={() => reveal(box.current)} />
   </View>;
 }

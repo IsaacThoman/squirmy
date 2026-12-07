@@ -1,8 +1,8 @@
 import { plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
-import { Fragment, useEffect, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
-import { FlatList, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
 import { closeSheet } from '../closeSheet';
 import { awaitsTrackList } from '../data/albums';
@@ -14,7 +14,7 @@ import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
   BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, SearchBar, SectionHeader, shape, Text,
-  TextField, useM3Colors, type ModalBottomSheetRef,
+  TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
@@ -469,7 +469,7 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
   const [failed, setFailed] = useState<string | null>(null);
   // Made, but the songs not added to it: trying again adds them to this one rather than making another.
   const created = useRef<PlaylistSummary | null>(null);
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const input = useRef<TextFieldHandle>(null);
   // `autoFocus` would run while the field is mounting, before the sheet has put it in its window,
   // and the keyboard would not open. Focus it once the sheet has come up.
   useEffect(() => {
@@ -520,8 +520,9 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
   return <Sheet control={control}>
     <View style={styles.form}>
       <Text variant="headlineSmall" accessibilityRole="header">{mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
-      <TextField label="Playlist name" value={value} onChangeText={setValue} inputRef={input} maxLength={PLAYLIST_NAME_MAX_LENGTH} counter
-        error={failed} editable={!saving} returnKeyType="done" onSubmitEditing={save} />
+      <TextField label="Playlist name" value={value} onChangeText={setValue} ref={input} maxLength={PLAYLIST_NAME_MAX_LENGTH} counter
+        error={Boolean(failed)} supportingText={failed} disabled={saving} returnKeyType="done" onSubmitEditing={save}
+        background={colors.surfaceContainerLow} />
       <View style={styles.actions}>
         {saving ? <CircularProgress progress={null} /> : null}
         <Button variant="text" label="Cancel" onPress={() => control.leave()} />

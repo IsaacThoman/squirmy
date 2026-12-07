@@ -10,7 +10,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, Dialog, gutter, LoadingIndicator, SectionHeader, shape, Text, TopAppBar, useM3Colors, withAlpha,
+  appBar, Button, Card, ContentScheme, gutter, LoadingIndicator, SectionHeader, shape, Text, TopAppBar, useM3Colors, withAlpha,
 } from '../material';
 import { usePlaybackActions } from '../playback';
 import { Icon } from '../ui';
@@ -438,23 +438,6 @@ export function PlaceholderRows({ children }: { children: ReactNode }) {
 
 /** A page with nothing to list, or a step that did not work. */
 export const PageEmptyState = EmptyState;
-
-export type ConfirmRequest = { title: string; message: string; confirm: string; onConfirm: () => void };
-
-/** Asks before something that can't be undone, such as deleting a playlist: Material's dialog. */
-export function useConfirm(): { confirm: (request: ConfirmRequest) => void; dialog: ReactElement | null } {
-  const [request, setRequest] = useState<ConfirmRequest | null>(null);
-  const close = () => setRequest(null);
-  return {
-    confirm: setRequest,
-    dialog: request && <Dialog visible title={request.title} text={request.message} onDismiss={close}
-      dismiss={{ label: 'Cancel', onPress: close }}
-      confirm={{ label: request.confirm, onPress: () => {
-        close();
-        request.onConfirm();
-      } }} />,
-  };
-}
 
 const styles = StyleSheet.create({
   page: { flex: 1, overflow: 'hidden' },

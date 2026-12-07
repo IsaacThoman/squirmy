@@ -1,8 +1,9 @@
 import { ApiError, streamUrl } from '@squirmy/client-core';
 import type { ShareExpiry, ShareKind } from '@squirmy/contracts';
-import { Alert, Platform, Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
+import { showAlert } from '../dialog';
 import { requestShareLink } from './shareLinkRequest';
 
 /** What a public link is made for: an album, a playlist, or a song with the album it is shown from. */
@@ -26,9 +27,9 @@ export function shareLinkFailure(error: unknown): string {
 /**
  * Share from a menu, as web's Share…: asks how long the link should work, makes it on the
  * server, then opens the share sheet with it. The link is shown only there; the server keeps
- * only its hash, and the web app's settings list and revoke it. iOS asks in an alert; Android's
- * alert keeps only three buttons, so it asks in a Material dialog (`ShareLinkDialogHost`),
- * which shows a failure in place to try again.
+ * only its hash, and the web app's settings list and revoke it. iOS asks in the system alert;
+ * Android asks in a Material dialog of its own (`ShareLinkDialogHost`), which lists the choices
+ * and shows a failure in place to try again.
  */
 export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget) {
   const create = async (expiresIn: ShareExpiry) => {
@@ -45,10 +46,10 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget) 
       // iOS shares the title beside the link; elsewhere there is only the message.
       await Share.share(Platform.OS === 'ios' ? { url, message: target.title } : { message: url });
     } catch (error) {
-      Alert.alert('Couldn’t make a share link', shareLinkFailure(error));
+      showAlert('Couldn’t make a share link', shareLinkFailure(error));
     }
   };
-  Alert.alert(
+  showAlert(
     `Share “${target.title}”`,
     shareLinkMessage,
     [...shareExpiryChoices.map(choice => ({ text: choice.label, onPress: () => void make(choice.expiresIn) })), { text: 'Cancel', style: 'cancel' as const }],
@@ -66,6 +67,6 @@ export function useShareItem() {
   const { offline } = useRealtime();
   return (target: ShareLinkTarget, text: string) => {
     if (api && sharing && !offline) return shareLink(api, serverUrl, target);
-    void Share.share({ message: text }).catch(() => Alert.alert('Sharing unavailable'));
+    void Share.share({ message: text }).catch(() => showAlert('Sharing unavailable'));
   };
 }

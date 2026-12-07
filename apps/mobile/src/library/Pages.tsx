@@ -44,7 +44,8 @@ import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from '
 import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled } from './useSettled';
-import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection, useConfirm } from './PageChrome';
+import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
+import { showAlert } from '../dialog';
 
 /** Room between an album's header and its first song. */
 const albumSongsGap = 22;
@@ -420,7 +421,6 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const download = useDownloadActions();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const { confirm, dialog: confirmDialog } = useConfirm();
   const control = useDownloadControl(playlistCollectionId(id), data?.name ?? '',
     loaded?.items.map(item => item.track), () => download.playlist(loaded!));
   const items = data?.items;
@@ -464,14 +464,14 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   };
   if (!data) return <PageFallback query={playlist} what="this playlist" onBack={onBack} />;
   const rename = () => onOpen({ pathname: '/name-playlist', params: { mode: 'rename', id: data.id, name: data.name } });
-  const remove = () => confirm({
-    title: `Delete “${data.name}”?`, message: 'This can’t be undone.', confirm: 'Delete Playlist',
+  const remove = () => showAlert(`Delete “${data.name}”?`, 'This can’t be undone.', [
+    { text: 'Cancel', style: 'cancel' },
     // The page waits for the server, so a refusal is told here, on the playlist still there.
-    onConfirm: () => {
+    { text: 'Delete Playlist', style: 'destructive', onPress: () => {
       setDeleting(true);
       edits.remove(data.id).then(onBack, () => setDeleting(false));
-    },
-  });
+    } },
+  ]);
   // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
   const menu = [
     ...playActions(playable, {
@@ -510,7 +510,6 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
       : <PageEmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
-    {confirmDialog}
   </DetailPage>;
 }
 
