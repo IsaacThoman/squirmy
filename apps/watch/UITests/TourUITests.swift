@@ -212,7 +212,7 @@ final class TourUITests: XCTestCase {
         row.tap()
         pause(2)
         shot("widgets-0")
-        for step in 1...6 {
+        for step in 1...16 {
           XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
           pause(1.2)
           shot("widgets-\(step)")
@@ -236,7 +236,7 @@ final class TourUITests: XCTestCase {
         (all.exists ? all : shortcuts.staticTexts["See All"]).tap()
         pause(2)
         shot("shortcuts-all-0")
-        for step in 1...10 {
+        for step in 1...16 {
           XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
           pause(1)
           shot("shortcuts-all-\(step)")

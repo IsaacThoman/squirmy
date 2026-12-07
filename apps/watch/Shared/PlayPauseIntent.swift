@@ -29,3 +29,24 @@ struct PlayPauseIntent: AudioPlaybackIntent {
     return .result()
   }
 }
+
+/**
+ * The play/pause control's toggle (Control Center, the Smart Stack, the Action button): sets
+ * playing to the value the control shows next, carried out in the app like `PlayPauseIntent`.
+ */
+struct PlayPauseControlIntent: SetValueIntent, AudioPlaybackIntent {
+  static let title: LocalizedStringResource = "Play or Pause Squirmy"
+  static let description = IntentDescription("Plays or pauses what Squirmy plays.")
+  static let isDiscoverable = false
+
+  @Parameter(title: "Playing")
+  var value: Bool
+
+  init() {}
+
+  @MainActor
+  func perform() async throws -> some IntentResult {
+    try await PlayPauseIntent.handler?(value)
+    return .result()
+  }
+}

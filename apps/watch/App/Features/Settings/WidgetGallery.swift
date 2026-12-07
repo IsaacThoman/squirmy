@@ -48,6 +48,15 @@
           family("Corner") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCorner).frame(width: 60, height: 60)
           }
+          Text("Smart Stack suggestion").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+          Text("Offered by itself while music plays, with headphones on or in a workout.").font(.caption2).foregroundStyle(Theme.quiet)
+          NowPlayingWidgetView(entry: cases[0].entry, familyOverride: .accessoryRectangular).frame(width: 172, height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          Text("Control").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+          Text("Control Center and the Action button: plays or pauses.").font(.caption2).foregroundStyle(Theme.quiet)
+          HStack(spacing: 10) {
+            ControlPreview(playing: true)
+            ControlPreview(playing: false)
+          }
           Text("Launcher").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
           HStack {
             LauncherWidgetView(familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
@@ -58,6 +67,23 @@
       }
       .navigationTitle("Widget gallery")
       .accessibilityIdentifier("widgetGallery")
+    }
+
+    /// How Control Center draws the play/pause control (`PlayPauseControl`): its glyph in a circle, lit while on.
+    private struct ControlPreview: View {
+      let playing: Bool
+
+      var body: some View {
+        VStack(spacing: 4) {
+          Image(systemName: playing ? "pause.fill" : "play.fill")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(playing ? Theme.onAccent : .white)
+            .frame(width: 54, height: 54)
+            .background(Circle().fill(playing ? Theme.accent : Color.white.opacity(0.18)))
+          Text(playing ? "Playing" : "Paused").font(.caption2).foregroundStyle(Theme.secondary)
+        }
+        .accessibilityElement(children: .combine)
+      }
     }
 
     private func family<Content: View>(_ name: String, @ViewBuilder content: @escaping (NowPlayingWidgetEntry) -> Content) -> some View {

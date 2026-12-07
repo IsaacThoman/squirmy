@@ -96,6 +96,9 @@ final class NowPlayingPublisher {
       self.reload = nil
       self.lastReload = Date()
       WidgetCenter.shared.reloadAllTimelines()
+      // The Smart Stack's suggestion and the play/pause control follow playing and pausing.
+      for kind in ["SquirmyNowPlaying", "SquirmyNowPlayingSuggestion"] { WidgetCenter.shared.invalidateRelevance(ofKind: kind) }
+      ControlCenter.shared.reloadControls(ofKind: "SquirmyPlayPause")
     }
   }
 }
