@@ -2,8 +2,8 @@ import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, Play
 import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
-import { useAccount, useWantlistEnabled, type Api } from '../account/AccountProvider';
+import { Platform, Share, useWindowDimensions } from 'react-native';
+import { useAccount, useServerUrl, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
@@ -28,6 +28,7 @@ import { useAlbumFormats } from './useAcquireFormats';
 import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
 import { albumActions, albumMixAvailable, playActions } from './albumActions';
+import { artistMenu } from './artistMenu';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
 import { reportQueued } from './queued';
 import { uniqueTracks } from './loadAll';
@@ -526,6 +527,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const liked = useLiked('artist', id, data?.liked);
   const placeholder = artist.isPlaceholderData;
   const blocked = Boolean(data?.blocked) || isArtistBlocked(id, viewer);
+  const serverUrl = useServerUrl();
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
   const top = data.topTracks;
   const context: PlaybackContext = { type: 'artist', id: data.id, title: data.name };
@@ -536,18 +538,20 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   };
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
   const playable = !blocked && (top.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
-  const moreMenu = !offline ? [
-    ...!placeholder && playable ? [{
-      title: 'Similar songs',
-      icon: 'waveform',
-      onPress: () => onOpen(link('songs', similarSongsId('artist', data.id))),
-    }] : [],
-    {
-      title: blocked ? 'Unblock artist' : 'Block artist',
-      icon: 'nosign',
-      onPress: toggleBlocked,
+  const moreMenu = artistMenu({ android: Platform.OS === 'android', offline, placeholder, blocked, playable, topSongs: top.length }, {
+    play: shuffle => play(shuffle),
+    enqueue: placement => {
+      actions.enqueue(top, placement);
+      reportQueued(data.name, placement);
     },
-  ] : [];
+    similarSongs: () => onOpen(link('songs', similarSongsId('artist', data.id))),
+    // Artists have no share link of their own: the system's share sheet with the artist's page on the server's web app.
+    share: () => {
+      tapFeedback();
+      void Share.share({ message: `${data.name}\n${serverUrl}/artist/${encodeURIComponent(data.id)}` });
+    },
+    toggleBlocked,
+  });
 
   const releases = placeholder ? null : releaseSummary(data);
   // The disambiguation ("60s band from the UK") tells same-name artists apart, as on web.
