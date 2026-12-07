@@ -30,12 +30,16 @@ final class ServerDiscovery {
   func start() {
     guard browser == nil else { return }
     let browser = NWBrowser(for: .bonjour(type: "_squirmy._tcp", domain: "local."), using: .tcp)
-    browser.browseResultsChangedHandler = { [weak self] results, _ in
+    browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
       let names = results.compactMap { result -> String? in
         if case let .service(name, _, _, _) = result.endpoint { return name }
         return nil
       }
-      Task { @MainActor in self?.found(names) }
+      Task { @MainActor in
+        // Results that come in after `stop` (or from a browser since replaced) list nothing.
+        guard let self, let browser, self.browser === browser else { return }
+        self.found(names)
+      }
     }
     browser.start(queue: .main)
     self.browser = browser
