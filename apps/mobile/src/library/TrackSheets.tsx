@@ -1,5 +1,6 @@
 import { plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -13,8 +14,8 @@ import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
-  BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, SearchBar, SectionHeader, shape, Text,
-  TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
+  BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
+  Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
@@ -26,7 +27,9 @@ import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction, type TrackActionId } from './trackActions';
+import { songQuickRow, songQuickTitles } from './songQuickRow';
 import { useVersionPick } from './useVersionPick';
+import { nowPlayingMenu } from '../player/nowPlayingMenu';
 
 /**
  * Android's song sheets: Track options, Credits, Track info, Add to playlist and Name playlist,
@@ -51,12 +54,20 @@ type SheetControl = {
    * later must not close the route a second time, which would close the page beneath.
    */
   open: RefObject<boolean>;
+  /**
+   * The sheet has gone from the screen. Its window goes with it at once rather than with the
+   * route: Compose keeps a hidden sheet's window, scrim and all, until it leaves composition,
+   * and until the route closed (a second on a busy phone) that invisible window took the next
+   * tap, such as one on a row's ⋮.
+   */
+  gone: boolean;
 };
 
 function useSheetControl(): SheetControl {
   const router = useRouter();
   const ref = useRef<ModalBottomSheetRef>(null);
   const open = useRef(true);
+  const [gone, setGone] = useState(false);
   useEffect(() => {
     open.current = true;
     return () => {
@@ -66,22 +77,29 @@ function useSheetControl(): SheetControl {
   return {
     ref,
     open,
+    gone,
     dismissed: () => {
       if (!open.current) return;
       open.current = false;
+      setGone(true);
       closeSheet(router);
     },
     leave: (then = () => closeSheet(router)) => {
       if (!open.current) return;
       open.current = false;
+      const done = () => {
+        setGone(true);
+        then();
+      };
       const hiding = ref.current?.hide();
-      if (hiding) hiding.then(then, then);
-      else then();
+      if (hiding) hiding.then(done, done);
+      else done();
     },
   };
 }
 
 function Sheet({ control, children }: { control: SheetControl; children: ReactNode }) {
+  if (control.gone) return null;
   return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed}>{children}</BottomSheet>;
 }
 
@@ -135,10 +153,15 @@ function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
   return groups.filter((group): group is TrackAction[] => Boolean(group));
 }
 
-export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: string; albumId?: string; playlistId?: string; itemId?: string }) {
+export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying = false }: {
+  id: string; albumId?: string; playlistId?: string; itemId?: string;
+  /** Opened from Now Playing for the song playing: its own order, without Play (`nowPlayingMenu`). */
+  nowPlaying?: boolean;
+}) {
   const control = useSheetControl();
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
   const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
   const playable = useCanPlay(track);
@@ -156,16 +179,21 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
     action.run?.();
     control.leave(() => open(action));
   };
+  const { quick, rest } = songQuickRow(actions, nowPlaying);
+  const groups = nowPlaying ? nowPlayingMenu(actions) : groupActions(rest);
   return <Sheet control={control}>
     {track
       ? <SheetHeader artwork={track.album?.artwork} title={track.title}
         subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
       : <SheetHeader title="Track options" />}
+    {track && quick.length > 0 && <QuickActions actions={quick.map(action => ({
+      key: trackActionKey(action), title: songQuickTitles[action.id]!, icon: action.icon, onPress: () => choose(action),
+    }))} />}
     <Divider />
     {!track ? <View style={styles.loading}><LoadingIndicator /></View>
       // Every row stays reachable on a small phone at a large font size: the list scrolls under the header.
       : <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
-        {groupActions(actions).map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
+        {groups.map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
           {index > 0 && <Divider />}
           {group.map(action => {
             if (action.children) {
@@ -178,6 +206,8 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
           })}
         </Fragment>)}
       </ScrollView>}
+    {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
+    <View style={{ height: insets.bottom }} />
   </Sheet>;
 }
 
@@ -335,7 +365,8 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
   const control = useSheetControl();
   const router = useRouter();
   const colors = useM3Colors();
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { songs, track, album } = useSongsToAdd(trackId, albumId);
   const { state } = useAccount();
   const userId = state.status === 'signedIn' ? state.user.id : null;
@@ -438,13 +469,15 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
     {album && songs?.length === 0 && <Note>The server doesn’t know this album’s songs yet.</Note>}
     {/* With the keyboard up the list is shorter, so the sheet still fits above it. */}
     <FlatList data={shown} keyExtractor={playlist => playlist.id} extraData={adding}
-      style={{ maxHeight: height * (searching ? 0.3 : 0.55) }} contentContainerStyle={styles.rows} keyboardShouldPersistTaps="handled"
+      // As wide as the sheet, so a long name wraps (two lines) and ends in an ellipsis inside it rather than running off its edge.
+      style={{ maxHeight: height * (searching ? 0.3 : 0.55), width }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}
+      keyboardShouldPersistTaps="handled"
       ListHeaderComponent={query ? undefined : <ListItem headline="New playlist" onPress={create} leading={{ node:
         <View style={[styles.newPlaylist, { backgroundColor: colors.primaryContainer }]}>
           <Icon name="plus" size={list.icon} color={colors.onPrimaryContainer} />
         </View> }} />}
       ListEmptyComponent={query ? <Note>No playlists match.</Note> : undefined}
-      renderItem={({ item: playlist }) => <ListItem headline={playlist.name} supporting={plural(playlist.trackCount, 'song')}
+      renderItem={({ item: playlist }) => <ListItem headline={playlist.name} headlineLines={2} supporting={plural(playlist.trackCount, 'song')}
         leading={{ node: <CollectionCover item={{ artworks: playlist.artworks }} size={list.image} radius={shape.small} /> }}
         trailing={adding === playlist.id ? <CircularProgress progress={null} /> : undefined}
         accessibilityHint={adding === playlist.id ? 'Adding' : undefined} onPress={() => add(playlist)} />} />

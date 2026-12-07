@@ -1,9 +1,9 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
   FadeIn, FadeOut, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
-  useScrollOffset, useSharedValue, withSpring, type SharedValue,
+  useScrollOffset, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -21,6 +21,7 @@ import {
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
 import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
+import { BackdropContext, backdropColorAt } from './backdrop';
 
 export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
@@ -150,6 +151,29 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const [zone, setZone] = useState<Zone>('home');
   const [confirmClear, setConfirmClear] = useState(false);
   const homeValue = useSharedValue(homeOffset);
+  // The history's headings, pinned to the top of the page while their rows scroll under it.
+  const pinnable = useMemo(() => items.flatMap((item, index) => item.kind === 'heading' && index < home
+    ? [{ offset: offsets[index]!, title: item.title, action: item.action }]
+    : []), [home, items, offsets]);
+  const pinOffsets = useSharedValue<number[]>([]);
+  useEffect(() => pinOffsets.set(pinnable.map(pin => pin.offset)), [pinOffsets, pinnable]);
+  const [pinned, setPinned] = useState(-1);
+  useAnimatedReaction(() => {
+    const y = scroll.value;
+    if (y >= homeValue.value - zoneSlop) return -1;
+    let at = -1;
+    pinOffsets.value.forEach((offset, index) => { if (y > offset) at = index; });
+    return at;
+  }, (next, previous) => {
+    if (next !== previous) scheduleOnRN(setPinned, next);
+  });
+  const pin = pinned >= 0 ? pinnable[pinned] : undefined;
+  // The pinned heading takes the backdrop's colour where it sits, so rows go under it cleanly.
+  const backdrop = use(BackdropContext);
+  const { height: screenHeight } = useWindowDimensions();
+  const pageRef = useRef<ComponentRef<typeof View>>(null);
+  const [pageTop, setPageTop] = useState(0);
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.heading / 2) / screenHeight) : colors.surface;
   // Room under the last item for the toggles to reach the top of the page.
   const footer = Math.max(gutter, viewport - (listEnd - homeOffset));
 
@@ -189,7 +213,9 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   latest.current = { queue, onTrackMenu, autoScroll };
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const reset = useCallback(() => {
+  // The moves end on the UI thread at once; the lifted cell's place above its neighbours goes with
+  // the next render.
+  const endMotion = useCallback(() => {
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = null;
     latest.current.autoScroll.setActive(false);
@@ -202,8 +228,11 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     gap.part.set('');
     gap.index.set(-1);
     gap.shift.set(0);
-    setLifted(null);
   }, [drag, gap, swipe]);
+  const reset = useCallback(() => {
+    endMotion();
+    setLifted(null);
+  }, [endMotion]);
 
   // A change waits for the queue to take it; if the queue never does (refused), the rows go back.
   const settleLater = useCallback(() => {
@@ -211,11 +240,16 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     settleTimer.current = setTimeout(reset, 1500);
   }, [reset]);
 
-  // The rows are redrawn where the queue now has them: the moves and gaps that led there end.
-  // A queue change under a drag that is still held (a song ended) ends the drag where it was.
+  // The rows are redrawn where the queue now has them: the moves and gaps that led there end in
+  // the same commit, so no frame shows a row moved twice. A queue change under a drag that is
+  // still held (a song ended) ends the drag where it was. The state goes a frame later: an update
+  // made here is a nested one, and with the list's own (VirtualizedList re-renders itself from
+  // componentDidUpdate) such updates crashed the app with "Maximum update depth exceeded".
   useLayoutEffect(() => {
-    if (drag.key.get() !== '' || gap.part.get() !== '' || swipe.key.get() !== '') reset();
-  }, [drag, gap, items, reset, swipe]);
+    if (drag.key.get() === '' && gap.part.get() === '' && swipe.key.get() === '') return;
+    endMotion();
+    requestAnimationFrame(() => setLifted(null));
+  }, [drag, endMotion, gap, items, swipe]);
 
   useEffect(() => () => {
     if (settleTimer.current) clearTimeout(settleTimer.current);
@@ -291,6 +325,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     const { width, height } = event.nativeEvent.layout;
     m.width.set(width);
     setViewport(height);
+    pageRef.current?.measureInWindow((_, y) => setPageTop(y));
   }, [m]);
 
   const onHeadingAction = useCallback((action: 'clearHistory' | 'clearQueue') => {
@@ -316,7 +351,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const cellStyle = useCallback(({ item }: { item: QueuePageItem }) =>
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
-  return <View style={styles.page}>
+  return <View style={styles.page} ref={pageRef}>
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -343,11 +378,13 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
         </GestureDetector>
       </HandlersContext.Provider>
     </MotionContext.Provider>
+    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor }]}>
+      <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
+    </View>}
+    {/* Its own slot under the list, never over a row. */}
     {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
-      style={styles.backWrap} pointerEvents="box-none">
-      <View style={[styles.back, { backgroundColor: colors.secondaryContainer }]}>
-        <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
-      </View>
+      style={styles.backSlot}>
+      <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
     </Animated.View>}
     <Dialog
       visible={confirmClear}
@@ -364,6 +401,8 @@ const itemKey = (item: QueuePageItem) => item.key;
 const tick = haptics.segmentTick;
 const confirmed = haptics.confirm;
 const visiblePosition = { minIndexForVisible: 0 };
+/** How much a held row grows as it lifts. */
+const liftScale = 1.03;
 
 /** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
 const QueueToggles = memo(function QueueToggles({ height }: { height: number }) {
@@ -374,14 +413,17 @@ const QueueToggles = memo(function QueueToggles({ height }: { height: number }) 
   return <View style={[styles.toggles, { height }]}>
     <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button}
       onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
-    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
+    {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
+    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
       onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
     <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button}
       onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
   </View>;
 });
 
-function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label: string; on: boolean; height: number; onPress: () => void }) {
+function ModeToggle({ icon, label, accessibilityLabel = label, on, height, onPress }: {
+  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; onPress: () => void;
+}) {
   const colors = useM3Colors();
   const tone = buttonColors(colors, 'filled', on ? 'on' : 'off');
   return <Touchable
@@ -393,7 +435,7 @@ function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label:
     selected={on}
     selectedRadius={buttonSizes.s.square}
     accessibilityRole="switch"
-    accessibilityLabel={label}
+    accessibilityLabel={accessibilityLabel}
     accessibilityState={{ checked: on }}
     hitSlop={height < 48 ? { top: (48 - height) / 2, bottom: (48 - height) / 2 } : undefined}
     style={styles.toggle}
@@ -406,15 +448,28 @@ function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label:
 const Heading = memo(function Heading({ item, height, onAction }: {
   item: Extract<QueuePageItem, { kind: 'heading' }>; height: number; onAction: (action: 'clearHistory' | 'clearQueue') => void;
 }) {
-  const colors = useM3Colors();
-  const { title, detail, action } = item;
-  return <View style={[styles.heading, { height }, action ? styles.headingWithAction : null]}>
-    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
-    {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
-    {action ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
-      onPress={() => onAction(action)} /> : null}
+  return <View style={[styles.heading, { height }]}>
+    <HeadingContent title={item.title} detail={item.detail} action={item.action} onAction={onAction} />
   </View>;
 });
+
+/**
+ * A heading's one line: its title, then either its text button (Clear) or how many songs it has,
+ * never both, so a heading has two styles at most.
+ */
+function HeadingContent({ title, detail, action, onAction }: {
+  title: string; detail?: string; action?: 'clearHistory' | 'clearQueue'; onAction: (action: 'clearHistory' | 'clearQueue') => void;
+}) {
+  const colors = useM3Colors();
+  return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
+    accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
+    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    {action
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+        onPress={() => onAction(action)} />
+      : detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
+  </View>;
+}
 
 const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: boolean; height: number }) {
   const colors = useM3Colors();
@@ -488,7 +543,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const id = entry.id;
   const reorderable = total > 1;
   const title = song.track?.title ?? '';
-  const lifted = colors.surfaceContainerHighest;
+  const lifted = colors.surfaceContainerHigh;
   const reduceMotion = m.reduceMotion;
 
   const begin = (absoluteY: number) => {
@@ -602,14 +657,12 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const placeStyle = useAnimatedStyle(() => {
     const key = drag.key.value;
     if (key === id) {
+      const scale = drag.dropping.value ? 1 : liftScale;
       return {
         transform: [
           { translateY: drag.y.value + scroll.value - drag.scrollStart.value },
-          { scale: withSpring(drag.dropping.value ? 1 : 1.02, motion.spatial.fast) },
+          { scale: reduceMotion ? scale : withSpring(scale, motion.spatial.default) },
         ],
-        backgroundColor: lifted,
-        borderRadius: shape.large,
-        elevation: drag.dropping.value ? elevation.level1 : elevation.level3,
         opacity: 1,
       };
     }
@@ -628,11 +681,14 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     const settled = gap.part.value === part || key === '' || reduceMotion;
     return {
       transform: [{ translateY: settled ? shift : withSpring(shift, motion.spatial.default) }, { scale: 1 }],
-      backgroundColor: 'transparent',
-      borderRadius: 0,
-      elevation: 0,
       opacity,
     };
+  });
+  // The raised surface under a held row: it rises as the row lifts and sinks back as it settles.
+  const surfaceStyle = useAnimatedStyle(() => {
+    const held = drag.key.value === id && !drag.dropping.value;
+    if (reduceMotion) return { opacity: held ? 1 : 0 };
+    return { opacity: withTiming(held ? 1 : 0, { duration: held ? motion.duration.short4 : motion.duration.medium2 }) };
   });
   const slideStyle = useAnimatedStyle(() => ({ transform: [{ translateX: swipe.key.value === id ? swipe.x.value : 0 }] }));
 
@@ -646,6 +702,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   };
 
   return <Animated.View style={placeStyle}>
+    <Animated.View pointerEvents="none" style={[styles.liftedSurface, { backgroundColor: lifted }, surfaceStyle]} />
     {swiping ? <SwipeBackdrop id={id} /> : null}
     <GestureDetector gesture={rowGesture} touchAction="pan-y">
       <Animated.View style={slideStyle}>
@@ -710,7 +767,12 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
     onAccessibilityAction={onAccessibilityAction}
     style={[styles.row, { height: rowHeight }, handle ? styles.rowWithHandle : null]}>
     <View style={[styles.rowSong, unavailable && styles.unavailable]}>
-      <Cover artwork={track?.album?.artwork} size={coverSize} radius={shape.small} />
+      {/* Until its song arrives, a tonal square holds the cover's place. */}
+      {track
+        ? <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} style={{ backgroundColor: colors.surfaceContainerHighest }} />
+        : <View style={[styles.coverPlaceholder, { backgroundColor: colors.surfaceContainerHighest }]}>
+          <Icon name="music.note" size={20} color={colors.onSurfaceVariant} />
+        </View>}
       <View style={styles.rowCopy}>
         <Text variant="bodyLarge" numberOfLines={1} color={pending ? colors.onSurfaceVariant : colors.onSurface}>{title}</Text>
         {detail ? <Text variant="bodyMedium" numberOfLines={1} color={colors.onSurfaceVariant}>{detail}</Text> : null}
@@ -724,14 +786,20 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
 const styles = StyleSheet.create({
   page: { flex: 1 },
   liftedCell: { zIndex: 1 },
+  // A held row is a card at level 4, as Material draws a dragged list item.
+  liftedSurface: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: shape.large, elevation: elevation.level4 },
   toggles: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter },
   toggle: { flex: 1 },
   toggleContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12 },
   toggleLabel: { flexShrink: 1 },
-  heading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 12, paddingLeft: gutter, paddingRight: gutter },
+  heading: { justifyContent: 'flex-end' },
+  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
+  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end' },
+  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingVertical: 8 },
+  coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },
-  autoplayHeading: { gap: 16 },
+  autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },
   empty: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: gutter * 2, gap: 4 },
   emptyIcon: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   emptyText: { textAlign: 'center' },
@@ -744,6 +812,4 @@ const styles = StyleSheet.create({
   backdrop: { position: 'absolute', top: 4, bottom: 4, borderRadius: shape.large, overflow: 'hidden', justifyContent: 'center' },
   backdropStart: { left: 0, alignItems: 'flex-start', paddingLeft: 24 },
   backdropEnd: { right: 0, alignItems: 'flex-end', paddingRight: 24 },
-  backWrap: { position: 'absolute', left: 0, right: 0, bottom: gutter, alignItems: 'center' },
-  back: { borderRadius: shape.full, elevation: elevation.level2 },
 });

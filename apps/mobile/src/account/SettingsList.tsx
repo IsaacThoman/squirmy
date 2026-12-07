@@ -1,16 +1,21 @@
 import { useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { StyleSheet, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, useWindowDimensions, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  AppBarTitle, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, SectionHeader, Switch, Text, TopAppBar, gutter, useAppBarScroll,
-  useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
+  AppBarTitle, Button, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, MaterialShape, SectionHeader, Switch, Text, TopAppBar, gutter,
+  useAppBarScroll, useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
 } from '../material';
+import { sentenceCase } from '../dialogButtons';
+import { displayFontScale } from '../fontScale';
+import { Icon } from '../ui';
 
 /**
  * Android's settings vocabulary, shared by Settings, Downloads, Your Uploads and Storage: a
  * full-screen page under a large top app bar, sections of grouped list items, switches for
  * booleans and a radio dialog for a choice, as Android's own settings and Google's apps have them.
+ * Labels and small print are put in sentence case (`sentenceCase`): the shared strings are
+ * written in Apple's title case for iOS.
  */
 
 /** A full-screen settings page: the large title collapsing into the bar as it scrolls, Back at the start. */
@@ -49,7 +54,7 @@ export function SettingsSection({ title, footer, error, children, style }: {
     {title ? <SectionHeader variant="list" title={title} /> : <View style={styles.untitled} />}
     {children ? <ListGroup style={styles.group}>{children}</ListGroup> : null}
     {error ? <Note error>{error}</Note> : null}
-    {footer ? <Note>{footer}</Note> : null}
+    {footer ? <Note>{sentenceCase(footer)}</Note> : null}
   </View>;
 }
 
@@ -64,34 +69,38 @@ type Segment = Pick<ListItemProps, 'segment'>;
 
 /**
  * A setting with a few values: its name, the current value under it, and a radio dialog to
- * change it. `note` goes at the top of the dialog, saying what the setting does.
+ * change it. `note` goes at the top of the dialog, saying what the setting does. `stops`: an
+ * ordered scale (a length of time), chosen on a slider with a stop at each value.
  */
-export function ChoiceItem<T extends string | number>({ headline, options, value, onChange, note, disabled, segment }: {
+export function ChoiceItem<T extends string | number>({ headline: label, options, value, onChange, note, disabled, segment, stops }: {
   headline: string;
   options: readonly ChoiceOption<T>[];
   value: T;
   onChange: (value: T) => void;
   note?: string;
   disabled?: boolean;
+  stops?: boolean;
 } & Segment) {
   const [open, setOpen] = useState(false);
-  const current = options.find(option => option.value === value)?.label ?? '';
+  const headline = sentenceCase(label);
+  const current = sentenceCase(options.find(option => option.value === value)?.label ?? '');
   return <>
     <ListItem headline={headline} headlineLines={0} supporting={current} segment={segment} disabled={disabled}
       accessibilityLabel={`${headline}, ${current}`} accessibilityHint="Opens the choices" onPress={() => setOpen(true)} />
-    <ChoiceDialog visible={open} title={headline} text={note} options={options} value={value} onChange={onChange} onDismiss={() => setOpen(false)} />
+    <ChoiceDialog visible={open} title={headline} text={note} options={options} value={value} onChange={onChange} onDismiss={() => setOpen(false)} stops={stops} />
   </>;
 }
 
 /** An on/off setting: the whole row toggles it, as the switch at its end does. */
-export function SwitchItem({ headline, supporting, value, onChange, disabled, segment }: {
+export function SwitchItem({ headline: label, supporting, value, onChange, disabled, segment }: {
   headline: string;
   supporting?: string | null;
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
 } & Segment) {
-  return <ListItem headline={headline} headlineLines={0} supporting={supporting} supportingLines={0} segment={segment} disabled={disabled}
+  const headline = sentenceCase(label);
+  return <ListItem headline={headline} headlineLines={0} supporting={supporting && sentenceCase(supporting)} supportingLines={0} segment={segment} disabled={disabled}
     accessibilityLabel={headline}
     trailing={<Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />}
     onPress={disabled ? undefined : () => onChange(!value)} />;
@@ -120,6 +129,27 @@ export function ActionItem({ headline, supporting, icon, destructive = false, di
     leading={icon ? { icon, color: destructive ? colors.error : colors.onSurfaceVariant } : undefined} onPress={onPress} />;
 }
 
+/**
+ * A page or section with nothing in it yet (Your uploads, Downloads): its icon on an Expressive
+ * cookie in `secondaryContainer`, a headline, what would fill it and how, and an optional way
+ * there as an outlined button. `fill` centres it in the room under the page's title, for a page
+ * that is only this.
+ */
+export function SettingsEmpty({ icon, title, description, action, fill = false }: {
+  icon: string; title: string; description: string; action?: { label: string; icon?: string; onPress: () => void }; fill?: boolean;
+}) {
+  const colors = useM3Colors();
+  const { height } = useWindowDimensions();
+  return <View style={[styles.empty, fill && { minHeight: height * 0.55 }]}>
+    <MaterialShape name="Cookie9Sided" size={112} color={colors.secondaryContainer} style={styles.emptyMark}>
+      <Icon name={icon} size={44} color={colors.onSecondaryContainer} />
+    </MaterialShape>
+    <Text variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.center}>{title}</Text>
+    <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.center}>{description}</Text>
+    {action && <Button variant="outlined" label={action.label} icon={action.icon} onPress={action.onPress} style={styles.emptyAction} />}
+  </View>;
+}
+
 /** A section that is still loading: Expressive's loading indicator in its place. */
 export function SectionLoading({ label }: { label: string }) {
   return <View style={styles.loading}><LoadingIndicator accessibilityLabel={label} /></View>;
@@ -133,4 +163,8 @@ const styles = StyleSheet.create({
   note: { paddingHorizontal: gutter + 16, paddingTop: 8 },
   value: { maxWidth: '55%', textAlign: 'right' },
   loading: { alignItems: 'center', paddingVertical: 24 },
+  empty: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: gutter * 2, paddingVertical: 24 },
+  emptyMark: { marginBottom: 12 },
+  center: { textAlign: 'center' },
+  emptyAction: { marginTop: 16, alignSelf: 'center' },
 });

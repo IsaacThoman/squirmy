@@ -2,7 +2,7 @@ import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, Play
 import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useWindowDimensions } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import { useAccount, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
@@ -483,9 +483,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     }),
     ...mine ? [
       // A smart playlist's rules, with its name and visibility, are edited in one sheet.
-      ...smart ? [{ title: 'Edit Rules', icon: 'slider.horizontal.3', onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],
+      // Android's menus are sentence case; iOS's title case.
+      ...smart ? [{ title: Platform.OS === 'android' ? 'Edit rules' : 'Edit Rules', icon: 'slider.horizontal.3', featured: true, onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],
       { title: 'Rename', icon: 'pencil', onPress: rename },
-      { title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove },
+      { title: Platform.OS === 'android' ? 'Delete playlist' : 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove },
     ] : [],
   ];
 
@@ -499,12 +500,12 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
       control.nav,
-      reorderable && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down',
+      reorderable && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down', role: 'reorder',
         label: editing ? 'Finish reordering' : 'Reorder songs', selected: editing, onPress: () => { tapFeedback(); setEditing(!editing); } },
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
         : menu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu },
-      (mine || data.isPublic) && { icon: 'square.and.arrow.up', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
+      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }] } : undefined}>
     {tracks.length ? null

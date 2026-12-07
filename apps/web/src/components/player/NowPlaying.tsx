@@ -1,5 +1,5 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
-import { contextLabel, streamFormat } from '@squirmy/client-core'
+import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, MonitorSpeaker } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
@@ -177,7 +177,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
   const elsewhere = playingElsewhere(state)
-  const label = contextLabel(state.context)
+  const label = playingFromLabel(state.context, item?.entry)
   const late = useStillLoading(item?.entry, state.waiting)
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
   const appearance = useAppearance().resolved

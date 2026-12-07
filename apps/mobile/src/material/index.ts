@@ -15,6 +15,8 @@ export { IconButton, type IconButtonProps, type IconButtonVariant } from './comp
 export { ButtonGroup, ConnectedButtonGroup, SegmentedButtons, type GroupOption } from './components/ButtonGroup';
 export { Fab, type FabColor } from './components/Fab';
 export { ListGroup, ListItem, type ListItemProps, type ListLeading } from './components/ListItem';
+export { QuickActions, type QuickAction } from './components/QuickActions';
+export { splitQuick } from './splitQuick';
 export { SectionHeader } from './components/SectionHeader';
 export { Card, type CardVariant } from './components/Card';
 export { Chip, type ChipKind } from './components/Chip';

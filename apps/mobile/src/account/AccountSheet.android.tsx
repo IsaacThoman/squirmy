@@ -53,13 +53,17 @@ export function AccountSheet() {
           onPress={sheet.addAccount} />
       </View>
       <SheetRows>
-        {/* Opened over this sheet, so closing them comes back here. */}
-        <SheetRow title="Settings" subtitle="Playback, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
+        {/*
+          Full pages take the sheet's place, as Google's account menus hand over to Settings: back
+          from them returns to the app (following the finger), not to this sheet. Sign in a TV is a
+          sheet of its own that takes this one's place rather than stacking on it.
+        */}
+        <SheetRow title="Settings" subtitle="Playback, streaming quality, scrobbling" icon="gearshape" onPress={() => router.replace('/settings')} />
         <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
-          onPress={() => router.push('/downloads')} />
+          onPress={() => router.replace('/downloads')} />
         {showUploads && <SheetRow title="Your uploads" subtitle="Manage the music you uploaded to this server" icon="icloud.and.arrow.up"
-          onPress={() => router.push('/your-uploads')} />}
-        <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker" icon="appletv" onPress={() => router.push('/pair')} />
+          onPress={() => router.replace('/your-uploads')} />}
+        <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker" icon="appletv" onPress={() => router.replace('/pair')} />
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
         {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"

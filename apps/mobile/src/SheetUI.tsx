@@ -5,9 +5,8 @@ import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
 import { BrandMark } from './BrandMark';
 import { displayFontScale } from './fontScale';
 import {
-  Button, ChoiceDialog, IconButton, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
+  Button, ChoiceDialog, IconButton, Slider, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
 } from './material';
-import TransportSlider from './player/TransportSlider';
 import { Cover, Icon } from './ui';
 
 export type SheetFrameProps = { title: string; onClose: () => void; children?: ReactNode };
@@ -27,7 +26,11 @@ export type SheetInfoProps = { icon: string; title: string; subtitle: string; ad
  */
 export type SheetNoteProps = { mark?: boolean; error?: boolean; children: string };
 /** `collection`: an album shown in the track's place, for a sheet about all its songs. */
-export type TrackSummaryProps = { track: Track | undefined; subtitle?: string; collection?: { title: string; artwork: Artwork | null | undefined } };
+export type TrackSummaryProps = {
+  track: Track | undefined; subtitle?: string; collection?: { title: string; artwork: Artwork | null | undefined };
+  /** Whether the song plays: Android's playing glyph shows only while it does. */
+  playing?: boolean;
+};
 export type SheetSliderProps = { label: string; value: number; onChange: (value: number) => void };
 export type SheetFieldProps = {
   label: string; value: string; onChange: (value: string) => void; onSubmit: () => void; autoFocus?: boolean;
@@ -52,21 +55,32 @@ export type SheetPickerRowProps<T extends string | number> = {
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
 
-/** The handle, title and close button; content taller than the screen scrolls under them. */
+/**
+ * The handle, title and close button; content taller than the screen scrolls under them. The
+ * scroll area stops where the whole sheet (handle, header, the scroll area and the room over the
+ * gesture bar) still fits under the gap the system keeps above a full-height sheet, so its last
+ * line, such as the account sheet's version, is never cut off by the sheet's edge.
+ */
 export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
+  const bottom = Math.max(16, insets.bottom + 8);
   return (
-    <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom + 8) }]}>
+    <View style={[styles.sheet, { paddingBottom: bottom }]}>
       <DragHandle />
       <SheetFormHeader title={title} onClose={onClose} />
-      <ScrollView style={{ maxHeight: height - insets.top - 140 }} contentContainerStyle={styles.body}
+      <ScrollView style={{ maxHeight: height - insets.top - sheetTopGap - sheetChrome - bottom }} contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled" bounces={false}>
         {children}
       </ScrollView>
     </View>
   );
 }
+
+/** The room the system leaves above a form sheet at its tallest (measured 31 dp on Android 16), and a little more. */
+const sheetTopGap = 40;
+/** The handle's slot and the header above the scroll area. */
+const sheetChrome = 28 + 56;
 
 function DragHandle() {
   const colors = useM3Colors();
@@ -139,7 +153,7 @@ export function SheetPickerRow<T extends string | number>({ label, value, option
   </>;
 }
 
-export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps) {
+export function TrackSummary({ track, subtitle, collection, playing = true }: TrackSummaryProps) {
   const colors = useM3Colors();
   return (
     <View style={styles.summary}>
@@ -148,7 +162,7 @@ export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps)
         <Text variant="titleMedium" numberOfLines={1}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle ?? track?.artistCredit ?? ''}</Text>
       </View>
-      <Icon name="waveform" size={24} color={colors.primary} />
+      {playing && <Icon name="waveform" size={24} color={colors.primary} />}
     </View>
   );
 }
@@ -190,6 +204,7 @@ export function SheetSystemVolume(_props: { label: string }) {
   return null;
 }
 
+/** A volume: Expressive's slider, as Now Playing's, between the quiet and loud speaker icons. */
 export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
   const colors = useM3Colors();
   return (
@@ -197,7 +212,7 @@ export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
       <Text variant="labelLarge" color={colors.onSurfaceVariant}>{label}</Text>
       <View style={styles.sliderRow}>
         <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-        <View style={styles.flex}><TransportSlider label={label} value={value} maximum={1} accessibilityStep={0.1} onChange={onChange} /></View>
+        <Slider style={styles.flex} value={value} accessibilityLabel={label} onValueChange={onChange} />
         <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
       </View>
     </View>

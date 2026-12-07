@@ -114,9 +114,12 @@ function Progress({ preview }: { preview: boolean }) {
   const visible = usePlayerShown() === preview;
   const clock = usePositionClock(durationMs, visible);
   if (!WavyBar) return null;
-  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={2} clock={clock} running={visible}
+  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={progressThickness} clock={clock} running={visible}
     tint={colors.primary} trackTint={colors.secondaryContainer} />;
 }
+
+/** The progress line's thickness: Material's linear progress indicator, 4 dp. */
+const progressThickness = 4;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
@@ -126,5 +129,5 @@ const styles = StyleSheet.create({
   title: typeStyle('titleSmall'),
   subtitle: typeStyle('bodyMedium'),
   play: { marginLeft: 2, marginRight: 2 },
-  progress: { position: 'absolute', left: dockedMiniPlayer.radius, right: dockedMiniPlayer.radius, bottom: 0, height: 2 },
+  progress: { position: 'absolute', left: dockedMiniPlayer.radius, right: dockedMiniPlayer.radius, bottom: 2, height: progressThickness },
 });

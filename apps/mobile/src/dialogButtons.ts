@@ -6,18 +6,30 @@ export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void };
 // The words the shared labels capitalise in Apple's title case that are plain words, not names:
 // "Liked Songs", a playlist's or a sign-in provider's name keep theirs.
 const plainWords = new Set([
-  'Account', 'Add', 'Again', 'All', 'Another', 'Anyway', 'Browser', 'Cache', 'Code', 'Content', 'Download',
-  'Downloads', 'Equalizer', 'History', 'In', 'Out', 'Passkey', 'Playlist', 'Quality', 'Rules', 'Upload', 'Uploads',
+  'Account', 'Activity', 'Add', 'Again', 'Album', 'All', 'Another', 'Anyway', 'Boost', 'Browser', 'Cache', 'Code', 'Content',
+  'Download', 'Downloads', 'Edge', 'Equalizer', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Out', 'Passkey',
+  'Playlist', 'Quality', 'Reducer', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Transitions', 'Upload', 'Uploads',
 ]);
 
 /**
- * Material's buttons are sentence case, where the shared labels follow Apple's title case:
- * "Remove Download" reads "Remove download", "Sign In with Authentik" "Sign in with Authentik".
- * Only the known plain words after the first change, so names stay as written.
+ * Material's labels are sentence case, where the shared ones follow Apple's title case:
+ * "Remove Download" reads "Remove download", "Per Song" "Per song", "Sign In with Authentik"
+ * "Sign in with Authentik". Only the known plain words change, and never the first word of a
+ * sentence or a word inside quotation marks (a playlist's name), so names stay as written.
+ * Works on a whole note as well as a label: "Late Night fills out the bass" → "Late night…".
  */
 export function sentenceCase(label: string): string {
-  return label.split(' ').map((word, index) =>
-    index > 0 && plainWords.has(word.replace(/…$/, '')) ? word.toLowerCase() : word).join(' ');
+  let quoted = false;
+  let sentenceStart = true;
+  return label.split(' ').map(word => {
+    const opens = /^[“"‘(]/.test(word);
+    const bare = word.replace(/^[“"‘(]+/, '').replace(/[”"’).,:;!?…]+$/, '');
+    const keep = sentenceStart || quoted || opens || !plainWords.has(bare);
+    if (opens && !/[”"’]\W*$/.test(word)) quoted = true;
+    else if (quoted && /[”"’]\W*$/.test(word)) quoted = false;
+    sentenceStart = /[.!?:]$/.test(word);
+    return keep ? word : word.replace(bare, bare.toLowerCase());
+  }).join(' ');
 }
 
 /**

@@ -1,3 +1,94 @@
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
+index 9ca0932..398317d 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
+@@ -7,19 +7,28 @@ import android.app.Dialog
+ import android.content.Context
+ import android.graphics.Color
+ import android.view.KeyEvent
++import android.view.WindowManager
+ import android.view.inputmethod.InputMethodManager
++import androidx.compose.foundation.gestures.awaitEachGesture
++import androidx.compose.foundation.gestures.awaitFirstDown
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.material3.BottomSheetDefaults
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.ModalBottomSheet
+ import androidx.compose.material3.ModalBottomSheetProperties
+ import androidx.compose.material3.contentColorFor
++import androidx.compose.material3.SheetValue
+ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color as ComposeColor
++import androidx.compose.ui.input.pointer.PointerEventPass
++import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.graphics.luminance
+ import androidx.compose.ui.graphics.takeOrElse
+ import androidx.compose.ui.platform.LocalView
+@@ -94,6 +103,45 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+   }
+ }
+ 
++/**
++ * A sheet on its way out (dragged or tapped away, or hidden by JS) and a hidden one whose
++ * composable has yet to leave lets touches through its window to the screen beneath: a tap there
++ * (the ⋮ that opens the next sheet) would otherwise land on an invisible scrim and be lost. The
++ * window that took a gesture's first touch keeps the rest of it, so a drag under way goes on.
++ */
++@Composable
++private fun PassTouchesThroughWhileHidden(hidden: Boolean) {
++  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
++  DisposableEffect(window, hidden) {
++    if (hidden) {
++      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
++    } else {
++      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
++    }
++    onDispose {}
++  }
++}
++
++/**
++ * Drops each touch that starts while [accepts] is false, so the sheet's content takes no taps
++ * until it has settled open. A sheet opens where the tap that opened it was, and on a slow
++ * phone a second tap on the button (nothing seemed to happen) lands on the row that has just
++ * slid under the finger, choosing something the user never saw. A touch that started earlier
++ * (a drag under way) is left alone.
++ */
++private fun Modifier.ignoringTouchesUntil(accepts: () -> Boolean): Modifier = pointerInput(Unit) {
++  awaitEachGesture {
++    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
++    if (accepts()) return@awaitEachGesture
++    down.consume()
++    while (true) {
++      val event = awaitPointerEvent(PointerEventPass.Initial)
++      event.changes.forEach { it.consume() }
++      if (event.changes.none { it.pressed }) break
++    }
++  }
++}
++
+ @Composable
+ fun FunctionalComposableScope.ModalBottomSheetContent(
+   props: ModalBottomSheetViewProps,
+@@ -177,7 +225,10 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+   ) {
+     ForwardKeyEventsToActivity(appContext.currentActivity)
+-    Children(UIComposableScope(), filter = { !isSlotView(it) })
++    PassTouchesThroughWhileHidden(sheetState.targetValue == SheetValue.Hidden)
++    Column(Modifier.fillMaxWidth().ignoringTouchesUntil { sheetState.currentValue != SheetValue.Hidden }) {
++      Children(UIComposableScope(), filter = { !isSlotView(it) })
++    }
+   }
+ 
+   LaunchedEffect(Unit) {
 diff --git a/node_modules/@expo/ui/ios/DataListForEachView.swift b/node_modules/@expo/ui/ios/DataListForEachView.swift
 index 54537d4..f897d80 100644
 --- a/node_modules/@expo/ui/ios/DataListForEachView.swift

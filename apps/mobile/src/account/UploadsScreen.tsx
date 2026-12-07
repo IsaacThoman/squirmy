@@ -2,14 +2,15 @@ import { formatBytes, formatDuration, plural } from '@squirmy/client-core';
 import { queryKeys, type UploadAlbum, type UploadFile } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { BackHandler } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
+import { useRef, useState } from 'react';
 import { closeSheet } from '../closeSheet';
 import { isNotFound, loadFailure } from '../data/errors';
 import { showAlert } from '../dialog';
+import { SystemBack } from '../systemBack';
 import { IconButton, ListItem } from '../material';
-import { useSignedInApi } from './AccountProvider';
-import { ActionItem, SectionLoading, SettingsPage, SettingsSection } from './SettingsList';
+import { useAccount, useSignedInApi } from './AccountProvider';
+import { ActionItem, SectionLoading, SettingsEmpty, SettingsPage, SettingsSection } from './SettingsList';
 import { useUploads } from './uploads';
 
 type DeleteTarget = { album: UploadAlbum; file?: UploadFile };
@@ -23,6 +24,7 @@ const deleteNote = 'Deleting an upload removes its files from the server for eve
 export function UploadsScreen() {
   const router = useRouter();
   const api = useSignedInApi();
+  const { state: account } = useAccount();
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<UploadAlbum | null>(null);
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
@@ -53,17 +55,6 @@ export function UploadsScreen() {
     },
   });
 
-  // System Back closes the open album first, as the bar's Back does.
-  useEffect(() => {
-    if (!selected) return;
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSelected(null);
-      setNote(null);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [selected]);
-
   const open = (album: UploadAlbum | null) => {
     setSelected(album);
     setNote(null);
@@ -89,6 +80,8 @@ export function UploadsScreen() {
     const gone = isNotFound(files.error) || files.data?.items.length === 0;
     const failed = !gone && (files.isError || files.fetchStatus === 'paused');
     return <SettingsPage key={selected.album.id} title={selected.album.title} onBack={() => open(null)}>
+      {/* System Back closes the open album first, as the bar's Back does. */}
+      <SystemBack enabled onBack={() => open(null)} />
       {status}
       {gone ? <SettingsSection footer="No uploaded files remain for this album." />
         : failed ? <LoadError error={files.error} retry={() => void files.refetch()} />
@@ -123,9 +116,12 @@ export function UploadsScreen() {
           icon={albums.isFetchNextPageError ? 'arrow.clockwise' : 'chevron.down'} disabled={albums.isFetchingNextPage}
           onPress={() => void albums.fetchNextPage()} />}
       </SettingsSection>
-        : <SettingsSection footer="Upload music with Add music in the web app. It shows up here, where you can delete it.">
-          <ListItem headline="Nothing uploaded yet" leading={{ icon: 'icloud.and.arrow.up' }} />
-        </SettingsSection>}
+        : <SettingsEmpty fill icon="icloud.and.arrow.up" title="Nothing uploaded yet"
+          description={`Upload music with Add music in the web app. It shows up here, where you can delete it. ${deleteNote}`}
+          action={account.status === 'signedIn' ? {
+            label: 'Open web app', icon: 'safari',
+            onPress: () => void WebBrowser.openBrowserAsync(`${account.server.url.replace(/\/+$/, '')}/imports`),
+          } : undefined} />}
   </SettingsPage>;
 }
 
