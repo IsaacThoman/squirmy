@@ -196,7 +196,8 @@ final class BrowsePagesUITests: XCTestCase {
   @MainActor func testADownloadThatWouldNotFitOffersToFreeUpSpace() throws {
     let server = try XCTUnwrap(TestServer.configured, "no server")
     let album = try server.albumId(titled: environment["SQUIRMY_LONG_ALBUM"] ?? "Pale Fruit")
-    let app = try signedIn(route: "album/\(album)", extra: ["SQUIRMY_FREE_BYTES": "100000"])
+    // Toasts stay long enough to measure and still tap.
+    let app = try signedIn(route: "album/\(album)", extra: ["SQUIRMY_FREE_BYTES": "100000", "SQUIRMY_SLOW_TOASTS": "1"])
     let more = app.buttons["pageMore"]
     XCTAssertTrue(more.waitForExistence(timeout: 30))
     more.tap()
