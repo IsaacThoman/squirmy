@@ -3,6 +3,7 @@ import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type Trac
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAccount } from '../account/AccountProvider';
 import { closeSheet } from '../closeSheet';
 import { awaitsTrackList } from '../data/albums';
@@ -151,6 +152,7 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying =
   const control = useSheetControl();
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
   const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
   const playable = useCanPlay(track);
@@ -197,6 +199,8 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying =
           })}
         </Fragment>)}
       </ScrollView>}
+    {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
+    <View style={{ height: insets.bottom }} />
   </Sheet>;
 }
 
