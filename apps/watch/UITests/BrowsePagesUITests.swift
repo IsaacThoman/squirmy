@@ -205,6 +205,17 @@ final class BrowsePagesUITests: XCTestCase {
     item.tap()
     let action = app.buttons["toastAction"]
     XCTAssertTrue(action.waitForExistence(timeout: 10), "no way to free up space")
+    // The wearer learns how much it needs and how much is free: the whole message, beside the
+    // button where it fits, else on its own lines above it, never squeezed to "N…" beside it.
+    let message = app.descendants(matching: .staticText).matching(NSPredicate(format: "label BEGINSWITH 'Needs ' AND label CONTAINS ' free'")).firstMatch
+    XCTAssertTrue(message.exists, "the toast does not say how much space is needed")
+    let screen = app.frame
+    XCTAssertTrue(screen.contains(message.frame), "the message runs off the screen: \(message.frame)")
+    let above = message.frame.maxY <= action.frame.minY + 1
+    XCTAssertTrue(above || message.frame.width >= action.frame.width, "the message is squeezed beside the button: \(message.frame) by \(action.frame)")
+    if let folder = environment["SQUIRMY_SHOTS"] {
+      try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("dl-noroom.png"))
+    }
     action.tap()
     // Downloads: the empty state, or the storage when something is saved.
     XCTAssertTrue(
@@ -288,6 +299,9 @@ final class BrowsePagesUITests: XCTestCase {
     if reset { app.launchEnvironment["SQUIRMY_RESET"] = "1" }
     if let page { app.launchEnvironment["SQUIRMY_DETAIL_PAGE"] = String(page) }
     app.launchEnvironment.merge(extra) { $1 }
+    if let text = environment["SQUIRMY_SHOTS_TEXT"] {
+      app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
+    }
     app.launch()
     return app
   }

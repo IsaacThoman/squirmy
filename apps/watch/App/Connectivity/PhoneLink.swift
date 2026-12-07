@@ -35,6 +35,8 @@ final class PhoneLink: NSObject {
   @ObservationIgnored private var inbox = PhoneLink.savedInbox()
   /// The latest `watch.status`: sent again when the session activates, in case it was not yet.
   @ObservationIgnored private var status: [String: Any]?
+  /// The sign-in last told the phone by message (see `publishStatus`).
+  @ObservationIgnored private var toldSignIn: String?
 
   private static let inboxKey = "phoneInbox"
   fileprivate nonisolated static let logger = Logger(subsystem: "squirmy", category: "phone")
@@ -110,29 +112,72 @@ final class PhoneLink: NSObject {
     if session.isReachable { session.sendMessage(receipt, replyHandler: nil, errorHandler: nil) }
   }
 
+  /**
+   * Sends `watch.status` as the application context, which the system delivers when it sees fit
+   * (it can wait until the phone app is next opened). A change of sign-in also goes as a message
+   * while the phone is reachable, so an open phone app shows it at once; `sentAt` lets the phone
+   * keep the newest of the two. Download progress and a launch do not, so they never wake the phone app.
+   */
   private func publishStatus() {
-    guard let session, session.activationState == .activated, let status else { return }
+    guard let session, session.activationState == .activated, var status else { return }
+    status["sentAt"] = Date().timeIntervalSince1970
     do {
       try session.updateApplicationContext(status)
     } catch {
       Self.logger.error("couldn’t send watch.status: \(error.localizedDescription, privacy: .public)")
     }
+    // Only a change while the app runs: a launch alone does not wake the phone app.
+    let signIn = "\(status["signedIn"] as? Bool == true)|\(status["accountKey"] as? String ?? "")"
+    let previous = toldSignIn
+    toldSignIn = signIn
+    guard let previous, previous != signIn, session.isReachable else { return }
+    session.sendMessage(status, replyHandler: nil) { @Sendable error in
+      PhoneLink.logger.notice("watch.status message not taken: \(error.localizedDescription, privacy: .public)")
+    }
   }
+
+  /// Just launched, the session may still be activating or not have found the phone yet: on a
+  /// watch (and a simulator more so) that can take several seconds after the app is in front.
+  private static let reachWait: Duration = .seconds(10)
 
   private func send(_ message: [String: Any]) async throws -> [String: Any] {
     guard let session else { throw LinkError.unreachable }
-    // Just launched, the session may still be activating or not have found the phone yet.
-    await wait(upTo: .seconds(3)) { session.activationState == .activated && session.isReachable }
-    guard session.activationState == .activated, session.isReachable else { throw LinkError.unreachable }
     let type = message["t"] as? String ?? ""
-    Self.logger.log("asking the phone: \(type, privacy: .public)")
+    // A message WatchConnectivity says it never sent (the phone stopped being reachable just then)
+    // goes again once the phone is back; so does `signIn.server`, which only reads. Anything else
+    // that may have arrived is not sent twice.
+    var attempt = 0
+    while true {
+      attempt += 1
+      await wait(upTo: Self.reachWait) { session.activationState == .activated && session.isReachable }
+      guard session.activationState == .activated, session.isReachable else {
+        Self.logger.error("\(type, privacy: .public): the phone isn’t reachable")
+        throw LinkError.unreachable
+      }
+      Self.logger.log("asking the phone: \(type, privacy: .public)")
+      do {
+        return try await deliver(message, type: type, on: session)
+      } catch let failure as SendFailure {
+        guard attempt < 2, failure.notSent || type == "signIn.server", !Task.isCancelled else { throw LinkError.unreachable }
+        try? await Task.sleep(for: .milliseconds(500))
+      }
+    }
+  }
+
+  /// WatchConnectivity's failure to send or answer a message.
+  private struct SendFailure: Error {
+    /// The message never left the watch.
+    var notSent: Bool
+  }
+
+  private func deliver(_ message: [String: Any], type: String, on session: WCSession) async throws -> [String: Any] {
     // WatchConnectivity answers on its own queue: the handlers must not be bound to the main actor.
     let answer: SendableDictionary = try await withCheckedThrowingContinuation { continuation in
       session.sendMessage(message, replyHandler: { @Sendable reply in
         continuation.resume(returning: SendableDictionary(reply))
       }, errorHandler: { @Sendable error in
         PhoneLink.logger.error("\(type, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        continuation.resume(throwing: LinkError.unreachable)
+        continuation.resume(throwing: SendFailure(notSent: (error as? WCError)?.code == .notReachable))
       })
     }
     let reply = answer.value

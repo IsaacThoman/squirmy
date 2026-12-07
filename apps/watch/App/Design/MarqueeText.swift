@@ -62,33 +62,43 @@ struct MarqueeText: View {
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { natural = $0 }
       }
       .overlay(alignment: Alignment(horizontal: alignment, vertical: .center)) {
-        if scrolls {
-          TimelineView(.animation) { context in
-            let offset = offset(at: context.date)
-            HStack(spacing: gap) {
-              label.lineLimit(1).fixedSize()
-              label.lineLimit(1).fixedSize()
-            }
-            .offset(x: -offset)
-            .frame(width: available, alignment: .leading)
-            .clipped()
-            .mask(edgeFade(leading: leadingFade(offset)))
-          }
-        } else if overflows {
-          // Still and too long: the title alone where the artist was joined to it, else cut short.
-          ViewThatFits(in: .horizontal) {
-            title.lineLimit(1)
-            title.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
-          }
-        } else {
-          label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
-        }
+        // Whichever form it takes, one line is drawn: a change (the artist joined to the title as
+        // the player rests, scrolling starting) swaps it at once rather than cross-fading two
+        // copies while the layout around them moves.
+        shown.contentTransition(.identity)
       }
       .onChange(of: text) { start = Date() }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(explicit ? "\(text), Explicit" : text)
       .accessibilityValue(trailing ?? "")
       .accessibilityAddTraits(.isStaticText)
+  }
+
+  @ViewBuilder private var shown: some View {
+    if scrolls {
+      TimelineView(.animation) { context in
+        let offset = offset(at: context.date)
+        HStack(spacing: gap) {
+          label.lineLimit(1).fixedSize()
+          label.lineLimit(1).fixedSize()
+        }
+        .offset(x: -offset)
+        .frame(width: available, alignment: .leading)
+        .clipped()
+        .mask(edgeFade(leading: leadingFade(offset)))
+      }
+      .transition(.identity)
+    } else if overflows {
+      // Still and too long: the title alone where the artist was joined to it, else cut short.
+      ViewThatFits(in: .horizontal) {
+        title.lineLimit(1)
+        title.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
+      }
+      .transition(.identity)
+    } else {
+      label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
+        .transition(.identity)
+    }
   }
 
   private func offset(at date: Date) -> CGFloat {

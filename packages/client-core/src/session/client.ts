@@ -12,6 +12,7 @@ import {
   type QueueEntry,
   SessionCommand,
   type SessionHandoffPrepare,
+  type SessionHello,
   type SessionHelloAck,
   type SessionMoveAck,
   type SessionQueue,
@@ -685,7 +686,10 @@ export class SessionClient {
     const attempt = ++this.attempt
     this.setConnection('connecting')
     const sentAt = this.now()
-    const hello = { device: this.device, canPlay: Boolean(this.player), detached: this.detached, ...(this.player ? { prepareHandoff: true } : {}) }
+    const playing = this.playingHere()
+    const hello = {
+      device: this.device, canPlay: Boolean(this.player), detached: this.detached, ...(this.player ? { prepareHandoff: true } : {}), ...(playing ? { playing } : {}),
+    }
     this.transport.request('session:hello', hello, REQUEST_TIMEOUT_MS, (_error, reply) => {
       if (attempt !== this.attempt) return
       if (reply) return this.onHello(reply, sentAt, attempt)
@@ -693,6 +697,16 @@ export class SessionClient {
         if (attempt === this.attempt && this.transport.isConnected()) this.connect()
       }, RETRY_MS)
     })
+  }
+
+  /**
+   * What this device's player plays for the session, for a hello: an active device back
+   * within the server's grace period resumes from it when its music played on.
+   */
+  private playingHere(): SessionHello['playing'] {
+    const status = this.player?.engine.getStatus()
+    if (!status?.entryId || !this.isActive() || (status.state !== 'playing' && status.state !== 'buffering')) return undefined
+    return { entryId: status.entryId, positionMs: Math.max(0, status.positionMs), at: this.serverNow() }
   }
 
   private onHello(reply: SessionHelloAck, sentAt: number, attempt: number): void {

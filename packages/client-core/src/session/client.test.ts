@@ -1216,6 +1216,25 @@ describe('SessionClient engine', () => {
     expect(client.getSnapshot().isActiveDevice).toBe(false)
   })
 
+  it('tells the server in its hello where its player is, when it played on through a dropped connection', async () => {
+    const { server, transport, client, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(12_000)
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(3000)
+    transport.connect()
+    await settle()
+    const entryId = client.getSnapshot().session.current!.id
+    expect(server.hellos.at(-1)).toMatchObject({ playing: { entryId, positionMs: 15_000, at: server.now() } })
+
+    // A device that plays nothing says nothing: the server resumes it where it stopped.
+    client.dispatch({ type: 'pause' })
+    await settle()
+    transport.disconnect()
+    transport.connect()
+    await settle()
+    expect(server.hellos.at(-1)!.playing).toBeUndefined()
+  })
+
   it('saves and restores the session with its unsent commands, paused where it was', async () => {
     const first = await playingHere(3)
     await vi.advanceTimersByTimeAsync(40_000)

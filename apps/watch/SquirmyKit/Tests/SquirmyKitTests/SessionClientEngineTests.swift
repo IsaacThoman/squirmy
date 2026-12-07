@@ -92,6 +92,63 @@ struct SessionClientEngineTests {
     }
   }
 
+  @Test("the receiver follows the source to its next song when the server asks again with the same id")
+  func followsSongChangeDuringHandoff() async throws {
+    let source = await playingHere()
+    let receiver = setup(server: source.server, id: webId)
+    await receiver.settle()
+    func ask(_ session: SessionState) throws -> HandoffPrepare {
+      HandoffPrepare(
+        id: "handoff-2", entry: try #require(session.current), positionMs: session.positionMs, anchorAt: session.anchorAt, rate: session.rate,
+        playing: true, stalled: false, deadlineAt: source.server.now() + 12_000
+      )
+    }
+    let first = try ask(source.snapshot.session)
+    receiver.transport.push("session:handoffPrepare", first)
+    await receiver.settle()
+    #expect(receiver.loads.last?.entryId == first.entry.id)
+
+    // The song ends on the source; the server sends the state, then asks for the new song.
+    source.engine.finish()
+    await source.settle()
+    await receiver.settle()
+    let next = try #require(receiver.snapshot.session.current)
+    #expect(next.id != first.entry.id)
+    #expect(receiver.engine.status.state == .idle)
+    let second = try ask(receiver.snapshot.session)
+    receiver.transport.push("session:handoffPrepare", second)
+    await receiver.settle()
+    #expect(receiver.loads.count == 2)
+    #expect(receiver.loads.last?.entryId == next.id)
+    #expect(receiver.engine.loaded?.gain == 0)
+    #expect(!receiver.snapshot.isActiveDevice)
+    #expect(source.server.reports.last?.handoffId == "handoff-2")
+    #expect(source.server.reports.last?.entryId == next.id)
+    #expect(source.snapshot.isActiveDevice)
+  }
+
+  @Test("says in its hello where its player is after a dropped connection, and nothing when it plays nothing")
+  func helloSaysWhereThePlayerIs() async throws {
+    let c = await playingHere()
+    await c.advance(12_000)
+    c.transport.disconnect()
+    await c.advance(3_000)
+    c.transport.connect()
+    await c.settle()
+    let entryId = try #require(c.snapshot.session.current?.id)
+    let playing = try #require(c.server.hellos.last?.playing)
+    #expect(playing.entryId == entryId)
+    #expect(close(playing.positionMs, c.engine.status.positionMs, 1))
+    #expect(playing.positionMs >= 15_000)
+
+    c.client.dispatch(.pause)
+    await c.settle()
+    c.transport.disconnect()
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.hellos.last?.playing == nil)
+  }
+
   @Test("claims the session, loads the current entry and preloads the next")
   func claims() async throws {
     let c = await playingHere()

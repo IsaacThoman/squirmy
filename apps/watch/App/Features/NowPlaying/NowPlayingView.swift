@@ -77,11 +77,14 @@ struct PlayerPager: View {
 private struct UpNextPage: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @State private var toastShows = false
 
   var body: some View {
     VStack(spacing: 0) {
+      // The list draws past its foot (under the bezel): while a toast shows, it ends above it.
       QueueView()
-      ToastSlot(active: navigator.playerPage == .upNext)
+        .clipShape(ToastBandClip(atEdge: toastShows))
+      ToastSlot(active: navigator.playerPage == .upNext) { toastShows = $0 > 0 }
     }
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
@@ -534,13 +537,16 @@ struct NowPlayingView: View {
 
   // MARK: State
 
+  /// The playing device's glyph; while one is lost, its own (not this watch's: it is not playing here).
   private var outputSymbol: String {
     if let remote = app.remoteDevice { return deviceKindSymbol(remote.kind) }
+    if let lost = app.lostOutput { return deviceKindSymbol(lost.kind) }
     return output.symbol
   }
 
   private var outputName: String {
     if let remote = app.remoteDevice { return remote.name }
+    if let lost = app.lostOutput { return lost.name }
     return output.name
   }
 
@@ -766,13 +772,12 @@ private struct StatusChip: View {
   let open: () -> Void
 
   var body: some View {
-    if opens {
-      Button(action: open) { label }
-        .buttonStyle(PlainRowStyle())
-        .accessibilityHint("Shows the playback devices")
-    } else {
-      label
-    }
+    // One view whether it opens or not: switching between a button and a label as the player
+    // rests or wakes would cross-fade two chips at two places while the layout moves.
+    Button(action: open) { label }
+      .buttonStyle(PlainRowStyle())
+      .disabled(!opens)
+      .accessibilityHint(opens ? "Shows the playback devices" : "")
   }
 
   private var label: some View {
@@ -968,7 +973,7 @@ private struct RemoteVolume: ViewModifier {
     if enabled {
       content
         .focusable()
-        .digitalCrownRotation($value, from: 0, through: 1, by: 1.0 / 64, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+        .digitalCrownRotation($value, from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
     } else {
       content
     }

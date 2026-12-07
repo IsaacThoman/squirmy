@@ -12,7 +12,8 @@ import SwiftUI
  * - anywhere else: at the foot of the screen.
  *
  * It keeps to one line (two for an error or a note), taking the message's short form where one
- * line has no room, and stops growing at the first accessibility text size.
+ * line has no room; a message with a button that fits beside it in neither form goes above the
+ * button instead, never cut off. It stops growing at the first accessibility text size.
  */
 struct ToastOverlay: View {
   /// Its height while it shows, 0 once it has gone: the screen makes room for it.
@@ -117,47 +118,30 @@ struct ToastPill: View {
   }
 
   var body: some View {
-    HStack(spacing: 6) {
-      // On 40 and 41 mm a button beside the message leaves it no room for the symbol as well.
-      if notice.action == nil || !ScreenSize.isCompact {
-        Image(systemName: symbol)
-          .foregroundStyle(notice.kind == .error ? Theme.danger : .white)
-          .symbolEffect(.bounce, value: notice.id)
-          .accessibilityHidden(true)
-      }
-      VStack(alignment: .leading, spacing: 0) {
-        // The whole message on one line, else its short form, else the message shrunk a little.
-        ViewThatFits(in: .horizontal) {
-          Text(notice.message).lineLimit(1)
-          if let short = notice.short { Text(short).lineLimit(1) }
-          // Two lines rather than a cut-off word; beside a button, one (those all have a short form).
-          Text(notice.message).lineLimit(notice.action == nil ? 2 : 1).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
-        }
-        if let detail = notice.detail, !typeSize.isAccessibilitySize {
-          Text(detail)
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.72))
-            .lineLimit(1)
-        }
-      }
-      .frame(maxWidth: notice.action == nil ? nil : .infinity, alignment: .leading)
+    Group {
       if let action = notice.action {
-        Button {
-          action.perform()
-          Haptics.tap()
-          dismiss()
-        } label: {
-          Text(action.title)
-            .font(.system(.footnote, weight: .bold))
-            .foregroundStyle(Theme.onAccent)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, ScreenSize.isCompact ? 8 : 10)
-            .padding(.vertical, 5)
-            .background(Theme.accent, in: Capsule())
+        // Beside its button the whole message, else its short form; where neither fits (a long
+        // message, a small watch, a large text size), the message on its own lines above the button.
+        ViewThatFits(in: .horizontal) {
+          besideButton(notice.message, action)
+          if let short = notice.short { besideButton(short, action) }
+          aboveButton(action)
         }
-        .buttonStyle(PlainRowStyle())
-        .accessibilityIdentifier("toastAction")
+      } else {
+        HStack(spacing: 6) {
+          icon
+          VStack(alignment: .leading, spacing: 0) {
+            // The whole message on one line, else its short form, else two lines rather than a cut-off word.
+            ViewThatFits(in: .horizontal) {
+              Text(notice.message).lineLimit(1)
+              if let short = notice.short { Text(short).lineLimit(1) }
+              Text(notice.message).lineLimit(2).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
+            }
+            detail
+          }
+        }
+        .padding(.trailing, ScreenSize.isCompact ? 10 : 12)
+        .padding(.vertical, 8)
       }
     }
     .font(.system(.footnote, weight: .semibold))
@@ -165,12 +149,78 @@ struct ToastPill: View {
     // A toast is a glance: past the first accessibility size it would cover what it speaks of.
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     .padding(.leading, ScreenSize.isCompact ? 10 : 12)
-    .padding(.trailing, notice.action == nil ? (ScreenSize.isCompact ? 10 : 12) : 5)
-    .padding(.vertical, notice.action == nil ? 8 : 5)
     .frame(minHeight: 34)
     .glassEffect(.regular.tint(.black.opacity(0.55)), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
     // With a button, VoiceOver reaches it on its own; without, the pill reads as one line.
     .accessibilityElement(children: notice.action == nil ? .combine : .contain)
     .accessibilityIdentifier("toast")
+  }
+
+  private var icon: some View {
+    Image(systemName: symbol)
+      .foregroundStyle(notice.kind == .error ? Theme.danger : .white)
+      .symbolEffect(.bounce, value: notice.id)
+      .accessibilityHidden(true)
+  }
+
+  @ViewBuilder private var detail: some View {
+    if let detail = notice.detail, !typeSize.isAccessibilitySize {
+      Text(detail)
+        .font(.caption2)
+        .foregroundStyle(.white.opacity(0.72))
+        .lineLimit(1)
+    }
+  }
+
+  /// One line: the message (whole, or its short form), then the button.
+  private func besideButton(_ message: String, _ action: Notice.Action) -> some View {
+    HStack(spacing: 6) {
+      // On 40 and 41 mm a button beside the message leaves it no room for the symbol as well.
+      if !ScreenSize.isCompact { icon }
+      VStack(alignment: .leading, spacing: 0) {
+        Text(message).lineLimit(1)
+        detail
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      button(action)
+    }
+    .padding(.trailing, 5)
+    .padding(.vertical, 5)
+  }
+
+  /// The whole message on as many lines as it takes, the button across the pill below it.
+  private func aboveButton(_ action: Notice.Action) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        icon
+        VStack(alignment: .leading, spacing: 0) {
+          Text(notice.message).fixedSize(horizontal: false, vertical: true)
+          detail
+        }
+      }
+      button(action, fill: true)
+    }
+    .padding(.trailing, ScreenSize.isCompact ? 8 : 10)
+    .padding(.vertical, 8)
+  }
+
+  private func button(_ action: Notice.Action, fill: Bool = false) -> some View {
+    Button {
+      action.perform()
+      Haptics.tap()
+      dismiss()
+    } label: {
+      Text(action.title)
+        .font(.system(.footnote, weight: .bold))
+        .foregroundStyle(Theme.onAccent)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, ScreenSize.isCompact ? 8 : 10)
+        .padding(.vertical, 5)
+        .frame(maxWidth: fill ? .infinity : nil)
+        .background(Theme.accent, in: Capsule())
+    }
+    .buttonStyle(PlainRowStyle())
+    .accessibilityIdentifier("toastAction")
   }
 }

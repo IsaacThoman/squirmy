@@ -225,7 +225,7 @@ final class SmokeUITests: XCTestCase {
 
   /// Now Playing's output is this watch: its button names the watch's own output, not a device.
   @MainActor private func playsHere(_ app: XCUIApplication) -> Bool {
-    let here = app.buttons.matching(NSPredicate(format: "identifier == 'nowPlayingMore' AND (value == 'Apple Watch' OR value == 'This Watch' OR value CONTAINS 'AirPods')")).firstMatch
+    let here = app.buttons.matching(NSPredicate(format: "identifier == 'nowPlayingMore' AND (value == 'This Watch' OR value CONTAINS 'AirPods')")).firstMatch
     for _ in 0..<3 {
       if here.waitForExistence(timeout: 5) { return true }
       // At rest the player hides its toolbar; a tap brings it back.

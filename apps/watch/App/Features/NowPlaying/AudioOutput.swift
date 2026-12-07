@@ -13,7 +13,7 @@ import WatchKit
 final class AudioOutput {
   static let shared = AudioOutput()
 
-  private(set) var name = "Apple Watch"
+  private(set) var name = DeviceIdentity.localName
   private(set) var symbol = "applewatch"
   /// Headphones or a speaker are connected (not the watch alone).
   private(set) var hasHeadphones = false
@@ -38,7 +38,7 @@ final class AudioOutput {
 
   func refresh() {
     guard let output = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
-      (name, symbol, hasHeadphones) = ("Apple Watch", "applewatch", false)
+      (name, symbol, hasHeadphones) = (DeviceIdentity.localName, "applewatch", false)
       return
     }
     switch output.portType {
@@ -48,9 +48,9 @@ final class AudioOutput {
       name = output.portName
       hasHeadphones = true
     case .builtInSpeaker:
-      (name, symbol, hasHeadphones) = ("Apple Watch", "applewatch", false)
+      (name, symbol, hasHeadphones) = (DeviceIdentity.localName, "applewatch", false)
     default:
-      (name, symbol, hasHeadphones) = (output.portName.isEmpty ? "Apple Watch" : output.portName, "hifispeaker", true)
+      (name, symbol, hasHeadphones) = (output.portName.isEmpty ? DeviceIdentity.localName : output.portName, "hifispeaker", true)
     }
   }
 }

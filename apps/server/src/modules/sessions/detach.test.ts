@@ -54,8 +54,10 @@ class Peer {
   }
 
   /** `detached`: whether this client believes it is in its own session. */
-  hello(options: { canPlay?: boolean; detached?: boolean } = {}): Promise<SessionHelloAck> {
-    const hello: SessionHello = { device: { id: this.deviceId, name: this.deviceId, kind: 'web' }, canPlay: options.canPlay ?? true, detached: options.detached ?? false }
+  hello(options: { canPlay?: boolean; detached?: boolean; playing?: SessionHello['playing'] } = {}): Promise<SessionHelloAck> {
+    const hello: SessionHello = {
+      device: { id: this.deviceId, name: this.deviceId, kind: 'web' }, canPlay: options.canPlay ?? true, detached: options.detached ?? false, playing: options.playing,
+    }
     return this.socket.emitWithAck('session:hello', hello)
   }
 
@@ -404,11 +406,13 @@ describe('detached sessions', () => {
     const a = await device('device-a-14')
     const b = await device('device-b-14')
     await a.send(play())
-    ok(await a.detach())
+    const entryId = ok(await a.detach()).snapshot.state.current!.id
     await close(a, b)
     time += 15_000
     const again = await open('device-a-14')
-    expect((await again.hello({ detached: true })).snapshot.state).toMatchObject({ playing: true, activeDeviceId: 'device-a-14' })
+    // Its player played on while it was away.
+    const playing = { entryId, positionMs: 15_000, at: time }
+    expect((await again.hello({ detached: true, playing })).snapshot.state).toMatchObject({ playing: true, activeDeviceId: 'device-a-14', positionMs: 15_000 })
 
     await close(again, b)
     time += 5_000

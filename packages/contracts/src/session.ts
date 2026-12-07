@@ -748,6 +748,13 @@ export const SessionHello = z.object({
   prepareHandoff: z.boolean().optional(),
   /** Whether this device was in its own session when the client last heard from the server. */
   detached: z.boolean(),
+  /**
+   * What this device's player is playing as it says hello, if anything: `positionMs` in
+   * `entryId` at `at` (estimated server time). An active device back within the grace
+   * period resumes from it when its music played on, and from where the server stopped
+   * its clock when this is absent (an app that was relaunched, or a player that stopped).
+   */
+  playing: z.object({ entryId: z.string(), positionMs: z.number().nonnegative(), at: z.number() }).optional(),
 })
 export type SessionHello = z.infer<typeof SessionHello>
 
@@ -869,13 +876,22 @@ export type CommandAck = z.infer<typeof CommandAck>
  * A cancel, refusal, timeout, disconnect or superseding playback change ends preparation
  * without moving the output. Reports from a finished handoff are ignored.
  *
+ * When the current entry moves on during preparation (the song ends on the source, or
+ * someone skips) and the new one is ready, the handoff follows it: after the state, the
+ * receiver gets another `session:handoffPrepare` with the same id for the new entry, and
+ * only a report about that entry completes the handoff. A new current entry that is not
+ * ready yet ends the handoff with `track_not_ready`.
+ *
  * `deadlineAt` is in estimated server epoch milliseconds. The server waits at most 12
- * seconds. A receiver without preparation support returns `receiver_unsupported`.
+ * seconds for the receiver to get one entry ready; each song change starts a new window,
+ * never past the requester's `deadlineAt`. A receiver without preparation support returns
+ * `receiver_unsupported`.
  * An expired request gets `timeout`; an unready current track gets `track_not_ready`.
  * A competing handoff gets `handoff_busy`, or `already_selected` for the active device
  * when no handoff is pending. The requester can cancel with `session:handoffCancel`,
  * using its request id. A failed preparation gets `receiver_failed`,
- * `receiver_disconnected`, `receiver_timeout`, `cancelled` or `output_changed`.
+ * `receiver_disconnected`, `receiver_timeout`, `cancelled`, `track_not_ready` or
+ * `output_changed`.
  * With no current entry, the transfer is immediate. Ordinary `transfer` commands also
  * select immediately.
  */
@@ -889,7 +905,11 @@ export type SessionHandoff = z.infer<typeof SessionHandoff>
 export const SessionHandoffCancel = z.object({ id: z.string().min(1).max(64) })
 export type SessionHandoffCancel = z.infer<typeof SessionHandoffCancel>
 
-/** Targeted request to load the current entry silently at the source's moving position. */
+/**
+ * Targeted request to load the current entry silently at the source's moving position.
+ * Sent again with the same `id` when the handoff follows a song change: the receiver drops
+ * what it prepared and loads the new entry.
+ */
 export type SessionHandoffPrepare = {
   id: string
   entry: QueueEntry

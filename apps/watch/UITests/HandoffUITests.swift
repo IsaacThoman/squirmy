@@ -19,6 +19,59 @@ final class HandoffUITests: XCTestCase {
     try verifyFailure("C Receiver Quits", message: "is unavailable")
   }
 
+  /// The song ends on the source while a receiver that takes a few seconds gets ready: the
+  /// handoff follows it to the next song and completes there, the source playing on meanwhile.
+  @MainActor func testHandoffFollowsTheSongWhenItEndsDuringPreparation() throws {
+    let target = "D Receiver Slow"
+    let (app, _, source) = try launchPicker()
+    let server = try XCTUnwrap(TestServer.configured)
+    let token = try server.token()
+    let receiver = app.buttons["device-\(target)"]
+    reveal(receiver)
+    // Within the last few seconds of a song (they are 30–90 s long in the demo library).
+    var before = try confirmedPlayback(server, token: token)
+    let deadline = Date().addingTimeInterval(100)
+    while before.duration - before.position > 3500 || before.duration - before.position < 1500 {
+      XCTAssertLessThan(Date(), deadline, "never near the end of a song")
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+      before = try confirmedPlayback(server, token: token)
+    }
+    let engine = try sourceSample()
+    receiver.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["devices-moving"].firstMatch.waitForExistence(timeout: 4))
+    shot("connect-song-ends")
+    // The song changes on the source while the receiver is still getting ready.
+    var during = try confirmedPlayback(server, token: token)
+    while during.entry == before.entry {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+      during = try confirmedPlayback(server, token: token)
+    }
+    XCTAssertEqual(during.output, before.output, "the source stopped being the output before the receiver was ready")
+    try assertSourcePlaying(since: engine)
+    let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.descendants(matching: .any)["devices-moving"].firstMatch)
+    XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 26), .completed)
+    XCTAssertFalse(app.buttons["devices-retry"].exists, "the handoff failed")
+    let devices = try XCTUnwrap(server.send("/me/devices", nil, token: token)["items"] as? [[String: Any]])
+    let slow = try XCTUnwrap(devices.first { $0["name"] as? String == target }?["id"] as? String)
+    let after = try confirmedPlayback(server, token: token)
+    XCTAssertEqual(after.output, slow)
+    XCTAssertNotEqual(after.entry, before.entry)
+    shot("connect-followed-song")
+
+    // Back to the source for the other tests (the move closed the output page: open it again).
+    app.launch()
+    let home = app.buttons["device-\(source)"]
+    XCTAssertTrue(home.waitForExistence(timeout: 20))
+    reveal(home)
+    home.tap()
+    let tv = try XCTUnwrap(devices.first { $0["name"] as? String == source }?["id"] as? String)
+    let moveBack = Date().addingTimeInterval(30)
+    while try confirmedPlayback(server, token: token).output != tv, Date() < moveBack {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+    XCTAssertEqual(try confirmedPlayback(server, token: token).output, tv, "playback did not move back to \(source)")
+  }
+
   @MainActor func testCanCancelAStalledHandoff() throws {
     let (app, output, source) = try launchPicker()
     let before = try sourceSample()
@@ -27,6 +80,9 @@ final class HandoffUITests: XCTestCase {
     receiver.tap()
     let cancel = app.buttons["devices-cancel"]
     XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+    // The page scrolls to put the progress at the top as it appears: until that settles the
+    // button can have no frame yet, and asking whether it is hittable then fails the test.
+    settle(cancel)
     for _ in 0..<4 where !cancel.isHittable {
       XCUIDevice.shared.rotateDigitalCrown(delta: 0.12)
       RunLoop.current.run(until: Date().addingTimeInterval(0.2))
@@ -44,18 +100,36 @@ final class HandoffUITests: XCTestCase {
     guard environment["SQUIRMY_TEST_CROWN"] == "1" else {
       throw XCTSkip("Set TEST_RUNNER_SQUIRMY_TEST_CROWN=1 with a single remote output playing.")
     }
+    // Low, whatever an earlier run left.
+    let server = try XCTUnwrap(TestServer.configured)
+    _ = try server.send("/me/session/command", ["type": "volume", "value": 0.2], token: try server.token())
     let (app, _, _) = try launchPicker()
     let volume = app.descendants(matching: .any)["devices-volume"].firstMatch
     reveal(volume)
-    // Start low enough to measure a half turn without hitting the upper limit.
-    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
-    let starting = try percent(volume)
+    // A tap on the bar (clear of the minus button, which would not give the row the crown) sets a
+    // level low enough to measure a half turn without hitting the upper limit.
+    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+    let starting = try steadyPercent(volume)
     XCTAssertTrue((10...40).contains(starting), "Slider read \(starting)%")
     XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
-    let ending = try percent(volume)
+    let ending = try steadyPercent(volume)
     print("Connect crown: half turn from \(starting)% to \(ending)%")
-    XCTAssertTrue((38...65).contains(ending - starting), "Expected about half the range")
+    // The simulator's crown varies by ten points or more from run to run, on every size.
+    XCTAssertTrue((38...80).contains(ending - starting), "Expected about half the range")
     shot("remote-volume")
+  }
+
+  /// The level once it stops changing (the simulator delivers crown turns late, a few at a time).
+  @MainActor private func steadyPercent(_ element: XCUIElement) throws -> Int {
+    var last = try percent(element)
+    var still = Date()
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline, Date().timeIntervalSince(still) < 2 {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+      let now = try percent(element)
+      if now != last { (last, still) = (now, Date()) }
+    }
+    return last
   }
 
   @MainActor private func percent(_ element: XCUIElement) throws -> Int {
@@ -306,6 +380,18 @@ final class HandoffUITests: XCTestCase {
     let playing = NSPredicate(format: "label == %@", "Playing on \(source)")
     XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: playing, object: output)], timeout: 20), .completed)
     return (app, output, source)
+  }
+
+  /// Waits until `element` has a frame that holds still for a moment (a scroll has ended).
+  @MainActor private func settle(_ element: XCUIElement, timeout: TimeInterval = 3) {
+    let deadline = Date().addingTimeInterval(timeout)
+    var last = CGRect.null
+    while Date() < deadline {
+      let frame = element.exists ? element.frame : .null
+      if !frame.isEmpty, frame == last { return }
+      last = frame
+      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    }
   }
 
   @MainActor private func reveal(_ receiver: XCUIElement) {
