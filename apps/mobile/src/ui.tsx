@@ -12,20 +12,20 @@ type AppleSymbol = Extract<ComponentProps<typeof SymbolView>['name'], string>;
 const material: Record<string, AndroidSymbol> = {
   'arrow.down': 'arrow_downward', 'arrow.left': 'arrow_back', 'arrow.up.arrow.down': 'swap_vert',
   'checkmark': 'check', 'checkmark.circle.fill': 'check_circle', 'chevron.down': 'expand_more',
-  'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right',
+  'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right', 'arrowtriangle.down.fill': 'arrow_drop_down',
   'chevron.up.chevron.down': 'unfold_more', 'clock.arrow.circlepath': 'history',
-  'ellipsis': 'more_horiz', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
+  'ellipsis': 'more_vert', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
   'backward.end.fill': 'skip_previous', 'heart': 'favorite', 'heart.fill': 'favorite',
   'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac',
-  'laptopcomputer': 'laptop_mac', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle',
+  'laptopcomputer': 'laptop_mac', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle', 'ellipsis.vertical': 'more_vert', 'opticaldisc': 'album',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
   'plus': 'add', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
   'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2.fill': 'volume_up',
-  'square.and.arrow.up': 'ios_share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
+  'square.and.arrow.up': 'share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
   'text.line.first.and.arrowtriangle.forward': 'playlist_play', 'text.line.last.and.arrowtriangle.forward': 'queue_music', 'trash': 'delete',
-  'quote.bubble': 'format_quote', 'waveform': 'graphic_eq', 'xmark': 'close', 'xmark.circle.fill': 'cancel',
-  'square.grid.2x2': 'grid_view', 'person.crop.circle': 'account_circle', 'person.crop.circle.fill': 'account_circle',
+  'quote.bubble': 'lyrics', 'timer': 'timer', 'gauge.with.dots.needle.67percent': 'speed', 'waveform': 'graphic_eq', 'xmark': 'close', 'xmark.circle.fill': 'cancel',
+  'square.grid.2x2': 'grid_view', 'square.grid.3x3': 'grid_on', 'square.grid.4x3.fill': 'view_comfy', 'person.crop.circle': 'account_circle', 'person.crop.circle.fill': 'account_circle',
   'person.crop.circle.badge.plus': 'person_add', 'server.rack': 'dns', 'arrow.left.arrow.right': 'swap_horiz',
   'rectangle.portrait.and.arrow.right': 'logout', 'safari': 'open_in_browser', 'ticket': 'confirmation_number', 'music.note.list': 'library_music', 'music.note.house': 'home',
   'heart.slash': 'heart_broken', 'dot.radiowaves.left.and.right': 'radio', 'star': 'star', 'star.fill': 'star', 'star.slash': 'star_half',
@@ -33,7 +33,7 @@ const material: Record<string, AndroidSymbol> = {
   'wifi': 'wifi', 'wifi.exclamationmark': 'wifi_off', 'antenna.radiowaves.left.and.right': 'signal_cellular_alt',
   'arrow.down.circle': 'download', 'arrow.down.circle.fill': 'download_done', 'arrow.down.circle.dotted': 'downloading',
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'exclamationmark.circle.fill': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
-  'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download',
+  'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download', 'icloud.and.arrow.up': 'cloud_upload',
   'airplay.audio': 'cast_connected', 'appletv': 'tv', 'appletv.fill': 'tv',
   // Where this phone's own sound goes (player/audioRoute).
   'airpods': 'earbuds', 'airpods.gen3': 'earbuds', 'airpods.gen4': 'earbuds', 'airpods.pro': 'earbuds', 'airpodspro': 'earbuds',
@@ -46,13 +46,13 @@ const material: Record<string, AndroidSymbol> = {
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
   'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle',
   'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
-  'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'folder': 'folder',
+  'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'eye.slash': 'visibility_off', 'folder': 'folder',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
   'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info',
   'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
   'music.note.square.stack.fill': 'library_music', 'nosign': 'block', 'pause.circle': 'pause_circle',
   'pencil': 'edit', 'person.2': 'group', 'person.2.fill': 'group',
-  'person.crop.circle.badge.minus': 'group_remove', 'personalhotspot.slash': 'portable_wifi_off',
+  'person.badge.key': 'passkey', 'person.crop.circle.badge.minus': 'group_remove', 'personalhotspot.slash': 'portable_wifi_off',
   'pin': 'push_pin', 'pin.fill': 'push_pin', 'pin.slash': 'wrong_location',
   'play.circle': 'play_circle', 'play.circle.fill': 'play_circle',
   'plus.square.on.square': 'add_to_photos', 'slider.horizontal.3': 'tune', 'slider.vertical.3': 'equalizer',
@@ -60,6 +60,11 @@ const material: Record<string, AndroidSymbol> = {
   'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
   'waveform.path': 'graphic_eq',
 };
+
+/** The Material Symbol Android draws for an SF Symbol name, for icons drawn outside `Icon` (a Compose dialog's). */
+export function materialSymbol(name: string): AndroidSymbol {
+  return material[name] ?? 'help';
+}
 
 export function Icon({ name, size = 22, color, style, filled }: {
   name: string;
@@ -70,7 +75,7 @@ export function Icon({ name, size = 22, color, style, filled }: {
   filled?: boolean;
 }) {
   const colors = useColors();
-  const alternate = material[name] ?? 'help';
+  const alternate = materialSymbol(name);
   // Android draws Material Symbols Rounded from the bundled font: an SF Symbol's `.fill` is the filled style.
   if (Platform.OS === 'android') return <Symbol name={alternate} size={size} color={color ?? colors.text} filled={filled ?? /\.fill\b/.test(name)} style={style} />;
   return <SymbolView

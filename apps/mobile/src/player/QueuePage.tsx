@@ -1,26 +1,27 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
-import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
+import { createContext, memo, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
+import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
+import Animated, {
+  FadeIn, FadeOut, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
+  useScrollOffset, useSharedValue, withSpring, withTiming, type SharedValue,
+} from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { MANUAL_QUEUE_TITLE, nextFromTitle, plural, previousFromTitle, queueBehind } from '@squirmy/client-core';
-import type { TrackSummary } from '@squirmy/contracts';
+import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
+import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
-import { useLibraryActions, useLiked, useLikeFailure, useTrack, useTrackStore } from '../data/library';
-import { heartButton, heartColor } from '../library/heart';
-import { type QueueEntry, useAddedBy, usePlaybackState } from '../playback';
+import {
+  Button, buttonColors, buttonSizes, Dialog, elevation, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, withAlpha,
+} from '../material';
+import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
-import { PlayerButton } from './Controls';
-import { selectionFeedback } from './design';
-import { queueRow } from './session';
-import { createThemedStyles, radii, useColors } from '../theme';
-
-const rowHeight = 62;
-const historyLead = 48;
-const historyTrail = 15;
-const motion = { duration: 140 };
-const actionWidth = 102;
+import {
+  movableParts, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
+  toggleHeight, type QueuePageItem,
+} from './queueLayout';
+import { queuePartEntries, type QueuePart } from './queueList';
+import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
+import { BackdropContext, backdropColorAt } from './backdrop';
 
 export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
@@ -40,474 +41,775 @@ export type QueueProps = {
 /** This page leaves the song playing to the player, above it. */
 export const queueShowsNowPlaying = false;
 
-export default function QueuePage({ onTrackMenu }: QueueProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  const { session, queue, actions } = usePlaybackState();
-  const { history, previous } = queueBehind(queue.history, queue.playedInCycle);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+type RowItem = Extract<QueuePageItem, { kind: 'row' }>;
+type Zone = 'history' | 'home' | 'queue';
+
+const coverSize = 48;
+/** How far from where it rests the page counts as scrolled into the history (or the queue). */
+const zoneSlop = 24;
+const lists: Record<'manual' | 'upNext' | 'autoplay', QueueList> = { manual: 'manual', upNext: 'context', autoplay: 'autoplay' };
+
+/**
+ * The list's motion, one set for the whole page (rows hold no shared values of their own): the
+ * row being dragged and where it is over, the row being swiped, and the gap a removed row leaves
+ * as the rows under it close up. Read and written on the UI thread by the rows' gestures.
+ */
+type QueueMotion = {
+  listRef: ReturnType<typeof useAnimatedRef<Animated.FlatList<QueuePageItem>>>;
+  scroll: SharedValue<number>;
+  maxScroll: SharedValue<number>;
+  width: SharedValue<number>;
+  rowHeight: SharedValue<number>;
+  reduceMotion: boolean;
+  scrollGesture: NativeGesture;
+  drag: {
+    /** The dragged entry's id; '' while nothing is. */
+    key: SharedValue<string>;
+    part: SharedValue<string>;
+    from: SharedValue<number>;
+    to: SharedValue<number>;
+    total: SharedValue<number>;
+    /** The finger's travel since the row lifted, and the scroll then. */
+    y: SharedValue<number>;
+    scrollStart: SharedValue<number>;
+    fingerY: SharedValue<number>;
+    listTop: SharedValue<number>;
+    listHeight: SharedValue<number>;
+    dropping: SharedValue<boolean>;
+  };
+  swipe: { key: SharedValue<string>; x: SharedValue<number>; armed: SharedValue<boolean> };
+  gap: { part: SharedValue<string>; index: SharedValue<number>; shift: SharedValue<number> };
+};
+
+type QueueHandlers = {
+  play: (part: QueuePart, entryId: string, track: TrackSummary) => void;
+  menu: (trackId: string, albumId: string | null) => void;
+  lift: (entryId: string) => void;
+  drop: (entryId: string, part: string, from: number, to: number) => void;
+  move: (entryId: string, part: QueuePart, to: number) => void;
+  remove: (entryId: string, title: string) => void;
+  promote: (entryId: string, part: QueuePart) => void;
+  swiping: () => void;
+};
+
+const MotionContext = createContext<QueueMotion | null>(null);
+const HandlersContext = createContext<QueueHandlers | null>(null);
+
+/**
+ * Android's queue, under Now Playing's compact header (which shows the song playing). One
+ * virtualized list, as iOS lays it out: Listening history and Previous from above, out of view;
+ * the page rests on the Shuffle / Repeat / Autoplay toggles at its top, then Next in queue, Next
+ * from (or an empty state) and Autoplay's suggestions. A queued row reorders by a long press
+ * anywhere on it or by its handle, swipes end to start to leave the queue (with Undo on the
+ * player) and start to end to play next. Scrolled up into the history, a button brings the page
+ * back. Every item has a fixed height (`queueItemHeights`), so the list's geometry is exact.
+ */
+export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) {
+  const colors = useM3Colors();
+  const queue = useSessionQueue();
+  const modes = usePlaybackModes();
+  const actions = usePlaybackActions();
+  const store = useTrackStore();
+  const { fontScale } = useWindowDimensions();
+  const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
+  const { items, home } = useMemo(
+    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context }),
+    [modes.autoplay, modes.context, queue],
+  );
+  const offsets = useMemo(() => queueItemOffsets(items, heights), [heights, items]);
+  const homeOffset = offsets[home]!;
+  const listEnd = offsets[items.length]!;
+
+  const listRef = useAnimatedRef<Animated.FlatList<QueuePageItem>>();
+  const scroll = useScrollOffset(listRef);
   const scrollGesture = useNativeGesture();
-  const sectionHeight = (count: number) => (count ? historyLead + count * rowHeight + historyTrail : 0);
-  const aboveHeight = sectionHeight(history.length) + sectionHeight(previous.length);
-  const hasAbove = history.length > 0 || previous.length > 0;
-  const aboveOffset = useRef(aboveHeight);
-  const initialOffset = useRef({ x: 0, y: aboveHeight });
-  const firstLayout = useRef(true);
-  const scrollY = useRef(aboveHeight);
+  const reduceMotion = useReducedMotion();
+  const motionState: QueueMotion = {
+    listRef,
+    scroll,
+    maxScroll: useSharedValue(0),
+    width: useSharedValue(0),
+    rowHeight: useSharedValue(heights.row),
+    reduceMotion,
+    scrollGesture,
+    drag: {
+      key: useSharedValue(''), part: useSharedValue(''), from: useSharedValue(-1), to: useSharedValue(-1), total: useSharedValue(0),
+      y: useSharedValue(0), scrollStart: useSharedValue(0), fingerY: useSharedValue(0), listTop: useSharedValue(0), listHeight: useSharedValue(0),
+      dropping: useSharedValue(false),
+    },
+    swipe: { key: useSharedValue(''), x: useSharedValue(0), armed: useSharedValue(false) },
+    gap: { part: useSharedValue(''), index: useSharedValue(-1), shift: useSharedValue(0) },
+  };
+  // One object for the page's life: its parts are shared values and refs that never change.
+  const motionRef = useRef(motionState);
+  motionRef.current.reduceMotion = reduceMotion;
+  const m = motionRef.current;
+  const { drag, swipe, gap, maxScroll, rowHeight } = m;
+
   const [viewport, setViewport] = useState(0);
-  const [historyVisible, setHistoryVisible] = useState(false);
+  const [lifted, setLifted] = useState<string | null>(null);
+  const [zone, setZone] = useState<Zone>('home');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const homeValue = useSharedValue(homeOffset);
+  // The history's headings, pinned to the top of the page while their rows scroll under it.
+  const pinnable = useMemo(() => items.flatMap((item, index) => item.kind === 'heading' && index < home
+    ? [{ offset: offsets[index]!, title: item.title, action: item.action }]
+    : []), [home, items, offsets]);
+  const pinOffsets = useSharedValue<number[]>([]);
+  useEffect(() => pinOffsets.set(pinnable.map(pin => pin.offset)), [pinOffsets, pinnable]);
+  const [pinned, setPinned] = useState(-1);
+  useAnimatedReaction(() => {
+    const y = scroll.value;
+    if (y >= homeValue.value - zoneSlop) return -1;
+    let at = -1;
+    pinOffsets.value.forEach((offset, index) => { if (y > offset) at = index; });
+    return at;
+  }, (next, previous) => {
+    if (next !== previous) scheduleOnRN(setPinned, next);
+  });
+  const pin = pinned >= 0 ? pinnable[pinned] : undefined;
+  // The pinned heading takes the backdrop's colour where it sits, so rows go under it cleanly.
+  const backdrop = use(BackdropContext);
+  const { height: screenHeight } = useWindowDimensions();
+  const pageRef = useRef<ComponentRef<typeof View>>(null);
+  const [pageTop, setPageTop] = useState(0);
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.heading / 2) / screenHeight) : colors.surface;
+  // Room under the last item for the toggles to reach the top of the page.
+  const footer = Math.max(gutter, viewport - (listEnd - homeOffset));
 
   useEffect(() => {
-    const shift = aboveHeight - aboveOffset.current;
-    aboveOffset.current = aboveHeight;
-    if (!shift) return;
-    const target = Math.max(0, scrollY.current + shift);
-    scrollY.current = target;
-    setHistoryVisible(target < aboveHeight - 16);
-    const frame = requestAnimationFrame(() => scroll.current?.scrollTo({ y: target, animated: false }));
-    return () => cancelAnimationFrame(frame);
-  }, [aboveHeight]);
+    homeValue.set(homeOffset);
+    maxScroll.set(Math.max(0, listEnd + footer - viewport));
+    rowHeight.set(heights.row);
+  }, [footer, heights.row, homeOffset, homeValue, listEnd, maxScroll, rowHeight, viewport]);
 
-  const showHistory = () => {
-    selectionFeedback();
-    scroll.current?.scrollTo({ y: Math.max(0, aboveHeight - viewport * 0.8), animated: true });
-  };
-  const jumpToCurrent = () => {
-    selectionFeedback();
-    scroll.current?.scrollTo({ y: aboveHeight, animated: true });
-  };
-  const clearHistory = () => {
-    if (Platform.OS === 'web') {
-      if (globalThis.confirm('Clear your listening history?')) actions.clearHistory();
-    } else {
-      Alert.alert('Clear listening history?', undefined, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Clear history', style: 'destructive', onPress: actions.clearHistory },
-      ]);
+  // Edge scrolling while a dragged row is held near the top or bottom of the list.
+  const autoScroll = useFrameCallback(() => {
+    if (drag.key.value === '' || drag.dropping.value || drag.listHeight.value <= 0) return;
+    const speed = queueEdgeScroll(drag.fingerY.value, drag.listTop.value, drag.listHeight.value);
+    if (!speed || (speed < 0 && drag.to.value <= 0) || (speed > 0 && drag.to.value >= drag.total.value - 1)) return;
+    const next = Math.max(0, Math.min(maxScroll.value, scroll.value + speed));
+    if (next === scroll.value) return;
+    scrollTo(listRef, 0, next, false);
+    scroll.value = next;
+    const to = queueDragTarget(drag.from.value, drag.y.value + next - drag.scrollStart.value, rowHeight.value, drag.total.value);
+    if (to !== drag.to.value) {
+      drag.to.value = to;
+      scheduleOnRN(tick);
     }
-  };
+  }, false);
 
-  return (
-    <View style={styles.screen}>
-      <View style={styles.queueHeader}>
-        <Text accessibilityRole="header" style={styles.queueTitle}>Play queue</Text>
-        {hasAbove && (
-          <Pressable style={styles.historyJump} accessibilityRole="button" onPress={historyVisible ? jumpToCurrent : showHistory}>
-            <Icon name={historyVisible ? 'waveform' : 'clock.arrow.circlepath'} color={colors.accent} size={14} />
-            <Text style={styles.historyJumpText}>{historyVisible ? 'Up next' : 'History'}</Text>
-          </Pressable>
-        )}
-      </View>
-      <GestureDetector gesture={scrollGesture}>
-        <ScrollView
-          ref={scroll}
-          contentOffset={initialOffset.current}
-          contentInsetAdjustmentBehavior="never"
-          automaticallyAdjustContentInsets={false}
-          onLayout={(event) => setViewport(event.nativeEvent.layout.height)}
-          onContentSizeChange={() => {
-            if (firstLayout.current) {
-              firstLayout.current = false;
-              scroll.current?.scrollTo({ y: aboveHeight, animated: false });
-            }
-          }}
-          onScroll={(event) => {
-            scrollY.current = event.nativeEvent.contentOffset.y;
-            setHistoryVisible(scrollY.current < aboveHeight - 16);
-          }}
-          scrollEventThrottle={32}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.queueContent, { minHeight: aboveHeight + viewport }]}
-        >
-          {history.length > 0 && (
-            <View style={styles.historySection}>
-              <View style={[styles.sectionHeader, styles.historyHeader]}>
-                <Text style={styles.sectionTitle}>Listening history</Text>
-                <Pressable accessibilityRole="button" onPress={clearHistory} style={styles.clearAction}>
-                  <Text style={styles.clearText}>Clear</Text>
-                </Pressable>
-              </View>
-              {history.map((entry) => (
-                <TrackRow
-                  key={entry.id}
-                  entry={entry}
-                  onPress={actions.playNow}
-                  onTrackMenu={onTrackMenu}
-                />
-              ))}
-            </View>
-          )}
-          {previous.length > 0 && (
-            <View style={styles.historySection}>
-              <View style={[styles.sectionHeader, styles.historyHeader]}>
-                <Text style={styles.sectionTitle}>{previousFromTitle(session.context)}</Text>
-              </View>
-              {previous.map((entry) => (
-                <TrackRow
-                  key={entry.id}
-                  entry={entry}
-                  onPress={() => actions.playQueueEntry(entry.id)}
-                  onTrackMenu={onTrackMenu}
-                />
-              ))}
-            </View>
-          )}
-          <View style={styles.modeActions}>
-            <QueueMode icon="shuffle" label="Shuffle" active={session.shuffle} onPress={actions.toggleShuffle} />
-            <QueueMode
-              icon={session.repeat === 'one' ? 'repeat.1' : 'repeat'}
-              label={session.repeat === 'one' ? 'Repeat one' : 'Repeat'}
-              announcement={`Repeat ${session.repeat}`}
-              active={session.repeat !== 'off'}
-              onPress={actions.cycleRepeat}
-            />
-            <QueueMode icon="infinity" label="Autoplay" active={session.autoplay} onPress={actions.toggleAutoplay} />
-          </View>
-          {queue.manual.length > 0 && <>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>{MANUAL_QUEUE_TITLE}</Text>
-              <Text style={styles.sectionDetail}>{plural(queue.manual.length, 'track')}</Text>
-            </View>
-            <SortableRows entries={queue.manual} scrollGesture={scrollGesture} onTrackMenu={onTrackMenu} />
-          </>}
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>{nextFromTitle(session.context)}</Text>
-            <Text style={styles.sectionDetail}>{plural(queue.queue.length, 'track')}</Text>
-          </View>
-          {queue.queue.length ? (
-            <SortableRows entries={queue.queue} scrollGesture={scrollGesture} onTrackMenu={onTrackMenu} />
-          ) : queue.manual.length ? null : (
-            <Text style={styles.sectionNote}>Songs you add to the queue will appear here.</Text>
-          )}
-          <View style={[styles.sectionHeader, styles.autoplayHeader]}>
-            <View style={styles.autoplayTitle}>
-              <Icon name="infinity" size={17} color={session.autoplay ? colors.accent : colors.quiet} />
-              <Text style={styles.sectionTitle}>Autoplay</Text>
-            </View>
-          </View>
-          <Text style={styles.sectionNote}>{session.autoplay ? 'Similar tracks continue when your queue ends.' : 'Turn on Autoplay to keep listening.'}</Text>
-          {session.autoplay && (
-            <SortableRows
-              entries={queue.autoplayQueue}
-              scrollGesture={scrollGesture}
+  // Which part of the page is in view, for the button back and for keeping the view still.
+  useAnimatedReaction(() => {
+    const y = scroll.value;
+    const rest = homeValue.value;
+    return y < rest - zoneSlop ? 'history' : y > rest + zoneSlop ? 'queue' : 'home';
+  }, (next, previous) => {
+    if (next !== previous) scheduleOnRN(setZone, next);
+  });
 
-              onTrackMenu={onTrackMenu}
-              autoplay
-            />
-          )}
-        </ScrollView>
-      </GestureDetector>
-    </View>
-  );
-}
+  // What the handlers read when a gesture ends, without making them new on every render.
+  const latest = useRef({ queue, onTrackMenu, autoScroll });
+  latest.current = { queue, onTrackMenu, autoScroll };
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-function QueueMode({ icon, label, active, onPress, announcement }: {
-  icon: string;
-  label: string;
-  active: boolean;
-  onPress: () => void;
-  announcement?: string;
-}) {
-  const colors = useColors();
-  const styles = useStyles();
-  return (
-    <Pressable
-      style={({ pressed }) => [styles.modeAction, active && styles.modeActive, pressed && styles.pressed]}
-      accessibilityRole="switch"
-      accessibilityLabel={announcement ?? label}
-      accessibilityState={{ checked: active }}
-      onPress={() => { selectionFeedback(); onPress(); }}
-    >
-      <Icon name={icon} size={16} color={active ? colors.onAccent : colors.text} />
-      <Text style={[styles.modeText, active && styles.modeActiveText]} numberOfLines={1}>{label}</Text>
-    </Pressable>
-  );
-}
+  // The moves end on the UI thread at once; the lifted cell's place above its neighbours goes with
+  // the next render.
+  const endMotion = useCallback(() => {
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = null;
+    latest.current.autoScroll.setActive(false);
+    drag.key.set('');
+    drag.part.set('');
+    drag.dropping.set(false);
+    drag.y.set(0);
+    swipe.key.set('');
+    swipe.x.set(0);
+    gap.part.set('');
+    gap.index.set(-1);
+    gap.shift.set(0);
+  }, [drag, gap, swipe]);
+  const reset = useCallback(() => {
+    endMotion();
+    setLifted(null);
+  }, [endMotion]);
 
-function SortableRows({ entries, scrollGesture, onTrackMenu, autoplay = false }: QueueProps & {
-  entries: readonly QueueEntry[];
-  scrollGesture: NativeGesture;
-  autoplay?: boolean;
-}) {
-  const styles = useStyles();
-  const { actions } = usePlaybackState();
-  const tracks = useTrackStore();
-  const from = useSharedValue(-1);
-  const destination = useSharedValue(-1);
-  const offset = useSharedValue(0);
-  const openSwipe = useSharedValue<string | null>(null);
+  // A change waits for the queue to take it; if the queue never does (refused), the rows go back.
+  const settleLater = useCallback(() => {
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(reset, 1500);
+  }, [reset]);
 
-  const resetDrag = () => {
-    from.set(-1);
-    destination.set(-1);
-    offset.set(0);
-  };
+  // The rows are redrawn where the queue now has them: the moves and gaps that led there end in
+  // the same commit, so no frame shows a row moved twice. A queue change under a drag that is
+  // still held (a song ended) ends the drag where it was. The state goes a frame later: an update
+  // made here is a nested one, and with the list's own (VirtualizedList re-renders itself from
+  // componentDidUpdate) such updates crashed the app with "Maximum update depth exceeded".
   useLayoutEffect(() => {
-    resetDrag();
-    const openId = openSwipe.get();
-    if (openId && !entries.some((entry) => entry.id === openId)) openSwipe.set(null);
-  }, [entries]);
+    if (drag.key.get() === '' && gap.part.get() === '' && swipe.key.get() === '') return;
+    endMotion();
+    requestAnimationFrame(() => setLifted(null));
+  }, [drag, endMotion, gap, items, swipe]);
 
-  const commit = (id: string, index: number) => {
-    const current = entries.findIndex((entry) => entry.id === id);
-    if (current < 0 || current === index) {
-      resetDrag();
-      return;
-    }
-    actions.moveInQueue(id, index);
-  };
+  useEffect(() => () => {
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+  }, []);
 
-  return (
-    <View style={styles.sortable}>
-      {entries.map((entry, index) => (
-        <SortableRow
-          key={entry.id}
-          entry={entry}
-          index={index}
-          lastIndex={entries.length - 1}
-          from={from}
-          destination={destination}
-          offset={offset}
-          onCommit={commit}
-          onPlay={() => actions.playQueueEntry(entry.id)}
-          onRemove={() => actions.removeWithUndo(entry.id, tracks.get(entry.trackId, entry.albumId)?.title)}
-          onPromote={() => actions.promote(entry, tracks.get(entry.trackId, entry.albumId), autoplay)}
-          openSwipe={openSwipe}
-          scrollGesture={scrollGesture}
-
-          onTrackMenu={onTrackMenu}
-        />
-      ))}
-    </View>
-  );
-}
-
-function SortableRow({ entry, index, lastIndex, from, destination, offset, onCommit, onPlay, onRemove, onPromote, openSwipe, scrollGesture, onTrackMenu }: QueueProps & {
-  entry: QueueEntry;
-  index: number;
-  lastIndex: number;
-  from: SharedValue<number>;
-  destination: SharedValue<number>;
-  offset: SharedValue<number>;
-  onCommit: (id: string, index: number) => void;
-  onPlay: () => void;
-  onRemove: () => void;
-  onPromote: () => void;
-  openSwipe: SharedValue<string | null>;
-  scrollGesture: NativeGesture;
-}) {
-  const colors = useColors();
-  const styles = useStyles();
-  const swipeOffset = useSharedValue(0);
-  const startSwipeOffset = useSharedValue(0);
-  const trackTitle = useTrack(entry.trackId, entry.albumId)?.title ?? '';
-  const closeSwipe = () => openSwipe.set(null);
-  useAnimatedReaction(
-    () => openSwipe.value,
-    (id) => { if (id !== entry.id) swipeOffset.value = withTiming(0, motion); },
-  );
-  const swipe = usePanGesture({
-    activeOffsetX: -9,
-    failOffsetX: 9,
-    failOffsetY: [-11, 11],
-    onActivate: () => {
-      startSwipeOffset.value = swipeOffset.value;
-      openSwipe.value = entry.id;
+  const handlers = useMemo<QueueHandlers>(() => ({
+    play: (part, entryId, track) => {
+      if (part === 'history') actions.playNow(track);
+      else actions.playQueueEntry(entryId);
     },
-    onUpdate: (event) => {
-      swipeOffset.value = Math.max(-actionWidth, Math.min(0, startSwipeOffset.value + event.translationX));
+    menu: (trackId, albumId) => latest.current.onTrackMenu(trackId, albumId),
+    lift: entryId => {
+      haptics.dragStart();
+      setLifted(entryId);
+      latest.current.autoScroll.setActive(true);
     },
-    onDeactivate: (event) => {
-      if (!event.canceled && swipeOffset.value + event.velocityX * 0.04 < -actionWidth * 0.5) {
-        swipeOffset.value = withTiming(-actionWidth, motion);
+    drop: (entryId, part, from, to) => {
+      latest.current.autoScroll.setActive(false);
+      const entries = queuePartEntries(latest.current.queue, part as QueuePart);
+      if (to !== from && entries[from]?.id === entryId) {
+        actions.moveInQueue(entryId, to);
+        settleLater();
       } else {
-        openSwipe.value = null;
+        reset();
       }
     },
-  });
-  const reorder = usePanGesture({
-    enabled: lastIndex > 0,
-    activeOffsetY: [-5, 5],
-    failOffsetX: [-12, 12],
-    block: scrollGesture,
-    onActivate: () => {
-      from.value = index;
-      destination.value = index;
-      offset.value = 0;
-      openSwipe.value = null;
-      scheduleOnRN(selectionFeedback);
+    move: (entryId, part, to) => {
+      const entries = queuePartEntries(latest.current.queue, part);
+      if (to < 0 || to >= entries.length) return;
+      actions.moveInQueue(entryId, to);
     },
-    onUpdate: (event) => {
-      if (from.value !== index) return;
-      offset.value = Math.max(-index * rowHeight, Math.min((lastIndex - index) * rowHeight, event.translationY));
-      const next = index + Math.round(offset.value / rowHeight);
-      if (next !== destination.value) {
-        destination.value = next;
-        scheduleOnRN(selectionFeedback);
-      }
+    remove: (entryId, title) => {
+      actions.removeWithUndo(entryId, title || undefined);
+      settleLater();
     },
-    onDeactivate: (event) => {
-      if (from.value !== index) return;
-      const next = event.canceled ? index : destination.value;
-      destination.value = next;
-      offset.value = withTiming((next - index) * rowHeight, motion, (finished) => {
-        if (finished) scheduleOnRN(onCommit, entry.id, next);
-      });
+    promote: (entryId, part) => {
+      if (part === 'history' || part === 'previous') return;
+      const entry = queuePartEntries(latest.current.queue, part).find(item => item.id === entryId);
+      if (!entry) return;
+      haptics.confirm();
+      actions.promote(entry, store.get(entry.trackId, entry.albumId), joinsQueue(lists[part]));
     },
-  });
-  const swipeMotion = useAnimatedStyle(() => ({ transform: [{ translateX: swipeOffset.value }] }));
-  const trayMotion = useAnimatedStyle(() => ({ transform: [{ translateX: actionWidth + swipeOffset.value }] }));
-  const rowMotion = useAnimatedStyle(() => {
-    if (from.value === index) {
-      return { zIndex: 2, transform: [{ translateY: offset.value }], backgroundColor: colors.draggedRow };
+    swiping: settleLater,
+  }), [actions, reset, settleLater, store]);
+
+  const scrollHome = useCallback((animated: boolean) => {
+    listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
+  }, [homeValue, listRef]);
+
+  // Opened, and opened again, the page rests on the toggles at its top.
+  const wasSelected = useRef(false);
+  useEffect(() => {
+    if (!viewport) return;
+    const opening = selected && !wasSelected.current;
+    wasSelected.current = selected;
+    // A frame on, once the footer that lets the toggles reach the top is laid out.
+    if (opening) requestAnimationFrame(() => scrollHome(false));
+  }, [scrollHome, selected, viewport]);
+
+  // Resting on the toggles as the history above them grows (a song ended), the page stays on
+  // them. `maintainVisibleContentPosition` does this natively; this catches the change it
+  // cannot anchor (the row it held on left the list) and is a no-op otherwise.
+  const zoneRef = useRef(zone);
+  zoneRef.current = zone;
+  const shownHome = useRef(homeOffset);
+  useLayoutEffect(() => {
+    if (shownHome.current === homeOffset) return;
+    shownHome.current = homeOffset;
+    if (zoneRef.current === 'home' && selected) requestAnimationFrame(() => scrollHome(false));
+  }, [homeOffset, scrollHome, selected]);
+
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    m.width.set(width);
+    setViewport(height);
+    pageRef.current?.measureInWindow((_, y) => setPageTop(y));
+  }, [m]);
+
+  const onHeadingAction = useCallback((action: 'clearHistory' | 'clearQueue') => {
+    if (action === 'clearHistory') setConfirmClear(true);
+    else actions.clearQueue();
+  }, [actions]);
+
+  const renderItem = useCallback(({ item }: { item: QueuePageItem }) => {
+    switch (item.kind) {
+      case 'row': return <QueueRow item={item} rowHeight={heights.row} />;
+      case 'heading': return <Heading item={item} height={heights.heading} onAction={onHeadingAction} />;
+      case 'autoplay': return <AutoplayHeading on={item.on} height={heights.autoplay} />;
+      case 'toggles': return <QueueToggles height={heights.toggles} />;
+      case 'empty': return <EmptyUpNext autoplay={item.autoplay} height={heights.empty} />;
     }
-    let shift = 0;
-    if (index > from.value && index <= destination.value) shift = -rowHeight;
-    if (index < from.value && index >= destination.value) shift = rowHeight;
-    return { zIndex: 0, transform: [{ translateY: withTiming(shift, motion) }], backgroundColor: 'transparent' };
-  });
+  }, [heights, onHeadingAction]);
 
-  const swipeAction = (action: () => void) => {
-    selectionFeedback();
-    closeSwipe();
-    action();
-  };
+  const getItemLayout = useCallback((_: ArrayLike<QueuePageItem> | null | undefined, index: number) => ({
+    length: offsets[index + 1]! - offsets[index]!, offset: offsets[index]!, index,
+  }), [offsets]);
 
-  return (
-    <Animated.View style={[styles.sortableRow, rowMotion]}>
-      <View style={styles.swipeable}>
-        <Animated.View style={[styles.swipeActions, trayMotion]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          <PlayerButton icon="text.insert" label="Play next" size={20} color={colors.onAccent} style={styles.promote} onPress={() => swipeAction(onPromote)} />
-          <PlayerButton icon="trash" label="Remove from queue" size={19} color="#FFE9EE" style={styles.remove} onPress={() => swipeAction(onRemove)} />
-        </Animated.View>
-        <GestureDetector gesture={swipe} touchAction="pan-y">
-          <Animated.View style={swipeMotion}>
-            <TrackRow
-              entry={entry}
-              onPress={() => { if (openSwipe.get() === entry.id) closeSwipe(); else onPlay(); }}
-              onTrackMenu={onTrackMenu}
-              onPromote={onPromote}
-              onRemove={onRemove}
-              handle={lastIndex > 0 && (
-                <GestureDetector gesture={reorder}>
-                  <View
-                    accessible
-                    accessibilityRole="adjustable"
-                    accessibilityLabel={`Reorder ${trackTitle}`}
-                    accessibilityValue={{ min: 1, max: lastIndex + 1, now: index + 1 }}
-                    accessibilityActions={[{ name: 'increment', label: 'Move down' }, { name: 'decrement', label: 'Move up' }]}
-                    onAccessibilityAction={(event) => {
-                      const next = index + (event.nativeEvent.actionName === 'increment' ? 1 : -1);
-                      onCommit(entry.id, Math.max(0, Math.min(lastIndex, next)));
-                    }}
-                    style={styles.handle}
-                  >
-                    <Icon name="line.3.horizontal" size={18} color={colors.quiet} />
-                  </View>
-                </GestureDetector>
-              )}
-            />
-          </Animated.View>
+  // The dragged row draws over its neighbours.
+  const cellStyle = useCallback(({ item }: { item: QueuePageItem }) =>
+    item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
+
+  return <View style={styles.page} ref={pageRef}>
+    <MotionContext.Provider value={m}>
+      <HandlersContext.Provider value={handlers}>
+        <GestureDetector gesture={m.scrollGesture}>
+          <Animated.FlatList
+            ref={listRef}
+            data={items}
+            renderItem={renderItem}
+            keyExtractor={itemKey}
+            getItemLayout={getItemLayout}
+            initialScrollIndex={home}
+            extraData={lifted}
+            CellRendererComponentStyle={cellStyle}
+            strictMode
+            initialNumToRender={14}
+            maxToRenderPerBatch={12}
+            windowSize={9}
+            onLayout={onLayout}
+            // History arriving above keeps the view where it is, while the view is on the history or the toggles.
+            maintainVisibleContentPosition={zone === 'queue' ? undefined : visiblePosition}
+            contentInsetAdjustmentBehavior="never"
+            showsVerticalScrollIndicator={false}
+            ListFooterComponent={<View style={{ height: footer }} />}
+          />
         </GestureDetector>
-      </View>
-    </Animated.View>
-  );
+      </HandlersContext.Provider>
+    </MotionContext.Provider>
+    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor }]}>
+      <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
+    </View>}
+    {/* Its own slot under the list, never over a row. */}
+    {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
+      style={styles.backSlot}>
+      <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
+    </Animated.View>}
+    <Dialog
+      visible={confirmClear}
+      title="Clear listening history?"
+      confirm={{ label: 'Clear history', onPress: () => { setConfirmClear(false); actions.clearHistory(); } }}
+      dismiss={{ label: 'Cancel', onPress: () => setConfirmClear(false) }}
+      onDismiss={() => setConfirmClear(false)}
+    />
+  </View>;
 }
 
-/** A queue row. A failed entry is gray and will be skipped, as is one that is not on the phone while offline. */
-function TrackRow({ entry, onPress, handle, onTrackMenu, onPromote, onRemove }: {
-  entry: QueueEntry;
-  onPress: (track: TrackSummary) => void;
-  handle?: React.ReactNode;
-  onTrackMenu: QueueProps['onTrackMenu'];
-  onPromote?: () => void;
-  onRemove?: () => void;
+const itemKey = (item: QueuePageItem) => item.key;
+// Haptics the gestures play from the UI thread, as plain functions rather than the whole set.
+const tick = haptics.segmentTick;
+const confirmed = haptics.confirm;
+const visiblePosition = { minIndexForVisible: 0 };
+/** How much a held row grows as it lifts. */
+const liftScale = 1.03;
+
+/** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
+const QueueToggles = memo(function QueueToggles({ height }: { height: number }) {
+  const { shuffle, repeat, autoplay } = usePlaybackModes();
+  const actions = usePlaybackActions();
+  const { fontScale } = useWindowDimensions();
+  const button = toggleHeight(fontScale);
+  return <View style={[styles.toggles, { height }]}>
+    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button}
+      onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
+    {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
+    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
+      onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
+    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button}
+      onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
+  </View>;
+});
+
+function ModeToggle({ icon, label, accessibilityLabel = label, on, height, onPress }: {
+  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; onPress: () => void;
 }) {
-  const colors = useColors();
-  const styles = useStyles();
+  const colors = useM3Colors();
+  const tone = buttonColors(colors, 'filled', on ? 'on' : 'off');
+  return <Touchable
+    onPress={onPress}
+    contentColor={tone.content}
+    containerColor={tone.container}
+    radius={height / 2}
+    pressedRadius={buttonSizes.s.pressed}
+    selected={on}
+    selectedRadius={buttonSizes.s.square}
+    accessibilityRole="switch"
+    accessibilityLabel={accessibilityLabel}
+    accessibilityState={{ checked: on }}
+    hitSlop={height < 48 ? { top: (48 - height) / 2, bottom: (48 - height) / 2 } : undefined}
+    style={styles.toggle}
+    contentStyle={[styles.toggleContent, { height }]}>
+    <Icon name={icon} size={buttonSizes.s.icon} color={tone.content} filled={on} />
+    <Text variant="labelLarge" color={tone.content} numberOfLines={1} style={styles.toggleLabel}>{label}</Text>
+  </Touchable>;
+}
+
+const Heading = memo(function Heading({ item, height, onAction }: {
+  item: Extract<QueuePageItem, { kind: 'heading' }>; height: number; onAction: (action: 'clearHistory' | 'clearQueue') => void;
+}) {
+  return <View style={[styles.heading, { height }]}>
+    <HeadingContent title={item.title} detail={item.detail} action={item.action} onAction={onAction} />
+  </View>;
+});
+
+/**
+ * A heading's one line: its title, then either its text button (Clear) or how many songs it has,
+ * never both, so a heading has two styles at most.
+ */
+function HeadingContent({ title, detail, action, onAction }: {
+  title: string; detail?: string; action?: 'clearHistory' | 'clearQueue'; onAction: (action: 'clearHistory' | 'clearQueue') => void;
+}) {
+  const colors = useM3Colors();
+  return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
+    accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
+    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    {action
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+        onPress={() => onAction(action)} />
+      : detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
+  </View>;
+}
+
+const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: boolean; height: number }) {
+  const colors = useM3Colors();
+  return <View style={[styles.heading, styles.autoplayHeading, { height }]}>
+    <Icon name="infinity" size={24} color={on ? colors.primary : colors.onSurfaceVariant} filled={on} />
+    <View style={styles.headingTitle}>
+      <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
+      <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
+        {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
+      </Text>
+    </View>
+  </View>;
+});
+
+const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: boolean; height: number }) {
+  const colors = useM3Colors();
+  return <View style={[styles.empty, { height }]} accessible>
+    <View style={[styles.emptyIcon, { backgroundColor: colors.secondaryContainer }]}>
+      <Icon name="music.note.list" size={28} color={colors.onSecondaryContainer} />
+    </View>
+    <Text variant="titleMediumEmphasized" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
+    <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={3} style={styles.emptyText}>
+      {autoplay ? 'Songs you add to the queue appear here.' : 'Songs you add to the queue appear here. Turn on Autoplay to keep the music going.'}
+    </Text>
+  </View>;
+});
+
+/** What a row shows: its song, or why it is empty, gray when it will be skipped. */
+function useRowSong(entry: QueueEntry) {
   const track = useTrack(entry.trackId, entry.albumId);
-  const favorite = useLiked('track', track?.id, track?.liked);
-  const heart = heartButton(favorite, track?.title || 'this song', useLikeFailure('track', track?.id));
-  const { setLiked } = useLibraryActions();
-  const canManage = onPromote !== undefined || onRemove !== undefined;
   const { offline } = useRealtime();
   const playable = useCanPlay(track);
   const viewer = useViewer();
-  const { detail: credit, unavailable: failed } = queueRow(entry, track, { playable, offline, viewer });
   const addedBy = useAddedBy(entry);
-  const detail = addedBy ? `${credit} · Added by ${addedBy}` : credit;
-  const title = track?.title ?? '';
-
-  return (
-    <View style={[styles.trackRow, failed && styles.failed]}>
-      <Pressable
-        style={({ pressed }) => [styles.trackLink, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={`${title}, ${detail}`}
-        accessibilityActions={canManage ? [{ name: 'playNext', label: 'Play next' }, { name: 'remove', label: 'Remove from queue' }] : undefined}
-        onAccessibilityAction={(event) => {
-          if (event.nativeEvent.actionName === 'playNext') onPromote?.();
-          if (event.nativeEvent.actionName === 'remove') onRemove?.();
-        }}
-        onPress={() => { if (track && !failed) onPress(track); }}
-      >
-        <Cover artwork={track?.album?.artwork} size={42} radius={radii.rowCover} />
-        <View style={styles.trackCopy}>
-          <Text numberOfLines={1} style={styles.trackName}>{title}</Text>
-          <Text numberOfLines={1} style={styles.trackArtist}>{detail}</Text>
-        </View>
-      </Pressable>
-      <PlayerButton
-        icon={heart.icon}
-        size={17}
-        label={heart.label}
-        selected={favorite}
-        color={heartColor(heart, colors, colors.muted)}
-        onPress={() => { selectionFeedback(); if (track) setLiked('track', track.id, !favorite, track.title); }}
-        style={styles.rowAction}
-      />
-      <PlayerButton icon="ellipsis" label={`Options for ${title}`} size={16} color={colors.muted}
-        onPress={() => onTrackMenu(entry.trackId, entry.albumId)} style={styles.rowAction} />
-      {handle}
-    </View>
-  );
+  const row = queueRow(entry, track, { playable, offline, viewer });
+  const pending = track ? null : pendingQueueRow(offline);
+  const title = pending?.title ?? track?.title ?? '';
+  const detail = [pending?.detail || row.detail, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
+  return { track, title, detail, pending: pending !== null, unavailable: row.unavailable };
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  screen: { flex: 1 },
-  queueHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 25, paddingBottom: 7, minHeight: 46 },
-  queueTitle: { color: colors.text, fontSize: 28, fontWeight: '700', letterSpacing: -0.8 },
-  historyJump: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 11, borderRadius: 18, borderWidth: 1, borderColor: colors.stroke, backgroundColor: colors.overlay },
-  historyJumpText: { color: colors.accent, fontWeight: '600', fontSize: 12 },
-  queueContent: { paddingHorizontal: 24, paddingBottom: 28 },
-  historySection: { paddingBottom: historyTrail },
-  historyHeader: { height: historyLead },
-  sectionHeader: { minHeight: 35, justifyContent: 'space-between', alignItems: 'center', flexDirection: 'row' },
-  sectionTitle: { color: colors.text, fontSize: 19, fontWeight: '700', letterSpacing: -0.3 },
-  sectionDetail: { color: colors.quiet, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'] },
-  sectionNote: { color: colors.muted, fontSize: 13, marginBottom: 7 },
-  clearAction: { minHeight: 44, minWidth: 44, alignItems: 'flex-end', justifyContent: 'center' },
-  clearText: { fontSize: 14, fontWeight: '600', color: colors.accent },
-  modeActions: { flexDirection: 'row', gap: 7, marginTop: 11, marginBottom: 10 },
-  modeAction: { flex: 1, minHeight: 38, borderRadius: 20, backgroundColor: colors.overlay, borderWidth: 1, borderColor: colors.stroke, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 4 },
-  modeActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  modeText: { color: colors.text, fontSize: 11, fontWeight: '600', flexShrink: 1 },
-  modeActiveText: { color: colors.onAccent },
-  autoplayHeader: { marginTop: 15 },
-  autoplayTitle: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  trackRow: { height: rowHeight, flexDirection: 'row', alignItems: 'center' },
-  failed: { opacity: 0.45 },
-  trackLink: { flex: 1, minHeight: rowHeight, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  trackCopy: { flex: 1, minWidth: 0 },
-  trackName: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  trackArtist: { color: colors.muted, fontSize: 12, marginTop: 3 },
-  rowAction: { width: 34 },
-  handle: { width: 33, height: 44, justifyContent: 'center', alignItems: 'flex-end' },
-  pressed: { opacity: 0.62 },
-  sortable: { zIndex: 1 },
-  sortableRow: { borderRadius: 10 },
-  swipeable: { borderRadius: 10, overflow: 'hidden' },
-  swipeActions: { position: 'absolute', right: 0, top: 0, bottom: 0, width: actionWidth, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.sheet, paddingHorizontal: 5 },
-  promote: { borderRadius: 21, backgroundColor: colors.accent },
-  remove: { borderRadius: 21, backgroundColor: '#A03757' },
-}));
+const QueueRow = memo(function QueueRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
+  return movableParts.includes(item.part) ? <MovableRow item={item} rowHeight={rowHeight} /> : <StaticRow item={item} rowHeight={rowHeight} />;
+}, (a, b) => a.rowHeight === b.rowHeight && a.item.entry === b.item.entry && a.item.part === b.item.part
+  && a.item.index === b.item.index && a.item.total === b.item.total);
+
+/** A row of the history or of Previous from: plays its song, or opens its menu on a long press. */
+function StaticRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
+  const handlers = useContext(HandlersContext)!;
+  const song = useRowSong(item.entry);
+  const { entry, part } = item;
+  return <RowBody song={song} rowHeight={rowHeight}
+    onPress={() => { if (song.track && !song.unavailable) handlers.play(part, entry.id, song.track); }}
+    onLongPress={() => { haptics.longPress(); handlers.menu(entry.trackId, entry.albumId); }}
+    onMenu={() => handlers.menu(entry.trackId, entry.albumId)} />;
+}
+
+/**
+ * A row of what plays next. Its gestures (a long-press drag, the handle's drag and the swipe)
+ * read and write the page's one set of shared values; its styles follow them on the UI thread.
+ */
+function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
+  const colors = useM3Colors();
+  const handlers = useContext(HandlersContext)!;
+  const m = useContext(MotionContext)!;
+  const { drag, swipe, gap, scroll, listRef, width } = m;
+  const { lift, drop, remove, promote, swiping: removing } = handlers;
+  const song = useRowSong(item.entry);
+  const [swiping, setSwiping] = useState(false);
+  const { entry, part, index, total } = item;
+  const id = entry.id;
+  const reorderable = total > 1;
+  const title = song.track?.title ?? '';
+  const lifted = colors.surfaceContainerHigh;
+  const reduceMotion = m.reduceMotion;
+
+  const begin = (absoluteY: number) => {
+    'worklet';
+    if (drag.key.value !== '') return;
+    swipe.key.value = '';
+    drag.key.value = id;
+    drag.part.value = part;
+    drag.from.value = index;
+    drag.to.value = index;
+    drag.total.value = total;
+    drag.y.value = 0;
+    drag.scrollStart.value = scroll.value;
+    drag.fingerY.value = absoluteY;
+    drag.dropping.value = false;
+    const box = measure(listRef);
+    drag.listTop.value = box ? box.pageY : 0;
+    drag.listHeight.value = box ? box.height : 0;
+    scheduleOnRN(lift, id);
+  };
+  const follow = (translationY: number, absoluteY: number) => {
+    'worklet';
+    if (drag.key.value !== id || drag.dropping.value) return;
+    drag.y.value = translationY;
+    drag.fingerY.value = absoluteY;
+    const to = queueDragTarget(index, translationY + scroll.value - drag.scrollStart.value, rowHeight, total);
+    if (to !== drag.to.value) {
+      drag.to.value = to;
+      scheduleOnRN(tick);
+    }
+  };
+  const end = (canceled: boolean) => {
+    'worklet';
+    if (drag.key.value !== id || drag.dropping.value) return;
+    drag.dropping.value = true;
+    const to = canceled ? index : drag.to.value;
+    drag.to.value = to;
+    // Into its slot, then the queue takes the move; the rows stay put until it has.
+    drag.y.value = withSpring((to - index) * rowHeight - (scroll.value - drag.scrollStart.value), motion.spatial.default, () => {
+      scheduleOnRN(drop, id, part, index, to);
+    });
+  };
+
+  const hold = usePanGesture({
+    enabled: reorderable,
+    activateAfterLongPress: 300,
+    onActivate: event => begin(event.absoluteY),
+    onUpdate: event => follow(event.translationY, event.absoluteY),
+    onDeactivate: event => end(event.canceled),
+  });
+  const handlePan = usePanGesture({
+    enabled: reorderable,
+    activeOffsetY: [-4, 4],
+    failOffsetX: [-16, 16],
+    block: m.scrollGesture,
+    onActivate: event => begin(event.absoluteY),
+    onUpdate: event => follow(event.translationY, event.absoluteY),
+    onDeactivate: event => end(event.canceled),
+  });
+  const swipePan = usePanGesture({
+    activeOffsetX: [-16, 16],
+    failOffsetY: [-12, 12],
+    onActivate: () => {
+      if (drag.key.value !== '' || gap.part.value !== '') return;
+      swipe.key.value = id;
+      swipe.x.value = 0;
+      swipe.armed.value = false;
+      scheduleOnRN(setSwiping, true);
+    },
+    onUpdate: event => {
+      if (swipe.key.value !== id) return;
+      swipe.x.value = event.translationX;
+      const armed = Math.abs(event.translationX) >= queueSwipeThreshold(width.value);
+      if (armed !== swipe.armed.value) {
+        swipe.armed.value = armed;
+        scheduleOnRN(tick);
+      }
+    },
+    onDeactivate: event => {
+      if (swipe.key.value !== id) return;
+      const outcome = event.canceled ? 'none' : queueSwipeOutcome(swipe.x.value, event.velocityX, width.value);
+      if (outcome === 'remove') {
+        scheduleOnRN(confirmed);
+        scheduleOnRN(removing);
+        // Out over the error container, then the rows under it close the gap, then it leaves the queue.
+        swipe.x.value = withSpring(-width.value, { ...motion.spatial.default, velocity: event.velocityX, overshootClamping: true }, finished => {
+          if (!finished) return;
+          gap.part.value = part;
+          gap.index.value = index;
+          gap.shift.value = 0;
+          gap.shift.value = withSpring(-rowHeight, { ...motion.spatial.default, overshootClamping: true }, () => {
+            scheduleOnRN(remove, id, title);
+          });
+        });
+        return;
+      }
+      if (outcome === 'promote') scheduleOnRN(promote, id, part);
+      swipe.x.value = withSpring(0, { ...motion.spatial.default, velocity: event.velocityX }, finished => {
+        if (swipe.key.value === id) {
+          // Swiped again before it was back.
+          if (!finished) return;
+          swipe.key.value = '';
+        }
+        scheduleOnRN(setSwiping, false);
+      });
+    },
+  });
+  const rowGesture = useCompetingGestures(swipePan, hold);
+
+  // The row's place: lifted under the finger, making room for the dragged row, or closing a gap.
+  const placeStyle = useAnimatedStyle(() => {
+    const key = drag.key.value;
+    if (key === id) {
+      const scale = drag.dropping.value ? 1 : liftScale;
+      return {
+        transform: [
+          { translateY: drag.y.value + scroll.value - drag.scrollStart.value },
+          { scale: reduceMotion ? scale : withSpring(scale, motion.spatial.default) },
+        ],
+        opacity: 1,
+      };
+    }
+    let shift = 0;
+    if (key !== '' && drag.part.value === part) {
+      const from = drag.from.value;
+      const to = drag.to.value;
+      if (index > from && index <= to) shift = -rowHeight;
+      else if (index < from && index >= to) shift = rowHeight;
+    }
+    let opacity = 1;
+    if (gap.part.value === part) {
+      if (index > gap.index.value) shift = gap.shift.value;
+      else if (index === gap.index.value) opacity = Math.max(0, 1 + gap.shift.value / rowHeight);
+    }
+    const settled = gap.part.value === part || key === '' || reduceMotion;
+    return {
+      transform: [{ translateY: settled ? shift : withSpring(shift, motion.spatial.default) }, { scale: 1 }],
+      opacity,
+    };
+  });
+  // The raised surface under a held row: it rises as the row lifts and sinks back as it settles.
+  const surfaceStyle = useAnimatedStyle(() => {
+    const held = drag.key.value === id && !drag.dropping.value;
+    if (reduceMotion) return { opacity: held ? 1 : 0 };
+    return { opacity: withTiming(held ? 1 : 0, { duration: held ? motion.duration.short4 : motion.duration.medium2 }) };
+  });
+  const slideStyle = useAnimatedStyle(() => ({ transform: [{ translateX: swipe.key.value === id ? swipe.x.value : 0 }] }));
+
+  const onAccessibilityAction = (event: AccessibilityActionEvent) => {
+    switch (event.nativeEvent.actionName) {
+      case 'moveUp': return handlers.move(id, part, index - 1);
+      case 'moveDown': return handlers.move(id, part, index + 1);
+      case 'playNext': return handlers.promote(id, part);
+      case 'remove': return handlers.remove(id, title);
+    }
+  };
+
+  return <Animated.View style={placeStyle}>
+    <Animated.View pointerEvents="none" style={[styles.liftedSurface, { backgroundColor: lifted }, surfaceStyle]} />
+    {swiping ? <SwipeBackdrop id={id} /> : null}
+    <GestureDetector gesture={rowGesture} touchAction="pan-y">
+      <Animated.View style={slideStyle}>
+        <RowBody song={song} rowHeight={rowHeight}
+          onPress={() => { if (song.track && !song.unavailable) handlers.play(part, id, song.track); }}
+          onMenu={() => handlers.menu(entry.trackId, entry.albumId)}
+          accessibilityActions={[
+            ...index > 0 ? [{ name: 'moveUp', label: 'Move up' }] : [],
+            ...index + 1 < total ? [{ name: 'moveDown', label: 'Move down' }] : [],
+            { name: 'playNext', label: 'Play next' },
+            { name: 'remove', label: 'Remove from queue' },
+          ]}
+          onAccessibilityAction={onAccessibilityAction}
+          handle={reorderable ? <GestureDetector gesture={handlePan}>
+            <View style={styles.handle} onStartShouldSetResponder={() => true} importantForAccessibility="no-hide-descendants">
+              <Icon name="line.3.horizontal" size={24} color={colors.onSurfaceVariant} />
+            </View>
+          </GestureDetector> : null} />
+      </Animated.View>
+    </GestureDetector>
+  </Animated.View>;
+}
+
+/** Behind a swiped row: Play next (tertiary) from its start, Remove (error) from its end, as far as it has moved. */
+function SwipeBackdrop({ id }: { id: string }) {
+  const colors = useM3Colors();
+  const { swipe } = useContext(MotionContext)!;
+  const startStyle = useAnimatedStyle(() => ({ width: swipe.key.value === id ? Math.max(0, swipe.x.value) : 0 }));
+  const endStyle = useAnimatedStyle(() => ({ width: swipe.key.value === id ? Math.max(0, -swipe.x.value) : 0 }));
+  const iconStyle = useAnimatedStyle(() => ({ transform: [{ scale: withSpring(swipe.armed.value ? 1.2 : 1, motion.spatial.fast) }] }));
+  return <View style={StyleSheet.absoluteFill} pointerEvents="none" importantForAccessibility="no-hide-descendants">
+    <Animated.View style={[styles.backdrop, styles.backdropStart, { backgroundColor: colors.tertiaryContainer }, startStyle]}>
+      <Animated.View style={iconStyle}><Icon name="text.insert" size={24} color={colors.onTertiaryContainer} /></Animated.View>
+    </Animated.View>
+    <Animated.View style={[styles.backdrop, styles.backdropEnd, { backgroundColor: colors.errorContainer }, endStyle]}>
+      <Animated.View style={iconStyle}><Icon name="trash" size={24} color={colors.onErrorContainer} /></Animated.View>
+    </Animated.View>
+  </View>;
+}
+
+/** A queue row: cover, title, credit (and who added it), its menu, and a drag handle where it reorders. */
+function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, accessibilityActions, onAccessibilityAction }: {
+  song: ReturnType<typeof useRowSong>;
+  rowHeight: number;
+  onPress: () => void;
+  onLongPress?: () => void;
+  onMenu: () => void;
+  handle?: React.ReactNode;
+  accessibilityActions?: { name: string; label: string }[];
+  onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
+}) {
+  const colors = useM3Colors();
+  const { track, title, detail, pending, unavailable } = song;
+  return <Pressable
+    onPress={onPress}
+    onLongPress={onLongPress}
+    android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
+    accessibilityRole="button"
+    accessibilityLabel={[title, detail].filter(Boolean).join(', ')}
+    accessibilityState={{ disabled: unavailable }}
+    accessibilityActions={accessibilityActions}
+    onAccessibilityAction={onAccessibilityAction}
+    style={[styles.row, { height: rowHeight }, handle ? styles.rowWithHandle : null]}>
+    <View style={[styles.rowSong, unavailable && styles.unavailable]}>
+      {/* Until its song arrives, a tonal square holds the cover's place. */}
+      {track
+        ? <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} style={{ backgroundColor: track.album?.artwork?.color ?? colors.surfaceContainerHighest }} />
+        : <View style={[styles.coverPlaceholder, { backgroundColor: colors.surfaceContainerHighest }]}>
+          <Icon name="music.note" size={20} color={colors.onSurfaceVariant} />
+        </View>}
+      <View style={styles.rowCopy}>
+        <Text variant="bodyLargeEmphasized" numberOfLines={1} color={pending ? colors.onSurfaceVariant : colors.onSurface}>{title}</Text>
+        {detail ? <Text variant="bodyMedium" numberOfLines={1} color={colors.onSurfaceVariant}>{detail}</Text> : null}
+      </View>
+    </View>
+    <IconButton icon="ellipsis" accessibilityLabel={`Options for ${track?.title || 'this song'}`} onPress={onMenu} />
+    {handle}
+  </Pressable>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  liftedCell: { zIndex: 1 },
+  // A held row is a card at level 4, as Material draws a dragged list item.
+  liftedSurface: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: shape.large, elevation: elevation.level4 },
+  toggles: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter },
+  toggle: { flex: 1 },
+  toggleContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12 },
+  toggleLabel: { flexShrink: 1 },
+  heading: { justifyContent: 'flex-end' },
+  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
+  headingWithAction: { paddingRight: 4 },
+  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end' },
+  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingVertical: 8 },
+  coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
+  headingTitle: { flex: 1, minWidth: 0 },
+  autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },
+  empty: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: gutter * 2, gap: 4 },
+  emptyIcon: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  emptyText: { textAlign: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingLeft: gutter, paddingRight: 4 },
+  rowWithHandle: { paddingRight: 0 },
+  rowSong: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 16 },
+  rowCopy: { flex: 1, minWidth: 0 },
+  unavailable: { opacity: state.disabledContent },
+  handle: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  backdrop: { position: 'absolute', top: 4, bottom: 4, borderRadius: shape.large, overflow: 'hidden', justifyContent: 'center' },
+  backdropStart: { left: 0, alignItems: 'flex-start', paddingLeft: 24 },
+  backdropEnd: { right: 0, alignItems: 'flex-end', paddingRight: 24 },
+});

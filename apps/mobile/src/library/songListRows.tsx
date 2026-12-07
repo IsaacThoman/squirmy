@@ -1,36 +1,54 @@
-import * as Haptics from 'expo-haptics';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
-import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { memo, useCallback, useMemo } from 'react';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { useLiked, useLikeFailure } from '../data/library';
-import { heartButton, heartColor } from './heart';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { DownloadMarkIcon } from '../downloads/DownloadMarkIcon';
 import { trackMark, unavailableReason } from '../downloads/model';
+import { haptics, listPressDelay, LoadingIndicator, motion, shape, type as typeScale, useM3Colors, withAlpha, type M3Colors } from '../material';
+import { PlayingBars } from '../native/PlayingBars';
 import { useCurrentElsewhere, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
-import { pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type SongListItems, type SongRowHandlers, type SongRowItem } from './rows';
-import { useTrackActionRunner, type TrackAction } from './trackActions';
-import { spokenDuration } from './duration';
-import { numberedRowLead, songRowLead } from './shared';
-import { PlayingBars } from '../native/PlayingBars';
+import { unavailableOpacity, useColors } from '../theme';
 import { Cover, Icon } from '../ui';
-import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
-
-const swipeActionWidth = 78;
+import { spokenDuration } from './duration';
+import { heartButton } from './heart';
+import { pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type SongListItems, type SongRowHandlers, type SongRowItem } from './rows';
 import type { SongListProps } from './SongList';
+import { quickActions, songSwipes } from './songListItems';
+import { continueAction, useTrackActionRunner, type TrackAction } from './trackActions';
 
-const rowHeight = 58;
+/**
+ * Android's song row (also the web's mobile build): a Material list item drawn with plain React
+ * Native views, cheap enough for lists of thousands. No Compose host, no shared value or gesture
+ * until a finger moves it sideways, Android's native ripple as the pressed state. A press plays,
+ * a long press opens the song's menu; the heart and the menu are the row's only buttons, and a
+ * row shows no length (an album's header has its total, and TalkBack says each song's).
+ *
+ * Swipes are Android's (Gmail's) full swipes rather than a tray of buttons: drag the row past
+ * the threshold and let go, and the action runs as the row springs back. Towards the end: Play
+ * next; towards the start: Add to queue, or Remove from playlist on a playlist one can edit.
+ * The menu has every one of them too, and TalkBack offers them as actions on the row.
+ */
 
-/** A short list's rows, each a React Native row (Android, the web's mobile build). */
+/** A row with a cover (two lines), and a numbered row on an album page (one or two lines). */
+export const rowHeight = 64;
+const numberedHeight = 56;
+const coverSize = 48;
+/** The size a row draws its cover at, which covers are fetched ahead at. */
+export const rowCoverSize = coverSize;
+/** How far a swipe goes before letting go runs its action. */
+const swipeThreshold = 0.28;
+
+/** A short list's rows, each a React Native row. */
 export function SongListRows(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
   return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
 }
-
 
 /** The rows of a long list, for a virtualized list to render. */
 export function useSongListItems(props: SongListProps): SongListItems {
@@ -43,127 +61,207 @@ export function useSongListItems(props: SongListProps): SongListItems {
   return { data, renderItem, keyExtractor: songRowKey, rowHeight };
 }
 
-function tapFeedback() {
-  void Haptics.selectionAsync();
-}
+type Run = ReturnType<typeof useTrackActionRunner>['run'];
+type Swipe = { action: TrackAction; tone: 'queue' | 'remove'; run: () => void };
 
-function SwipeAction({ translation, icon, danger, onPress }: { translation: SharedValue<number>; icon: string; danger?: boolean; onPress: () => void }) {
-  const colors = useColors();
-  const styles = useStyles();
-  const reveal = useAnimatedStyle(() => ({
-    transform: [{ translateX: Math.max(0, Math.min(swipeActionWidth, swipeActionWidth + translation.value)) }],
-  }));
-
-  return (
-    <Animated.View style={[styles.swipeTray, reveal]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Pressable accessibilityRole="button" style={({ pressed }) => [styles.swipeAction, danger && styles.danger, pressed && styles.pressed]} onPress={onPress}>
-        <Icon name={icon} size={19} color={danger ? '#FFE9EE' : colors.onAccent} />
-      </Pressable>
-    </Animated.View>
-  );
-}
-
-const playNextAction: TrackAction = { id: 'next', title: 'Play next', icon: 'text.badge.plus' };
-
-const SongRow = memo(function SongRow({ item, handlers, run, noSwipes }: {
-  item: SongRowItem; handlers: SongRowHandlers; run: ReturnType<typeof useTrackActionRunner>['run']; noSwipes?: boolean;
+export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, trailing }: {
+  item: SongRowItem; handlers: SongRowHandlers; run: Run; noSwipes?: boolean;
+  /** In place of the heart and the menu: a playlist's reorder handle while it is edited. */
+  trailing?: React.ReactNode;
 }) {
   const { track, number, index } = item;
-  const colors = useColors();
-  const styles = useStyles();
+  const colors = useM3Colors();
+  const palette = useColors();
   const liked = useLiked('track', track.id, track.liked);
   const heart = heartButton(liked, track.title, useLikeFailure('track', track.id));
   const playing = useCurrentTrackState(track.id);
   const elsewhere = useCurrentElsewhere(track.id, item.context);
   const current = playing !== null;
-  const canPlayTrack = useCanPlay(track);
-  const playable = !item.forceUnavailable && canPlayTrack;
+  const canPlay = useCanPlay(track);
+  const playable = !item.forceUnavailable && canPlay;
   const { offline } = useRealtime();
   const mark = trackMark(useTrackDownload(track.id));
   const loading = useTrackLoading(track.id);
   const viewer = useViewer();
   const reason = item.forceUnavailable ?? unavailableReason(track, offline, viewer);
-  // Rows show no lengths, as Apple Music's don't: an album's header has its total. VoiceOver still says each song's.
   const numbered = typeof number === 'number';
   const spoken = numbered ? spokenDuration(track.durationMs) : null;
   const onPlay = () => handlers.play(index);
   const onMenu = () => handlers.menu(track, index);
-  const onRemove = item.playlist && (() => handlers.remove(item.playlist!.itemId));
-  const playNext = () => {
-    tapFeedback();
-    run(track, playNextAction);
+  const queue = (action: TrackAction) => {
+    haptics.confirm();
+    run(track, action);
   };
-  const swipe = onRemove ? { icon: 'trash', danger: true, run: onRemove } : playable ? { icon: 'text.badge.plus', danger: false, run: playNext } : null;
-  return <ReanimatedSwipeable
-    friction={1.8}
-    overshootRight={false}
-    rightThreshold={35}
-    enabled={swipe !== null && !noSwipes}
-    renderRightActions={(_progress, translation, controls) => swipe && (
-      <SwipeAction translation={translation} icon={swipe.icon} danger={swipe.danger} onPress={() => {
-        swipe.run();
-        controls.close();
-      }} />
-    )}
-  >
-    <View style={[styles.songRow, typeof number === 'number' && styles.numberedRow]}>
-      <Pressable accessibilityRole="button"
-        accessibilityLabel={`${playable ? `${pressVerb(elsewhere ? null : playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${
-          spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`}
-        style={({ pressed }) => [styles.songInfo, pressed && styles.pressed]}
-        onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu} onLongPress={onMenu}
-        accessibilityActions={playable ? [{ name: 'playNext', label: 'Play next' }] : undefined}
-        onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'playNext') playNext(); }}>
-        {/* A gray song fades its artwork, and its text takes colors that stay readable (3:1). */}
-        {typeof number === 'number' ? <View style={[styles.songPosition, !playable && styles.unavailable]}>
-          {current && loading !== 'none' ? <ActivityIndicator size="small" color={colors.nowPlaying} />
-            : current ? <PlayingBars playing={playing === 'playing'} color={colors.nowPlaying} /> : <Text style={styles.songNumber}>{number}</Text>}
-        </View> : <Cover artwork={track.album?.artwork} size={42} radius={radii.rowCover} style={!playable && styles.unavailable} />}
-        <View style={styles.flex}>
-          <View style={styles.titleRow}>
-            <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, !playable && styles.fadedTitle]}>{track.title}</Text>
-            {track.explicit && <Icon name="e.square.fill" size={12} color={playable ? colors.muted : colors.fadedCredit} />}
-            {mark && <DownloadMarkIcon mark={mark} size={12} faded={!playable} />}
-          </View>
-          {/* On an album page a row by the album's artist has no second line, unless it has something else to say. */}
-          {(item.showArtist || loading !== 'none') && <View style={styles.subtitle}>
-            {typeof number !== 'number' && loading !== 'none' && <ActivityIndicator size="small" color={colors.accent} style={styles.rowSpinner} />}
-            {(item.showArtist || loading === 'slow') && <Text numberOfLines={1} style={[styles.rowSub, styles.flex, !playable && styles.fadedCredit]}>
-              {loading === 'slow' ? STILL_LOADING_LABEL : [item.kind, track.artistCredit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ')}
-            </Text>}
-          </View>}
-        </View>
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={heart.label} accessibilityState={{ selected: liked }}
-        onPress={() => { tapFeedback(); run(track, { id: liked ? 'unlike' : 'like', title: '', icon: '' }); }} style={styles.rowIcon}>
-        <Icon name={heart.icon} size={19} color={heartColor(heart, colors, colors.muted)} />
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={`More options for ${track.title}`} onPress={onMenu} style={styles.rowIcon}>
-        <Icon name="ellipsis" size={19} color={colors.text} />
-      </Pressable>
+  // A gray song can still be removed from its playlist; only one that plays can be queued.
+  const start: Swipe | null = playable ? { action: songSwipes.next, tone: 'queue', run: () => queue(quickActions.next) } : null;
+  const end: Swipe | null = item.playlist ? { action: songSwipes.remove, tone: 'remove', run: () => handlers.remove(item.playlist!.itemId) }
+    : playable ? { action: songSwipes.last, tone: 'queue', run: () => queue(quickActions.last) } : null;
+  const swipes = !noSwipes && !trailing && (start || end) ? { start, end } : null;
+  // Titles and credits of a gray song take colours that stay readable (3:1); its cover fades.
+  const titleColor = !playable ? palette.fadedTitle : current ? colors.primary : colors.onSurface;
+  const creditColor = !playable ? palette.fadedCredit : colors.onSurfaceVariant;
+  const credit = loading === 'slow' ? STILL_LOADING_LABEL
+    : item.showArtist ? [item.kind, track.artistCredit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ') : null;
+  const label = `${playable ? `${pressVerb(elsewhere ? null : playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
+    track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`;
+  const a11yActions = [
+    ...start ? [{ name: 'next', label: songSwipes.next.title }] : [],
+    ...end ? [{ name: 'end', label: end.action.title }] : [],
+    { name: 'menu', label: 'More options' },
+  ];
+  const leading = numbered
+    ? <View style={styles.number}>
+      {current && loading !== 'none' ? <LoadingIndicator size={28} accessibilityLabel={STILL_LOADING_LABEL} />
+        : current ? <PlayingBars playing={playing === 'playing'} color={colors.primary} scale={0.9} />
+          : <Text style={[styles.numberText, { color: playable ? colors.onSurfaceVariant : palette.fadedCredit }]}>{number}</Text>}
     </View>
-  </ReanimatedSwipeable>;
-}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && sameRow(a.item, b.item));
+    : <View style={[styles.cover, !playable && styles.faded]}>
+      {/* Until the cover decodes, its own colour stands in (no decode at all), so a fast fling shows tonal squares, not blanks. */}
+      <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small}
+        style={{ backgroundColor: track.album?.artwork?.color ?? colors.surfaceContainerHighest }} />
+      {/* The song playing: the bars over its cover, on a scrim of the cover's own surface. */}
+      {current && <View style={[styles.coverScrim, { backgroundColor: withAlpha(colors.scrim, 0.45) }]}>
+        {loading !== 'none' ? <LoadingIndicator size={32} accessibilityLabel={STILL_LOADING_LABEL} />
+          : <PlayingBars playing={playing === 'playing'} color="#FFFFFF" scale={0.9} />}
+      </View>}
+    </View>;
+  const row = <Pressable onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu}
+    onLongPress={() => { haptics.longPress(); onMenu(); }} delayLongPress={400} unstable_pressDelay={listPressDelay}
+    android_ripple={{ color: withAlpha(colors.onSurface, 0.12), foreground: true }}
+    accessibilityRole="button" accessibilityLabel={label} accessibilityActions={a11yActions}
+    onAccessibilityAction={event => {
+      const name = event.nativeEvent.actionName;
+      if (name === 'next') start?.run();
+      else if (name === 'end') end?.run();
+      else if (name === 'menu') onMenu();
+    }}
+    style={[styles.row, { minHeight: numbered && !credit ? numberedHeight : rowHeight }]}>
+    {leading}
+    <View style={styles.text}>
+      <View style={styles.titleLine}>
+        <Text numberOfLines={1} style={[styles.title, { color: titleColor }]}>{track.title}</Text>
+        {track.explicit && <ExplicitBadge colors={colors} faded={!playable} />}
+        {mark && <DownloadMarkIcon mark={mark} size={14} faded={!playable} />}
+      </View>
+      {credit ? <Text numberOfLines={1} style={[styles.credit, { color: creditColor }]}>{credit}</Text> : null}
+    </View>
+    {trailing ?? <>
+      {elsewhere && playable && <RowButton icon={continueAction.icon} label={continueAction.title} color={colors.onSurfaceVariant}
+        onPress={() => handlers.continueFrom(index)} />}
+      <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
+        color={heart.failed ? colors.error : heart.selected ? colors.primary : colors.onSurfaceVariant}
+        onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />
+      <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={colors.onSurfaceVariant} onPress={onMenu} />
+    </>}
+  </Pressable>;
+  return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors}>{row}</SwipeRow> : row;
+}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && sameRow(a.item, b.item));
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  flex: { flex: 1 },
-  pressed: { opacity: 0.72 },
-  unavailable: { opacity: unavailableOpacity },
-  rowTitle: { color: colors.text, fontSize: 17 },
-  titleText: { flexShrink: 1 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  rowSub: { color: colors.muted, fontSize: 15 },
-  fadedTitle: { color: colors.fadedTitle },
-  fadedCredit: { color: colors.fadedCredit },
-  subtitle: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 3 },
-  songRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke, paddingLeft: songRowLead, minHeight: 56 },
-  numberedRow: { paddingLeft: numberedRowLead },
-  songInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 54, gap: 12 },
-  songPosition: { width: 26, alignItems: 'center' },
-  songNumber: { fontSize: 17, color: colors.muted, fontVariant: ['tabular-nums'] },
-  rowSpinner: { transform: [{ scale: 0.6 }], width: 12, height: 12 },
-  rowIcon: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
-  swipeTray: { width: swipeActionWidth },
-  swipeAction: { flex: 1, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', borderTopLeftRadius: 10, borderBottomLeftRadius: 10 },
-  danger: { backgroundColor: '#A03757' },
-}));
+/** "E", as a small filled badge beside the title. */
+function ExplicitBadge({ colors, faded }: { colors: M3Colors; faded: boolean }) {
+  return <View style={[styles.explicit, { backgroundColor: faded ? withAlpha(colors.onSurfaceVariant, 0.5) : colors.onSurfaceVariant }]}
+    accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <Text style={[styles.explicitText, { color: colors.surface }]}>E</Text>
+  </View>;
+}
+
+/**
+ * A row's icon button: 48 dp to touch, a 40 dp circle of ripple, no shared values (a row's
+ * buttons are drawn for every row, so they skip the shape morph `IconButton` animates).
+ */
+function RowButton({ icon, label, color, filled, selected, onPress }: {
+  icon: string; label: string; color: string; filled?: boolean; selected?: boolean; onPress: () => void;
+}) {
+  return <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+    accessibilityState={selected === undefined ? undefined : { selected }}
+    android_ripple={{ color: withAlpha(color, 0.12), borderless: true, radius: 20 }} style={styles.button}>
+    <Icon name={icon} size={24} color={color} filled={filled} />
+  </Pressable>;
+}
+
+/**
+ * A row that swipes sideways, Gmail's way: the row follows the finger over a coloured track
+ * showing what letting go will do, which turns solid with a tick of haptics once past the
+ * threshold; letting go there runs it and the row springs home. The gesture and its value are
+ * the row's own, made only for rows that have something to swipe to.
+ */
+function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: Swipe | null; colors: M3Colors; children: React.ReactNode }) {
+  const { width } = useWindowDimensions();
+  const x = useSharedValue(0);
+  const armed = useSharedValue(0);
+  const threshold = width * swipeThreshold;
+  const runStart = () => start?.run();
+  const runEnd = () => end?.run();
+  const pan = usePanGesture({
+    activeOffsetX: [-14, 14],
+    failOffsetY: [-10, 10],
+    onUpdate: event => {
+      const next = event.translationX;
+      x.value = next > 0 ? (start ? next : 0) : (end ? next : 0);
+      const past = Math.abs(x.value) > threshold ? 1 : 0;
+      if (past !== armed.value) {
+        armed.value = past;
+        scheduleOnRN(haptics.segmentTick);
+      }
+    },
+    onDeactivate: event => {
+      const fired = !event.canceled && Math.abs(x.value) > threshold;
+      if (fired) scheduleOnRN(x.value > 0 ? runStart : runEnd);
+      armed.value = 0;
+      x.value = withSpring(0, motion.spatial.default);
+    },
+  });
+  // The row is see-through over its page (a cover's colours); while it moves it is solid, over the track.
+  const surface = colors.surfaceContainerLow;
+  const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }], backgroundColor: x.value === 0 ? 'transparent' : surface }));
+  const track = useAnimatedStyle(() => ({ opacity: x.value === 0 ? 0 : 1 }));
+  return <View style={styles.swipe}>
+    <Animated.View style={[StyleSheet.absoluteFill, track]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {start && <SwipeTrack swipe={start} side="start" x={x} threshold={threshold} colors={colors} />}
+      {end && <SwipeTrack swipe={end} side="end" x={x} threshold={threshold} colors={colors} />}
+    </Animated.View>
+    <GestureDetector gesture={pan} touchAction="pan-y">
+      <Animated.View style={moving}>{children}</Animated.View>
+    </GestureDetector>
+  </View>;
+}
+
+/** What a swipe to one side will do: its icon and name on a container that fills in once past the threshold. */
+function SwipeTrack({ swipe, side, x, threshold, colors }: { swipe: Swipe; side: 'start' | 'end'; x: SharedValue<number>; threshold: number; colors: M3Colors }) {
+  const container = swipe.tone === 'remove' ? colors.errorContainer : colors.secondaryContainer;
+  const content = swipe.tone === 'remove' ? colors.onErrorContainer : colors.onSecondaryContainer;
+  const solid = swipe.tone === 'remove' ? colors.error : colors.primary;
+  const onSolid = swipe.tone === 'remove' ? colors.onError : colors.onPrimary;
+  const sign = side === 'start' ? 1 : -1;
+  const shown = useAnimatedStyle(() => ({ opacity: sign * x.value > 0 ? 1 : 0 }));
+  const fill = useAnimatedStyle(() => ({ opacity: interpolate(sign * x.value, [threshold * 0.9, threshold], [0, 1], 'clamp') }));
+  const icon = useAnimatedStyle(() => ({ transform: [{ scale: interpolate(sign * x.value, [threshold * 0.9, threshold], [0.85, 1.1], 'clamp') }] }));
+  const body = (tone: string) => <View style={[styles.trackBody, side === 'end' && styles.trackEnd]}>
+    <Animated.View style={icon}><Icon name={swipe.action.icon} size={24} color={tone} /></Animated.View>
+    <Text numberOfLines={1} style={[styles.trackLabel, { color: tone }]}>{swipe.action.title}</Text>
+  </View>;
+  return <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: container }, shown]}>
+    {body(content)}
+    <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: solid }, fill]}>{body(onSolid)}</Animated.View>
+  </Animated.View>;
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4, gap: 16 },
+  number: { width: 28, alignItems: 'center', justifyContent: 'center' },
+  numberText: { ...typeScale.bodyLarge, fontVariant: ['tabular-nums'] },
+  cover: { width: coverSize, height: coverSize, borderRadius: shape.small, overflow: 'hidden' },
+  coverScrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  faded: { opacity: unavailableOpacity },
+  text: { flex: 1, justifyContent: 'center', paddingVertical: 8 },
+  titleLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  title: { ...typeScale.bodyLargeEmphasized, flexShrink: 1 },
+  credit: { ...typeScale.bodyMedium },
+  explicit: { width: 16, height: 16, borderRadius: shape.extraSmall, alignItems: 'center', justifyContent: 'center' },
+  explicitText: { ...typeScale.labelSmallEmphasized, fontSize: 10, lineHeight: 12, letterSpacing: 0 },
+  button: { width: 44, height: 48, alignItems: 'center', justifyContent: 'center' },
+  swipe: { overflow: 'hidden' },
+  trackBody: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 24 },
+  trackEnd: { flexDirection: 'row-reverse' },
+  trackLabel: { ...typeScale.labelLarge },
+});

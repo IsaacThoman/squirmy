@@ -1,0 +1,86 @@
+import { createContext } from 'react';
+import { argbFromHex, Hct } from '@material/material-color-utilities';
+import type { Artwork } from '@squirmy/contracts';
+import { coverPixels, coverSwatches, decodeCover, dominance, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
+import type { M3Colors } from '../material/scheme';
+
+/**
+ * Android Now Playing's backdrop: a full-height gradient in the cover's own colours, top to
+ * bottom as they sit on the cover (the dominant colour of each of its bands, from its
+ * ThumbHash: a colour the cover has, never the average of two, which turns mint and peach to
+ * olive), the way iOS's mesh carries the artwork down the page. Each colour keeps the cover's
+ * hue and as much of its chroma as its tone can show (dark pages in jewel tones, not murk), at a
+ * tone the page's text and controls stay readable on in the scheme's light or dark: text at
+ * 4.5:1 and the controls' `primary` at 3:1, as Material asks.
+ * One gradient, drawn once: a vertical one, so the colour at a height is the same across the
+ * page and a pinned heading can take it (`backdropColorAt`).
+ */
+export type Backdrop = { colors: [string, string, string, string]; locations: [number, number, number, number] };
+
+const locations: Backdrop['locations'] = [0, 0.38, 0.72, 1];
+/** Tones by stop: the light scheme's pale and the dark scheme's deep, deepening (or paling) down the page. */
+const tones = { light: [84, 86, 89, 93], dark: [32, 26, 20, 15] } as const;
+/** The bottom stop takes this much of the cover's chroma: the transport sits on it, quieter. */
+const bottomChroma = 0.7;
+
+const made = new Map<string, Backdrop>();
+
+export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undefined, colors: M3Colors, dark: boolean): Backdrop {
+  const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
+  const cached = made.get(key);
+  if (cached) return cached;
+  const fallback = [colors.primaryContainer, colors.tertiaryContainer, colors.secondaryContainer, colors.surfaceContainer]
+    .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
+  const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? bands(artwork.thumbhash, dark) : null) ?? fallback;
+  const mode = dark ? 'dark' : 'light';
+  const readable = readableUnder(colors);
+  const picked = sources.map((source, index) => {
+    const last = index === sources.length - 1;
+    return pageColor({ hue: source.hue, chroma: source.chroma * (last ? bottomChroma : 1) }, tones[mode][index]!, dark, readable);
+  }) as Backdrop['colors'];
+  const backdrop = { colors: picked, locations };
+  if (made.size >= 64) made.delete(made.keys().next().value!);
+  made.set(key, backdrop);
+  return backdrop;
+}
+
+/** The backdrop's colour `fraction` of the way down the page, as the gradient draws it there. */
+export function backdropColorAt({ colors, locations: at }: Backdrop, fraction: number): string {
+  const y = Math.min(1, Math.max(0, fraction));
+  let index = 0;
+  while (index < at.length - 2 && y > at[index + 1]!) index++;
+  const span = at[index + 1]! - at[index]!;
+  const t = span > 0 ? (y - at[index]!) / span : 0;
+  const a = parseInt(colors[index]!.slice(1, 7), 16);
+  const b = parseInt(colors[index + 1]!.slice(1, 7), 16);
+  const value = [16, 8, 0].reduce((sum, shift) => {
+    const from = (a >> shift) & 255;
+    const to = (b >> shift) & 255;
+    return sum | (Math.round(from + (to - from) * t) << shift);
+  }, 0);
+  return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
+}
+
+/** Dull pink, peach, tan and orange to yellow: at a dark page's tones these turn maroon or brown (a vivid red stays a ruby). */
+const dullWarm = ({ hue, chroma }: Swatch) => (hue >= 345 || hue <= 105) && chroma < 52;
+
+/**
+ * The dominant colour of the cover's top, upper-middle, lower-middle and bottom bands, from its
+ * ThumbHash. A band with no colour of its own (a black sky) takes the cover's dominant colour,
+ * so the page stays in the cover's colours all the way down; so does a dull warm band on a dark
+ * page when the cover's own colour is not one (Pale Fruit's peach would be brown under its mint).
+ */
+function bands(thumbhash: string, dark: boolean): Swatch[] | null {
+  const image = decodeCover(thumbhash);
+  const cover = coverSwatches(thumbhash)[0];
+  if (!image || !cover) return null;
+  const edges = [0, 0.3, 0.55, 0.8, 1];
+  return edges.slice(0, -1).map((from, band) => {
+    const own = swatchesOf(coverPixels(image, from, edges[band + 1]))[0];
+    if (!own || dominance(own) <= 0.02) return cover;
+    return dark && dullWarm(own) && !dullWarm(cover) && cover.chroma >= 6 ? cover : own;
+  });
+}
+
+/** The backdrop Now Playing draws, for what sits on it and must match it (the queue's pinned heading). */
+export const BackdropContext = createContext<Backdrop | null>(null);

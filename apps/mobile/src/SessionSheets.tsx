@@ -3,7 +3,7 @@ import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type T
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert } from 'react-native';
+import { Platform } from 'react-native';
 import { useAccount } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { usePlaylistActions, useTrack } from './data/library';
@@ -20,7 +20,7 @@ import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
 import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
-import NowPlaying, { SystemVolumeSlider } from '../modules/now-playing';
+import NowPlaying, { OutputSwitcher, SystemVolumeSlider } from '../modules/now-playing';
 import {
   SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
@@ -32,6 +32,7 @@ import { repeatedAddPrompt } from './library/albumActions';
 import { useVersionPick } from './library/useVersionPick';
 import { useColors } from './theme';
 import { deviceNoun } from './thisDevice';
+import { showAlert } from './dialog';
 
 /** Up to this many playlists the sheet fits them all; beyond, they scroll under a search field. */
 const fittingPlaylists = 8;
@@ -88,9 +89,13 @@ export function DeviceSheet() {
     );
   }
 
+  // Android writes this phone in sentence case inside a phrase ("Volume on this phone"), where
+  // its row's name is "This phone"; iOS keeps the name.
+  const outputPhrase = Platform.OS === 'android' && output.isThisDevice ? `this ${deviceNoun()}` : output.name;
   return (
     <Sheet title="Playback device">
-      <TrackSummary track={track} subtitle={session.activeDeviceId ? whereItPlays(output, session.playing ? 'Playing' : 'Paused') : undefined} />
+      <TrackSummary track={track} playing={session.playing}
+        subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
       <SheetRows>
         {devices.map(device => (
           <SheetRow key={device.id} title={device.name} icon={device.icon} subtitle={device.subtitle}
@@ -106,7 +111,7 @@ export function DeviceSheet() {
       {/* A device that went away has no volume to set until it is back. */}
       {session.activeDeviceId && !output.reconnecting && (output.isThisDevice && SystemVolumeSlider
         ? <SheetSystemVolume label={`Volume on ${output.name}`} />
-        : <SheetSlider label={`Volume on ${output.name}`} value={shownVolume} onChange={setVolume} />)}
+        : <SheetSlider label={`Volume on ${outputPhrase}`} value={shownVolume} onChange={setVolume} />)}
       {output.isThisDevice && !output.reconnecting && <RouteRow />}
       {canJam && <SheetRows>
         <SheetRow title={jam ? 'Listening together' : 'Listen together'} icon="person.2.fill"
@@ -125,11 +130,18 @@ export function DeviceSheet() {
 }
 
 /**
- * Where this phone's own sound goes: AirPlay, Bluetooth or the speaker, in the system's picker.
- * Only while this phone plays; another device's sound is its own business. iOS only.
+ * Where this phone's own sound goes: AirPlay, Bluetooth or the speaker, in the system's picker
+ * (on Android 14 and later, the system's output switcher). Only while this phone plays; another
+ * device's sound is its own business.
  */
 function RouteRow() {
   const route = useAudioRoute();
+  if (OutputSwitcher?.isAvailable()) {
+    return <SheetRows>
+      <SheetRow title="Bluetooth and other outputs" icon="airplay.audio" subtitle={`Choose where this ${deviceNoun()}’s sound plays`}
+        onPress={() => { void OutputSwitcher?.show(); }} />
+    </SheetRows>;
+  }
   if (!NowPlaying) return null;
   return <SheetRows>
     <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : `Choose where this ${deviceNoun()}’s sound plays`}
@@ -300,7 +312,7 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
     const prompt = repeatedAddPrompt(playlist.name, all, repeated);
     if (!prompt) return send(playlist, all, false);
     const there = new Set(repeated.map(song => song.id));
-    Alert.alert(prompt.title, prompt.message, [
+    showAlert(prompt.title, prompt.message, [
       { text: 'Don’t Add', style: 'cancel' },
       ...prompt.skip ? [{ text: prompt.skip, onPress: () => send(playlist, all.filter(song => !there.has(song.id)), false) }] : [],
       { text: 'Add Anyway', onPress: () => send(playlist, all, true) },
