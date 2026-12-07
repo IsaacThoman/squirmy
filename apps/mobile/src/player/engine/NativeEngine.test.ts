@@ -229,6 +229,25 @@ describe('NativeEngine', () => {
     expect(engine.getStatus()).toEqual(events[1]!.type === 'status' && events[1]!.status);
   });
 
+  it('answers with the last status when the engine cannot be asked in time', () => {
+    const logs: string[] = [];
+    const native = new FakeNative();
+    const engine = new NativeEngine({ native, log: message => logs.push(message) });
+    const events: EngineEvent[] = [];
+    engine.subscribe(event => events.push(event));
+    engine.load(load);
+    native.ready();
+    expect(engine.getStatus().state).toBe('playing');
+    // Android's main thread was busy for 4 seconds: the read throws instead of answering.
+    vi.spyOn(native, 'getStatus').mockImplementation(() => { throw new Error('Call to function SquirmyAudioEngine.getStatus has been rejected: timeout'); });
+    expect(engine.getStatus()).toEqual({ entryId: 'a', state: 'playing', positionMs: 0 });
+    expect(engine.isTryingToPlay()).toBe(false);
+    // A status event still reaches the client, checked against the last entry it heard of.
+    expect(() => native.deliver()).not.toThrow();
+    expect(events.at(-1)).toEqual({ type: 'status', status: { entryId: 'a', state: 'playing', positionMs: 0 } });
+    expect(logs[0]).toMatch(/getStatus failed/);
+  });
+
   it('drops a status for an entry a newer load replaced', () => {
     const { native, engine, events } = setup();
     engine.load(load);
