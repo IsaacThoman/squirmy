@@ -80,14 +80,14 @@ export type QueueItemHeights = { row: number; heading: number; autoplay: number;
 export function queueItemHeights(fontScale: number): QueueItemHeights {
   const line = (height: number) => Math.ceil(height * fontScale);
   return {
-    // A 48 dp cover beside bodyLarge (24) and bodyMedium (20) lines, 10 dp above and below.
-    row: Math.max(72, line(24) + line(20) + 20),
-    // titleMedium (24) beside a text button, 12 dp above.
-    heading: 12 + Math.max(48, line(24) + 8),
+    // A 48 dp cover beside bodyLarge (24) and bodyMedium (20) lines, 8 dp above and below: 64 dp, as the app's song rows.
+    row: Math.max(64, line(24) + line(20) + 16),
+    // titleMedium (24) beside a text button, 8 dp above.
+    heading: 8 + Math.max(40, line(24) + 8),
     // titleMedium over a bodyMedium note.
     autoplay: 12 + Math.max(48, line(24) + line(20) + 8),
-    // Three 40 dp toggle buttons with labelLarge (20), 12 dp above and below.
-    toggles: 24 + toggleHeight(fontScale),
+    // Three 40 dp toggle buttons with labelLarge (20), 8 dp above and below.
+    toggles: 16 + toggleHeight(fontScale),
     // A 56 dp icon, titleMedium and three lines of bodyMedium.
     empty: 24 + 56 + 12 + line(24) + 4 + line(60) + 24,
   };
