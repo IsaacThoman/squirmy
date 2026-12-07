@@ -8,8 +8,17 @@ import SwiftUI
 struct RootMenu: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  /// The wearer has scrolled, or the list has had time to settle (see the scroll geometry below).
+  @State private var placed = false
+  private static let top = "root-top"
 
   var body: some View {
+    ScrollViewReader { proxy in
+      list(proxy)
+    }
+  }
+
+  private func list(_ proxy: ScrollViewProxy) -> some View {
     List {
       if app.isOffline {
         OfflineNote()
@@ -18,6 +27,7 @@ struct RootMenu: View {
       Group {
         NavigationLink(value: Route.home) { NavigationRow(title: "Home", symbol: "house.fill") }
           .accessibilityIdentifier("root-home")
+          .id(Self.top)
         NavigationLink(value: Route.radio) { NavigationRow(title: "Radio", symbol: "dot.radiowaves.left.and.right") }
           .accessibilityIdentifier("root-radio")
         NavigationLink(value: Route.library) { NavigationRow(title: "Library", symbol: "square.stack.fill") }
@@ -42,7 +52,25 @@ struct RootMenu: View {
     }
     .browseTitle("Squirmy")
     .nowPlayingButton()
-    .onScrollPhaseChange { _, phase in if phase != .idle { app.userInteracted() } }
+    .onScrollPhaseChange { _, phase in
+      if phase == .interacting || phase == .tracking { placed = true }
+      if phase != .idle { app.userInteracted() }
+    }
+    // Made just after the onboarding's stack left, the bar's large title arrives after the list's
+    // first layout and the list keeps its offset: it opens scrolled, the title collapsed under
+    // the clock. Until the wearer scrolls, it goes back to its top edge: asked to put its first
+    // row at the bottom, which it cannot, the list stops at its top with the large title shown.
+    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > -$0.contentInsets.top + 1 } action: { _, below in
+      if below && !placed { proxy.scrollTo(Self.top, anchor: .bottom) }
+    }
+    .task {
+      for delay in [200, 500] {
+        try? await Task.sleep(for: .milliseconds(delay))
+        if !placed { proxy.scrollTo(Self.top, anchor: .bottom) }
+      }
+      try? await Task.sleep(for: .seconds(1.3))
+      placed = true
+    }
   }
 
   private var downloadsDetail: String? {

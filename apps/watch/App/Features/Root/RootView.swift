@@ -8,8 +8,6 @@ import SwiftUI
 struct RootView: View {
   @Environment(AppModel.self) private var app
   @State private var navigator = Navigator()
-  /// The onboarding has gone: the root's stack may be made (see `body`).
-  @State private var onboardingGone = true
 
   var body: some View {
     Group {
@@ -19,12 +17,8 @@ struct RootView: View {
       case .signedOut:
         NavigationStack { OnboardingView() }
           .presentationLayer()
-          .onAppear { onboardingGone = false }
-          .onDisappear { onboardingGone = true }
       case .ready:
-        // Made while the onboarding's stack (a page pushed, its title inline) is still
-        // leaving, the root's stack takes its title collapsed under the clock: it waits a frame.
-        if onboardingGone { MainView() } else { Color.black }
+        MainView()
       }
     }
     .environment(navigator)
