@@ -353,8 +353,10 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
   /// one the server lists first (its sections list newest first).
   public var latestRelease: AlbumSummary? {
     var latest: AlbumSummary?
-    for album in sections.filter({ $0.key != .appearsOn }).flatMap(\.items) where (album.year ?? 0) > (latest?.year ?? -1) {
+    var latestYear = -1
+    for album in sections.filter({ $0.key != .appearsOn }).flatMap(\.items) where (album.year ?? 0) > latestYear {
       latest = album
+      latestYear = album.year ?? 0
     }
     return latest
   }

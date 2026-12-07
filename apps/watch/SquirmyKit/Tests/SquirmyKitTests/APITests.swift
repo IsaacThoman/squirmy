@@ -122,6 +122,11 @@ struct QRMatrixTests {
     let artist = try JSONDecoder().decode(ArtistDetail.self, from: Data(json.utf8))
     #expect(artist.latestRelease?.id == "s26")
 
+    // Without years the tie is the same: the first listed, not the last.
+    func undated(_ id: String) -> String { #"{"id":"\#(id)","title":"\#(id)","type":"album","availability":"full","trackCount":1,"ownedTrackCount":1}"# }
+    let undatedJSON = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"radio":false,"sections":["#
+      + section("album", [undated("first"), undated("second"), undated("third")]) + "]}"
+    #expect(try JSONDecoder().decode(ArtistDetail.self, from: Data(undatedJSON.utf8)).latestRelease?.id == "first")
   }
 
   @Test func readsTheHeartsOfAlbumsAndArtistsFromChanges() throws {
