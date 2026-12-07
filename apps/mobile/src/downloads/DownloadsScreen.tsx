@@ -11,6 +11,7 @@ import type { CacheSummary } from '../streamingCache/manager';
 import {
   capNote, capOptions, downloadQualityNote, downloadQualityOptions, useDownloadsScreen, wifiNote, type DownloadItem,
 } from './screen';
+import { storageBar } from './storageBar';
 
 // No limit is 0 here: a choice's values are plain numbers.
 const capChoices = capOptions.map(option => ({ value: option.value ?? 0, label: option.label }));
@@ -67,32 +68,29 @@ function StorageSummary({ used, free, total, songs, device }: { used: number; fr
   const colors = useM3Colors();
   const cache = useStreamingCache();
   const cached = useSyncExternalStore(cache?.subscribe ?? noSubscription, cache?.summary ?? noSummary)?.usedBytes ?? 0;
-  const other = Math.max(0, total - free - used - cached);
+  const { parts: bytes, weights } = storageBar({ downloads: used, cache: cached, free, total });
   const parts = [
-    { key: 'downloads', label: songs ? `Downloads · ${songs.toLocaleString()} ${songs === 1 ? 'song' : 'songs'}` : 'Downloads', bytes: used, color: colors.primary },
-    { key: 'cache', label: 'Streaming cache', bytes: cached, color: colors.tertiary },
-    { key: 'other', label: 'Apps and other files', bytes: other, color: colors.outline },
-    { key: 'free', label: 'Available', bytes: free, color: colors.secondaryContainer },
-  ];
-  // Every non-empty segment stays visible however small, as a sliver at least.
-  const minimum = total * 0.012;
-  const weights = parts.map(part => part.bytes > 0 ? Math.max(part.bytes, minimum) : 0);
+    { key: 'downloads', label: songs ? `Downloads · ${songs.toLocaleString()} ${songs === 1 ? 'song' : 'songs'}` : 'Downloads', color: colors.primary },
+    { key: 'cache', label: 'Streaming cache', color: colors.tertiary },
+    { key: 'other', label: 'Apps and other files', color: colors.outline },
+    { key: 'free', label: 'Available', color: colors.secondaryContainer },
+  ] as const;
   return <View style={[styles.summary, { backgroundColor: colors.surfaceContainer }]}
-    accessible accessibilityLabel={`${formatBytes(used)} of downloads. ${parts.slice(1).map(part => `${part.label}, ${formatBytes(part.bytes)}`).join('. ')}.`}>
+    accessible accessibilityLabel={`${formatBytes(used)} of downloads. ${parts.slice(1).map(part => `${part.label}, ${formatBytes(bytes[part.key])}`).join('. ')}.`}>
     <Text variant="labelLarge" color={colors.onSurfaceVariant}>{`On this ${device}`}</Text>
     <View style={styles.headline}>
       <Text variant="displaySmallEmphasized" maxFontSizeMultiplier={1.3}>{formatBytes(used)}</Text>
       <Text variant="bodyLarge" color={colors.onSurfaceVariant}>{`used of ${formatBytes(total)}`}</Text>
     </View>
     <View style={styles.bar}>
-      {parts.map((part, index) => weights[index] > 0 ? <View key={part.key}
-        style={[styles.segment, { flexGrow: weights[index], backgroundColor: part.color }]} /> : null)}
+      {parts.map(part => weights[part.key] > 0 ? <View key={part.key}
+        style={[styles.segment, { flexGrow: weights[part.key], backgroundColor: part.color }]} /> : null)}
     </View>
     <View style={styles.legend}>
       {parts.map(part => <View key={part.key} style={styles.legendRow}>
         <View style={[styles.dot, { backgroundColor: part.color }, part.key === 'free' && { borderWidth: 1, borderColor: withAlpha(colors.onSurfaceVariant, 0.4) }]} />
         <Text variant="bodyMedium" style={styles.legendLabel}>{part.label}</Text>
-        <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{formatBytes(part.bytes)}</Text>
+        <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{formatBytes(bytes[part.key])}</Text>
       </View>)}
     </View>
   </View>;
