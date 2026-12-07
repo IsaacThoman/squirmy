@@ -1338,6 +1338,10 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
   id: id(),
   providerId: uuid('provider_id').notNull().references(() => acquisitionProviders.id, { onDelete: 'cascade' }),
   requestedBy: uuid('requested_by').references(() => users.id, { onDelete: 'set null' }),
+  /** Peer Squirmy key that triggered this job through passthrough, if any. */
+  peerKeyId: uuid('peer_key_id').references(() => acquisitionPeerKeys.id, { onDelete: 'set null' }),
+  /** Loop-prevention chain forwarded when this job was triggered by a peer server. */
+  peerChain: jsonb('peer_chain').$type<{ origins: string[]; remainingHops: number }>(),
   recordingId: uuid('recording_id').references(() => recordings.id, { onDelete: 'set null' }),
   albumId: uuid('album_id').references(() => albums.id, { onDelete: 'set null' }),
   offer: jsonb('offer').$type<Record<string, unknown>>(),
@@ -1405,6 +1409,55 @@ export const acquisitionMisses = pgTable('acquisition_misses', {
 }, (t) => [
   primaryKey({ columns: [t.providerId, t.entityType, t.entityId] }),
   index('acquisition_misses_entity').on(t.entityId),
+])
+
+/** Named peer credentials authorizing other Squirmy instances to use this server as a provider. */
+export const acquisitionPeerKeys = pgTable('acquisition_peer_keys', {
+  id: id(),
+  name: text('name').notNull(),
+  /** SHA-256 of the bearer secret. */
+  tokenHash: text('token_hash').notNull(),
+  lastUsedAt: at('last_used_at'),
+  createdAt: createdAt(),
+}, (t) => [
+  uniqueIndex('acquisition_peer_keys_token_hash').on(t.tokenHash),
+])
+
+/**
+ * Short-lived opaque offer descriptors issued by this server's provider endpoint for
+ * whole-album local offers and passthrough recording offers.
+ */
+export const acquisitionProviderOffers = pgTable('acquisition_provider_offers', {
+  id: id(),
+  peerKeyId: uuid('peer_key_id').notNull().references(() => acquisitionPeerKeys.id, { onDelete: 'cascade' }),
+  kind: text('kind').$type<'local_album' | 'passthrough_recording'>().notNull(),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+  expiresAt: at('expires_at').notNull(),
+  createdAt: createdAt(),
+}, (t) => [
+  index('acquisition_provider_offers_expires').on(t.expiresAt),
+])
+
+/** Inbound `POST /acquire` jobs accepted from peer Squirmy instances. */
+export const acquisitionProviderJobs = pgTable('acquisition_provider_jobs', {
+  id: id(),
+  peerKeyId: uuid('peer_key_id').notNull().references(() => acquisitionPeerKeys.id, { onDelete: 'cascade' }),
+  downstreamJobId: uuid('downstream_job_id').notNull(),
+  offerId: text('offer_id').notNull(),
+  status: text('status').$type<'queued' | 'running' | 'completed' | 'failed'>().notNull().default('queued'),
+  error: text('error'),
+  reason: text('reason'),
+  deliveryUploadUrl: text('delivery_upload_url').notNull(),
+  deliveryCompleteUrl: text('delivery_complete_url').notNull(),
+  /** AES-256-GCM encrypted delivery bearer token; cleared once the job finishes. */
+  deliveryTokenEncrypted: text('delivery_token_encrypted'),
+  upstreamJobId: uuid('upstream_job_id').references(() => acquisitionJobs.id, { onDelete: 'set null' }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+  completedAt: at('completed_at'),
+}, (t) => [
+  uniqueIndex('acquisition_provider_jobs_peer_downstream').on(t.peerKeyId, t.downstreamJobId),
+  index('acquisition_provider_jobs_status').on(t.status),
 ])
 
 // ---------------------------------------------------------------------------
