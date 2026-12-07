@@ -235,6 +235,7 @@ struct ActionMenuView: View {
   /// "AirPods Pro" on this watch, the device's name when another one plays.
   private var outputDescription: (name: String, symbol: String) {
     if let remote = app.remoteDevice { return (remote.name, deviceKindSymbol(remote.kind)) }
+    if let lost = app.lostOutput { return (lost.name, deviceKindSymbol(lost.kind)) }
     return (output.name, output.symbol)
   }
 

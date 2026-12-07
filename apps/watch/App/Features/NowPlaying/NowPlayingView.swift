@@ -537,13 +537,16 @@ struct NowPlayingView: View {
 
   // MARK: State
 
+  /// The playing device's glyph; while one is lost, its own (not this watch's: it is not playing here).
   private var outputSymbol: String {
     if let remote = app.remoteDevice { return deviceKindSymbol(remote.kind) }
+    if let lost = app.lostOutput { return deviceKindSymbol(lost.kind) }
     return output.symbol
   }
 
   private var outputName: String {
     if let remote = app.remoteDevice { return remote.name }
+    if let lost = app.lostOutput { return lost.name }
     return output.name
   }
 
