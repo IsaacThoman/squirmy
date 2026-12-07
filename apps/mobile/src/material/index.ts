@@ -20,5 +20,6 @@ export { Chip, type ChipKind } from './components/Chip';
 export { AppBarTitle, TopAppBar, useAppBarScroll, type AppBarAction } from './components/TopAppBar';
 export { SearchBar } from './components/SearchBar';
 export { NavigationBar, type NavigationItem } from './components/NavigationBar';
-export { BottomSheet, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, Slider, Switch, type DialogAction, type ModalBottomSheetRef } from './components/Compose';
+export { TextField, type TextFieldHandle, type TextFieldProps } from './components/TextField';
+export { BottomSheet, ChoiceDialog, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, Slider, Switch, type ChoiceOption, type DialogAction, type ModalBottomSheetRef } from './components/Compose';
 export { DropdownMenu, MenuAnchor, MenuSheet, type MenuEntry } from './components/Menu';

@@ -1,6 +1,6 @@
 import { formatBytes, plural } from '@squirmy/client-core';
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
-import { Alert, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { downloadUsage, removeAccountDownloads } from '../downloads/database';
 import { useDownloadManager, useDownloadsSummary } from '../downloads/DownloadsProvider';
 import { downloadFiles } from '../downloads/files';
@@ -11,6 +11,7 @@ import type { CacheSummary } from '../streamingCache/manager';
 import { useAccount } from './AccountProvider';
 import { otherAccountsBytes, usageLine, type AccountChoice, type Usage } from './accounts';
 import { deviceNoun } from '../thisDevice';
+import { showAlert } from '../dialog';
 
 const device = deviceNoun();
 const none: Usage = { bytes: 0, count: 0 };
@@ -38,7 +39,7 @@ export function accountTitle(account: Pick<AccountChoice, 'user'>): string {
 
 function confirm(title: string, message: string, action: string, perform: () => void) {
   tapFeedback();
-  Alert.alert(title, message, [
+  showAlert(title, message, [
     { text: 'Cancel', style: 'cancel' },
     { text: action, style: 'destructive', onPress: perform },
   ]);

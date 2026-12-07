@@ -1,7 +1,6 @@
 import { formatBytes, GIGABYTE, plural, UNAVAILABLE_LABEL } from '@squirmy/client-core';
 import type { StreamQuality } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
-import { Alert } from 'react-native';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { albumCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
 import { usePageLinks } from '../library/links';
@@ -10,6 +9,7 @@ import { useDownloadActions, useDownloadManager, useDownloadsSummary } from './D
 import { freeSpace } from './files';
 import { downloadStatus, songPage, songsId, type CollectionRow } from './model';
 import { deviceNoun } from '../thisDevice';
+import { showAlert } from '../dialog';
 
 export const downloadQualityOptions: readonly { value: StreamQuality; label: string }[] = [
   { value: 'original', label: 'Original' },
@@ -50,7 +50,7 @@ export function useDownloadsScreen() {
 
   const confirm = (title: string, message: string, action: string, perform: () => void) => {
     tapFeedback();
-    Alert.alert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: action, style: 'destructive', onPress: perform }]);
+    showAlert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: action, style: 'destructive', onPress: perform }]);
   };
 
   const itemOf = (row: CollectionRow): DownloadItem | null => {

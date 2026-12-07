@@ -1,0 +1,134 @@
+import { useState, type ReactNode } from 'react';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  AppBarTitle, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, SectionHeader, Switch, Text, TopAppBar, gutter, useAppBarScroll,
+  useM3Colors, type ChoiceOption, type ListItemProps,
+} from '../material';
+
+/**
+ * Android's settings vocabulary, shared by Settings, Downloads, Your Uploads and Storage: a
+ * full-screen page under a large top app bar, sections of grouped list items, switches for
+ * booleans and a radio dialog for a choice, as Android's own settings and Google's apps have them.
+ */
+
+/** A full-screen settings page: the large title collapsing into the bar as it scrolls, Back at the start. */
+export function SettingsPage({ title, onBack, children, footer }: {
+  title: string; onBack: () => void; children: ReactNode;
+  /** Pinned under the content, such as a page's one action. */
+  footer?: ReactNode;
+}) {
+  const colors = useM3Colors();
+  const { bottom } = useSafeAreaInsets();
+  const { scrollY, onScroll } = useAppBarScroll();
+  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+    <Animated.ScrollView onScroll={onScroll} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingBottom: bottom + 24 }}>
+      <AppBarTitle title={title} />
+      {children}
+    </Animated.ScrollView>
+    {footer}
+    <TopAppBar title={title} variant="large" scrollY={scrollY} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} />
+  </View>;
+}
+
+/** A section: its heading in `primary`, the items as one segmented group, and small print under it. */
+export function SettingsSection({ title, footer, error, children, style }: {
+  title?: string;
+  /** What the section's settings do, under the group. */
+  footer?: string | null;
+  /** What the last change here was refused with, in `error` (the app has no toasts). */
+  error?: string | null;
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return <View style={[styles.section, style]}>
+    {title ? <SectionHeader variant="list" title={title} /> : <View style={styles.untitled} />}
+    {children ? <ListGroup style={styles.group}>{children}</ListGroup> : null}
+    {error ? <Note error>{error}</Note> : null}
+    {footer ? <Note>{footer}</Note> : null}
+  </View>;
+}
+
+/** Small print under a group, or a refusal in `error`. */
+export function Note({ children, error = false }: { children: string; error?: boolean }) {
+  const colors = useM3Colors();
+  return <Text variant={error ? 'bodyMediumEmphasized' : 'bodyMedium'} color={error ? colors.error : colors.onSurfaceVariant}
+    accessibilityLiveRegion={error ? 'polite' : 'none'} style={styles.note}>{children}</Text>;
+}
+
+type Segment = Pick<ListItemProps, 'segment'>;
+
+/**
+ * A setting with a few values: its name, the current value under it, and a radio dialog to
+ * change it. `note` goes at the top of the dialog, saying what the setting does.
+ */
+export function ChoiceItem<T extends string | number>({ headline, options, value, onChange, note, disabled, segment }: {
+  headline: string;
+  options: readonly ChoiceOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  note?: string;
+  disabled?: boolean;
+} & Segment) {
+  const [open, setOpen] = useState(false);
+  const current = options.find(option => option.value === value)?.label ?? '';
+  return <>
+    <ListItem headline={headline} headlineLines={0} supporting={current} segment={segment} disabled={disabled}
+      accessibilityLabel={`${headline}, ${current}`} accessibilityHint="Opens the choices" onPress={() => setOpen(true)} />
+    <ChoiceDialog visible={open} title={headline} text={note} options={options} value={value} onChange={onChange} onDismiss={() => setOpen(false)} />
+  </>;
+}
+
+/** An on/off setting: the whole row toggles it, as the switch at its end does. */
+export function SwitchItem({ headline, supporting, value, onChange, disabled, segment }: {
+  headline: string;
+  supporting?: string | null;
+  value: boolean;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
+} & Segment) {
+  return <ListItem headline={headline} headlineLines={0} supporting={supporting} supportingLines={0} segment={segment} disabled={disabled}
+    accessibilityLabel={headline}
+    trailing={<Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />}
+    onPress={disabled ? undefined : () => onChange(!value)} />;
+}
+
+/** A label and its value, read only (what is used, who is signed in). */
+export function ValueItem({ headline, value, segment }: { headline: string; value: string } & Segment) {
+  const colors = useM3Colors();
+  return <ListItem headline={headline} headlineLines={0} segment={segment} accessibilityLabel={`${headline}, ${value}`}
+    trailing={<Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.value}>{value}</Text>} />;
+}
+
+/** An action: plain, or in `error` for one that deletes or ends something. */
+export function ActionItem({ headline, supporting, icon, destructive = false, disabled, onPress, segment, accessibilityLabel }: {
+  headline: string;
+  supporting?: string | null;
+  icon?: string;
+  destructive?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  accessibilityLabel?: string;
+} & Segment) {
+  const colors = useM3Colors();
+  return <ListItem headline={headline} headlineLines={0} supporting={supporting} supportingLines={0} segment={segment} disabled={disabled}
+    headlineColor={destructive ? colors.error : undefined} accessibilityLabel={accessibilityLabel}
+    leading={icon ? { icon, color: destructive ? colors.error : colors.onSurfaceVariant } : undefined} onPress={onPress} />;
+}
+
+/** A section that is still loading: Expressive's loading indicator in its place. */
+export function SectionLoading({ label }: { label: string }) {
+  return <View style={styles.loading}><LoadingIndicator accessibilityLabel={label} /></View>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  section: { paddingBottom: 8 },
+  untitled: { height: 8 },
+  group: { marginHorizontal: gutter },
+  note: { paddingHorizontal: gutter + 16, paddingTop: 8 },
+  value: { maxWidth: '55%', textAlign: 'right' },
+  loading: { alignItems: 'center', paddingVertical: 24 },
+});

@@ -1,11 +1,11 @@
 import { useContext, useSyncExternalStore } from 'react';
-import { Alert } from 'react-native';
 import { formatBytes, plural } from '@squirmy/client-core';
 import { tapFeedback } from '../library/shared';
 import { StreamingCacheContext } from './context';
 import { cacheNote as cacheNoteFor, clearCacheMessage, type CacheDevice } from './model';
 import type { CacheSummary } from './manager';
 import { deviceNoun } from '../thisDevice';
+import { showAlert } from '../dialog';
 
 export { limitOptions } from './model';
 
@@ -33,7 +33,7 @@ export function useStorageSection() {
     // One tap would empty what plays offline, so it asks first, as Sign out does.
     clear: () => {
       tapFeedback();
-      Alert.alert('Clear streaming cache?', clearCacheMessage(summary, device), [
+      showAlert('Clear streaming cache?', clearCacheMessage(summary, device), [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Clear Cache', style: 'destructive', onPress: () => cache?.clear() },
       ]);

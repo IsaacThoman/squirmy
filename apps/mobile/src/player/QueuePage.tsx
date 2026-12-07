@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -15,6 +15,7 @@ import { PlayerButton } from './Controls';
 import { selectionFeedback } from './design';
 import { queueRow } from './session';
 import { createThemedStyles, radii, useColors } from '../theme';
+import { showAlert } from '../dialog';
 
 const rowHeight = 62;
 const historyLead = 48;
@@ -80,7 +81,7 @@ export default function QueuePage({ onTrackMenu }: QueueProps) {
     if (Platform.OS === 'web') {
       if (globalThis.confirm('Clear your listening history?')) actions.clearHistory();
     } else {
-      Alert.alert('Clear listening history?', undefined, [
+      showAlert('Clear listening history?', undefined, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Clear history', style: 'destructive', onPress: actions.clearHistory },
       ]);
