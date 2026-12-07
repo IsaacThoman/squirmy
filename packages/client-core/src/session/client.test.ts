@@ -1051,6 +1051,19 @@ describe('SessionClient engine', () => {
     expect(Math.abs(positionAt(server.session, server.now()) - engine.getStatus().positionMs)).toBeLessThanOrEqual(1000)
   })
 
+  it('still seeks when another device seeks to where the clock is anchored, long after its own command', async () => {
+    const { server, transport, engine, calls } = await playingUnderLoad()
+    await vi.advanceTimersByTimeAsync(45_000)
+    transport.flush()
+    // Another device restarts from the session's anchored position, which looks like a late
+    // anchor of this device's own play were it not long past.
+    const anchored = server.session.positionMs
+    server.apply({ type: 'seek', positionMs: anchored }, WEB)
+    transport.flush()
+    expect(calls('seek')).toEqual([['seek', anchored]])
+    expect(Math.abs(engine.getStatus().positionMs - anchored)).toBeLessThanOrEqual(1000)
+  })
+
   /** A phone whose own clock can be set (`skew`) and whose steady clock can stand still (`asleep`). */
   async function playingWithClock() {
     const clock = { skew: 0, asleep: 0, sleptAt: 0 }
