@@ -72,7 +72,8 @@ export function TopAppBar({ title, variant = 'small', scrollY, navigation, actio
       ? <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress} color={colors.onSurface} />
       : <View style={styles.inset} />}
     <Animated.View style={[styles.titleSlot, smallTitle]}>
-      <Text variant="titleLarge" numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
+      {/* The collapsed form of a page's emphasized title keeps its emphasis; a plain bar's title is regular. */}
+      <Text variant={variant === 'small' && titleAt === undefined ? 'titleLarge' : 'titleLargeEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
         accessibilityElementsHidden={variant !== 'small' || titleAt !== undefined} importantForAccessibility={variant === 'small' && titleAt === undefined ? 'auto' : 'no-hide-descendants'}>{title}</Text>
     </Animated.View>
     <View style={styles.actions}>
