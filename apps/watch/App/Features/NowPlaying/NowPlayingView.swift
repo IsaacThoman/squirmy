@@ -362,13 +362,16 @@ struct NowPlayingView: View {
           .foregroundStyle(.white.opacity(dimmed ? 0.8 : 1))
           .privacySensitive()
           .accessibilityIdentifier("nowPlayingTitle")
-        Group {
-          if let scrub {
+        // The artist, the device or trouble in turn, one after the other in the same place: never
+        // two texts drawn over each other, as a cross-dissolve would.
+        SequentialLine(line: scrub.map { .scrub($0) } ?? trouble.map { .status($0) } ?? .artist(summary.artistCredit)) { line in
+          switch line {
+          case .scrub(let scrub):
             scrubReadout(scrub, palette: palette)
-          } else if let trouble {
+          case .status(let trouble):
             troubleLine(trouble, palette: palette)
-          } else {
-            Text(summary.artistCredit)
+          case .artist(let credit):
+            Text(credit)
               .font(.footnote.weight(.medium))
               .foregroundStyle(palette.tint.opacity(dimmed ? 0.7 : 1))
               .lineLimit(1)
@@ -376,7 +379,6 @@ struct NowPlayingView: View {
               .accessibilityIdentifier("nowPlayingArtist")
           }
         }
-        .transition(.blurReplace)
       } else {
         Text(current == nil ? "Not playing" : "Loading…")
           .font(.system(.headline, weight: .semibold))
@@ -802,6 +804,61 @@ struct PlayerLayout: Equatable {
         break
       }
     }
+  }
+}
+
+/// What Now Playing's line under the title says: the scrub's position, trouble or the device, or the artist.
+private enum PlayerLine: Equatable {
+  case scrub(NowPlayingView.Scrub)
+  case status(PlayerStatus)
+  case artist(String)
+
+  /// A change of key fades the line out and in; within one (the scrub moving on) it updates in place.
+  var key: String {
+    switch self {
+    case .scrub: "scrub"
+    case .status(let status): "\(status.tone) \(status.text)"
+    case .artist(let credit): "artist \(credit)"
+    }
+  }
+}
+
+/**
+ * A line that gives way to another in the same place: the old text fades out, then the new one
+ * is put in with no animation (so the text itself never cross-dissolves) and fades in. Only one
+ * text is ever drawn. A change while it fades takes the latest line when it swaps.
+ */
+private struct SequentialLine<Content: View>: View {
+  let line: PlayerLine
+  @ViewBuilder let content: (PlayerLine) -> Content
+  @State private var shown: PlayerLine?
+  @State private var target: PlayerLine?
+  @State private var visible = true
+  @State private var swap: Task<Void, Never>?
+
+  var body: some View {
+    content(shown ?? line)
+      .opacity(visible ? 1 : 0)
+      .onChange(of: line, initial: true) { _, new in
+        target = new
+        guard swap == nil else { return }
+        guard let shown, shown.key != new.key else {
+          self.shown = new
+          return
+        }
+        swap = Task { @MainActor in
+          withAnimation(.easeIn(duration: 0.12)) { visible = false }
+          try? await Task.sleep(for: .milliseconds(140))
+          var still = Transaction()
+          still.disablesAnimations = true
+          withTransaction(still) { self.shown = target }
+          // A frame on, so the new text is in place before it starts to show.
+          try? await Task.sleep(for: .milliseconds(20))
+          withAnimation(.easeOut(duration: 0.16)) { visible = true }
+          swap = nil
+        }
+      }
+      .onDisappear { swap?.cancel() }
   }
 }
 
