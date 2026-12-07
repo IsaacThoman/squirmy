@@ -124,6 +124,7 @@ final class BrowsePagesUITests: XCTestCase {
     let own = same.buttons["topResult-1"]
     XCTAssertTrue(own.waitForExistence(timeout: 30))
     XCTAssertTrue(waitUntil(30) { own.exists && own.isHittable })
+    clearOfFoot(same, own)
     own.press(forDuration: 0.8)
     XCTAssertTrue(same.buttons["menu-heart"].waitForExistence(timeout: 10) || same.buttons["menu-next"].waitForExistence(timeout: 10), "the song's menu did not open")
     XCTAssertFalse(same.buttons["menu-continue"].exists, "Continue from here offered inside the list that plays")
@@ -155,6 +156,23 @@ final class BrowsePagesUITests: XCTestCase {
     card.tap()
     // Detail pages open on their songs under this hook.
     XCTAssertTrue(app.buttons["track-0"].waitForExistence(timeout: 30), "the card did not open the album")
+  }
+
+  /// An album title too long for the strip between Play and "…" takes a line of its own across the screen, above
+  /// them, rather than scrolling through a third of the width.
+  @MainActor func testALongAlbumTitleGetsItsOwnLine() throws {
+    let server = try XCTUnwrap(TestServer.configured, "no server")
+    let name = environment["SQUIRMY_LONG_ALBUM"] ?? "An Exhaustively Detailed Map of Every Place We Ever Meant to Visit Together"
+    let album = try server.albumId(titled: name)
+    let app = try signedIn(route: "album/\(album)")
+    let play = app.buttons["playAlbum"]
+    XCTAssertTrue(play.waitForExistence(timeout: 30), "no album page")
+    let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 10), "no title")
+    RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    // Above the buttons, or (at the largest sizes, where the page stacks) under them: never between them. (A
+    // scrolling title's frame is its whole text, so its width says nothing.)
+    XCTAssertTrue(title.frame.maxY <= play.frame.minY + 2 || title.frame.minY >= play.frame.maxY - 2, "the title sits beside Play: \(title.frame), \(play.frame)")
   }
 
   // MARK: Library
@@ -333,17 +351,64 @@ final class BrowsePagesUITests: XCTestCase {
     XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(title.frame), "the title runs off the screen: \(title.frame)")
   }
 
+  /// The DEBUG widget gallery: every row (the families, the Smart Stack suggestion, the Control) within the
+  /// screen's width, at any watch size and text size.
+  @MainActor func testWidgetGalleryFitsTheScreen() throws {
+    let app = try signedIn(route: "settings")
+    let row = app.buttons["setting-widgetGallery"]
+    guard find(app, row, turns: 40, delta: 0.5) else { throw XCTSkip("No widget gallery (a release build).") }
+    row.tap()
+    let gallery = app.descendants(matching: .any)["widgetGallery"].firstMatch
+    XCTAssertTrue(gallery.waitForExistence(timeout: 10))
+    RunLoop.current.run(until: Date().addingTimeInterval(1))
+    let width = app.frame.width
+    var seen = Set<String>()
+    // One snapshot a screen: querying each element in turn takes minutes.
+    func visit(_ element: XCUIElementSnapshot) {
+      let frame = element.frame
+      if [.staticText, .image, .button].contains(element.elementType), !frame.isEmpty, frame.maxY > 0, frame.minY < app.frame.height {
+        if element.elementType == .staticText { seen.insert(element.label) }
+        XCTAssertTrue(frame.minX >= -1 && frame.maxX <= width + 1, "“\(element.label)” runs off the screen: \(frame) on a \(width) pt screen")
+      }
+      element.children.forEach(visit)
+    }
+    // Held drags of half a screen, so nothing passes by unseen.
+    for _ in 0..<24 where !seen.contains("Launcher") {
+      if let snapshot = try? app.snapshot() { visit(snapshot) }
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+      from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: 300, thenHoldForDuration: 0.2)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+    if let snapshot = try? app.snapshot() { visit(snapshot) }
+    for label in ["Smart Stack suggestion", "Launcher"] {
+      XCTAssertTrue(seen.contains(label), "never saw “\(label)”: \(seen.sorted())")
+    }
+  }
+
   // MARK: Helpers
 
   /// Holds a row until its menu shows `item`; false (menu closed) when it does not.
   @MainActor private func holdOpensMenu(_ app: XCUIApplication, _ row: XCUIElement, item: String) -> Bool {
     guard row.exists else { return false }
+    clearOfFoot(app, row)
     row.press(forDuration: 0.8)
     if app.buttons[item].waitForExistence(timeout: 3) { return true }
     // A menu without the item (nothing plays yet): close it and let the caller try again.
     let close = app.buttons.matching(NSPredicate(format: "label == 'Close'")).firstMatch
     if close.exists { close.tap() }
     return false
+  }
+
+  /// Drags `row` whole onto the screen, as a wearer scrolls to a row before holding it: a row cut off at the
+  /// screen's foot (the second search result at accessibility sizes on 40 mm) has its middle on the bezel's
+  /// edge, where the simulator takes a hold as its own system gesture (the app shrinks under its name).
+  @MainActor private func clearOfFoot(_ app: XCUIApplication, _ row: XCUIElement) {
+    for _ in 0..<4 where row.exists && row.frame.maxY > app.frame.maxY - 8 {
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+      let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+      from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+    }
   }
 
   /// Launches signed in through the DEBUG hooks, on `route`; `page` 1 opens a detail page on its songs.

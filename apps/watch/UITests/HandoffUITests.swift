@@ -105,9 +105,11 @@ final class HandoffUITests: XCTestCase {
     _ = try server.send("/me/session/command", ["type": "volume", "value": 0.2], token: try server.token())
     let (app, _, _) = try launchPicker()
     let volume = app.descendants(matching: .any)["devices-volume"].firstMatch
-    reveal(volume)
-    // Tap only once the scroll has stopped: a moving row takes the tap on its minus button.
-    settle(volume)
+    // Dragged into the middle of the screen rather than scrolled with the crown, whose turns the
+    // simulator delivers late: one arriving after the tap would move the row under it. Tap only once
+    // it has stopped: a moving row takes the tap on its minus button.
+    centre(app, volume)
+    settle(volume, still: 1)
     // A tap on the bar (clear of the minus button, which would not give the row the crown) sets a
     // level low enough to measure a half turn without hitting the upper limit.
     volume.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
@@ -119,6 +121,19 @@ final class HandoffUITests: XCTestCase {
     // The simulator's crown varies by ten points or more from run to run, on every size.
     XCTAssertTrue((38...80).contains(ending - starting), "Expected about half the range")
     shot("remote-volume")
+
+    // Once the crown has gone back to the page, the minus button hands it to the row again: a turn after it
+    // lowers the level rather than scrolling the page.
+    RunLoop.current.run(until: Date().addingTimeInterval(3.5))
+    let place = volume.frame
+    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.5)).tap()
+    let stepped = try steadyPercent(volume)
+    XCTAssertLessThanOrEqual(abs(stepped - max(0, ending - 10)), 1, "the minus button did not step \(ending)% down: \(stepped)%")
+    XCUIDevice.shared.rotateDigitalCrown(delta: -0.5)
+    let lowered = try steadyPercent(volume)
+    print("Connect crown after minus: half turn from \(stepped)% to \(lowered)%")
+    XCTAssertLessThanOrEqual(lowered, max(0, stepped - 25), "the crown did not turn the volume after the minus button")
+    XCTAssertEqual(volume.frame.minY, place.minY, accuracy: 2, "the crown scrolled the page")
   }
 
   /// The level once it stops changing (the simulator delivers crown turns late, a few at a time).
@@ -286,6 +301,9 @@ final class HandoffUITests: XCTestCase {
     retry.tap()
     let toast = app.descendants(matching: .any)["toast"].firstMatch
     XCTAssertTrue(toast.waitForExistence(timeout: 15))
+    // The output page's sentence, whole for VoiceOver; on screen whole or in its short form, never cut.
+    XCTAssertEqual(toast.label, "\(source) is unavailable. Open Squirmy there.")
+    XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(toast.frame), "the toast runs off the screen: \(toast.frame)")
     shot("np-lost-try-again-still-gone")
     XCTAssertTrue(retry.waitForExistence(timeout: 15), "the choice went away after a failed Try again")
 
@@ -356,7 +374,9 @@ final class HandoffUITests: XCTestCase {
       shot("connect-in-progress")
     }
     let retry = app.buttons["devices-retry"]
-    XCTAssertTrue(retry.waitForExistence(timeout: 20))
+    // A stall ends at the server's 12 s window, or, when the source's song ends meanwhile and the
+    // handoff follows it, at a fresh one capped by the watch's 26 s deadline: wait past that.
+    XCTAssertTrue(retry.waitForExistence(timeout: Self.handoffEnds))
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", message)).firstMatch.exists)
     XCTAssertEqual(output.label, "Playing on \(source)")
     XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists)
@@ -368,10 +388,13 @@ final class HandoffUITests: XCTestCase {
     if captureProgress {
       retry.tap()
       XCTAssertTrue(app.descendants(matching: .any)["devices-moving"].firstMatch.waitForExistence(timeout: 4))
-      XCTAssertTrue(retry.waitForExistence(timeout: 20))
+      XCTAssertTrue(retry.waitForExistence(timeout: Self.handoffEnds))
       XCTAssertEqual(output.label, "Playing on \(source)")
     }
   }
+
+  /// The longest a handoff can take to end: the watch's own 28 s request timeout, and a little.
+  private static let handoffEnds: TimeInterval = 32
 
   @MainActor private func launchPicker() throws -> (XCUIApplication, XCUIElement, String) {
     guard environment["SQUIRMY_HANDOFF"] == "1" else {
@@ -397,15 +420,31 @@ final class HandoffUITests: XCTestCase {
   }
 
   /// Waits until `element` has a frame that holds still for a moment (a scroll has ended).
-  @MainActor private func settle(_ element: XCUIElement, timeout: TimeInterval = 3) {
+  /// Waits until `element` has kept its place for `still` seconds.
+  @MainActor private func settle(_ element: XCUIElement, timeout: TimeInterval = 4, still: TimeInterval = 0.2) {
     let deadline = Date().addingTimeInterval(timeout)
     var last = CGRect.null
+    var since = Date()
     while Date() < deadline {
       let frame = element.exists ? element.frame : .null
-      if !frame.isEmpty, frame == last { return }
-      last = frame
+      if frame != last { (last, since) = (frame, Date()) }
+      if !frame.isEmpty, Date().timeIntervalSince(since) >= still { return }
       RunLoop.current.run(until: Date().addingTimeInterval(0.2))
     }
+  }
+
+  /// Drags the page with short, held strokes until `element` sits clear of the bar and the screen's foot.
+  @MainActor private func centre(_ app: XCUIApplication, _ element: XCUIElement) {
+    for _ in 0..<12 {
+      let frame = element.frame
+      if element.exists, element.isHittable, frame.minY > 50, frame.maxY < app.frame.maxY - 30 { return }
+      let up = !element.exists || frame.midY > app.frame.midY
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.4))
+      let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.45 : 0.65))
+      from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+    XCTAssertTrue(element.isHittable, "\(element) is not on the screen")
   }
 
   @MainActor private func reveal(_ receiver: XCUIElement) {

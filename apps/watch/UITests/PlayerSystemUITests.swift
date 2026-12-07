@@ -320,6 +320,38 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertFalse(here.label.contains(name), here.label)
   }
 
+  /// A move started from Now Playing's menu lands back on Now Playing with its controls there: no toast takes their
+  /// place (Now Playing names the device itself), and the play button can be pressed at once.
+  @MainActor func testHandoffFromNowPlayingKeepsTheControls() throws {
+    guard let name = environment["SQUIRMY_DEVICE"] else { throw XCTSkip("Set TEST_RUNNER_SQUIRMY_DEVICE to a device's name.") }
+    let app = signedIn(route: "now-playing", intent: "resume")
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    let toast = app.descendants(matching: .any)["toast"].firstMatch
+    for target in [name, "This Watch"] {
+      if !more.isHittable { app.tap() }
+      XCTAssertTrue(waitUntil(10) { more.isHittable })
+      more.tap()
+      let output = app.buttons["menu-output"]
+      XCTAssertTrue(output.waitForExistence(timeout: 10), "no menu")
+      output.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["devices-current"].waitForExistence(timeout: 10), "no output page")
+      // Already there ("Playing on …", "Current output, This Watch"): back to Now Playing.
+      if app.descendants(matching: .any)["devices-current"].label.hasSuffix(target) {
+        app.buttons.matching(NSPredicate(format: "label == 'Close'")).firstMatch.tap()
+        continue
+      }
+      move(app, to: target)
+      let play = app.buttons["playPause"]
+      XCTAssertTrue(waitUntil(5) { play.exists && play.isHittable }, "no play button back on Now Playing")
+      XCTAssertTrue(waitUntil(10) { more.value as? String == target }, "the output button says \(more.value ?? "nothing"), not \(target)")
+      XCTAssertFalse(toast.exists, "a toast took the controls' place: \(toast.label)")
+      RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+      XCTAssertFalse(toast.exists, "a toast took the controls' place: \(toast.label)")
+      XCTAssertTrue(play.isHittable, "the play button went away")
+    }
+  }
+
   // MARK: Lyrics
 
   /// The sung line follows the song; tapping a line plays from it; scrolling stops following

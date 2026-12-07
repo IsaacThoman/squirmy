@@ -81,7 +81,7 @@ final class NowPlayingLayoutUITests: XCTestCase {
   }
 
   /// A lost device: the song's title stays, and the trouble line ("Kitchen disconnected", or
-  /// "Kitchen lost" where that has no room) sits under it, whole on the screen.
+  /// "Disconnected" where that has no room) sits under it, whole on the screen.
   @MainActor func testLostDeviceKeepsTheTitle() throws {
     // Play here and Try again take the transport's place, so there is no play button to wait for.
     let server = try XCTUnwrap(TestServer.configured)
