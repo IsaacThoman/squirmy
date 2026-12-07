@@ -824,6 +824,11 @@ export function useCurrentFromAutoplay(): boolean {
   return useSessionValue(({ session }) => session.current?.autoplay === true);
 }
 
+/** Whether the song playing was queued by hand (Play next, Add to queue) rather than coming from the context. */
+export function useCurrentFromManual(): boolean {
+  return useSessionValue(({ session }) => session.fromManual);
+}
+
 /** The current entry's track, once its summary has loaded; re-renders only when that changes. */
 export function useCurrentTrack(): TrackSummary | undefined {
   const trackId = useSessionValue(({ session }) => session.current?.trackId);
