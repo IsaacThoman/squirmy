@@ -137,7 +137,8 @@ function DetailPageContent({
   // The identity block drifts up slower than the page and fades as it goes under the bar, Expressive's flexible header.
   const identityHeight = coverSize + 8;
   const recede = useAnimatedStyle(() => {
-    const y = Math.max(0, scrollOffset.value);
+    // Clamped: once the block has gone, its style stops changing, so a long fling does not redraw it.
+    const y = Math.min(Math.max(0, scrollOffset.value), identityHeight);
     return {
       opacity: interpolate(y, [0, identityHeight * 0.75], [1, 0], 'clamp'),
       transform: [{ translateY: y * 0.3 }, { scale: interpolate(y, [0, identityHeight], [1, 0.94], 'clamp') }],
@@ -176,7 +177,7 @@ function DetailPageContent({
     {started && children}
   </> : <>
     <View style={[styles.header, { paddingTop: coveredTop + 4 }]}>
-      <Animated.View style={[styles.identity, recede]}
+      <Animated.View style={[styles.identity, recede]} renderToHardwareTextureAndroid
         onLayout={event => headerLayout(event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>
         <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, viewing?.hidden && styles.hidden]}>
           <Pressable ref={coverRef} onPress={viewable ? openViewer : undefined} disabled={!viewable} accessible={viewable}
