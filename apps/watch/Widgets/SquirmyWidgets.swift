@@ -7,7 +7,6 @@ import WidgetKit
 struct SquirmyWidgetBundle: WidgetBundle {
   var body: some Widget {
     NowPlayingWidget()
-    NowPlayingSuggestion()
     SquirmyLauncherWidget()
     PlayPauseControl()
   }
@@ -65,53 +64,15 @@ struct NowPlayingProvider: TimelineProvider {
     completion(Timeline(entries: [entry, ended], policy: .after(end.addingTimeInterval(60))))
   }
 
-  /// The Smart Stack brings the widget up when it matters (`NowPlayingRelevance`).
+  /**
+   * The Smart Stack brings the widget up by itself when it matters (`NowPlayingRelevance`), as
+   * Apple's Now Playing does, whether or not the wearer added it. The one widget that declares
+   * relevance, so the stack never offers Squirmy twice. Nothing before anything has played.
+   */
   func relevance() async -> WidgetRelevance<Void> {
-    WidgetRelevance(NowPlayingRelevance.contexts().map { WidgetRelevanceAttribute(context: $0) })
-  }
-}
-
-// MARK: Smart Stack suggestion
-
-/**
- * Now Playing as the Smart Stack offers it by itself, without being added: the watch shows it
- * while music plays, with headphones on and during a workout (`NowPlayingRelevance`), as Apple's
- * Now Playing does. The app invalidates its relevance when playback starts or stops.
- */
-struct NowPlayingSuggestion: Widget {
-  static let kind = "SquirmyNowPlayingSuggestion"
-
-  var body: some WidgetConfiguration {
-    RelevanceConfiguration(kind: Self.kind, provider: NowPlayingRelevanceProvider()) { entry in
-      NowPlayingWidgetView(entry: entry)
-    }
-    .configurationDisplayName("Now Playing")
-    .description("What Squirmy plays, when it matters.")
-    .supportedFamilies([.accessoryRectangular])
-  }
-}
-
-/// The suggestion has nothing to configure.
-struct NowPlayingSuggestionIntent: WidgetConfigurationIntent {
-  static let title: LocalizedStringResource = "Now Playing"
-  init() {}
-}
-
-extension NowPlayingWidgetEntry: RelevanceEntry {}
-
-struct NowPlayingRelevanceProvider: RelevanceEntriesProvider {
-  func relevance() async -> WidgetRelevance<NowPlayingSuggestionIntent> {
-    // Nothing to suggest before anything has played.
     guard SquirmyShared.readNowPlaying() != nil else { return WidgetRelevance([]) }
-    return WidgetRelevance(NowPlayingRelevance.contexts().map { WidgetRelevanceAttribute(configuration: NowPlayingSuggestionIntent(), context: $0) })
+    return WidgetRelevance(NowPlayingRelevance.contexts().map { WidgetRelevanceAttribute(context: $0) })
   }
-
-  func entry(configuration: NowPlayingSuggestionIntent, context: Context) async throws -> NowPlayingWidgetEntry {
-    let entry = NowPlayingWidgetEntry.current()
-    return context.isPreview && entry.nowPlaying == nil ? .sample : entry
-  }
-
-  func placeholder(context: Context) -> NowPlayingWidgetEntry { .sample }
 }
 
 // MARK: Control

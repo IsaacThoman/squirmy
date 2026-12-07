@@ -31,7 +31,7 @@ The ⋯ menu keeps its first screen short. Less common actions, such as **Simila
 
 ## Watch faces, Smart Stack and Control Center
 
-Squirmy's complications show the song playing, with a play/pause button on the rectangular one. The Smart Stack suggests the now playing card while music plays, when headphones connect and during a workout. **Play/pause** can be added to Control Center or the Action button.
+Squirmy's complications show the song playing, with a play/pause button on the rectangular one. The Smart Stack suggests the now playing card (once) while music plays, when headphones connect and during a workout. **Play/pause** can be added to Control Center or the Action button.
 
 ## Downloading on the watch
 
