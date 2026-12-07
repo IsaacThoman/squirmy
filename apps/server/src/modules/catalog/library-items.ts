@@ -24,7 +24,7 @@ import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, LibraryItemsSor
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { sortKey } from '../../lib/text.js'
-import { mixSummaries, savedMixCollectionRows } from '../radio/index.js'
+import { mixOwnedByUser, mixSummaries, savedMixCollectionRows } from '../radio/index.js'
 import { playlistSummaries } from '../userdata/playlists.js'
 import { collectionCounts, collectionFile } from './availability.js'
 import { albumIsMember, artistIsMember, hasGenre, libraryAlbumsQuery, libraryArtistIds, libraryShape, neverPlayed, type LibraryShape } from './library.js'
@@ -208,10 +208,7 @@ export function listsEntry(alias: string, userId: string, genre?: string): SQL {
         when 'playlist' then ${playlistIsVisible(id, userId)}
         when 'mix' then exists (
           select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${sql.raw(id)}
-        ) and (
-          exists (select 1 from mixes m where m.id = ${sql.raw(id)} and m.user_id = ${userId})
-          or exists (select 1 from similar_mixes sm where sm.id = ${sql.raw(id)} and sm.user_id = ${userId})
-        )
+        ) and ${mixOwnedByUser(sql.raw(id), userId)}
         else ${type} = 'liked'
       end`
 }

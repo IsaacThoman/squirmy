@@ -430,6 +430,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       mix: vi.fn(async (id: string) => found(mixDetail(id))),
       trackMix: vi.fn(async (id: string) => found(similarMixDetail('track', id))),
       albumMix: vi.fn(async (id: string) => found(similarMixDetail('album', id))),
+      artistMix: vi.fn(async (id: string) => found(similarMixDetail('artist', id))),
     },
     acquisition: {
       providers: vi.fn(async () => list([])),

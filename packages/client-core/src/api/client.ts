@@ -571,9 +571,9 @@ export function createApiClient(options: ApiClientOptions) {
       trackSummaries: (body: TrackSummariesRequest) => send('POST', '/tracks/summaries', TrackSummariesResponse, body),
       /** Every version of a song the server holds, with the user's picks: Track info's list. */
       trackVersions: (trackId: string, query: TrackVersionsQuery = {}) => get(`/tracks/${id(trackId)}/versions`, TrackVersions, query),
-      /** Makes a version the one that plays by default for an album or a song, for this user everywhere. */
-      pickVersion: (type: VersionPickType, entityId: string, versionId: string) =>
-        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, { versionId } satisfies VersionPickRequest),
+      /** Makes a version or format tier the one that plays by default for an album or a song, for this user everywhere. */
+      pickVersion: (type: VersionPickType, entityId: string, pick: string | VersionPickRequest) =>
+        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, (typeof pick === 'string' ? { versionId: pick } : pick) satisfies VersionPickRequest),
       /** Back to Automatic: the album's own edition, each song from its best copy. */
       clearVersion: (type: VersionPickType, entityId: string) => send('DELETE', `/me/versions/${type}/${id(entityId)}`, Ok),
     },
@@ -681,12 +681,14 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
+      /** A mix made for the user: Home's Made for you, Home's live song mixes, or Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */
       trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
       albumMix: (albumId: string) => get(`/mixes/album/${id(albumId)}`, MixDetail),
+      /** An artist's Similar songs mix: their best-known song and songs like them, made at most once a day. */
+      artistMix: (artistId: string) => get(`/mixes/artist/${id(artistId)}`, MixDetail),
     },
     imports: {
       /** Your own imports, or every import for an admin, newest first. */

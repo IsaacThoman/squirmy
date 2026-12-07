@@ -54,7 +54,7 @@ import { currentMisses } from './misses.js'
 import { activeProviders, noteProviderError, providerEndpoint, providerSupportsTier, type ActiveProvider } from './providers.js'
 import { repairDeliveries } from './repair.js'
 import { announceAvailability, expireCaches, recordingOffers, recordMisses, usableOffers, type RecordingTarget } from './resolve.js'
-import { jobTier, offerMatchesTier, offerQuality, requestedTier } from './tiers.js'
+import { isMultichannelOffer, jobTier, offerMatchesTier, offerQuality, requestedTier } from './tiers.js'
 import { verifyDelivery } from './verify.js'
 
 export type JobRow = typeof acquisitionJobs.$inferSelect
@@ -174,29 +174,38 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     if (ending.status === 'completed' && ready.length > 0) await noteProviderDelivered(tx, row.providerId, row.deliveredAt)
     if (targetTier) {
       await announceOutcome({ ready }, tx)
-      return { row, ready, missed: [], failed: [], restored: [] }
+      const notReady = row.recordingIds.filter((id) => !ready.includes(id))
+      return { row, ready, missed: [], failed: [], restored: [], tierFallback: (row.origin === 'play' || row.origin === 'prefetch') ? notReady : [] }
     }
     const missed = health.outage ? [] : ending.missed ?? []
     await recordMisses(tx, row.providerId, 'recording', missed, ending.error ?? 'Not delivered')
     const notReady = row.recordingIds.filter((id) => !ready.includes(id))
     const working = await stillWorking(notReady, null, row.id, tx)
-    const failed = notReady.filter((id) => !working.has(id))
+    const unresolved = notReady.filter((id) => !working.has(id))
+    // A track that already has another file on disk (e.g. Dolby Atmos) falls back to playing it
+    // instead of failing when a default stereo fetch could not supply a stereo copy.
+    const existingFallback = unresolved.length > 0 ? await ownedRecordings(unresolved, null) : new Set<string>()
+    const readyWithFallback = [...ready, ...unresolved.filter((id) => existingFallback.has(id))]
+    const failed = unresolved.filter((id) => !existingFallback.has(id))
     const cause = health.outage || ending.outage ? 'outage' : ending.cause
-    if (cause) await announceOutcome({ ready, failed, cause }, tx)
+    if (cause) await announceOutcome({ ready: readyWithFallback, failed, cause }, tx)
     else {
-      await announceOutcome({ ready, failed: failed.filter((id) => missed.includes(id)), cause: 'unavailable' }, tx)
+      await announceOutcome({ ready: readyWithFallback, failed: failed.filter((id) => missed.includes(id)), cause: 'unavailable' }, tx)
       await announceOutcome({ failed: failed.filter((id) => !missed.includes(id)), cause: 'error' }, tx)
     }
-    return { row, ready, missed, failed, restored: health.restored }
+    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[] }
   })
   if (!ended) return null
-  const { row, ready, missed, failed, restored } = ended
+  const { row, ready, missed, failed, restored, tierFallback } = ended
   const targetTier = requestedTier(row)
   if (targetTier && ending.providerFailure) await noteProviderError(row.providerId, ending.providerFailure).catch(report)
   if (row.importId && ending.status !== 'completed') {
     await failImport(row.importId, ending.error ?? 'The acquisition ended').catch((error: unknown) => {
       if (!(error instanceof AppError)) throw error
     })
+  }
+  if (targetTier && tierFallback.length > 0) {
+    await settleTierFallback(row, tierFallback, ending.cause ?? (ending.outage ? 'outage' : 'unavailable')).catch(report)
   }
   // Every list showing these learns their availability now, whatever it turned out to be: a
   // song the provider lacks (`unavailable`, with a miss stored by this job or by the resolve
@@ -313,16 +322,59 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
 }
 
 /**
+ * When a playback/prefetch fetch for a specific tier ends without delivering some recordings:
+ * - Any recording that already has another file on disk becomes ready (plays the existing copy).
+ * - Any recording with no file at all falls back to a default stereo fetch, or fails if nothing
+ *   can supply it so waiting sessions never hang in `preparing`.
+ */
+async function settleTierFallback(row: JobRow, recordingIds: readonly string[], cause: EntryFailure) {
+  const existing = await ownedRecordings(recordingIds, null)
+  const ready = recordingIds.filter((id) => existing.has(id))
+  if (ready.length > 0) await announceOutcome({ ready })
+  const missing = recordingIds.filter((id) => !existing.has(id))
+  if (missing.length === 0) return
+  const working = await stillWorking(missing, null)
+  for (const id of missing) {
+    if (working.has(id)) continue
+    if (!row.requestedBy) {
+      await announceOutcome({ failed: [id], cause })
+      continue
+    }
+    try {
+      await requestTrack(row.requestedBy, id, row.albumId, row.origin, undefined, null)
+    } catch (error) {
+      if (!(error instanceof AppError)) {
+        report(error)
+        await announceOutcome({ failed: [id], cause: 'error' })
+        continue
+      }
+      if (error.code === 'already_available') await announceOutcome({ ready: [id] })
+      else if ((await stillWorking([id], null)).size === 0) await announceOutcome({ failed: [id], cause })
+    }
+  }
+}
+
+/**
  * Starts fetching a recording for a user, or returns the job already fetching it (moved up
  * to `origin` when that starts sooner). `origin` defaults to `library`, an explicit request;
  * playback passes `play` or `prefetch`. The cache limit never refuses a request: delivered
  * files beyond it are evicted (evict.ts). Fails with `track_not_found`, `already_available`,
  * `acquire_not_allowed`, `not_available` or `acquire_limit_reached`.
  */
-export async function requestTrack(userId: string, recordingId: string, albumId: string | null, origin: AcquisitionOrigin = 'library', upcoming?: readonly RecordingTarget[], targetTier: AudioTier | null = null): Promise<JobRow> {
+export async function requestTrack(
+  userId: string,
+  recordingId: string,
+  albumId: string | null,
+  origin: AcquisitionOrigin = 'library',
+  upcoming?: readonly RecordingTarget[],
+  targetTier: AudioTier | null = null,
+  options: { stereoOnly?: boolean } = {},
+): Promise<JobRow> {
   const target = await resolveOne('recordings', recordingId)
   if (!target) throw notFound('No such track', 'track_not_found')
-  if ((await ownedRecordings([target], targetTier)).size > 0) throw conflict('The server already has this track', 'already_available')
+  if ((await ownedRecordings([target], targetTier, { stereoOnly: !targetTier && Boolean(options.stereoOnly) })).size > 0) {
+    throw conflict('The server already has this track', 'already_available')
+  }
   const requester = await checkRequest(userId)
   const existing = await activeJobFor(target, targetTier)
   if (existing) return promote(existing, origin)
@@ -391,16 +443,23 @@ async function fetchAtmosCompanion(job: JobRow) {
 // ---------------------------------------------------------------------------
 
 /**
- * The offer to take: priced and expired offers never; then lossless first when the policy
- * prefers it (lossy first otherwise, to keep files small); then the highest quality
+ * The offer to take: priced and expired offers never; stereo (<= 2 channels) before
+ * multichannel unless Dolby Atmos was explicitly requested; then lossless first when the
+ * policy prefers it (lossy first otherwise, to keep files small); then the highest quality
  * (sample rate × bit depth for lossless, bitrate for lossy).
  */
 export function chooseOffer(offers: readonly ProviderOffer[], preferLossless: boolean, targetTier: AudioTier | null = null): ProviderOffer | null {
   const matching = usableOffers(offers).filter((offer) => offerMatchesTier(offer, targetTier))
-  if (targetTier) return matching.sort((a, b) => offerQuality(b, targetTier) - offerQuality(a, targetTier))[0] ?? null
+  if (targetTier) {
+    return matching.sort((a, b) =>
+      (targetTier === 'dolby_atmos' ? 0 : Number(isMultichannelOffer(a)) - Number(isMultichannelOffer(b)))
+      || offerQuality(b, targetTier) - offerQuality(a, targetTier))[0] ?? null
+  }
   const quality = (offer: ProviderOffer) => offer.lossless ? (offer.sampleRate ?? 44_100) * (offer.bitDepth ?? 16) : offer.bitrate ?? 0
   const ranked = matching.sort((a, b) =>
-    (a.lossless === b.lossless ? 0 : (a.lossless === preferLossless ? -1 : 1)) || quality(b) - quality(a))
+    Number(isMultichannelOffer(a)) - Number(isMultichannelOffer(b))
+    || (a.lossless === b.lossless ? 0 : (a.lossless === preferLossless ? -1 : 1))
+    || quality(b) - quality(a))
   return ranked[0] ?? null
 }
 

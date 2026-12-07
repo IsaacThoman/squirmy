@@ -87,9 +87,10 @@ function delivered(file: MediaFile, profile: StreamProfile) {
 /**
  * Picks the file to play for a recording and the profile to serve it with. Among present
  * files, in order: the one in the user's pick for the song; those on `albumId`; those in
- * the user's pick for their own album; the client's and user's Atmos preference;
- * the best the client receives (lossless first, then
- * finer, then the file as it is over a transcode); then lossless, higher bitrate, newest.
+ * the user's pick for their own album; stereo over multichannel by default (or Dolby Atmos
+ * when the user explicitly enabled automatic Atmos and the client decodes E-AC-3 at original
+ * quality); the best the client receives (lossless first, then finer, then the file as it is
+ * over a transcode); then lossless, higher bitrate, newest.
  * The album comes before quality so a hi-res single never takes over a song mid-album.
  * See docs/architecture.md, "Editions and versions". Null when the recording has no
  * present file.
@@ -107,18 +108,23 @@ export async function selectFile(
     filePreferences(options.versionUserId ?? options.userId, recordingId, files.map((file) => file.id)),
     options.userId && codecs.has('eac3') ? getUserSettings(options.userId) : undefined,
   ])
-  const supportsAtmos = codecs.has('eac3') && settings?.dolbyAtmos !== 'off'
+  const preferAtmos = codecs.has('eac3') && settings?.dolbyAtmos === 'auto'
   const ranked = files.map((file, order) => {
     const profile = options.originalOnly ? 'original' : chooseProfile(file, options.quality, codecs, options)
     const preference = preferences.get(file.id)
     const reaches = delivered(file, profile)
-    const atmos = codecFamily(file) === 'eac3' && (file.channels ?? 0) > 2
-    const spatialRank = !supportsAtmos ? Number(atmos) : atmos && options.quality === 'original' && profile === 'original' ? -1 : 0
+    const multichannel = (file.channels ?? 0) > 2
+    const atmos = codecFamily(file) === 'eac3' && multichannel
+    // Stereo (<= 2 channels) is preferred over multichannel by default; only an explicit pick
+    // (above) or the user opting into automatic Dolby Atmos on an E-AC-3 client overrides it.
+    const channelRank = preferAtmos && atmos && options.quality === 'original' && profile === 'original'
+      ? -1
+      : multichannel ? 1 : 0
     const key = [
       preference?.songPick ? 0 : 1,
       options.albumId && file.albumId !== options.albumId ? 1 : 0,
       preference?.albumPick ? 0 : 1,
-      spatialRank,
+      channelRank,
       reaches.lossless ? 0 : 1,
       -reaches.fineness,
       profile === 'original' ? 0 : 1,

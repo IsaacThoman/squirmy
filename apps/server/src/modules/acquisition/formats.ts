@@ -1,14 +1,15 @@
-import { AudioTier, type AlbumAcquirableFormats, type ProviderOffer } from '@squirmy/contracts'
+import { type AlbumAcquirableFormats, type AudioTier, type ProviderOffer } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { notFound } from '../../lib/errors.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
+import { versionId } from '../catalog/versions.js'
 import { albumWithTracks, ownedTiersByRecording, providerAlbumQuery } from './catalog.js'
 import { ProviderCallError, resolveItems } from './client.js'
-import type { ActiveProvider } from './providers.js'
+import { activeProviders, providerSupportsTier, type ActiveProvider } from './providers.js'
 import { cachedOffers, FRESH_OFFER_MS, RESOLVE_BATCH, resolveRecordings, usableOffers } from './resolve.js'
-import { jobTier, offerCodec, offerQuality, offerTier } from './tiers.js'
+import { FORMAT_TIER_ORDER, isMultichannelOffer, jobTier, offerCodec, offerQuality, offerTier } from './tiers.js'
 
 async function inFlightTiers(albumId: string, ids: readonly string[]): Promise<Set<AudioTier>> {
   const rows = await db.execute<{ tier: AudioTier }>(sql`
@@ -54,20 +55,47 @@ export async function albumAcquirableFormats(id: string, providers: readonly Act
   for (const offer of usableOffers(providerOffers.flat())) {
     const tier = offerTier(offer)
     const current = best.get(tier)
-    if (!current || offerQuality(offer, tier) > offerQuality(current, tier)) best.set(tier, offer)
+    const stereoBetter = tier !== 'dolby_atmos' && current && isMultichannelOffer(current) !== isMultichannelOffer(offer)
+    if (!current || (stereoBetter ? !isMultichannelOffer(offer) : offerQuality(offer, tier) > offerQuality(current, tier))) best.set(tier, offer)
   }
   if (best.size === 0) return { albumId: found.album.id, items: [] }
 
   const [owned, inFlight] = await Promise.all([ownedTiersByRecording(ids), inFlightTiers(found.album.id, ids)])
-  const items = AudioTier.options.flatMap((tier) => {
+  const items = FORMAT_TIER_ORDER.flatMap((tier) => {
     const offer = best.get(tier)
     if (!offer) return []
     const ownedTrackCount = found.tracks.filter((track) => owned.get(track.recordingId)?.has(tier)).length
     return [{
-      tier, label: offer.label ?? null,
+      tier,
+      ...(found.releaseId ? { versionId: versionId(found.releaseId, tier) } : {}),
+      label: offer.label ?? null,
       quality: { tier, codec: offerCodec(offer), sampleRate: offer.sampleRate ?? null, bitDepth: offer.bitDepth ?? null, bitrate: offer.bitrate ?? null },
       trackCount, ownedTrackCount, missingTrackCount: trackCount - ownedTrackCount, inFlight: inFlight.has(tier),
     }]
   })
   return { albumId: found.album.id, items }
+}
+
+/** Cooldown after a failed tier-specific playback fetch before retrying the same tier on demand. */
+const TIER_FAILURE_COOLDOWN_MS = 10 * 60_000
+
+/**
+ * Of the given `(recordingId, tier)` pairs, the ones that can be attempted on demand: an
+ * active provider supports that tier and no job for that recording and tier failed recently.
+ */
+export async function acquirableRecordingTiers(pairs: readonly { recordingId: string; tier: AudioTier }[]): Promise<Set<string>> {
+  if (pairs.length === 0) return new Set()
+  const providers = await activeProviders()
+  if (providers.length === 0) return new Set()
+  const supported = pairs.filter(({ tier }) => providers.some((provider) => providerSupportsTier(provider, tier)))
+  if (supported.length === 0) return new Set()
+  const ids = [...new Set(supported.map((pair) => pair.recordingId))]
+  const since = new Date(Date.now() - TIER_FAILURE_COOLDOWN_MS)
+  const failed = await db.execute<{ id: string; tier: AudioTier }>(sql`
+    select distinct unnest(j.recording_ids) as id, ${jobTier('j')} as tier
+    from acquisition_jobs j
+    where j.status in ('failed', 'rejected') and j.completed_at > ${since.toISOString()}
+      and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}`)
+  const blocked = new Set(failed.map((row) => `${row.id}:${row.tier}`))
+  return new Set(supported.map(({ recordingId, tier }) => `${recordingId}:${tier}`).filter((key) => !blocked.has(key)))
 }

@@ -14,6 +14,7 @@ import { hashToken } from '../../lib/crypto.js'
 import { AppError, badRequest, conflict, unauthorized } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
+import { albumPickedTier, pickedTierFor } from '../catalog/versions.js'
 import { addImportFile } from '../imports/index.js'
 import { albumAcquirableFormats } from './formats.js'
 import {
@@ -207,7 +208,9 @@ export async function acquisitionRoutes(app: FastifyInstance) {
   app.post('/tracks/:id/acquire', { preHandler: limitAcquires }, async (request, reply): Promise<AcquireResponse> => {
     const user = requireUser(request)
     const query = AcquireQuery.parse(request.query)
-    const job = await requestTrack(user.id, IdParams.parse(request.params).id, query.albumId ?? null, query.origin ?? 'library', undefined, requestedTier(query))
+    const trackId = IdParams.parse(request.params).id
+    const tier = requestedTier(query) ?? await pickedTierFor(user.id, trackId, query.albumId ?? null)
+    const job = await requestTrack(user.id, trackId, query.albumId ?? null, query.origin ?? 'library', undefined, tier)
     reply.code(202)
     return { items: await jobsById([job.id]) }
   })
@@ -219,7 +222,8 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
     const query = AcquireQuery.parse(request.query)
-    const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', requestedTier(query))
+    const tier = requestedTier(query) ?? await albumPickedTier(user.id, albumId)
+    const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', tier)
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }
   })

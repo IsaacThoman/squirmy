@@ -174,7 +174,8 @@ export function asDelivered(row: { file: typeof mediaFiles.$inferSelect; rootPat
  */
 export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importId'> & TierRequest, { early = false, copies = [] as readonly string[] } = {}): Promise<string[]> {
   const targetTier = requestedTier(job)
-  if (!job.importId) return early ? [] : [...await ownedRecordings(job.recordingIds, targetTier)]
+  const stereoOnly = targetTier === null
+  if (!job.importId) return early ? [] : [...await ownedRecordings(job.recordingIds, targetTier, { stereoOnly })]
   const delivered = await deliveredFiles(job.importId, early, targetTier)
   const kept = copies.length === 0 ? [] : await db.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
     .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
@@ -186,7 +187,7 @@ export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importI
   const target = (id: string) => resolved.get(id) ?? id
   const satisfied = early
     ? new Set(job.recordingIds.filter((id) => files.some((file) => target(file.recordingId!) === target(id))))
-    : await ownedRecordings(job.recordingIds, targetTier)
+    : await ownedRecordings(job.recordingIds, targetTier, { stereoOnly })
   const open = job.recordingIds.filter((id) => !satisfied.has(id))
   if (open.length === 0) return job.recordingIds.filter((id) => satisfied.has(id))
 

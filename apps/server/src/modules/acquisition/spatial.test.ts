@@ -25,7 +25,10 @@ import { matchingModule } from '../matching/index.js'
 import { acquisitionModule } from './index.js'
 import { chooseOffer, configureAcquisition } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
+import { requestRecording } from './coverage.js'
 import { createProvider, deleteProvider, updateProvider } from './providers.js'
+import { trustSeeds } from '../sessions/entries.js'
+import { selectFile } from '../streaming/select.js'
 
 const stereo = { offerId: 'stereo', format: 'm4a', lossless: false, channels: 2, bitrate: 128_000 } satisfies ProviderOffer
 const atmos = { offerId: 'atmos', format: 'eac3', lossless: false, spatial: 'dolby_atmos', channels: 6, bitrate: 768_000 } satisfies ProviderOffer
@@ -203,14 +206,14 @@ describe('acquiring audio tiers', () => {
     expect(await readFile(path.join(rootDir, original!.relPath))).toEqual(before)
     expect(await readFile(path.join(rootDir, surround.relPath))).not.toEqual(before)
     const detail = await page(albumId)
-    expect(detail.ownedVersions?.map((version) => version.quality.tier)).toEqual(['dolby_atmos', 'lossy'])
+    expect(detail.ownedVersions?.map((version) => version.quality.tier)).toEqual(['lossy', 'dolby_atmos'])
     expect(detail.dolbyAtmosAvailable).toBeUndefined()
     expect(errorCode(await post(`${url}?spatial=dolby_atmos`), 409)).toBe('already_available')
     expect(errorCode(await post(`${url}?tier=dolby_atmos`), 409)).toBe('already_available')
     albumOffers.set('The Atrium', [stereo, atmos, lossless])
     body(await post(`${url}?tier=lossless`), AcquireResponse, 202)
     await settle(recordingId, ['completed', 'completed', 'completed'])
-    expect((await page(albumId)).ownedVersions?.map((version) => version.quality.tier)).toEqual(['lossless', 'dolby_atmos', 'lossy'])
+    expect((await page(albumId)).ownedVersions?.map((version) => version.quality.tier)).toEqual(['lossless', 'lossy', 'dolby_atmos'])
     expect(await readFile(path.join(rootDir, original!.relPath))).toEqual(before)
   })
 
@@ -239,7 +242,7 @@ describe('acquiring audio tiers', () => {
 
   it('lists the best offer per tier across album and recording providers, with ownership and active jobs', async () => {
     const title = 'Four formats'
-    const { albumId, tracks } = await createAlbum({ title, rootId, owned: [0], tracks: [{ title: 'The opening' }, { title: 'The closer' }] })
+    const { albumId, releaseId, tracks } = await createAlbum({ title, rootId, owned: [0], tracks: [{ title: 'The opening' }, { title: 'The closer' }] })
     albumOffers.set(title, [stereo, { ...atmos, format: 'm4a' }, lossless, { ...hiRes, sampleRate: 48_000 }, hiRes])
     let recordingCalls = 0
     let busyCalls = 0
@@ -279,10 +282,10 @@ describe('acquiring audio tiers', () => {
         { id: legacyJobId, providerId, albumId, recordingIds: [opening!.recordingId, recordingId], idempotencyKey: `album:${albumId}:dolby_atmos`, spatial: 'dolby_atmos', status: 'downloading' },
       ])
       expect(await formats(albumId)).toEqual({ albumId, items: [
-        { tier: 'hi_res_lossless', label: 'High resolution studio master', quality: { tier: 'hi_res_lossless', codec: 'flac', sampleRate: 96_000, bitDepth: 24, bitrate: null }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
-        { tier: 'lossless', label: null, quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null }, trackCount: 2, ownedTrackCount: 1, missingTrackCount: 1, inFlight: false },
-        { tier: 'dolby_atmos', label: null, quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: null, bitDepth: null, bitrate: 768_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
-        { tier: 'lossy', label: 'Stereo AAC', quality: { tier: 'lossy', codec: 'aac', sampleRate: null, bitDepth: null, bitrate: 256_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: false },
+        { tier: 'hi_res_lossless', versionId: `${releaseId}:hi_res_lossless`, label: 'High resolution studio master', quality: { tier: 'hi_res_lossless', codec: 'flac', sampleRate: 96_000, bitDepth: 24, bitrate: null }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
+        { tier: 'lossless', versionId: `${releaseId}:lossless`, label: null, quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null }, trackCount: 2, ownedTrackCount: 1, missingTrackCount: 1, inFlight: false },
+        { tier: 'lossy', versionId: `${releaseId}:lossy`, label: 'Stereo AAC', quality: { tier: 'lossy', codec: 'aac', sampleRate: null, bitDepth: null, bitrate: 256_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: false },
+        { tier: 'dolby_atmos', versionId: `${releaseId}:dolby_atmos`, label: null, quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: null, bitDepth: null, bitrate: 768_000 }, trackCount: 2, ownedTrackCount: 0, missingTrackCount: 2, inFlight: true },
       ] })
       expect(albumQueries.get(title)).toEqual([true, true])
       expect([recordingCalls, busyCalls]).toEqual([2, 1])
@@ -325,7 +328,7 @@ describe('acquiring audio tiers', () => {
     body(await post(`${url}?tier=dolby_atmos`), AcquireResponse, 202)
     await settle(recordingId, ['completed'])
     expect((await formats(albumId)).items.map(({ tier, ownedTrackCount, missingTrackCount }) => [tier, ownedTrackCount, missingTrackCount])).toEqual([
-      ['hi_res_lossless', 0, 1], ['lossless', 0, 1], ['dolby_atmos', 1, 0], ['lossy', 0, 1],
+      ['hi_res_lossless', 0, 1], ['lossless', 0, 1], ['lossy', 0, 1], ['dolby_atmos', 1, 0],
     ])
     expect(errorCode(await post(`${url}?tier=dolby_atmos`), 409)).toBe('already_available')
     const lossyJob = body(await post(`${url}?tier=lossy`), AcquireResponse, 202).items[0]
@@ -340,7 +343,7 @@ describe('acquiring audio tiers', () => {
     expect(files.map((file) => file.codec).sort()).toEqual(['aac', 'eac3', 'flac', 'flac'])
     expect(files.every((file) => file.albumId === albumId && file.releaseId === releaseId)).toBe(true)
     const versions = (await page(albumId)).ownedVersions!
-    expect(versions.map((version) => version.quality.tier)).toEqual(['hi_res_lossless', 'lossless', 'dolby_atmos', 'lossy'])
+    expect(versions.map((version) => version.quality.tier)).toEqual(['hi_res_lossless', 'lossless', 'lossy', 'dolby_atmos'])
     for (const version of versions) {
       const saved = await app.inject({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member.headers, payload: { versionId: version.id } })
       expect(saved.statusCode).toBe(200)
@@ -476,5 +479,51 @@ describe('acquiring audio tiers', () => {
     const { albumId, recordingId } = await release('The stereo program returns')
     body(await post(`/albums/${albumId}/acquire`), AcquireResponse, 202)
     expect((await settle(recordingId, ['completed'])).map((job) => job.spatial)).toEqual([null])
+  })
+
+  it('prefers stereo offers over multichannel non-spatial offers', () => {
+    const stereoFlac: ProviderOffer = { offerId: 'stereo-flac', format: 'flac', lossless: true, channels: 2, sampleRate: 44_100, bitDepth: 16 }
+    const surroundFlac: ProviderOffer = { offerId: 'surround-flac', format: 'flac', lossless: true, channels: 6, sampleRate: 96_000, bitDepth: 24 }
+    expect(chooseOffer([surroundFlac, stereoFlac], true, null)?.offerId).toBe('stereo-flac')
+    expect(chooseOffer([surroundFlac, stereoFlac], true, 'lossless')?.offerId).toBe('stereo-flac')
+  })
+
+  it('picks an unheld format tier and acquires missing tracks in the selected format on playback', async () => {
+    const title = 'Mixed Album'
+    const { albumId, releaseId, tracks } = await createAlbum({ title, rootId, tracks: [{ title: 'Track One', durationMs: 2000 }, { title: 'Track Two', durationMs: 2000 }] })
+    const [first, second] = tracks
+    albumOffers.set(title, [stereo, atmos, lossless])
+
+    // Requester can pick an unheld tier directly before any files arrive.
+    const pickedTier = await app.inject({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member.headers, payload: { tier: 'lossless' } })
+    expect(pickedTier.statusCode).toBe(200)
+    expect((await page(albumId)).versionId).toBe(`${releaseId}:lossless`)
+
+    // Non-requester cannot pick an unheld tier.
+    const refused = await app.inject({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: viewer.headers, payload: { tier: 'lossless' } })
+    expect(refused.statusCode).toBe(404)
+
+    // Deliver Dolby Atmos for both tracks, and lossy stereo only for Track One (mixed formats on disk).
+    body(await post(`/albums/${albumId}/acquire?tier=dolby_atmos`), AcquireResponse, 202)
+    await settle(second!.recordingId, ['completed'])
+    body(await post(`/tracks/${first!.recordingId}/acquire?albumId=${albumId}&tier=lossy`), AcquireResponse, 202)
+    await settle(first!.recordingId, ['completed', 'completed'])
+
+    // Select lossy (AAC) for the album: Track One is ready, Track Two lacks lossy so trustSeeds marks it preparing!
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member.headers, payload: { versionId: `${releaseId}:lossy` } })).statusCode).toBe(200)
+    const trusted = await trustSeeds(member.id, [
+      { trackId: first!.recordingId, albumId, durationMs: 2000 },
+      { trackId: second!.recordingId, albumId, durationMs: 2000 },
+    ])
+    expect(trusted.seeds.map((seed) => [seed.trackId, seed.state])).toEqual([
+      [first!.recordingId, 'ready'],
+      [second!.recordingId, 'preparing'],
+    ])
+
+    // Requesting Track Two with the user's picked tier fetches it in lossy and plays lossy!
+    await requestRecording({ userId: member.id, recordingId: second!.recordingId, albumId, origin: 'play', tier: 'lossy' })
+    await settle(second!.recordingId, ['completed', 'completed'])
+    const selected = await selectFile(second!.recordingId, { albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: member.id })
+    expect(selected).toMatchObject({ file: { codec: 'aac', channels: 2 }, versionId: `${releaseId}:lossy` })
   })
 })

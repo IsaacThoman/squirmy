@@ -192,6 +192,24 @@ export function HomeSongsPage() {
         // Home leaves out a row with nothing in it, so a row that emptied has no page.
         if (!section) return <NotFoundPage />
         const playable = section.tracks.filter(track => isPlayable(track, viewer))
+        if (section.mix) {
+          const mix: MixDetail = { ...section.mix, tracks: section.tracks }
+          const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
+          return (
+            <MixView
+              key={mix.id}
+              mix={mix}
+              onToggleSaved={toggleSaved}
+              menu={mixMenuEntries({
+                onEnqueue: placement => controls.enqueue(playable, placement),
+                playlists: library.playlists,
+                onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+                liked: mix.liked,
+                onToggleSaved: toggleSaved,
+              })}
+            />
+          )
+        }
         return (
           <HomeSongsView
             key={section.id}

@@ -12,7 +12,7 @@ export type DolbyAtmosMode = z.infer<typeof DolbyAtmosMode>
 export const UserSettings = z.object({
   normalization: NormalizationMode.default('auto'),
   normalizationTarget: NormalizationTarget.default(-18),
-  dolbyAtmos: DolbyAtmosMode.default('auto'),
+  dolbyAtmos: DolbyAtmosMode.default('off'),
   qualityWifi: StreamQuality.default('original'),
   qualityCellular: StreamQuality.default('high'),
   adaptiveQuality: z.boolean().default(true),

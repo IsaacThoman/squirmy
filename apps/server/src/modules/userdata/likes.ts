@@ -13,7 +13,7 @@ import { badRequest } from '../../lib/errors.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { albumSummaries, artistSummaries, trackSummaries } from '../catalog/summaries.js'
-import { mixSummaries } from '../radio/index.js'
+import { mixOwnedByUser, mixSummaries } from '../radio/index.js'
 import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { announceUserChange } from './changes.js'
 import { entityTable, likeStoredType, resolveEntity, resolveLikeEntity, storedType } from './entities.js'
@@ -81,8 +81,7 @@ export async function listLikes(userId: string, type: LikeEntityType, query: Pag
 export async function listLikes(userId: string, type: LikeEntityType, query: PageQuery): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>> {
   const ordering = likeOrdering(type)
   const exists = type === 'mix'
-    ? sql`and (exists (select 1 from mixes m where m.id = l.entity_id and m.user_id = ${userId})
-        or exists (select 1 from similar_mixes sm where sm.id = l.entity_id and sm.user_id = ${userId}))`
+    ? sql`and ${mixOwnedByUser(sql`l.entity_id`, userId)}`
     : sql``
   const rows = await db.execute<{ id: string; cursorKeys: string[] }>(sql`
     select l.entity_id as id, ${cursorKeys(ordering)} from likes l

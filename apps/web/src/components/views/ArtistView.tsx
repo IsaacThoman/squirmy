@@ -1,7 +1,7 @@
 import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
-import { Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
+import { AudioWaveform, Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, Monogram } from '@/components/music/Cards'
@@ -17,7 +17,7 @@ import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
-import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, isArtistBlocked } from '@/lib/catalog'
+import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
@@ -56,6 +56,7 @@ function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblock: () 
 export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPlayAlbum: (album: AlbumSummary) => void }) {
   const library = useLibrary()
   const viewer = useViewer()
+  const navigate = useNavigate()
   const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   const context = { type: 'artist' as const, id: artist.id, title: artist.name }
   const actions = useTrackActions(artist.topTracks, context)
@@ -68,6 +69,7 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
   const { sections } = artist
   const hasTop = artist.topTracks.length > 0
   const hasAbout = Boolean(artist.bio) || artist.genres.length > 0
+  const playable = !blocked && (artist.topTracks.some(track => isPlayable(track, viewer)) || artist.ownedReleaseCount > 0 || (canFetch(viewer) && total > 0))
   const toggleBlocked = () => library.setArtistBlocked({ id: artist.id, name: artist.name }, !blocked)
 
   return (
@@ -85,6 +87,12 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
             <DropdownMenu
               align="start"
               entries={[
+                {
+                  label: 'Similar songs',
+                  icon: <AudioWaveform />,
+                  disabled: !playable,
+                  onSelect: () => navigate(`/similar/artist/${artist.id}`),
+                },
                 {
                   label: blocked ? 'Unblock artist' : 'Block artist',
                   icon: <Ban />,
