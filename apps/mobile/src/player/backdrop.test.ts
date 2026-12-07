@@ -19,7 +19,7 @@ function stripedCover(): string {
 
 const hue = (hex: string) => {
   const value = parseInt(hex.slice(1), 16);
-  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  const [r, b] = [(value >> 16) & 255, value & 255];
   return b > r ? 'blue' : 'red';
 };
 
