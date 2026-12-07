@@ -24,6 +24,14 @@ final class RecentResults {
     items = next.flatMap { UserDefaults.standard.data(forKey: $0) }.flatMap { try? JSONDecoder().decode([SearchResult].self, from: $0) } ?? []
   }
 
+  /// The account signed out: nothing of it stays in memory, and with `wipe` (a sign-out, not an
+  /// expired token) nothing on disk either, like the rest of the account's data.
+  func signedOut(_ account: Account?, wipe: Bool) {
+    if wipe, let account { UserDefaults.standard.removeObject(forKey: "search.recent.\(account.key)") }
+    key = nil
+    items = []
+  }
+
   func add(_ result: SearchResult) {
     items = Array(([result] + items.filter { $0.key != result.key }).prefix(Self.limit))
     save()

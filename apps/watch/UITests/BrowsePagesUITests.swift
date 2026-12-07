@@ -62,6 +62,30 @@ final class BrowsePagesUITests: XCTestCase {
     XCTAssertTrue(waitUntil(10) { !again.buttons["recent-0"].exists }, "still listed after Clear")
   }
 
+  /// Signing out forgets what Search opened, as it forgets the rest of the account.
+  @MainActor func testSigningOutForgetsWhatSearchOpened() throws {
+    let results = try signedIn(route: "search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")")
+    let top = results.buttons["topResult-0"]
+    XCTAssertTrue(top.waitForExistence(timeout: 30), "no results")
+    top.tap()
+    XCTAssertTrue(results.buttons["playAlbum"].waitForExistence(timeout: 30), "the result did not open")
+
+    let settings = try signedIn(route: "settings")
+    let signOut = settings.buttons["signOut"]
+    for _ in 0..<10 where !(signOut.exists && signOut.isHittable) { settings.swipeUp() }
+    signOut.tap()
+    let confirm = settings.buttons.matching(NSPredicate(format: "label == 'Sign out' AND identifier != 'signOut'")).firstMatch
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+    confirm.tap()
+    XCTAssertTrue(settings.buttons["signInWithCode"].waitForExistence(timeout: 15), "did not sign out")
+
+    // Signed in again, to the same account: Search opens on suggestions only.
+    let again = try signedIn(route: "search")
+    let first = again.buttons.matching(NSPredicate(format: "identifier IN {'recent-0', 'suggested-0'}")).firstMatch
+    XCTAssertTrue(first.waitForExistence(timeout: 30), "Search shows nothing to pick")
+    XCTAssertFalse(again.buttons["recent-0"].exists, "what was opened before signing out is still listed")
+  }
+
   // MARK: Continue from here
 
   /// The song playing, seen in another list than the one playing it, offers Continue from here (the rest of

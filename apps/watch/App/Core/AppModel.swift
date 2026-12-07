@@ -503,6 +503,7 @@ final class AppModel {
 
   private func tearDown(wipe: Bool) {
     accountGeneration = nil
+    RecentResults.shared.signedOut(account, wipe: wipe)
     pairingTask?.cancel()
     saveTask?.cancel()
     saveTask = nil
