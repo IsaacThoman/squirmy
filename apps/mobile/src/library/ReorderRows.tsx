@@ -14,9 +14,9 @@ import type { SongRowItem } from './rows';
 import type { SongListProps } from './SongList';
 
 /**
- * A playlist while it is reordered (Android): every song as a row with a remove button at the
- * start and a drag handle at the end. Pressing the handle lifts the row (a level of elevation
- * and `surfaceContainerHigh`, with Android's drag haptic); it follows the finger on the UI
+ * A playlist while it is reordered (Android): every song as a row with a remove button and a
+ * drag handle at its end. Pressing the handle lifts the row (elevation level 3, 3% larger, on
+ * `surfaceContainerHigh`, with Android's drag haptic); it follows the finger on the UI
  * thread while the others make room on a spring, and the list scrolls by itself while the row
  * is held near its top or bottom edge. Letting go moves the item (`playlist.onMove`); the
  * server's answer (or a refusal, put back by the store and said under the header) redraws it.
@@ -27,6 +27,8 @@ import type { SongListProps } from './SongList';
  */
 
 const rowHeight = 64;
+/** How much larger a lifted row is drawn. */
+const liftScale = 1.03;
 /** How close to an edge, in dp, a held row starts the list scrolling, and how fast at the edge. */
 const edgeZone = 96;
 const edgeSpeed = 14;
@@ -175,26 +177,32 @@ const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version
   });
   const lifted = useAnimatedStyle(() => {
     const dragging = from.value >= 0 && dragVersion.value === version;
-    if (!dragging) return { zIndex: 0, elevation: 0, backgroundColor: colors.surface, transform: [{ translateY: 0 }] };
+    if (!dragging) {
+      return { zIndex: 0, elevation: 0, backgroundColor: 'transparent', transform: [{ translateY: 0 }, { scale: withSpring(1, motion.spatial.fast) }] };
+    }
     if (from.value === index) {
-      return { zIndex: 2, elevation: elevation.level3, transform: [{ translateY: offset.value }], backgroundColor: colors.surfaceContainerHigh };
+      // Lifted: raised and a little larger, settling back to size on a spring when let go.
+      return {
+        zIndex: 2, elevation: elevation.level3, backgroundColor: colors.surfaceContainerHigh,
+        transform: [{ translateY: offset.value }, { scale: withSpring(liftScale, motion.spatial.fast) }],
+      };
     }
     const shift = rowShift(index, from.value, destination.value, rowHeight);
     return {
-      zIndex: 0, elevation: 0, backgroundColor: colors.surface,
-      transform: [{ translateY: withSpring(shift, motion.spatial.default) }],
+      zIndex: 0, elevation: 0, backgroundColor: 'transparent',
+      transform: [{ translateY: withSpring(shift, motion.spatial.default) }, { scale: 1 }],
     };
   });
   return <Animated.View style={[styles.row, lifted]}>
-    <Pressable onPress={() => onRemove(itemId)} accessibilityRole="button" accessibilityLabel={`Remove ${track.title} from the playlist`}
-      android_ripple={{ color: withAlpha(colors.error, 0.12), borderless: true, radius: 20 }} style={styles.remove}>
-      <Icon name="minus.circle" size={24} color={colors.error} />
-    </Pressable>
-    <Cover artwork={track.album?.artwork} size={44} radius={shape.small} />
+    <Cover artwork={track.album?.artwork} size={48} radius={shape.small} style={{ backgroundColor: track.album?.artwork?.color ?? colors.surfaceContainerHighest }} />
     <View style={styles.text}>
       <Text numberOfLines={1} style={[styles.title, { color: colors.onSurface }]}>{track.title}</Text>
       <Text numberOfLines={1} style={[styles.credit, { color: colors.onSurfaceVariant }]}>{track.artistCredit}</Text>
     </View>
+    <Pressable onPress={() => onRemove(itemId)} accessibilityRole="button" accessibilityLabel={`Remove ${track.title} from the playlist`}
+      android_ripple={{ color: withAlpha(colors.onSurfaceVariant, 0.12), borderless: true, radius: 20 }} style={styles.remove}>
+      <Icon name="xmark" size={24} color={colors.onSurfaceVariant} />
+    </Pressable>
     <GestureDetector gesture={drag}>
       <View style={styles.handle} accessible accessibilityRole="adjustable" accessibilityLabel={`Move ${track.title}`}
         accessibilityValue={{ min: 1, max: lastIndex + 1, now: index + 1 }}
@@ -210,11 +218,11 @@ const EditRow = memo(function EditRow({ track, itemId, index, lastIndex, version
 });
 
 const styles = StyleSheet.create({
-  row: { height: rowHeight, flexDirection: 'row', alignItems: 'center', paddingLeft: 4, paddingRight: 4, gap: 12 },
+  row: { height: rowHeight, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4, gap: 16, borderRadius: shape.medium },
   remove: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1 },
   title: { ...typeScale.bodyLarge },
   credit: { ...typeScale.bodyMedium },
-  handle: { width: 48, height: 56, alignItems: 'center', justifyContent: 'center' },
+  handle: { width: 48, height: 56, alignItems: 'center', justifyContent: 'center', marginLeft: -8 },
 });
 
