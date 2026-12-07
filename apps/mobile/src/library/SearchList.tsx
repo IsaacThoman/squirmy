@@ -68,7 +68,8 @@ const SearchResult = memo(function SearchResult({ stale, ...content }: { row: Re
 function RecentHeading({ stacked, onClear }: { stacked: boolean; onClear: () => void }) {
   return <View style={[styles.recentHeading, stacked && styles.recentHeadingStacked]}>
     <Text variant="titleLargeEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={!stacked && styles.recentTitle}>Recently viewed</Text>
-    <Button variant="text" label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => { tapFeedback(); onClear(); }} />
+    <Button variant="text" label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => { tapFeedback(); onClear(); }}
+      style={!stacked && styles.recentAction} />
   </View>;
 }
 
@@ -121,6 +122,8 @@ const styles = StyleSheet.create({
   // As SectionHeader: the title sits on the row's foot and Clear all's label shares its baseline.
   recentHeading: { flexDirection: 'row', alignItems: 'flex-end', minHeight: 48, paddingStart: gutter, paddingEnd: 4, marginTop: 4 },
   recentTitle: { flex: 1, paddingBottom: 8 },
+  // A button hugs the top of its row by default.
+  recentAction: { alignSelf: 'flex-end' },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   // Under the title, in the text column: past the row's padding, its cover and the gap after it,
   // tucked up into the row's own bottom padding.
