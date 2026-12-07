@@ -426,6 +426,7 @@ export function albumFormatChoices(
 export function albumNeedsPreparing(
   album: Pick<AlbumDetail, 'ownedVersions' | 'versionId' | 'canAcquireFormats'> | undefined,
   viewer?: Viewer | null,
+  options?: { preferAtmos?: boolean },
 ): boolean {
   if (!album?.canAcquireFormats || !canFetch(viewer)) return false
   const owned = album.ownedVersions ?? []
@@ -433,5 +434,6 @@ export function albumNeedsPreparing(
     const picked = owned.find(version => version.id === album.versionId)
     return !picked || picked.trackCount === 0 || picked.ownedTrackCount < picked.trackCount
   }
+  if (options?.preferAtmos) return false
   return owned.length > 0 && owned.every(version => version.quality.tier === 'dolby_atmos')
 }
