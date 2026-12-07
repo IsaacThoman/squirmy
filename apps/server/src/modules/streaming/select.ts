@@ -123,7 +123,7 @@ export async function selectFile(
     const key = [
       preference?.songPick ? 0 : 1,
       options.albumId && file.albumId !== options.albumId ? 1 : 0,
-      preference?.albumPick ? 0 : 1,
+      preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 2,
       channelRank,
       reaches.lossless ? 0 : 1,
       -reaches.fineness,

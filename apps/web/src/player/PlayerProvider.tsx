@@ -141,12 +141,12 @@ function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[]
 }
 
 /** What the session needs of a track. The server looks up the rest and drops what cannot play. */
-function seedOf(track: TrackSummary, blocked = false): QueueSeed {
+function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   }
 }
@@ -378,7 +378,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const sent = options.shuffle || fits ? candidates.slice(0, MAX_SEEDS) : candidates.slice(start, start + MAX_SEEDS)
         dispatch({
           type: 'playTracks',
-          tracks: sent.map(candidate => seedOf(candidate.track, candidate.blocked)),
+          tracks: sent.map(candidate => seedOf(candidate.track, candidate.blocked, Boolean(options.prepare))),
           startIndex: options.shuffle ? undefined : fits ? start : 0,
           shuffle: options.shuffle || undefined,
           seed: randomSeed(),
@@ -506,7 +506,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         saveBrowserName(name)
         client.rename(browserName())
       },
-      forgetPlayback: trackId => client.forgetPlayback(trackId),
+      forgetPlayback: (trackId, options) => client.forgetPlayback(trackId, options),
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
