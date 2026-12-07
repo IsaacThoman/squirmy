@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/browser"
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/tray"
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/webui"
+)
+
+// Version is set at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
+func main() {
+	var (
+		headless        bool
+		dataDir         string
+		runtimeDir      string
+		controlAddr     string
+		noOpen          bool
+		printControlURL bool
+		showVersion     bool
+	)
+
+	flag.BoolVar(&headless, "headless", false, "Run without a native system tray icon (for servers, NAS, CI, and tests)")
+	flag.StringVar(&dataDir, "data-dir", "", "Override OS data directory")
+	flag.StringVar(&runtimeDir, "runtime-dir", "", "Override bundled runtime directory")
+	flag.StringVar(&controlAddr, "control-addr", "127.0.0.1:0", "Local loopback listen address for the control UI")
+	flag.BoolVar(&noOpen, "no-open", false, "Do not automatically open the browser on launch")
+	flag.BoolVar(&printControlURL, "print-control-url", false, "Print the local control UI URL and auth token to stdout")
+	flag.BoolVar(&showVersion, "version", false, "Print version and exit")
+	flag.Parse()
+
+	if showVersion {
+		fmt.Printf("squirmy-tray %s\n", Version)
+		return
+	}
+
+	paths, err := config.ResolvePaths(dataDir, runtimeDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "squirmy-tray: resolve paths: %v\n", err)
+		os.Exit(1)
+	}
+	if err := paths.EnsureDirs(); err != nil {
+		fmt.Fprintf(os.Stderr, "squirmy-tray: prepare directories: %v\n", err)
+		os.Exit(1)
+	}
+
+	lock, err := config.AcquireLock(paths.LockFile)
+	if err != nil {
+		if errors.Is(err, config.ErrAlreadyRunning) {
+			if !headless && !noOpen {
+				if info, infoErr := config.LoadControlInfo(paths.ControlInfo); infoErr == nil && info.URL != "" {
+					_ = browser.OpenURL(fmt.Sprintf("%s/?token=%s", info.URL, info.Token))
+					return
+				}
+			}
+			fmt.Fprintln(os.Stderr, "squirmy-tray: another instance is already running for this data directory")
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "squirmy-tray: lock failed: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() {
+		_ = os.Remove(paths.ControlInfo)
+		_ = lock.Release()
+	}()
+
+	cfg, err := config.Load(paths.ConfigFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "squirmy-tray: warning: load config failed (%v); using defaults\n", err)
+	}
+
+	sup, err := supervisor.New(supervisor.Options{
+		Paths:         paths,
+		AppVersion:    Version,
+		InitialConfig: cfg,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "squirmy-tray: init supervisor: %v\n", err)
+		os.Exit(1)
+	}
+
+	uiServer, err := webui.New(sup, controlAddr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "squirmy-tray: start control server: %v\n", err)
+		os.Exit(1)
+	}
+
+	_ = config.SaveControlInfo(paths.ControlInfo, config.ControlInfo{
+		URL:   uiServer.BaseURL(),
+		Token: uiServer.Token(),
+		PID:   os.Getpid(),
+	})
+
+	sup.Logs().Append("tray", fmt.Sprintf("squirmy-tray %s listening on %s", Version, uiServer.BaseURL()))
+	if headless || printControlURL {
+		fmt.Printf("CONTROL_URL=%s\nCONTROL_TOKEN=%s\nCONTROL_AUTH_URL=%s\n",
+			uiServer.BaseURL(),
+			uiServer.Token(),
+			uiServer.AuthURL(""),
+		)
+	}
+
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
+	sup.StartBackgroundServices(sigCtx)
+
+	go func() {
+		if err := uiServer.Serve(); err != nil {
+			sup.Logs().Append("tray", fmt.Sprintf("control server error: %v", err))
+		}
+	}()
+
+	if cfg.Onboarded {
+		go func() {
+			if err := sup.Start(context.Background()); err != nil {
+				sup.Logs().Append("tray", fmt.Sprintf("startup error: %v", err))
+			}
+		}()
+	} else if !headless && !noOpen {
+		_ = browser.OpenURL(uiServer.AuthURL(""))
+	}
+
+	shutdown := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = uiServer.Close(ctx)
+		sup.Close(ctx)
+	}
+
+	if headless {
+		<-sigCtx.Done()
+		sup.Logs().Append("tray", "shutdown signal received")
+		shutdown()
+		return
+	}
+
+	tray.Run(sigCtx, tray.Options{
+		Supervisor: sup,
+		ControlUI:  uiServer,
+		OnQuit:     shutdown,
+	})
+}
