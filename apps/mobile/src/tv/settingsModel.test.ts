@@ -46,8 +46,8 @@ describe('choiceSpec', () => {
     const spec = choiceSpec('dolby-atmos', content);
     expect(spec.title).toBe('Dolby Atmos');
     expect(spec.options).toEqual([{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }]);
-    expect(spec.current(settings)).toBe('auto');
-    expect(spec.current({ ...settings, dolbyAtmos: 'off' })).toBe('off');
+    expect(spec.current(settings)).toBe('off');
+    expect(spec.current({ ...settings, dolbyAtmos: 'auto' })).toBe('auto');
     expect(spec.change('off')).toEqual({ dolbyAtmos: 'off' });
     expect(spec.change('auto')).toEqual({ dolbyAtmos: 'auto' });
   });

@@ -4,6 +4,13 @@ import { codecFamily } from '../streaming/profiles.js'
 
 export type TierRequest = { tier?: AudioTier | null; spatial?: SpatialAudio | null }
 
+/** Stereo tiers first, spatial last. */
+export const FORMAT_TIER_ORDER: readonly AudioTier[] = ['hi_res_lossless', 'lossless', 'lossy', 'dolby_atmos']
+
+export function isMultichannelOffer(offer: ProviderOffer): boolean {
+  return (offer.channels ?? 2) > 2
+}
+
 export function requestedTier({ tier, spatial }: TierRequest): AudioTier | null {
   return tier ?? (spatial === 'dolby_atmos' ? 'dolby_atmos' : null)
 }

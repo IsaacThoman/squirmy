@@ -265,8 +265,15 @@ export type TrackVersionsQuery = z.infer<typeof TrackVersionsQuery>
 export const VersionPickType = z.enum(['album', 'track'])
 export type VersionPickType = z.infer<typeof VersionPickType>
 
-/** `PUT /me/versions/:type/:id`. `DELETE` goes back to Automatic. */
-export const VersionPickRequest = z.object({ versionId: VersionId })
+/**
+ * `PUT /me/versions/:type/:id`. Names a held version (`versionId`) or, for an album with an
+ * active acquisition provider, a quality `tier` directly so missing tracks are fetched in it
+ * when played. `DELETE` goes back to Automatic.
+ */
+export const VersionPickRequest = z.union([
+  z.object({ versionId: VersionId }),
+  z.object({ tier: AudioTier }),
+])
 export type VersionPickRequest = z.infer<typeof VersionPickRequest>
 
 /**
