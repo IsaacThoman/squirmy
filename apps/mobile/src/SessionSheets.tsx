@@ -117,7 +117,10 @@ export function DeviceSheet() {
         <SheetRow title={jam ? 'Listening together' : 'Listen together'} icon="person.2.fill"
           subtitle={jam ? `${jam.members.length} ${jam.members.length === 1 ? 'person' : 'people'}${jam.role === 'host' ? ' · You’re hosting' : ''}` : 'Invite people on this server to listen with you'}
           color={jam ? colors.accent : colors.text}
-          onPress={() => router.push('/listen-together')} />
+          // Android's bottom sheets don't stack: Listen together takes this sheet's place, with a back arrow to it.
+          onPress={() => Platform.OS === 'android'
+            ? router.replace({ pathname: '/listen-together', params: { from: 'devices' } })
+            : router.push('/listen-together')} />
       </SheetRows>}
       {canDetach && <SheetRows>
         <SheetRow title={`Play separately on this ${deviceNoun()}`} icon={DETACHED_SYMBOL} subtitle="Your other devices keep their own queue."

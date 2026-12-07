@@ -1,9 +1,9 @@
 import { queryKeys, type JamInfo, type JamQueuePolicy, type JamRequest } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { announce } from './inlineFeedback';
@@ -24,6 +24,9 @@ const policies: readonly { value: JamQueuePolicy; label: string }[] = [
  */
 export function ListenTogetherSheet() {
   const router = useRouter();
+  // Opened from the device picker on Android, it took that sheet's place; back returns to it.
+  const { from } = useLocalSearchParams<{ from?: string }>();
+  const back = Platform.OS === 'android' && from === 'devices' ? () => router.replace('/devices') : undefined;
   const { jam, canJam, detached, actions } = usePlaybackState();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -44,7 +47,7 @@ export function ListenTogetherSheet() {
   };
   const close = () => closeSheet(router);
   return (
-    <SheetFrame title={jam ? 'Listening together' : 'Listen together'} onClose={close}>
+    <SheetFrame title={jam ? 'Listening together' : 'Listen together'} onClose={close} onBack={back}>
       {!canJam
         ? <SheetNote>This server can’t listen together yet.</SheetNote>
         : jam

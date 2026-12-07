@@ -29,7 +29,7 @@ const material: Record<string, AndroidSymbol> = {
   'person.crop.circle.badge.plus': 'person_add', 'server.rack': 'dns', 'arrow.left.arrow.right': 'swap_horiz',
   'rectangle.portrait.and.arrow.right': 'logout', 'safari': 'open_in_browser', 'ticket': 'confirmation_number', 'music.note.list': 'library_music', 'music.note.house': 'home',
   'heart.slash': 'heart_broken', 'dot.radiowaves.left.and.right': 'radio', 'star': 'star', 'star.fill': 'star', 'star.slash': 'star_half',
-  'square.stack': 'album', 'music.mic': 'mic', 'minus.circle': 'remove_circle', 'gearshape': 'settings',
+  'square.stack': 'album', 'music.mic': 'person', 'minus.circle': 'remove_circle', 'gearshape': 'settings',
   'wifi': 'wifi', 'wifi.exclamationmark': 'wifi_off', 'antenna.radiowaves.left.and.right': 'signal_cellular_alt',
   'arrow.down.circle': 'download', 'arrow.down.circle.fill': 'download_done', 'arrow.down.circle.dotted': 'downloading',
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'exclamationmark.circle.fill': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
