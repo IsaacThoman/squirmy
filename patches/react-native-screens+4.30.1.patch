@@ -585,10 +585,10 @@ index 0000000..a20bb38
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..f2ddb74
+index 0000000..f5cf30a
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,408 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -792,8 +792,9 @@ index 0000000..f2ddb74
 +        val plan = plans[fragment]?.takeIf { it.enter == enter } ?: return null
 +        plans.remove(fragment)
 +        val view = fragment.view ?: return null
-+        // The animation takes over from a back gesture's pose (set through the view's properties) in the same frame.
-+        if (plan.role == Role.PAGE) clearPose(view)
++        // Going back, the animation takes over from a back gesture's pose (set through the view's
++        // properties) in the same frame.
++        if (plan.role == Role.PAGE && !plan.enter && view.scaleX != 1f) clearPose(view)
 +        return ZoomAnimation(view, plan)
 +    }
 +
