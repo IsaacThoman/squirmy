@@ -45,7 +45,9 @@ Albums, artists, playlists, Liked Songs and the other song pages share one Andro
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through; pushes and pops use the shared axis X (the page slides 30 dp and cross-fades over 400 ms on the emphasized curve).
 
-Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips.
+Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips. Search keeps its title and bar pinned, so it also draws an `outlineVariant` divider under them once results scroll under. Offline, a wifi-off icon button sits in each tab's app bar and page bar (`OfflineMark`); it opens a dialog that says what still plays, with the way to Downloads.
+
+The queue in Now Playing (`src/player/QueuePage.tsx`) reorders by dragging a row's handle or holding the row. The held row lifts onto a `surfaceContainerHigh` card at elevation level 4, grows 3 % on the spatial spring and settles back to its new place on the same spring.
 
 ## Back
 
