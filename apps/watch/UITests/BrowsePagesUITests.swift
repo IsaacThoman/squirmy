@@ -299,6 +299,9 @@ final class BrowsePagesUITests: XCTestCase {
     if reset { app.launchEnvironment["SQUIRMY_RESET"] = "1" }
     if let page { app.launchEnvironment["SQUIRMY_DETAIL_PAGE"] = String(page) }
     app.launchEnvironment.merge(extra) { $1 }
+    if let text = environment["SQUIRMY_SHOTS_TEXT"] {
+      app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
+    }
     app.launch()
     return app
   }
