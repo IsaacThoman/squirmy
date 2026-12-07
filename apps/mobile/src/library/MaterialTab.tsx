@@ -153,7 +153,13 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
     const right = start + chip.x + chip.width + gutter;
     const { x, width } = row.current;
     if (left < x) scroller.current?.scrollTo({ x: Math.max(0, left), animated });
-    else if (right > x + width) scroller.current?.scrollTo({ x: right - width, animated });
+    else if (right > x + width) {
+      // Scrolled just far enough, the row would cut a chip at its start ("ylists"): go on to
+      // the next chip's start instead, so the row starts on a whole chip, its gutter before it.
+      const edges = [...chips.current.values()].map(other => (groupX.current.get(other.group) ?? 0) + other.x - gutter).sort((a, b) => a - b);
+      const whole = edges.find(edge => edge >= right - width) ?? right - width;
+      scroller.current?.scrollTo({ x: Math.min(whole, left), animated });
+    }
   };
   const revealOnLayout = useRef(true);
   // Only when the choice changes, with what is known of the layout then.
@@ -168,12 +174,16 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   return <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     onLayout={event => { row.current.width = event.nativeEvent.layout.width; laidOut(); }}
     onScroll={event => { row.current.x = event.nativeEvent.contentOffset.x; }} scrollEventThrottle={32}
+    // A chip cut by an edge fades out rather than stopping flat. React Native fades both edges
+    // at every scroll position, so no further than the gutter: a chip scrolled into view keeps
+    // the gutter past it, and stays whole.
+    fadingEdgeLength={gutter}
     style={style} contentContainerStyle={styles.chips}>
     {groups.map((group, index) => <View key={group.title ?? index} style={styles.chipGroup}
       onLayout={event => { groupX.current.set(index, event.nativeEvent.layout.x); laidOut(); }}>
       {group.title ? <>
         <View style={[styles.chipDivider, { backgroundColor: colors.outlineVariant }]} />
-        <Text variant="labelMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header">{group.title}</Text>
+        <Text variant="labelLarge" color={colors.onSurfaceVariant} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header">{group.title}</Text>
       </> : null}
       {group.options.map(option => <View key={option} onLayout={event => {
         const { x, width } = event.nativeEvent.layout;

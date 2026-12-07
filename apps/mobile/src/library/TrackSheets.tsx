@@ -126,7 +126,7 @@ function SheetHeader({ artwork, cover, overline, title, subtitle }: {
     {cover ?? <Cover artwork={artwork} size={headerCover} radius={shape.medium} />}
     <View style={styles.headerText}>
       {overline ? <Text variant="labelLarge" color={colors.primary} numberOfLines={1} accessibilityRole="header">{overline}</Text> : null}
-      <Text variant="titleMedium" numberOfLines={2} accessibilityRole={overline ? undefined : 'header'}>{title}</Text>
+      <Text variant="titleMediumEmphasized" numberOfLines={2} accessibilityRole={overline ? undefined : 'header'}>{title}</Text>
       {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={2}>{subtitle}</Text> : null}
     </View>
   </View>;
@@ -454,7 +454,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
   if (question) {
     return <Sheet control={control}>
       <View style={styles.form}>
-        <Text variant="headlineSmall" accessibilityRole="header">{question.title}</Text>
+        <Text variant="headlineSmallEmphasized" accessibilityRole="header">{question.title}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{question.message}</Text>
         <View style={styles.actions}>
           <Button variant="text" label="Don’t add" onPress={() => setQuestion(null)} />
@@ -563,7 +563,7 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
   };
   return <Sheet control={control}>
     <View style={styles.form}>
-      <Text variant="headlineSmall" accessibilityRole="header">{mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
+      <Text variant="headlineSmallEmphasized" accessibilityRole="header">{mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
       <TextField label="Playlist name" value={value} onChangeText={setValue} ref={input} maxLength={PLAYLIST_NAME_MAX_LENGTH} counter
         error={Boolean(failed)} supportingText={failed} disabled={saving} returnKeyType="done" onSubmitEditing={save}
         background={colors.surfaceContainerLow} />
@@ -590,7 +590,7 @@ export function TrackSheetError({ error, retry }: ErrorBoundaryProps) {
   useEffect(() => logRenderError('A sheet', error), [error]);
   return <Sheet control={control}>
     <View style={styles.form}>
-      <Text variant="headlineSmall" accessibilityRole="header">Something went wrong</Text>
+      <Text variant="headlineSmallEmphasized" accessibilityRole="header">Something went wrong</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant}>This hit an error. Try again, or close it.</Text>
       <View style={styles.actions}>
         <Button variant="text" label="Close" onPress={() => control.leave()} />

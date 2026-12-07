@@ -8,7 +8,7 @@ import { closeSheet } from '../closeSheet';
 import { isAccessibilitySize } from '../fontScale';
 import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, TextField, fonts, gutter, haptics, useM3Colors } from '../material';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
-import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
+import { crossfadeNote, crossfadeOptions, smartTransitionsLabel } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
   maxPreampDb, type EqualizerSetting,
@@ -19,11 +19,26 @@ import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import { ActionItem, ChoiceItem, Note, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
 import {
-  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote,
-  normalizationOptions, normalizationTarget, openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail,
-  scrobbleFooter, serverMusicLabel, serverMusicNote, shareActivityLabel, shareActivityNote, shareNowPlayingLabel, shareNowPlayingNote,
-  targetNote, targetOptions, useSettingsScreen,
+  adaptiveQualityLabel, explicitLabel, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget, openListenBrainzSettings,
+  qualityNote, qualityOptions, ratingsLabel, scrobbleDetail, scrobbleFooter, shareActivityLabel, targetNote, targetOptions, useSettingsScreen,
 } from './settings';
+
+/**
+ * Android's inline copy: a row's supporting text says what the setting does in one line, as
+ * Android's own settings do, and what needs more says it under its group. The fuller wording
+ * in `settings.ts` stays iOS's, and the choice dialogs' (which explain a value) are shared.
+ */
+const copy = {
+  smartTransitions: 'Fits each crossfade to how the songs end',
+  adaptiveQuality: 'Lowers quality while playback keeps buffering',
+  serverMusic: { label: 'Include all server music', supporting: 'Adds every album on this server to your library' },
+  libraryFooter: 'Your library is what you heart and what you upload. Everything on this server is on Home either way.',
+  ratings: 'Rate songs from 1 to 5 stars, for smart playlists',
+  explicit: 'Off grays out explicit songs and plays clean versions',
+  explicitRestricted: 'Turned off for your account by an admin',
+  shareActivity: 'Others on this server see what you play',
+  shareNowPlaying: { label: 'Share your current song', supporting: 'With other users, in Subsonic apps' },
+};
 
 const deleteAccountNote = 'Deletes your likes, playlists, listening history and settings on this server, and signs you out everywhere.';
 
@@ -59,7 +74,7 @@ export function SettingsScreen() {
         {equalizerAvailable && <ChoiceItem headline="Equalizer" value={equalizer.preset} options={equalizerOptions} note={equalizerNote}
           onChange={preset => setEqualizer({ ...equalizer, preset })} />}
         {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} stops />}
-        {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={smartTransitionsNote}
+        {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={copy.smartTransitions}
           value={smartTransitions} onChange={setSmartTransitions} />}
       </SettingsSection>
       {equalizerAvailable && equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
@@ -68,15 +83,15 @@ export function SettingsScreen() {
           onChange={qualityWifi => update({ qualityWifi })} />
         <ChoiceItem headline="Mobile data" value={settings.qualityCellular} options={qualityOptions} note={qualityNote}
           onChange={qualityCellular => update({ qualityCellular })} />
-        <SwitchItem headline={adaptiveQualityLabel} supporting={adaptiveQualityNote} value={settings.adaptiveQuality}
+        <SwitchItem headline={adaptiveQualityLabel} supporting={copy.adaptiveQuality} value={settings.adaptiveQuality}
           onChange={adaptiveQuality => update({ adaptiveQuality })} />
       </SettingsSection>
-      <SettingsSection title="Library" error={screen.errors.library}>
-        <SwitchItem headline={serverMusicLabel} supporting={serverMusicNote} value={settings.libraryIncludesServerMusic}
+      <SettingsSection title="Library" error={screen.errors.library} footer={copy.libraryFooter}>
+        <SwitchItem headline={copy.serverMusic.label} supporting={copy.serverMusic.supporting} value={settings.libraryIncludesServerMusic}
           onChange={screen.setLibraryIncludesServerMusic} />
-        <SwitchItem headline={ratingsLabel} supporting={ratingsNote} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
+        <SwitchItem headline={ratingsLabel} supporting={copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
         {/* Shown off and inert while an admin keeps explicit content off for the account. */}
-        <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? explicitRestrictedNote : explicitNote}
+        <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
           value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />
       </SettingsSection>
     </> : screen.settingsFailure
@@ -87,8 +102,8 @@ export function SettingsScreen() {
     <PasskeysSection />
     <StorageSection />
     {settings && <SettingsSection title="Privacy" error={screen.errors.privacy}>
-      <SwitchItem headline={shareActivityLabel} supporting={shareActivityNote} value={settings.shareActivity} onChange={screen.setShareActivity} />
-      <SwitchItem headline={shareNowPlayingLabel} supporting={shareNowPlayingNote} value={settings.shareNowPlaying ?? false}
+      <SwitchItem headline={shareActivityLabel} supporting={copy.shareActivity} value={settings.shareActivity} onChange={screen.setShareActivity} />
+      <SwitchItem headline={copy.shareNowPlaying.label} supporting={copy.shareNowPlaying.supporting} value={settings.shareNowPlaying ?? false}
         onChange={screen.setShareNowPlaying} />
     </SettingsSection>}
     {/* Settings' own failure says it already; the connections have one only when they fail alone. */}

@@ -75,17 +75,22 @@ export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks'
   return made;
 }
 
-export function CollectionCover({ item, size, radius = radii.tile }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
+export function CollectionCover({ item, size, radius = radii.tile, background }: {
+  item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number;
+  /** Android: what shows until a cover decodes, when the cover has no colour of its own (its own colour otherwise). */
+  background?: string;
+}) {
   const styles = useStyles();
   const covers = mosaicCovers(item.artworks ?? []);
+  const tint = (artwork: Artwork | null | undefined) => background ? { backgroundColor: artwork?.color ?? background } : undefined;
   let cover;
   if (covers.length >= 4) {
     const half = size / 2;
     cover = <View style={[styles.mosaic, { width: size, height: size, borderRadius: radius }]}>
-      {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={half} radius={0} />)}
+      {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={half} radius={0} style={tint(artwork)} />)}
     </View>;
   } else if (covers[0]) {
-    cover = <Cover artwork={covers[0]} size={size} radius={radius} />;
+    cover = <Cover artwork={covers[0]} size={size} radius={radius} style={tint(covers[0])} />;
   } else if (item.special) {
     const gradient = gradients[item.special];
     cover = <LinearGradient colors={gradient.colors} start={{ x: 0.05, y: 0.05 }} end={{ x: 0.95, y: 0.95 }}
@@ -95,7 +100,8 @@ export function CollectionCover({ item, size, radius = radii.tile }: { item: Pic
       <Icon name={gradient.icon} size={Math.max(18, size * 0.28)} color="#FFF8FF" />
     </LinearGradient>;
   } else {
-    cover = <Cover artwork={item.artwork} size={size} radius={item.round ? size / 2 : radius} icon={item.round ? 'music.mic' : 'music.note'} />;
+    cover = <Cover artwork={item.artwork} size={size} radius={item.round ? size / 2 : radius} icon={item.round ? 'music.mic' : 'music.note'}
+      style={tint(item.artwork)} />;
   }
   return cover;
 }

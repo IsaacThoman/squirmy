@@ -55,7 +55,7 @@ export function SleepTimerSheet({ onClose }: { onClose: () => void }) {
   const rows = [lengths.slice(0, Math.ceil(lengths.length / 2)), lengths.slice(Math.ceil(lengths.length / 2))];
   return <BottomSheet sheetRef={sheet} onDismiss={onClose}>
     <View style={styles.header}>
-      <Text variant="headlineSmall" accessibilityRole="header">Sleep timer</Text>
+      <Text variant="headlineSmallEmphasized" accessibilityRole="header">Sleep timer</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} accessibilityLabel={sleep.spoken ?? undefined}>
         {sleep.label ? `Stops playback ${/^\d/.test(sleep.label) ? `in ${sleep.label}` : `at the ${sleep.label.toLowerCase()}`}` : 'Stop playback after a while, on whichever device plays.'}
       </Text>
@@ -113,7 +113,7 @@ export function PlaybackSpeedSheet({ onClose }: { onClose: () => void }) {
   const presets = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
   return <BottomSheet sheetRef={sheet} onDismiss={onClose}>
     <View style={styles.header}>
-      <Text variant="headlineSmall" accessibilityRole="header">Playback speed</Text>
+      <Text variant="headlineSmallEmphasized" accessibilityRole="header">Playback speed</Text>
     </View>
     <Text variant="displayMediumEmphasized" style={styles.rate} accessibilityLiveRegion="polite">{speedLabel(shown)}</Text>
     <View style={styles.slider}>
