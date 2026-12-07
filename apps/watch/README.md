@@ -181,7 +181,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift` (the last two b
 | `SQUIRMY_FREE_BYTES=<bytes>` | the free space the watch reports (Downloads' storage bar, the room a download needs), for showing the low-space warning |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
 | `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
-| `SQUIRMY_LOST_OUTPUT=<name>` | Now Playing shows that device as disconnected, with Try again and Play here |
+| `SQUIRMY_LOST_OUTPUT=<name>` or `<name>\|<kind>` | Now Playing shows that device (a TV unless a `DeviceKind` follows) as disconnected, with Try again and Play here |
 | `SQUIRMY_SLOW_TOASTS=1` | toasts stay four times as long, for tests that measure or screenshot one |
 
 With `simctl`, prefix them with `SIMCTL_CHILD_`. With XCUITest, set them in `launchEnvironment`.
@@ -241,7 +241,7 @@ This also works on slow connections. Starting music from the watch opens it too.
 Layers: the root stack, the player (a full-screen cover: Now Playing and, a swipe or a crown turn below it, Up next,
 as vertical pages over one cover backdrop), and one sheet over either (the menu or a player page, with an X at the
 top left). Each is a `presentationLayer()`; a toast shows on the top one (at the top of Now Playing, clear of its title
-and transport; at the bottom elsewhere, Up next included, clear of the song playing). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
+and transport; at the bottom elsewhere, Up next included, clear of the song playing, with the content clipped above it). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
 rather than a fixed delay. Don't present sheets of your own for these; use the navigator.
 
 ### The "…" menu
@@ -288,8 +288,10 @@ toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondar
 
 Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol: "text.badge.plus")`; the top
 layer shows it as a pill for two seconds and VoiceOver reads it. With `action: Notice.Action(title: "Undo") { … }` it
-carries a button (`toastAction`) and stays for four and a half. The button goes under the message at accessibility
-sizes; beside it on 40 and 41 mm, the message drops its symbol to keep the room.
+carries a button (`toastAction`) and stays for four and a half. The button sits beside the message while the whole
+message fits there (or its `short` form, which must still say what matters); otherwise the message takes the lines it
+needs above a full-width button, at any size. A toast at the bottom has its own band: the layer clips its content
+above it (`ToastBandClip`), and Up next does the same through its `ToastSlot`, so a toast never sits over a row.
 
 ### Browsing pieces
 

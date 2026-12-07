@@ -21,7 +21,7 @@ Open Squirmy on the watch. It offers three ways in:
 
 Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings → Security → Where you're signed in** on the web, where you can end it. A watch signed in with your iPhone signs out of that account when the iPhone does.
 
-The code and manual screens list the servers you can pick instead of typing an address: the one your paired iPhone is signed in to, any Squirmy server found on your local network (a server shows up there when [LAN discovery](../server/authentication.md#lan-discovery) is on), and the last few you signed in to on the watch. You can change the address before signing in.
+The code and manual screens list the servers you can pick instead of typing an address: the one your paired iPhone is signed in to, any Squirmy server found on your local network (a server shows up there when [LAN discovery](../server/authentication.md#lan-discovery) is on and watchOS lets the watch look; if yours isn't listed, enter its address), and the last few you signed in to on the watch. You can change the address before signing in.
 
 ## Downloading on the watch
 
@@ -42,7 +42,7 @@ The menu is not offered while the watch is signed in to another account: the wat
 **Settings** in the iOS app has an **Apple Watch** section while a watch is paired:
 
 - **Squirmy** says whether the watch app is installed and whether it is open now.
-- **Signed In As** names the watch's account, or says **Not Signed In**. If it is another account than the iPhone's, a note says so, and the watch's downloads aren't listed.
+- **Signed In As** names the watch's account, or says **Not Signed In**. The watch tells the iPhone when it signs in or out, so this stays right without opening Squirmy on the watch again. If it is another account than the iPhone's, a note says so, and the watch's downloads aren't listed.
 - **Connect Name** is the name the watch uses in playback device lists. You can also find it in Settings on the watch.
 - **Downloaded** is how much music the watch keeps.
 
@@ -52,7 +52,7 @@ The menu is not offered while the watch is signed in to another account: the wat
 
 ## Playing on the iPhone from the watch
 
-Choose a **Squirmy Connect** device in the playback device picker. The cards show what each device is playing or whether it is idle. Your current output keeps playing while the new device gets ready. Tap **Cancel** to stop waiting. If the receiving device drops out or takes too long, playback continues on the current output and you can try again. Devices playing a separate session show their own song and stay separate. Use **Bluetooth** to choose headphones for **This Watch**.
+Choose a **Squirmy Connect** device in the playback device picker. The cards show what each device is playing or whether it is idle. Your current output keeps playing while the new device gets ready. If the song ends or you skip meanwhile, the new device gets ready for the song that plays now and takes over with it. Tap **Cancel** to stop waiting. If the receiving device drops out or takes too long, playback continues on the current output and you can try again. Devices playing a separate session show their own song and stay separate. Use **Bluetooth** to choose headphones for **This Watch**.
 
 If the device playing your song disconnects, choose **Play here** to continue on your watch or **Try again** after the device comes back.
 
