@@ -30,10 +30,17 @@ export function contextLabel(context: PlaybackContext | null | undefined): Conte
 
 /**
  * What a player says it plays from: the context, or Autoplay once the song playing is one of
- * its suggestions (the context stays the session's, for what comes round again).
+ * its suggestions, or the queue (`MANUAL_QUEUE_TITLE`) while it plays a song queued by hand
+ * (`SessionState.fromManual`). The context stays the session's either way, for what comes
+ * round again. A player that does not pass `fromManual` keeps naming the context then.
  */
-export function playingFromLabel(context: PlaybackContext | null | undefined, current: Pick<QueueEntry, 'autoplay'> | null | undefined): ContextLabel | null {
+export function playingFromLabel(
+  context: PlaybackContext | null | undefined,
+  current: Pick<QueueEntry, 'autoplay'> | null | undefined,
+  { fromManual = false }: { fromManual?: boolean } = {},
+): ContextLabel | null {
   if (current?.autoplay) return { heading: 'Playing from', title: 'Autoplay' }
+  if (fromManual) return { heading: 'Playing from', title: MANUAL_QUEUE_TITLE }
   return contextLabel(context)
 }
 
