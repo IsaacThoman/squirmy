@@ -7,6 +7,7 @@ import { favoriteState } from '../player/engine/favorite';
 import { usePlaybackState, useSessionRuntime } from '../playback';
 import { CarPlay, getCarPlayState, useCarPlayState, type CarPlaySelection, type MediaIntent, type MediaMatch } from './bridge';
 import { useCarPlayBrowse, useCarPlayQueue } from './browse';
+import { isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
 import { playMedia, resolveMedia, type MediaContext } from './siri';
 import { loadingPage, signInMessage, type BrowseRoute } from './templates';
 
@@ -103,8 +104,14 @@ function ConnectedController() {
     void native.showAlert('Sign in on your iPhone', signInMessage).catch(() => undefined);
   }, [native, car.active, car.generation, state.status]);
 
-  const live = useRef({ account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam });
-  live.current = { account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam };
+  const live = useRef({
+    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam, thisDeviceId,
+  });
+  live.current = {
+    account, api, pages, actions, current, track, favorite, offline, viewer, canPlay, albumId, artist, connection, followingJam, thisDeviceId,
+  };
+  const [gate] = useState(() => new ReadinessGate());
+  useEffect(() => gate.notify());
   useEffect(() => {
     let disposed = false;
     let selectionInFlight: CarPlaySelection | undefined;
@@ -112,6 +119,7 @@ function ConnectedController() {
     const appear = native.addListener('onTemplateAppear', ({ templateId, stack, generation }) => {
       if (generation !== getCarPlayState().generation) return;
       visibleTemplate = templateId;
+      gate.notify();
       const previous = screensRef.current;
       const next = previous.filter(screen => stack.includes(screen.id));
       if (next.length !== previous.length) navigate(next);
@@ -171,21 +179,38 @@ function ConnectedController() {
 
         const action = live.current.pages.find(page => page.list.id === templateId)?.actions[itemId];
         if (!action) return;
-        const ready = () => stillVisible() && Date.now() < expires
-          && (live.current.connection === 'online' || live.current.offline);
-        if (action.type !== 'open' && action.type !== 'run' && !ready()) {
-          if (stillVisible()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
-          return;
-        }
-        if (action.type !== 'open' && action.type !== 'run' && live.current.followingJam) {
-          await native.showAlert('Listening together', 'Only the host can choose what plays.');
-          return;
+        const canContinue = () => stillVisible() && Date.now() < expires;
+        const ready = () => canContinue() && isPlaybackReady(live.current);
+        const waitForReady = () => gate.wait(
+          ready,
+          canContinue,
+          Math.min(PLAYBACK_READY_WAIT_MS, Math.max(0, expires - Date.now())),
+        );
+        if (action.type !== 'open' && action.type !== 'run') {
+          if (!await waitForReady()) {
+            if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
+            return;
+          }
+          if (live.current.followingJam) {
+            await native.showAlert('Listening together', 'Only the host can choose what plays.');
+            return;
+          }
         }
         switch (action.type) {
           case 'open': return await open(action.route);
           case 'run': return await action.run();
           case 'play': {
             const tracks = action.loadTracks ? await action.loadTracks() : action.tracks;
+            if (action.loadTracks) {
+              if (!await waitForReady()) {
+                if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
+                return;
+              }
+              if (live.current.followingJam) {
+                await native.showAlert('Listening together', 'Only the host can choose what plays.');
+                return;
+              }
+            }
             if (ready()) {
               trackStore.prime(tracks);
               playing = live.current.actions.playHere(tracks, action.options);
@@ -193,10 +218,10 @@ function ConnectedController() {
             break;
           }
           case 'queue':
-            playing = actions.playQueueEntryHere(action.entryId, action.track);
+            playing = live.current.actions.playQueueEntryHere(action.entryId, action.track);
             break;
         }
-        if (!playing && stillVisible() && Date.now() < expires) {
+        if (!playing && canContinue()) {
           await native.showAlert('Nothing to play', 'Choose a song that’s available on this iPhone.');
         }
       } catch {
@@ -211,10 +236,11 @@ function ConnectedController() {
     const selection = native.addListener('onSelect', event => { void select(event); });
     return () => {
       disposed = true;
+      gate.notify();
       selection.remove();
       appear.remove();
     };
-  }, [native, setLiked, trackStore]);
+  }, [gate, native, setLiked, trackStore]);
 
   const [intents, setIntents] = useState<MediaIntent[]>([]);
   const intentOwners = useRef(new Map<string, string | null>());
@@ -248,7 +274,7 @@ function ConnectedController() {
   useEffect(() => {
     if (intent) return holdOpen();
   }, [intent, holdOpen]);
-  const settled = state.status !== 'restoring' && (!api || intent?.resolve || Boolean(thisDeviceId && (connection === 'online' || offline)));
+  const settled = state.status !== 'restoring' && (!api || intent?.resolve || isPlaybackReady({ thisDeviceId, connection, offline }));
   useEffect(() => {
     if (!intent) return;
     const owner = intentOwners.current.get(intent.id);
