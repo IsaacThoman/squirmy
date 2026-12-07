@@ -781,6 +781,21 @@ export function useScrobbling() {
  * What the server's sonic analysis found of a song (its tempo and key, `analysisRows`), for
  * Track info on the phone and the TV. A song not analysed yet is not asked for again.
  */
+/**
+ * The file a song plays from (`GET /tracks/:id/playback`'s `source`), for Track info before the
+ * song has played on any device: its format, rate, depth, bitrate, channels and size.
+ */
+export function useTrackFile(trackId: string | undefined, albumId: string | null | undefined, { enabled = true }: { enabled?: boolean } = {}) {
+  const api = useSignedInApi();
+  return useQuery({
+    queryKey: [...queryKeys.track(trackId ?? ''), 'file', albumId ?? ''],
+    queryFn: async () => (await api!.streaming.playback(trackId!, albumId ? { albumId } : {})).source,
+    enabled: Boolean(api && trackId && enabled),
+    retry: false,
+    staleTime: Infinity,
+  });
+}
+
 export function useTrackSonic(trackId: string | undefined) {
   const api = useSignedInApi();
   return useQuery({

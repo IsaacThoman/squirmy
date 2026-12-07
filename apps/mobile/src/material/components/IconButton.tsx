@@ -40,6 +40,11 @@ export type IconButtonProps = {
   /** Overrides the content colour, for an icon button over artwork or a coloured surface. */
   color?: string;
   accessibilityHint?: string;
+  /**
+   * False keeps it from taking Android's input focus: a text field that finishes editing hands
+   * focus to the view before it, and a focused button draws its focus state layer until touched.
+   */
+  focusable?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 };
@@ -51,7 +56,7 @@ export type IconButtonProps = {
  */
 export const IconButton = memo(function IconButton({
   icon, accessibilityLabel, onPress, onLongPress, variant = 'standard', size = 's', width = 'default', shape: form = 'round',
-  selected, disabled = false, color, accessibilityHint, style, testID,
+  selected, disabled = false, color, accessibilityHint, focusable, style, testID,
 }: IconButtonProps) {
   const colors = useM3Colors();
   const spec = iconButtonSizes[size];
@@ -80,6 +85,7 @@ export const IconButton = memo(function IconButton({
     selectedRadius={selectedRadius}
     accessibilityLabel={accessibilityLabel}
     accessibilityHint={accessibilityHint}
+    focusable={focusable}
     accessibilityState={selected === undefined ? undefined : { selected }}
     hitSlop={slopX || slopY ? { left: slopX, right: slopX, top: slopY, bottom: slopY } : undefined}
     style={[{ width: w, height: spec.height }, style]}
