@@ -379,8 +379,9 @@ private struct ChooseHeadphonesButton: View {
 
 /**
  * The volume of the device playing elsewhere: a glass capsule with a speaker at each end that
- * steps it down or up, and a bar between that takes a tap where the level should be. A tap also
- * hands it the crown, which turns the volume until the crown rests a moment and scrolls again.
+ * steps it down or up, and a bar between that takes a tap where the level should be. A tap on
+ * either also hands it the crown, which turns the volume until the crown rests a moment and
+ * scrolls again.
  */
 private struct DeviceVolume: View {
   let device: DeviceInfo
@@ -441,6 +442,7 @@ private struct DeviceVolume: View {
   private func step(by delta: Double, symbol: String) -> some View {
     Button {
       set(level + delta)
+      hold()
       Haptics.tap()
     } label: {
       Image(systemName: symbol)
