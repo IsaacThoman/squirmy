@@ -1,8 +1,8 @@
 export { IntegrationsAdmin as AdminIntegrationsPage } from '@/components/admin/IntegrationsAdmin'
 import {
   AcquisitionJobStatus, MatchReviewStatus, queryKeys,
-  type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ResolveReviewRequest,
-  type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateServerSettings, type User,
+  type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type CreateProviderPeerKeyRequest, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ProviderServerSettings, type ResolveReviewRequest,
+  type ServerSettings, type UpdateAcquisitionPolicy, type UpdateAcquisitionProviderRequest, type UpdateLibraryRootRequest, type UpdateProviderServerSettings, type UpdateServerSettings, type User,
   type ApproveUserRequest, type UpdateUserRequest,
 } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -40,6 +40,8 @@ const providersKey = [...acquisitionKey, 'providers'] as const
 const policyKey = [...acquisitionKey, 'policy'] as const
 const acquisitionJobsKey = [...acquisitionKey, 'jobs'] as const
 const usageKey = [...acquisitionKey, 'usage'] as const
+const providerServerKey = [...acquisitionKey, 'server'] as const
+const peerKeysKey = [...acquisitionKey, 'peer-keys'] as const
 const JOBS_REFRESH_MS = 3000
 /** Requests come a page at a time, newest first; older ones load on asking. */
 const REQUESTS_PAGE = 100
@@ -359,6 +361,8 @@ export function AdminProvidersPage() {
   const providers = useQuery({ queryKey: providersKey, queryFn: () => api.acquisition.providers(), select: page => page.items })
   const policy = useQuery({ queryKey: policyKey, queryFn: () => api.acquisition.policy() })
   const usage = useQuery({ queryKey: usageKey, queryFn: () => api.admin.acquisitionUsage() })
+  const serverSettings = useQuery({ queryKey: providerServerKey, queryFn: () => api.acquisition.serverSettings() })
+  const peerKeys = useQuery({ queryKey: peerKeysKey, queryFn: () => api.acquisition.peerKeys(), select: page => page.items })
   const jobs = useInfiniteQuery({
     queryKey: [...acquisitionJobsKey, jobStatus],
     queryFn: ({ pageParam }) => api.acquisition.jobs({ status: jobStatus ?? undefined, cursor: pageParam, limit: REQUESTS_PAGE }),
@@ -407,6 +411,18 @@ export function AdminProvidersPage() {
       ])
     },
   })
+  const saveServerSettings = useMutation({
+    mutationFn: (patch: UpdateProviderServerSettings) => api.acquisition.updateServerSettings(patch),
+    onSuccess: (updated: ProviderServerSettings) => queryClient.setQueryData(providerServerKey, updated),
+  })
+  const createPeerKey = useMutation({
+    mutationFn: (request: CreateProviderPeerKeyRequest) => api.acquisition.createPeerKey(request),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: peerKeysKey }),
+  })
+  const deletePeerKey = useMutation({
+    mutationFn: (keyId: string) => api.acquisition.deletePeerKey(keyId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: peerKeysKey }),
+  })
 
   return (
     <ProvidersAdmin
@@ -425,11 +441,18 @@ export function AdminProvidersPage() {
       onClearMisses={id => clearMisses.mutateAsync(id)}
       onClearCache={request => clearCache.mutateAsync(request)}
       onSavePolicy={patch => savePolicy.mutateAsync(patch)}
+      serverSettings={serverSettings.data}
+      peerKeys={peerKeys.data}
+      onSaveServerSettings={patch => saveServerSettings.mutateAsync(patch)}
+      onCreatePeerKey={request => createPeerKey.mutateAsync(request)}
+      onDeletePeerKey={id => deletePeerKey.mutateAsync(id)}
       failures={{
         providers: loadFailure(providers, 'The providers did not load'),
         policy: loadFailure(policy, 'The policy did not load'),
         usage: loadFailure(usage, 'The cache’s size did not load'),
         jobs: loadFailure(jobs, 'The requests did not load'),
+        server: loadFailure(serverSettings, 'The provider server settings did not load'),
+        peerKeys: loadFailure(peerKeys, 'The peer keys did not load'),
       }}
     />
   )

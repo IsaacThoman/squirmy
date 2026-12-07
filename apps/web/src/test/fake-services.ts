@@ -440,6 +440,21 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
         usage: { cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 },
       })),
       jobs: vi.fn(async () => list([])),
+      serverSettings: vi.fn(async () => ({
+        enabled: false, includeCachedFiles: true, passthroughEnabled: false,
+        passthroughTimeoutSeconds: 60, passthroughMaxHops: 1, maxConcurrent: 4,
+        allowPrivateDelivery: false, providerUrl: null,
+      })),
+      updateServerSettings: vi.fn(async (patch: Record<string, unknown>) => ({
+        enabled: false, includeCachedFiles: true, passthroughEnabled: false,
+        passthroughTimeoutSeconds: 60, passthroughMaxHops: 1, maxConcurrent: 4,
+        allowPrivateDelivery: false, providerUrl: null, ...patch,
+      })),
+      peerKeys: vi.fn(async () => list([])),
+      createPeerKey: vi.fn(async ({ name }: { name: string }) => ({
+        id: '00000000-0000-4000-8000-000000000099', name, createdAt: '2026-11-27T20:00:00.000Z', lastUsedAt: null, secret: 'sqp_fixture-secret',
+      })),
+      deletePeerKey: vi.fn(async () => ({ ok: true as const })),
       albumFormats: vi.fn(async (albumId: string): Promise<AlbumAcquirableFormats> => ({ albumId, items: [] })),
       acquireAlbum: vi.fn(async (): Promise<AcquireResponse> => ({ items: [] })),
     },
