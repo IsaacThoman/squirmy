@@ -56,7 +56,7 @@ type Runtime = {
   /** The engine crossfades, and its crossfades can follow the songs' outro and intro. */
   crossfade: boolean;
 };
-export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext };
+export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext; prepare?: boolean };
 
 /** A command that starts new audio, which CarPlay and Siri start on this phone. */
 type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueueEntry' }>;
@@ -193,6 +193,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
+          // Evict any cached stream from an earlier format before `resolvePlayback` loads a newly fetched entry.
+          onEntryReady: trackIds => live.current.cache?.forget(trackIds),
           resolvePlayback: async entry => {
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
             // launch; a song started meanwhile still plays from its file.
@@ -594,10 +596,10 @@ function createActions(
     if (!runtime || followsJam(session())) return false;
     return Boolean(send({ ...command, playHere: true }));
   };
-  const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context }: PlayOptions) => {
+  const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context, prepare }: PlayOptions) => {
     const byName = start !== undefined && !shuffle;
     if (byName && (!tracks[start] || !canPlay(tracks[start]!))) return null;
-    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay, keepBlocked);
+    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay, keepBlocked, prepare);
     if (!seeds.length) return null;
     return {
       type: 'playTracks', tracks: seeds, seed: randomSeed(), shuffle, context: context ?? null,
@@ -684,7 +686,7 @@ function createActions(
      * Loads songs again from the server the next time they start (every song, or one track's),
      * for when the copy they play from changed: the user picked another version. What plays now goes on.
      */
-    forgetPlayback: (trackId?: string) => runtime?.client.forgetPlayback(trackId),
+    forgetPlayback: (trackId?: string, options?: { reloadCurrent?: boolean; albumId?: string }) => runtime?.client.forgetPlayback(trackId, options),
     clearHistory: () => send({ type: 'clearHistory' }),
     clearQueue: () => {
       if ((runtime?.client.getSnapshot() ?? idle).queue.manual.length) undoable({ type: 'clearQueue' }, { message: 'Queue cleared' });
