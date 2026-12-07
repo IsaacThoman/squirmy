@@ -2,6 +2,8 @@ import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
 import { useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { MiniPlayer } from '../../MiniPlayer';
+import Player from '../../Player';
+import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
 import { useM3Colors } from '../MaterialTheme';
 import { dockedMiniPlayer, motion } from '../tokens';
@@ -36,11 +38,18 @@ const fadeThrough = {
  * where the block starts, so nothing scrolls under it (see `useTabChrome`).
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
-  return <Tabs
-    tabBar={props => <MaterialTabBar {...props} tabs={tabs} />}
-    screenOptions={{ headerShown: false, ...fadeThrough }}>
-    {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
-  </Tabs>;
+  return <View style={styles.root}>
+    <Tabs
+      tabBar={props => <MaterialTabBar {...props} tabs={tabs} />}
+      screenOptions={{ headerShown: false, ...fadeThrough }}>
+      {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
+    </Tabs>
+    {/*
+      Now Playing covers the tabs from here rather than from the root layout (as on iOS), so the
+      sheets the root stack presents (the device picker, a song's menu) show over it.
+    */}
+    <PlayerErrorBoundary><Player /></PlayerErrorBoundary>
+  </View>;
 }
 
 function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
@@ -63,6 +72,7 @@ function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarPro
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1 },
   mini: {
     height: dockedMiniPlayer.height,
     marginHorizontal: dockedMiniPlayer.margin,
