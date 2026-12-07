@@ -11,7 +11,7 @@ import * as Network from 'expo-network';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
-import { Alert, AppState, Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
@@ -43,6 +43,7 @@ import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
 import { deviceKind, deviceNoun } from './thisDevice';
+import { showAlert } from './dialog';
 
 export type { QueueEntry };
 
@@ -166,7 +167,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             return report({ message: event.reason === 'ended' ? 'The listening session ended.' : 'You were removed from the listening session.' });
           }
           // Joining replaces what this account plays, so it is asked rather than done.
-          Alert.alert(`${event.hostName} invited you to listen together`, 'You’ll hear what they play, in step, on this device.', [
+          showAlert(`${event.hostName} invited you to listen together`, 'You’ll hear what they play, in step, on this device.', [
             { text: 'Not now', style: 'cancel' },
             {
               text: 'Join',

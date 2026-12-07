@@ -94,3 +94,8 @@ export function downloadNetwork(): DownloadNetwork & { dispose: () => void } {
 export function freeSpace(): number {
   return Paths.availableDiskSpace;
 }
+
+/** The size of the device's storage, for the share of it downloads take. */
+export function totalSpace(): number {
+  return Paths.totalDiskSpace;
+}

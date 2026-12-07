@@ -2,7 +2,6 @@ import { queryKeys } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, type Href } from 'expo-router';
 import { useCallback, useRef } from 'react';
-import { Alert } from 'react-native';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
@@ -15,6 +14,7 @@ import { collectionActions, pinTarget, type CollectionRunners } from './collecti
 import { useStartGuard } from './pending';
 import { reportQueued } from './queued';
 import type { Collection } from './shared';
+import { showAlert } from '../dialog';
 
 /**
  * Plays or queues an album from its tile: its tracks come from the cached page when there is
@@ -64,7 +64,7 @@ export function usePinCollection() {
       .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }))
       .catch((error: unknown) => {
         const { connection, description } = loadFailure(error);
-        Alert.alert(pinned ? `Couldn’t pin “${item.title}”` : `Couldn’t unpin “${item.title}”`, connection ? 'Check your connection to the server.' : description);
+        showAlert(pinned ? `Couldn’t pin “${item.title}”` : `Couldn’t unpin “${item.title}”`, connection ? 'Check your connection to the server.' : description);
       });
   };
 }

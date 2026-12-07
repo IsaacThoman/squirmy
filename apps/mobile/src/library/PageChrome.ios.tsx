@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { Href } from 'expo-router';
@@ -528,19 +528,6 @@ export function PlaceholderRows({ children }: { children: ReactNode }) {
 
 /** A page with nothing to list, or a step that did not work. */
 export const PageEmptyState = EmptyState;
-
-export type ConfirmRequest = { title: string; message: string; confirm: string; onConfirm: () => void };
-
-/** Asks before something that can't be undone, such as deleting a playlist: the system's alert. */
-export function useConfirm(): { confirm: (request: ConfirmRequest) => void; dialog: ReactElement | null } {
-  return {
-    confirm: ({ title, message, confirm, onConfirm }) => Alert.alert(title, message, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: confirm, style: 'destructive', onPress: onConfirm },
-    ]),
-    dialog: null,
-  };
-}
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, overflow: 'hidden', backgroundColor: colors.background },

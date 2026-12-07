@@ -4,7 +4,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
@@ -13,6 +12,7 @@ import { useAccount } from './AccountProvider';
 import { accountKey } from './accounts';
 import { hasSession, signInErrorMessage } from './auth';
 import { AuthField, AuthLink, AuthPage, AuthSection, AuthSubmit } from './AuthForm';
+import { showAlert } from '../dialog';
 
 const device = deviceNoun();
 
@@ -78,7 +78,7 @@ export function DeleteAccountScreen({ onClose }: { onClose: () => void }) {
   const submit = () => {
     if (!info || !ready || remove.isPending) return;
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    Alert.alert(`Delete your account on ${server.name}?`, 'This can’t be undone.', [
+    showAlert(`Delete your account on ${server.name}?`, 'This can’t be undone.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete Account', style: 'destructive', onPress: () => remove.mutate({
@@ -93,7 +93,7 @@ export function DeleteAccountScreen({ onClose }: { onClose: () => void }) {
   const error = remove.error ? deletionError(remove.error, server.name)
     : deletion.error ? `Couldn’t check what deleting your account needs. ${signInErrorMessage(deletion.error, server.name)}` : null;
 
-  return <AuthPage title="Delete Account" message={message}>
+  return <AuthPage title="Delete Account" message={message} destructive>
     {info && !info.blocked && <>
       <AuthSection footer={error ?? (info.confirm === 'password' ? 'Enter your password to confirm.' : `Type your username, ${user.username}, to confirm.`)}
         tone={error ? 'error' : 'note'}>
