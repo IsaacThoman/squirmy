@@ -9,8 +9,11 @@ apps/mobile            @squirmy/mobile        Expo app
 apps/web               @squirmy/web           Vite + React web app
 apps/server            @squirmy/server        Fastify API, worker, realtime
 apps/speaker           @squirmy/speaker       headless Squirmy Connect speaker (Raspberry Pi, Linux)
+apps/tray              Go module              desktop menu bar / system tray supervisor (macOS, Windows, Linux)
+apps/relay             Go module              optional HTTPS/WebSocket remote access relay server & sidecar
 packages/contracts     @squirmy/contracts     zod schemas and types for every API
 packages/client-core   @squirmy/client-core   session reducer, session client, API client
+packages/relay-go      Go module              shared relay wire protocol, Ed25519 identity and yamux tunnel client
 adapters/kit           @squirmy/provider-kit  the provider side of the acquisition protocol
 adapters/cold-storage  @squirmy/adapter-cold-storage  reference provider: a folder of your own files
 adapters/mock          @squirmy/adapter-mock  provider for tests and demos: quiet tagged tones
@@ -122,7 +125,7 @@ Beyond those, modules call each other's exported functions directly where sharin
 
 ### Configuration
 
-Environment variables are parsed in `config.ts`; see that file for the full list. The ones a self-hoster sets: `DATABASE_URL` (required), `SQUIRMY_DATA_DIR`, `SQUIRMY_LIBRARY_PATHS` (read-only roots) and `SQUIRMY_MANAGED_LIBRARY_PATHS` (managed roots), `SQUIRMY_INBOX_PATH`, `PORT`, `PUBLIC_URL`, `TRUST_PROXY`, `SQUIRMY_ROLE`. `SQUIRMY_SECRET` is generated into the data directory on first boot when unset.
+Environment variables are parsed in `config.ts`; see that file for the full list. The ones a self-hoster sets: `DATABASE_URL` (required), `SQUIRMY_DATA_DIR`, `SQUIRMY_LIBRARY_PATHS` (read-only roots) and `SQUIRMY_MANAGED_LIBRARY_PATHS` (managed roots), `SQUIRMY_INBOX_PATH`, `PORT`, `PUBLIC_URL`, `TRUST_PROXY`, `SQUIRMY_ROLE`. `SQUIRMY_SECRET` is generated into the data directory on first boot when unset. Desktop supervisors also set `SQUIRMY_SUPERVISED=1` so the server watches `stdin` (`lib/supervisor.ts`) and shuts down cleanly on a `shutdown` line or pipe EOF across platforms (including Windows, which lacks POSIX `SIGTERM` for console children); see [Tray app and relay](./tray-and-relay.md).
 
 Operator settings that change at runtime (provider toggles, API keys, thresholds) live in the `server_settings` table and are edited in the admin UI. Shape: `ServerSettings` in contracts. Secrets are stored encrypted under separate keys and never returned. Feature switches clients need before signing in, such as `wantlistEnabled` (default off), are also reported by `GET /setup/status`; changing one invalidates `queryKeys.setupStatus()` and what it changes for every client.
 

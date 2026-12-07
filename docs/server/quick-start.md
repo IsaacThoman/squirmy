@@ -2,6 +2,10 @@
 
 By the end of this page you will have Squirmy and its database running in Docker, your music scanning, and an admin account to sign in with.
 
+::: tip Prefer not to use Docker?
+Install the [Desktop app](./desktop.md) on macOS, Windows or Linux to run Squirmy with PostgreSQL, Node, FFmpeg and `fpcalc` bundled. If you want remote HTTPS access without setting up a reverse proxy or port forwarding, see [Remote access relay](./relay.md).
+:::
+
 ## What you need
 
 - A Linux, macOS or Windows machine with **Docker Engine and Docker Compose v2** (`docker compose version` prints a version). The image is published as `ghcr.io/isaacthoman/squirmy` for amd64 and arm64.
