@@ -65,6 +65,8 @@ const artworkRadius = shape.extraLarge;
 const compactArtworkSize = 56;
 const compactArtworkRadius = shape.medium;
 const compactArtworkTop = 4;
+/** Between the song's row over the lyrics and the queue, and the page under it. */
+const compactMetadataGap = 8;
 const miniCoverRadius = 8;
 const handover = 50;
 /** Routes shown as sheets over the player: back closes them, not the player. */
@@ -122,6 +124,11 @@ function NowPlaying() {
   const [seenQueue, setSeenQueue] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
+  // The song's row over the lyrics and the queue: the lyrics run up under it.
+  const [songRowHeight, setSongRowHeight] = useState(0);
+  // How far the transport has come back. It takes touches only once it has (a tap that brings it
+  // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
+  const transportShown = useSharedValue(1);
   const lyricsPage = useRef<LyricsHandle>(null);
   const [transportHeight, setTransportHeight] = useState(0);
   const [availableHeight, setAvailableHeight] = useState(0);
@@ -290,7 +297,8 @@ function NowPlaying() {
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const frame = artworkFrame(bubble, progress(motion).follow, detail.value, trackDrag.value);
-    return artworkTransform(frame, artSize);
+    // The small cover over the lyrics goes with the song's row when the transport fades away.
+    return { ...artworkTransform(frame, artSize), opacity: transportShown.value };
   });
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
@@ -304,9 +312,6 @@ function NowPlaying() {
   // The lyrics and the queue swap with the artwork by Material's fade through: the page going
   // fades out quickly, then the one coming fades in as it grows from 92 %.
   const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
-  // How far the transport has come back. It takes touches only once it has (a tap that brings it
-  // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
-  const transportShown = useSharedValue(1);
   useEffect(() => {
     transportShown.set(withTiming(controlsHidden ? 0 : 1, chromeMotion));
   }, [controlsHidden, transportShown]);
@@ -316,6 +321,11 @@ function NowPlaying() {
     pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
   }));
   const queueStyle = useAnimatedStyle(() => fadeThrough(page === 'queue'));
+  // The song's row (and the small cover beside it) fades with the transport, leaving the lyrics the screen.
+  const songRowStyle = useAnimatedStyle(() => ({
+    opacity: transportShown.value,
+    pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
+  }));
   // Under the transport, the lyrics fade into the page's colour while it shows, so no line runs
   // under the buttons; the lyrics themselves always reach the bottom of the screen, and take it
   // when the transport fades away (nothing is laid out again as it does).
@@ -348,8 +358,9 @@ function NowPlaying() {
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
-    style={[StyleSheet.absoluteFill, { bottom: -(transportHeight + bottom) }, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls} />
+    style={[StyleSheet.absoluteFill, { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls}
+      topChrome={songRowHeight} chromeShown={transportShown} />
     <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
       <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, washFade / washHeight, 1]} />
     </Animated.View>
@@ -386,11 +397,13 @@ function NowPlaying() {
                   </GestureDetector>
                   <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
                     accessibilityElementsHidden={artworkPage} importantForAccessibility={artworkPage ? 'no-hide-descendants' : 'auto'}>
-                    <View style={styles.compactMetadata}>
+                    {/* The lyrics take the whole block, running up under the song's row (see `LyricsPage`). */}
+                    {lyricsPanel}
+                    <Animated.View style={[styles.compactMetadata, songRowStyle]}
+                      onLayout={(event) => setSongRowHeight(Math.round(event.nativeEvent.layout.height) + compactMetadataGap)}>
                       <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact onTrackMenu={trackMenu} />
-                    </View>
-                    <View style={styles.detailPanel}>
-                      {lyricsPanel}
+                    </Animated.View>
+                    <View style={styles.detailPanel} pointerEvents="box-none">
                       {queuePanel}
                     </View>
                   </Animated.View>
@@ -805,19 +818,22 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
         <VolumeSlider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} />
         <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
       </View>}
-      {/* Lyrics, where it plays and the queue, as iOS lays them out. */}
+      {/* Lyrics, where it plays and the queue, as iOS lays them out: wide icon buttons (48 dp and
+          more to touch) in `onSurface`, the open page's on a tonal pill. */}
       <View style={styles.actions}>
-        <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
+        <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} width="wide"
+          color={page === 'lyrics' ? undefined : colors.onSurface}
           selected={page === 'lyrics'} variant={page === 'lyrics' ? 'tonal' : 'standard'} onPress={() => onToggle('lyrics')} />
         <Touchable radius={shape.full} contentColor={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}
           containerColor={highlighted ? colors.secondaryContainer : undefined}
           accessibilityLabel={`Playback device: ${deviceName}`} onPress={() => { haptics.segmentTick(); onDevices(); }}
           style={styles.device} contentStyle={styles.deviceInner}>
-          <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={20} color={highlighted ? colors.primary : colors.onSurfaceVariant} />
+          <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={24} color={highlighted ? colors.primary : colors.onSurface} />
           <Text variant="labelLarge" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale} style={styles.deviceName}
-            color={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}>{deviceName}</Text>
+            color={highlighted ? colors.onSecondaryContainer : colors.onSurface}>{deviceName}</Text>
         </Touchable>
-        <IconButton icon="text.line.last.and.arrowtriangle.forward" accessibilityLabel={page === 'queue' ? 'Hide queue' : 'Show queue'}
+        <IconButton icon="text.line.last.and.arrowtriangle.forward" accessibilityLabel={page === 'queue' ? 'Hide queue' : 'Show queue'} width="wide"
+          color={page === 'queue' ? undefined : colors.onSurface}
           selected={page === 'queue'} variant={page === 'queue' ? 'tonal' : 'standard'} onPress={() => onToggle('queue')} />
       </View>
     </View>
@@ -855,7 +871,7 @@ const styles = StyleSheet.create({
   noArtwork: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   details: { ...StyleSheet.absoluteFill, paddingTop: compactArtworkTop },
   detailPanel: { flex: 1 },
-  compactMetadata: { minHeight: compactArtworkSize, marginLeft: edgeInset + compactArtworkSize + 16, marginRight: 8, marginBottom: 8, justifyContent: 'center' },
+  compactMetadata: { minHeight: compactArtworkSize, marginLeft: edgeInset + compactArtworkSize + 16, marginRight: 8, marginBottom: compactMetadataGap, justifyContent: 'center' },
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
   metadata: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   trackCopy: { flex: 1, minWidth: 0 },
@@ -873,8 +889,8 @@ const styles = StyleSheet.create({
   volumeSlider: { flex: 1 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginHorizontal: -8 },
   skip: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  device: { flexShrink: 1, minWidth: 48, maxWidth: 180, height: 40 },
-  deviceInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 40 },
+  device: { flexShrink: 1, minWidth: 48, maxWidth: 180, height: 48 },
+  deviceInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, height: 48 },
   deviceName: { flexShrink: 1 },
 });
 
