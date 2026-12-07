@@ -61,6 +61,11 @@ const material: Record<string, AndroidSymbol> = {
   'waveform.path': 'graphic_eq',
 };
 
+/** The Material Symbol Android draws for an SF Symbol name, for icons drawn outside `Icon` (a Compose dialog's). */
+export function materialSymbol(name: string): AndroidSymbol {
+  return material[name] ?? 'help';
+}
+
 export function Icon({ name, size = 22, color, style, filled }: {
   name: string;
   size?: number;
@@ -70,7 +75,7 @@ export function Icon({ name, size = 22, color, style, filled }: {
   filled?: boolean;
 }) {
   const colors = useColors();
-  const alternate = material[name] ?? 'help';
+  const alternate = materialSymbol(name);
   // Android draws Material Symbols Rounded from the bundled font: an SF Symbol's `.fill` is the filled style.
   if (Platform.OS === 'android') return <Symbol name={alternate} size={size} color={color ?? colors.text} filled={filled ?? /\.fill\b/.test(name)} style={style} />;
   return <SymbolView

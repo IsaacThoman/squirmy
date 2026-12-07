@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextLabel, isOtherContext, nextFromTitle, previousFromTitle, searchContext } from './context.js'
+import { contextLabel, isOtherContext, nextFromTitle, playingFromLabel, previousFromTitle, searchContext } from './context.js'
 
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
@@ -17,6 +17,15 @@ describe('contextLabel', () => {
     expect(contextLabel({ type: 'other', id: null, title: null })).toBeNull()
     expect(contextLabel({ type: 'album', id: 'a', title: ' ' })).toBeNull()
     expect(contextLabel(null)).toBeNull()
+  })
+})
+
+describe('playingFromLabel', () => {
+  it('says Autoplay while one of its suggestions plays, and the context otherwise', () => {
+    const album = { type: 'album' as const, id: 'a', title: 'Dummy' }
+    expect(playingFromLabel(album, { autoplay: true })).toEqual({ heading: 'Playing from', title: 'Autoplay' })
+    expect(playingFromLabel(album, {})).toEqual({ heading: 'Playing from album', title: 'Dummy' })
+    expect(playingFromLabel(null, null)).toBeNull()
   })
 })
 

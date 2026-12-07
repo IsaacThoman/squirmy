@@ -67,6 +67,11 @@ export const QueueEntry = z.object({
    * autoplay grayed out, refuses to play, and is skipped automatically when playback reaches it.
    */
   blocked: z.boolean().optional(),
+  /**
+   * One of the server's suggestions (`setAutoplayQueue`). It keeps the mark as it plays and
+   * goes into the history, so a player says it plays from Autoplay rather than from the context.
+   */
+  autoplay: z.literal(true).optional(),
 })
 export type QueueEntry = z.infer<typeof QueueEntry>
 

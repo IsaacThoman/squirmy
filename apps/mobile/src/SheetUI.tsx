@@ -51,21 +51,32 @@ export type SheetPickerRowProps<T extends string | number> = {
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
 
-/** The handle, title and close button; content taller than the screen scrolls under them. */
+/**
+ * The handle, title and close button; content taller than the screen scrolls under them. The
+ * scroll area stops where the whole sheet (handle, header, the scroll area and the room over the
+ * gesture bar) still fits under the gap the system keeps above a full-height sheet, so its last
+ * line, such as the account sheet's version, is never cut off by the sheet's edge.
+ */
 export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
+  const bottom = Math.max(16, insets.bottom + 8);
   return (
-    <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom + 8) }]}>
+    <View style={[styles.sheet, { paddingBottom: bottom }]}>
       <DragHandle />
       <SheetFormHeader title={title} onClose={onClose} />
-      <ScrollView style={{ maxHeight: height - insets.top - 140 }} contentContainerStyle={styles.body}
+      <ScrollView style={{ maxHeight: height - insets.top - sheetTopGap - sheetChrome - bottom }} contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled" bounces={false}>
         {children}
       </ScrollView>
     </View>
   );
 }
+
+/** The room the system leaves above a form sheet at its tallest (measured 31 dp on Android 16), and a little more. */
+const sheetTopGap = 40;
+/** The handle's slot and the header above the scroll area. */
+const sheetChrome = 28 + 56;
 
 function DragHandle() {
   const colors = useM3Colors();

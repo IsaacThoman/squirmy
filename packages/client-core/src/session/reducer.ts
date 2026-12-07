@@ -290,7 +290,7 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       return updateTracks(s, command)
     case 'setAutoplayQueue': {
       if (!command.tracks.length && !s.autoplayQueue.length) return s
-      return { ...s, autoplayQueue: command.tracks.slice(0, QUEUE_LIMIT).map(seed => toEntry(seed, context.nextId())) }
+      return { ...s, autoplayQueue: command.tracks.slice(0, QUEUE_LIMIT).map(seed => ({ ...toEntry(seed, context.nextId()), autoplay: true as const })) }
     }
     case 'deviceLost':
       if (s.activeDeviceId !== command.deviceId) return s
