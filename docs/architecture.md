@@ -734,7 +734,7 @@ apps/web/src/
 
 Catalog data reaches views through props typed with the contracts; session state and user actions come from `PlayerContext` and `LibraryContext`, whose providers are the only code that talks to `SessionClient` and the API. `/dev/kitchen-sink` shows every component state on the fixtures; the `/dev` pages exist only in development builds.
 
-**Mobile** (`apps/mobile`): the existing Expo app. The native audio engine in `modules/audio-engine` (`NativeEngine`) implements `PlayerEngine` using Core Audio on iOS/tvOS and Media3 on Android. The token lives in SecureStore. Screens read through TanStack Query with a persisted cache.
+**Mobile** (`apps/mobile`): the existing Expo app. The native audio engine in `modules/audio-engine` (`NativeEngine`) implements `PlayerEngine` using Core Audio on iOS/tvOS and Media3 on Android. Android answers the synchronous `getStatus` from its main thread and throws after 4 seconds when that thread is busy; `NativeEngine` then answers with the status the engine last gave, so no caller (an event listener, the lock screen's commands) throws. The token lives in SecureStore. Screens read through TanStack Query with a persisted cache.
 
 ```
 apps/mobile/
