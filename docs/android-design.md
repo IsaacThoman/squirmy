@@ -21,7 +21,7 @@ Import from `src/material`:
 | Actions | `Button` (filled, tonal, outlined, text, elevated; XS–XL; toggle; `busy`, `destructive`), `IconButton`, `ButtonGroup`, `ConnectedButtonGroup`, `SegmentedButtons`, `Fab` |
 | Rows and blocks | `ListItem` (1–3 lines, or wrapping freely with `supportingLines={0}`; leading icon, cover or avatar), `ListGroup`, `SectionHeader`, `Card`, `Chip`, `MaterialShape` (a cookie, clover or burst behind a hero's mark) |
 | Page chrome | `TopAppBar` with `AppBarTitle` and `useAppBarScroll` (small, medium and large flexible bars that collapse on the UI thread; `collapseAt` hands a page's own title over to a small bar as it scrolls away), `SearchBar`, `NavigationBar` |
-| Overlays | `MenuSheet`, `DropdownMenu` with `MenuAnchor` (titled groups, scrolls when long, opens at the current choice), `Dialog` (destructive buttons in `error`), `ChoiceDialog` (a radio list), `BottomSheet` |
+| Overlays | `MenuSheet` (entries marked `quick` become a row of `QuickActions` at its top), `DropdownMenu` with `MenuAnchor` (titled groups, scrolls when long, opens at the current choice), `Dialog` (destructive buttons in `error`), `ChoiceDialog` (a radio list), `BottomSheet` |
 | Forms | `TextField` (outlined or filled, floating label, supporting and error text, a counter towards `maxLength`, multiline, a trailing button such as a password's show/hide; `background` is the colour its label's notch is cut from), `useKeyboardInset` |
 | Controls and progress | `Switch`, `Slider`, `LoadingIndicator`, `LinearProgress`, `CircularProgress` (wavy or flat) |
 
@@ -29,7 +29,7 @@ There are no snackbars or toasts (`noToasts.test.mjs`).
 
 **Confirmations.** Shared code asks with `showAlert(title, message, buttons, options)` from `src/dialog`, which takes `Alert.alert`'s arguments. iOS shows the system alert; Android shows the Material dialog from `DialogHost` in the root layout: the Cancel-style button dismisses, the last other button is the confirm button at the end, a `destructive` one is drawn in `error`, Title Case labels become sentence case (`sentenceCase` in `src/dialogButtons.ts`), and back answers Cancel. Never call `Alert.alert` in Android code.
 
-**Settings pages.** `src/account/SettingsList.tsx` is the vocabulary of Settings, Downloads, Your uploads and Storage: `SettingsPage` (a large top app bar), `SettingsSection` (a heading, one segmented group and small print), `SwitchItem`, `ChoiceItem` (the value as supporting text, a `ChoiceDialog` to change it), `ValueItem` and `ActionItem`.
+**Settings pages.** `src/account/SettingsList.tsx` is the vocabulary of Settings, Downloads, Your uploads and Storage: `SettingsPage` (a large top app bar), `SettingsSection` (a heading, one segmented group and small print), `SwitchItem`, `ChoiceItem` (the value as supporting text, a `ChoiceDialog` to change it), `ValueItem`, `ActionItem` and `SettingsEmpty` (an empty page's cookie-shaped mark, headline, explanation and an optional outlined action, centred on the page). Downloads leads with what downloads take, then what is free of the phone's total; a storage segment too small to see keeps a few dp so its legend dot has a place in the bar.
 
 **Forms and the keyboard.** Edge to edge, the window no longer resizes for the keyboard and `KeyboardAvoidingView` measures the wrong frame. Pad a form's page by `useKeyboardInset(scrollRef)`, which also scrolls the focused field and the room under it above the keyboard. Sheets (`presentation: 'formSheet'`) move above the keyboard themselves.
 
@@ -38,14 +38,20 @@ There are no snackbars or toasts (`noToasts.test.mjs`).
 Albums, artists, playlists, Liked Songs and the other song pages share one Android chrome (`src/library/PageChrome.tsx`; iOS keeps `PageChrome.ios.tsx`):
 
 - A small top app bar over the page, transparent at the top and filled with the page's own title once the header's title scrolls under it. The page is recoloured from its cover with `ContentScheme`, once.
-- A header with the cover, an emphasized title, the credit in `primary`, the details, and the actions as a row of tonal icon buttons (`HeaderParts.tsx`). There is no Play or Shuffle button: a collection plays and shuffles from its ⋯ menu, which is a bottom sheet with a header and grouped list items.
+- A header with the cover, an emphasized title, the credit in `primary`, the details, and the actions as a row of tonal icon buttons (`HeaderParts.tsx`). There is no Play or Shuffle button: a collection plays and shuffles from its ⋯ menu, which is a bottom sheet with a header, a quick row of Play, Shuffle, Play next and Add to queue, and grouped list items. A song's sheet has the same quick row (`quick` on `RowAction` and `MenuChoice`, split off with `splitQuick`; a lone quick entry stays in the list).
 - One song row everywhere (`songListRows.tsx`): React Native only, 64 dp (56 dp numbered without a credit), a filled heart when liked, `PlayingBars` on the playing row, a ripple, long-press for the menu, and Android swipes: towards the end plays next, towards the start adds to the queue, or removes the song from a playlist you can edit.
 - A playlist being reordered draws every row with a remove button and a drag handle (`ReorderRows.tsx`); a held row follows the finger on the UI thread and scrolls the list near its edges.
 - Track options, credits, track info, add to playlist and name playlist are Compose bottom sheets (`TrackSheets.tsx`), routed as transparent modals so they open above Now Playing too.
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through; pushes and pops use the shared axis X (the page slides 30 dp and cross-fades over 400 ms on the emphasized curve).
 
-Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips.
+Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`:
+
+- The page title sits on the app bar's row, beside its actions or the account avatar (`TabTitle inline`, with `tabBarEnd` leaving room for them). The bar is clear at the top, fills with `surfaceContainer` and takes over the title in small type within the first 16 dp of scroll. A page pushed inside a tab (a Library category) keeps the large title under its back arrow.
+- Filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs") scroll the selected chip into view.
+- Library has no FAB. New playlist is an icon button at the start of the sort row on the Library and Playlists filters, as on iOS.
+- Search's search view grows from the search bar to the full width with a back arrow, recent searches and the scope chips; All is a chip like the others. Once rows scroll under the pinned search bar, it takes the scrolled colour and a hairline edge.
+- Search never blanks while it waits. The rows on screen (recents and genres, or the last answer) stay, faded to half on an effects spring, under a linear progress bar, and cross-fade back when the answer comes (`heldSearch`). Skeleton rows show only when there is nothing to hold. A scope with no results offers Search everything.
 
 ## Back
 
@@ -57,7 +63,7 @@ Predictive back is on (`android.predictiveBackGestureEnabled`), and back closes 
 4. Library and Search go back to Home.
 5. At Home's root `AppBackPolicy` turns React Native's own back callback off, so Android shows its back-to-home preview and leaves the app.
 
-The account sheet replaces itself with Settings, Downloads or Your uploads rather than pushing them, so back from those pages reveals the app, not the sheet.
+The account sheet replaces itself with Settings, Downloads or Your uploads rather than pushing them, so back from those pages reveals the app, not the sheet. A form sheet's scroll area (`SheetFrame` in `src/SheetUI.tsx`) stops short of the gap the system keeps above a full-height sheet, so its last line is never cut off at the bottom.
 
 ## Now Playing
 
