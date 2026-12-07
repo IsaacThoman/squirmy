@@ -507,6 +507,8 @@ final class AppModel {
       }
       // Menus offer Pin from the first moment they show.
       if self.accountGeneration == generation { await self.refreshPinBook() }
+      // Home opens filled, and has something to show offline even if it was never opened.
+      if self.accountGeneration == generation { _ = try? await cache.fetch(.home()) }
       if self.accountGeneration == generation { await self.downloads.sync() }
     }
   }

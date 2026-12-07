@@ -1,10 +1,13 @@
 import SwiftUI
 
 /**
- * Home, as the video's: a feed of big cards tinted by each cover, under each section's name,
- * a few per section and then See All. Cards shrink and fade as they leave the screen. Songs
- * sections are rows that play the section from the one tapped; stations and radios start
- * playing at a tap; everything else opens its page. Each card has its "…".
+ * Home, titled "Listen now" as the iPhone's and the web's Home pages are, with the server's
+ * sections in the server's order: Jump back in first and untitled (its covers say what they
+ * are, `homeSectionTitled` in client-core), then each section under its name. A feed of big
+ * cards tinted by each cover, a few per section and then See all; cards shrink and fade as they
+ * leave the screen. Songs sections are rows that play the section from the one tapped;
+ * stations and radios start playing at a tap; everything else opens its page. Each card has
+ * its "…". Offline it shows the last Home it had, what cannot play without the server greyed.
  */
 struct HomeView: View {
   @Environment(AppModel.self) private var app
@@ -16,7 +19,7 @@ struct HomeView: View {
     ScrollView {
       LazyVStack(spacing: 8) {
         if app.isOffline, home.value != nil {
-          OfflineNote(text: "Offline · showing what was saved").padding(.horizontal, 6)
+          OfflineNote(text: "Offline · downloads still play").padding(.horizontal, 6)
         }
         ForEach(sections) { section in
           HomeSectionBlock(section: section, limit: section.isTracks ? 4 : 3)
@@ -34,9 +37,12 @@ struct HomeView: View {
       }
       .padding(.bottom, 6)
     }
-    .browseTitle("Home")
+    .browseTitle(Self.title)
     .task { await home.load(app, .home()) }
   }
+
+  /// The page's title on the iPhone and the web; the root's row and the tab keep "Home".
+  static let title = "Listen now"
 }
 
 /// Home could not load and nothing was saved: offline, the downloads still play.
@@ -65,7 +71,9 @@ struct HomeSectionBlock: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      BrowseHeader(title: section.title)
+      if section.isTitled {
+        BrowseHeader(title: section.title)
+      }
       switch section {
       case .tracks(let id, let title, let tracks):
         HomeSongs(tracks: tracks, shown: limit, context: PlaybackContext(type: .other, id: id, title: title))
@@ -95,8 +103,11 @@ private struct HomeSongs: View {
 
   var body: some View {
     ForEach(Array(tracks.prefix(shown).enumerated()), id: \.element.id) { index, track in
+      let unavailable = app.isOffline && app.downloads.localFile(trackId: track.id, albumId: track.album?.id) == nil
       Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: track).platter() }
         .actionMenu(.track(track, in: tracks, at: index, context: context))
+        .saturation(unavailable ? 0 : 1)
+        .opacity(unavailable ? Theme.fadedOpacity + 0.1 : 1)
     }
   }
 }
@@ -111,6 +122,7 @@ struct HomeCard: View {
   @State private var starting = false
 
   var body: some View {
+    let unavailable = app.isOffline && !item.playsOffline(app)
     Group {
       if let route = item.route {
         NavigationLink(value: route) { card }
@@ -122,7 +134,11 @@ struct HomeCard: View {
           .disabled(starting || app.isOffline)
       }
     }
+    // Offline, what needs the server is greyed; what was downloaded still plays.
+    .saturation(unavailable ? 0 : 1)
+    .opacity(unavailable ? Theme.fadedOpacity + 0.1 : 1)
     .accessibilityHint(item.route == nil ? "Plays the station" : "")
+    .accessibilityValue(unavailable ? "Needs a connection" : "")
   }
 
   private var card: some View {
@@ -156,6 +172,10 @@ struct HomeCard: View {
 
 extension HomeSection {
   var isTracks: Bool { if case .tracks = self { true } else { false } }
+
+  /// Jump back in leads Home with no title, as on the iPhone and the web (client-core's
+  /// `homeSectionTitled`); VoiceOver still hears its name from its cards' rotor heading.
+  var isTitled: Bool { id != "jump-back-in" }
 }
 
 extension HomeItem {
@@ -211,6 +231,11 @@ extension HomeItem {
     case .station, .radio: AnyView(StationArt(artwork: artwork))
     default: nil
     }
+  }
+
+  /// It plays without the server: downloaded (an artist's page may be kept, but not its music).
+  @MainActor func playsOffline(_ app: AppModel) -> Bool {
+    download(app) == .done
   }
 
   @MainActor func download(_ app: AppModel) -> DownloadState {

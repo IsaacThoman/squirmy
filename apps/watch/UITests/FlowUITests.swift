@@ -78,7 +78,7 @@ final class FlowUITests: XCTestCase {
     pause(10)
     shot("slow-stayed-home")
     XCTAssertFalse(app.staticTexts["nowPlayingTitle"].exists, "Now Playing opened over Home")
-    XCTAssertTrue(app.staticTexts["Home"].exists, "not on Home")
+    XCTAssertTrue(app.staticTexts["Listen now"].exists, "not on Home")
     app.terminate()
     pause(1)
     let untouched = launch(route: nil)
