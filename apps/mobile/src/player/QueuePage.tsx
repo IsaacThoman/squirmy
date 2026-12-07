@@ -11,7 +11,7 @@ import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
-  Button, buttonColors, buttonSizes, Dialog, elevation, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, withAlpha,
+  Button, buttonColors, buttonSizes, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, withAlpha,
 } from '../material';
 import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
@@ -378,13 +378,14 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
         </GestureDetector>
       </HandlersContext.Provider>
     </MotionContext.Provider>
-    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor }]}>
+    {/* Opaque, with an edge where the rows go under it, so a row half under it reads as scrolled away rather than cut. */}
+    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
       <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
     </View>}
-    {/* Its own slot under the list, never over a row. */}
+    {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page. */}
     {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
       style={styles.backSlot}>
-      <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
+      <Fab icon="arrow.down" label="Back to Up next" color="secondaryContainer" onPress={() => scrollHome(true)} />
     </Animated.View>}
     <Dialog
       visible={confirmClear}
@@ -795,8 +796,8 @@ const styles = StyleSheet.create({
   heading: { justifyContent: 'flex-end' },
   headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
-  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end' },
-  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingVertical: 8 },
+  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
+  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },
   coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },
   autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },

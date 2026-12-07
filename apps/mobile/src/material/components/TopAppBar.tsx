@@ -33,8 +33,10 @@ export type AppBarAction = { icon: string; accessibilityLabel: string; onPress: 
  */
 const noActions: readonly AppBarAction[] = [];
 
-export function TopAppBar({ title, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false, filled = false, fillColor, fillAt, collapseAt: titleAt }: {
+export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false, filled = false, fillColor, fillAt, collapseAt: titleAt }: {
   title: string;
+  /** A line under a small bar's title: what a contextual bar is working on (the playlist being reordered). */
+  subtitle?: string;
   variant?: 'small' | 'medium' | 'large';
   scrollY?: SharedValue<number>;
   /** The leading button: Back (`arrow.left`, the default) or a close (`xmark`). */
@@ -83,6 +85,7 @@ export function TopAppBar({ title, variant = 'small', scrollY, navigation, actio
       {/* The collapsed form of a page's emphasized title keeps its emphasis; a plain bar's title (and a contextual bar's) is regular. */}
       <Text variant={filled || (variant === 'small' && titleAt === undefined) ? 'titleLarge' : 'titleLargeEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
         accessibilityElementsHidden={!filled && (variant !== 'small' || titleAt !== undefined)} importantForAccessibility={filled || (variant === 'small' && titleAt === undefined) ? 'auto' : 'no-hide-descendants'}>{title}</Text>
+      {subtitle ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{subtitle}</Text> : null}
     </Animated.View>
     <View style={styles.actions}>
       {actions.map(action => <IconButton key={action.icon} icon={action.icon} accessibilityLabel={action.accessibilityLabel}

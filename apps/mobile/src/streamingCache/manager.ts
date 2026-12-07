@@ -3,7 +3,7 @@ import type { Artwork, PlaybackDescriptor, StreamQuality, TrackSummary } from '@
 import type { DownloadNetwork } from '../downloads/manager';
 import { extensionFor, retryDelay, sizeMatches } from '../downloads/model';
 import {
-  estimateBytes, evictionsAcross, inUse, maxAttempts, nothingNear, pick, plan, reconcile, sameOutlook, type CacheRow, type ForeignRow,
+  estimateBytes, evictionsAcross, inUse, maxAttempts, nothingNear, pick, plan, qualityRank, reconcile, sameOutlook, type CacheRow, type ForeignRow,
   type Near, type Outlook, type Plan, type Target,
 } from './model';
 
@@ -171,6 +171,8 @@ export class StreamingCache {
     streams?: EngineStreams;
     /** The track is a download, which plays first and needs no cached copy. */
     downloaded: (trackId: string) => boolean;
+    /** The codecs this device currently decodes natively, so codec-transcoded copies refresh after upgrades. */
+    codecs?: () => ReadonlySet<string>;
     now?: () => number;
     settleMs?: number;
   }) {}
@@ -307,10 +309,10 @@ export class StreamingCache {
 
   /**
    * A descriptor for the cached file to play when `quality` would stream, or null. With
-   * `any`, a copy below that quality counts too.
+   * `any`, a lesser or stale copy counts too.
    */
   playback(trackId: string, quality: StreamQuality, any = false): PlaybackDescriptor | null {
-    const row = pick(this.copies(trackId), quality, any);
+    const row = pick(this.copies(trackId), quality, any, this.ports.codecs?.());
     if (!row) return null;
     if (!this.ports.files.exists(row.file)) {
       // The system emptied the folder while the app ran.
@@ -318,6 +320,27 @@ export class StreamingCache {
       return null;
     }
     return { ...row.descriptor, url: this.ports.files.uri(row.file), expiresAt: farFuture };
+  }
+
+  /**
+   * Confirms a server descriptor against a cached copy of the exact same file and profile
+   * (e.g. after a setting change marked copies for re-check): refreshes its metadata and returns
+   * the local file descriptor so the audio is not streamed again.
+   */
+  confirm(trackId: string, quality: StreamQuality, descriptor: PlaybackDescriptor): PlaybackDescriptor | null {
+    const row = this.copies(trackId)
+      .filter(copy => qualityRank(copy.quality) >= qualityRank(quality))
+      .find(copy => copy.fileId === descriptor.fileId && copy.descriptor.profile === descriptor.profile);
+    if (!row) return null;
+    if (!this.ports.files.exists(row.file)) {
+      this.drop([row]);
+      return null;
+    }
+    const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
+    const fresh: CacheRow = { ...row, descriptor: kept, checkedAt: this.now };
+    this.rows.set(keyOf(fresh), fresh);
+    this.ports.index.put([fresh]);
+    return { ...kept, url: this.ports.files.uri(row.file), expiresAt: farFuture };
   }
 
   /** Changes when `artworkUri` may answer differently for some cover. */
@@ -395,6 +418,23 @@ export class StreamingCache {
     this.pump();
   }
 
+  /**
+   * Marks every cached copy for a server check without deleting its file, e.g. after toggling
+   * Dolby Atmos. Offline playback still uses the files on disk; online, each track confirms with
+   * the server and is replaced only when the server now chooses a different file or profile.
+   */
+  recheckAll(): void {
+    if (this.afterLoad(() => this.recheckAll())) return;
+    for (const trackId of [...this.jobs.keys()]) this.cancel(trackId);
+    this.streams.clear();
+    const stale = [...this.rows.values()].filter(row => row.checkedAt !== 0).map(row => ({ ...row, checkedAt: 0 }));
+    if (stale.length) {
+      for (const row of stale) this.rows.set(keyOf(row), row);
+      this.ports.index.put(stale);
+    }
+    this.pump();
+  }
+
   // Internals
 
   /**
@@ -432,6 +472,7 @@ export class StreamingCache {
       size: trackId => this.sizes.get(trackId),
       retryAt: trackId => this.failures.get(trackId)?.retryAt,
       shared: Boolean(this.ports.streams),
+      codecs: this.ports.codecs?.(),
     });
   }
 
@@ -613,7 +654,8 @@ export class StreamingCache {
     const row = this.rows.get(keyOf(target));
     if (!row) return;
     if (row.fileId === descriptor.fileId && row.descriptor.profile === descriptor.profile) {
-      const fresh = { ...row, checkedAt: this.now };
+      const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
+      const fresh = { ...row, descriptor: kept, checkedAt: this.now };
       this.rows.set(keyOf(fresh), fresh);
       this.ports.index.put([fresh]);
     } else {

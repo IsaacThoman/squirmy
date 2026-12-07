@@ -18,7 +18,7 @@ import type {
   SignalReport,
 } from '@squirmy/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FakeEngine, type ResolvedPlayback } from '../engine.js'
+import { type EngineEvent, FakeEngine, type ResolvedPlayback } from '../engine.js'
 import { ApiError } from '../api/client.js'
 import { type SavedSession, SessionClient, type SessionPlayer } from './client.js'
 import { diffQueue, queueLengths } from './queue-ops.js'
@@ -65,6 +65,8 @@ class FakeServer implements Held {
   loseOps = 0
   /** `session:sync` requests received. */
   syncs = 0
+  /** Anchors the session at the active device's reports, as the real server's `applyReport` does. */
+  applyReports = false
   private serial = 0
 
   now(): number {
@@ -142,6 +144,20 @@ class FakeServer implements Held {
     const snapshot = { version: held.version, queueVersion: held.queueVersion, state, queue, scope }
     const signal = this.signal && this.signal.entryId === held.session.current?.id && this.signal.deviceId === held.session.activeDeviceId ? this.signal : null
     return { serverTime: this.now(), snapshot, devices: this.devices(), ...(signal ? { signal } : {}) }
+  }
+
+  /** As the server's `applyReport`: a report from the active device that disagrees with the clock by more than a second, or changes whether it is stalled, re-anchors it. */
+  receiveReport(transport: FakeTransport, report: EngineReport): void {
+    this.reports.push(report)
+    if (!this.applyReports) return
+    const held = this.held(transport.deviceId)
+    const { session } = held
+    if (session.activeDeviceId !== transport.deviceId || session.current?.id !== report.entryId || session.current.state !== 'ready') return
+    const at = Math.min(report.at, this.now())
+    if (at < session.anchorAt || (report.status !== 'paused') !== session.playing) return
+    const stalled = report.status === 'buffering' || report.status === 'error'
+    if (stalled === session.stalled && Math.abs(report.positionMs - positionAt(session, at)) <= 1000) return
+    this.apply({ type: 'syncPosition', entryId: report.entryId, positionMs: report.positionMs, stalled }, transport.deviceId, undefined, held, at)
   }
 
   /** As the server: keeps the active device's report about the current entry and passes it on. */
@@ -264,7 +280,7 @@ class FakeTransport implements SessionTransport {
   }
 
   report(report: EngineReport): void {
-    this.toServer.push(() => this.server.reports.push(report))
+    this.toServer.push(() => this.server.receiveReport(this, report))
   }
 
   signal(report: SignalReport): void {
@@ -347,6 +363,34 @@ function descriptor(entry: QueueEntry): PlaybackDescriptor {
   }
 }
 
+/**
+ * The native engine on a phone under load: its status events reach JavaScript `lagMs` late
+ * (a starved thread), a seek passes through `buffering` as a stream's does, and its clock can
+ * run slower than real time (`speed`, as an audio output that stalls makes it).
+ */
+class LoadedEngine extends FakeEngine {
+  lagMs = 0
+
+  constructor(speed = 1) {
+    const start = Date.now()
+    super(() => start + (Date.now() - start) * speed)
+  }
+
+  subscribe(listener: (event: EngineEvent) => void): () => void {
+    return super.subscribe((event) => {
+      if (this.lagMs <= 0) return listener(event)
+      setTimeout(() => listener(event), this.lagMs)
+    })
+  }
+
+  seek(positionMs: number): void {
+    super.seek(positionMs)
+    if (this.getStatus().state !== 'playing') return
+    this.buffer()
+    setTimeout(() => this.resume(), 200)
+  }
+}
+
 /** An engine that fades everything it plays itself (`setFade`), as the native one does across a crossfade. */
 class FadingEngine extends FakeEngine {
   readonly fades: number[] = []
@@ -356,13 +400,14 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading, clock }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
+  engine?: FakeEngine
 } = {}) {
   const transport = new FakeTransport(server)
-  const engine = fading ? new FadingEngine() : new FakeEngine()
+  const engine = given ?? (fading ? new FadingEngine() : new FakeEngine())
   engine.durationMs = 200_000
   const resolvePlayback = vi.fn(async (entry: QueueEntry): Promise<ResolvedPlayback> => descriptor(entry))
   const ended = vi.fn()
@@ -933,6 +978,90 @@ describe('SessionClient engine', () => {
     server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: 9000, stalled: false }, PHONE)
     transport.flush()
     expect(calls('seek')).toEqual([['seek', 9000]])
+  })
+
+  /** Playing here on a `LoadedEngine`, with a server that anchors the session at this device's reports. */
+  async function playingUnderLoad(speed = 1) {
+    const engine = new LoadedEngine(speed)
+    const context = setup({ engine })
+    context.server.applyReports = true
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    return { ...context, engine }
+  }
+
+  it('does not seek again on the echo of its own reports when its engine\'s events arrive late', async () => {
+    const { server, transport, engine, calls } = await playingUnderLoad()
+    engine.lagMs = 1500
+    await vi.advanceTimersByTimeAsync(5000)
+    server.apply({ type: 'seek', positionMs: 60_000 }, WEB)
+    transport.flush()
+    expect(calls('seek')).toEqual([['seek', 60_000]])
+    // The seek's buffering and playing reach the client 1.5 s late, with the position they had then.
+    for (let tick = 0; tick < 600; tick += 1) {
+      await vi.advanceTimersByTimeAsync(100)
+      transport.flush()
+    }
+    expect(calls('seek')).toEqual([['seek', 60_000]])
+    // A minute on from the seek, less its 200 ms of buffering.
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 119_800 })
+    expect(Math.abs(positionAt(server.session, server.now()) - engine.getStatus().positionMs)).toBeLessThanOrEqual(1000)
+  })
+
+  it('lets an engine that runs slow play on, rather than pulling it back and forth', async () => {
+    // An emulator with no audio output plays at about 0.6 times real time, and its busy
+    // JavaScript thread hears from the server a few seconds late.
+    const { server, transport, engine, calls } = await playingUnderLoad(0.6)
+    for (let tick = 1; tick <= 1200; tick += 1) {
+      await vi.advanceTimersByTimeAsync(100)
+      if (tick % 37 === 0) transport.flush()
+      else transport.flushToServer()
+    }
+    expect(calls('seek')).toEqual([])
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 72_000 })
+    // The server follows the engine at each report rather than the engine following the server.
+    expect(server.session.positionMs).toBeGreaterThan(60_000)
+  })
+
+  it('does not seek back when the server anchors its own seek or play late, as a busy phone sends them', async () => {
+    const { client, server, transport, engine, calls } = await playingUnderLoad()
+    await vi.advanceTimersByTimeAsync(5000)
+    transport.flush()
+    // The seek moves the engine at once; the server hears of it 2.5 s later and anchors it then.
+    client.dispatch({ type: 'seek', positionMs: 60_000 })
+    expect(calls('seek')).toEqual([['seek', 60_000]])
+    await vi.advanceTimersByTimeAsync(2500)
+    transport.flush()
+    expect(server.session.positionMs).toBe(60_000)
+    expect(server.session.anchorAt).toBe(server.now())
+    // The same for a play after a pause.
+    client.dispatch({ type: 'pause' })
+    transport.flush()
+    client.dispatch({ type: 'play' })
+    await vi.advanceTimersByTimeAsync(2500)
+    transport.flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    transport.flush()
+    expect(calls('seek')).toEqual([['seek', 60_000]])
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 65_800 })
+    // The engine's next report puts the server's clock where the audio is.
+    await vi.advanceTimersByTimeAsync(10_000)
+    transport.flush()
+    expect(Math.abs(positionAt(server.session, server.now()) - engine.getStatus().positionMs)).toBeLessThanOrEqual(1000)
+  })
+
+  it('still seeks when another device seeks to where the clock is anchored, long after its own command', async () => {
+    const { server, transport, engine, calls } = await playingUnderLoad()
+    await vi.advanceTimersByTimeAsync(45_000)
+    transport.flush()
+    // Another device restarts from the session's anchored position, which looks like a late
+    // anchor of this device's own play were it not long past.
+    const anchored = server.session.positionMs
+    server.apply({ type: 'seek', positionMs: anchored }, WEB)
+    transport.flush()
+    expect(calls('seek')).toEqual([['seek', anchored]])
+    expect(Math.abs(engine.getStatus().positionMs - anchored)).toBeLessThanOrEqual(1000)
   })
 
   /** A phone whose own clock can be set (`skew`) and whose steady clock can stand still (`asleep`). */

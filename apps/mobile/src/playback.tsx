@@ -116,9 +116,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const qualityWifi = qualityFor(settings, 'wifi');
   const qualityCellular = qualityFor(settings, 'cellular');
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
+  const dolbyAtmos = settings?.dolbyAtmos;
   const [runtime, setRuntime] = useState<Runtime | null>(null);
-  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network });
-  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network };
+  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network, dolbyAtmos });
+  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network, dolbyAtmos };
   const normalization = settings?.normalization;
   const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
@@ -194,21 +195,30 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
-          // Evict any cached stream from an earlier format before `resolvePlayback` loads a newly fetched entry.
-          onEntryReady: trackIds => live.current.cache?.forget(trackIds),
+          // Evict any cached stream (and recheck downloads) from an earlier format before `resolvePlayback` loads a newly fetched entry.
+          onEntryReady: trackIds => {
+            live.current.cache?.forget(trackIds);
+            live.current.downloads?.recheck(trackIds);
+          },
           resolvePlayback: async entry => {
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
             // launch; a song started meanwhile still plays from its file.
             await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
             return resolvePlayback(entry, abr.quality, {
-              downloaded: trackId => live.current.downloads?.playback(trackId) ?? null,
+              downloaded: (trackId, any) => live.current.downloads?.playback(trackId, any) ?? null,
               cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
                 const { api } = live.current;
                 if (!api) return Promise.reject(new Error('Signed out'));
                 return api.streaming.playback(item.trackId, { albumId: item.albumId ?? undefined, quality, ...playbackRequest() })
-                  // The native engine keeps what it streams, under the key the cache gives the stream.
-                  .then(descriptor => ({ ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null }));
+                  .then(descriptor => {
+                    // When a local copy skipped for a re-check still matches file and profile, play it locally without re-downloading.
+                    const kept = live.current.downloads?.confirm(item.trackId, descriptor)
+                      ?? live.current.cache?.confirm(item.trackId, quality, descriptor);
+                    if (kept) return kept;
+                    // The native engine keeps what it streams, under the key the cache gives the stream.
+                    return { ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null };
+                  });
               },
             }, live.current.offline);
           },
@@ -216,12 +226,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       });
       const updateStreamQuality = () => {
         const next = stream.current;
+        const atmosChanged = configured.dolbyAtmos !== undefined && next.dolbyAtmos !== undefined && configured.dolbyAtmos !== next.dolbyAtmos;
         const reset = (next.network === 'wifi' && configured.network !== 'wifi')
           || configured.qualityWifi !== next.qualityWifi || configured.qualityCellular !== next.qualityCellular;
         configured = next;
         const changed = abr.configure(qualityFor(next, next.network), next.adaptiveQuality);
         if (reset && !changed) abr.reset();
-        if (reset || changed) client.forgetPlayback();
+        if (reset || changed || atmosChanged) client.forgetPlayback();
       };
       // Seeks from the app and the lock screen alike: one made while the server fetches the song waits for it.
       const seeks = new PendingSeek(client);
@@ -527,7 +538,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (runtime && cache) return followSession(cache, runtime.client);
   }, [cache, runtime]);
 
-  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality]);
+  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality, dolbyAtmos]);
 
   useEffect(() => {
     if (runtime && normalization) runtime.client.setNormalization(normalization);
@@ -822,6 +833,11 @@ export function useCurrentEntryId(): string | null {
 /** Whether the song playing is one of Autoplay's suggestions rather than the context's. */
 export function useCurrentFromAutoplay(): boolean {
   return useSessionValue(({ session }) => session.current?.autoplay === true);
+}
+
+/** Whether the song playing was queued by hand (Play next, Add to queue) rather than coming from the context. */
+export function useCurrentFromManual(): boolean {
+  return useSessionValue(({ session }) => session.fromManual);
 }
 
 /** The current entry's track, once its summary has loaded; re-renders only when that changes. */
