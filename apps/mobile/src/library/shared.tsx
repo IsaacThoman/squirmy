@@ -4,10 +4,9 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
+  FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { gradientThumbhash } from '../backdrop';
-import { loadFailureMessage } from '../data/errors';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import { specialCovers as gradients, type Collection } from './collections';
@@ -76,17 +75,22 @@ export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks'
   return made;
 }
 
-export function CollectionCover({ item, size, radius = radii.tile }: { item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number }) {
+export function CollectionCover({ item, size, radius = radii.tile, background }: {
+  item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number;
+  /** Android: what shows until a cover decodes, when the cover has no colour of its own (its own colour otherwise). */
+  background?: string;
+}) {
   const styles = useStyles();
   const covers = mosaicCovers(item.artworks ?? []);
+  const tint = (artwork: Artwork | null | undefined) => background ? { backgroundColor: artwork?.color ?? background } : undefined;
   let cover;
   if (covers.length >= 4) {
     const half = size / 2;
     cover = <View style={[styles.mosaic, { width: size, height: size, borderRadius: radius }]}>
-      {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={half} radius={0} />)}
+      {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={half} radius={0} style={tint(artwork)} />)}
     </View>;
   } else if (covers[0]) {
-    cover = <Cover artwork={covers[0]} size={size} radius={radius} />;
+    cover = <Cover artwork={covers[0]} size={size} radius={radius} style={tint(covers[0])} />;
   } else if (item.special) {
     const gradient = gradients[item.special];
     cover = <LinearGradient colors={gradient.colors} start={{ x: 0.05, y: 0.05 }} end={{ x: 0.95, y: 0.95 }}
@@ -96,7 +100,8 @@ export function CollectionCover({ item, size, radius = radii.tile }: { item: Pic
       <Icon name={gradient.icon} size={Math.max(18, size * 0.28)} color="#FFF8FF" />
     </LinearGradient>;
   } else {
-    cover = <Cover artwork={item.artwork} size={size} radius={item.round ? size / 2 : radius} icon={item.round ? 'music.mic' : 'music.note'} />;
+    cover = <Cover artwork={item.artwork} size={size} radius={item.round ? size / 2 : radius} icon={item.round ? 'music.mic' : 'music.note'}
+      style={tint(item.artwork)} />;
   }
   return cover;
 }
@@ -197,26 +202,7 @@ export function SectionTitle({ title, detail, onPress, style }: { title: string;
   </View>;
 }
 
-type EmptyAction = { title: string; onPress: () => void; busy?: boolean };
-
-/**
- * `action.busy`: it has started and not finished; a spinner stands in for it, so one tap asks
- * once. `actions`: more than one way on, one under the other.
- */
-export function EmptyState({ icon, title, description, action, actions = action ? [action] : [] }: {
-  icon: string; title: string; description: string; action?: EmptyAction; actions?: readonly EmptyAction[];
-}) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <View style={styles.empty}>
-    <Icon name={icon} size={30} color={colors.accent} />
-    <Text style={styles.emptyTitle}>{title}</Text>
-    <Text style={styles.emptyDescription}>{description}</Text>
-    {actions.length > 0 && <View style={styles.emptyAction}>{actions.map(item => item.busy
-      ? <ActivityIndicator key={item.title} accessibilityLabel={`${item.title}…`} color={colors.muted} style={styles.emptyBusy} />
-      : <BrowseButton key={item.title} label={item.title} title={item.title} onPress={item.onPress} />)}</View>}
-  </View>;
-}
+export { BusyIndicator, EmptyState, QueryState } from './States';
 
 /**
  * A refused change, told under the control or header where it was made (the app has no
@@ -229,21 +215,6 @@ export function FailureLine({ message }: { message: string }) {
     <Icon name="exclamationmark.circle" size={13} color={colors.danger} />
     <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.failureText}>{message}</Text>
   </View>;
-}
-
-/** A query's first load, or its failure with a way to try again. Null once there is data to show. */
-export function QueryState({ query, what }: {
-  query: { isPending: boolean; isError: boolean; error?: unknown; refetch: () => unknown }; what: string;
-}) {
-  const colors = useColors();
-  const styles = useStyles();
-  if (query.isPending) return <View style={styles.loading}><ActivityIndicator color={colors.muted} /></View>;
-  if (query.isError) {
-    const failure = loadFailureMessage(query.error, what);
-    return <EmptyState icon={failure.connection ? 'wifi.exclamationmark' : 'exclamationmark.circle'} title={failure.title}
-      description={failure.description} action={failure.retry ? { title: 'Try again', onPress: () => void query.refetch() } : undefined} />;
-  }
-  return null;
 }
 
 /** An `onScroll` that calls `onEnd` as the end of a list comes near, for loading its next page. */
@@ -278,12 +249,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   specialCover: { overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   coverRing: { position: 'absolute', borderColor: '#FFF8FF50', borderWidth: StyleSheet.hairlineWidth },
   mosaic: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', backgroundColor: colors.surface },
-  empty: { alignItems: 'center', gap: 7, padding: 28, marginTop: 22 },
-  emptyTitle: { color: colors.text, fontSize: 19, fontWeight: '700', textAlign: 'center', marginTop: 6 },
-  emptyDescription: { color: colors.muted, fontSize: 14, textAlign: 'center', lineHeight: 21 },
-  emptyAction: { marginTop: 4, alignItems: 'center' },
-  emptyBusy: { width: 44, height: 44 },
-  loading: { paddingVertical: 60, alignItems: 'center' },
   // At least 28 tall, taller when the text is large, so the word is never cut.
   offline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surface },
   offlineIconOnly: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', paddingHorizontal: 0, paddingVertical: 0 },

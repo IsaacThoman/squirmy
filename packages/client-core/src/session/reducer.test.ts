@@ -114,6 +114,17 @@ describe('reduceSession', () => {
       expect(session.autoplayQueue).toEqual([])
     })
 
+    it('marks the suggestions, and the mark goes with one as it plays and into the history', () => {
+      let session = run(playing(1), { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+      expect(session.autoplayQueue.every(entry => entry.autoplay)).toBe(true)
+      expect(session.current!.autoplay).toBeUndefined()
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(50)
+      expect(session.current!.autoplay).toBe(true)
+      session = run(session, { type: 'next' })
+      expect(session.history.at(-1)!.autoplay).toBe(true)
+    })
+
     it('derives entry ids from the command id', () => {
       const session = reduceSession(createInitialSession(), { command: { type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, now: 0, commandId: 'abc' })
       expect([session.current!.id, ...session.queue.map(entry => entry.id)]).toEqual(['abc.0', 'abc.1'])

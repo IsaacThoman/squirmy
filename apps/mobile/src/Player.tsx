@@ -1,83 +1,95 @@
-import { BlurView } from 'expo-blur';
+import type { TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { usePathname, useRouter } from 'expo-router';
-import { memo, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useCallback, useEffect, type ComponentRef, useMemo, useRef, useState, type PropsWithChildren, type RefObject } from 'react';
+import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
-  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
-  useSharedValue, withDelay, withSpring, withTiming, type SharedValue,
+  Easing, Extrapolation, interpolate, interpolateColor, useAnimatedReaction, useAnimatedStyle, useSharedValue,
+  withDelay, withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
+import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
-import { OfflineBadge } from './library/shared';
+import { OfflineMark } from './library/MaterialTab';
+import { trackLinks } from './library/trackActionList';
+import { useRunTrackAction } from './library/trackActions';
 import { MiniPlayerContent } from './MiniPlayer';
 import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
-  usePlaybackSignal, usePosition, usePositionClock, useSlowLoading,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
+  usePlaybackOutput, usePlaybackSignal, usePlaybackSpeed, usePositionClock, usePositionEvery, useSleepTimer, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
-import { SleepTimerBadge } from './player/SleepTimerBadge';
-import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
-import { ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
+import { PredictiveBack } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
-import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
-import TransportSlider from './player/TransportSlider';
-import { CollapseButton, DeviceButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
-import { selectionFeedback } from './player/design';
+import QueuePage from './player/QueuePage';
+import { PlayPauseButton } from './player/PlayPauseButton';
+import { WavyScrubber } from './player/WavyScrubber';
+import { PlaybackSpeedSheet, SleepTimerSheet, speedLabel } from './player/PlaybackSheets';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
-import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, type Rhythm } from './player/layout';
 import { seekLanded } from './player/scrub';
-import { clockPosition, stoppedClock, type Clock } from './player/clock';
+import { clockPosition, stoppedClock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
-import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
+import {
+  Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Text, Touchable, motion as m3, shape, typeStyle,
+  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, useShownPageColors, withAlpha,
+} from './material';
+import { BackdropContext, backdropColorAt, coverBackdrop, type Backdrop as BackdropColors } from './player/backdrop';
+import { VolumeSlider } from './player/VolumeSlider';
+import { SystemBack } from './systemBack';
+import { Icon } from './ui';
+import { useColors } from './theme';
 
-const artworkRadius = radii.playerCover;
-const grabberHeight = 32;
-const compactArtworkSize = 54;
-const compactArtworkRadius = radii.largeCover;
-const artworkInset = 24;
-/** The title, the controls and the volume share these edges, as in Apple Music; the artwork may reach past them. */
-const edgeInset = 32;
-const compactArtworkTop = 7;
-const miniCoverRadius = radii.rowCover;
-const cardRadius = 38;
+/** The top bar: collapse, what plays from, and the sleep timer and speed. */
+const topBarHeight = 64;
+/** The artwork, the title, the scrubber and the controls share these edges. */
+const edgeInset = 24;
+const artworkRadius = shape.extraLarge;
+const compactArtworkSize = 56;
+const compactArtworkRadius = shape.medium;
+const compactArtworkTop = 4;
+/** Between the song's row over the lyrics and the queue, and the page under it. */
+const compactMetadataGap = 8;
+const miniCoverRadius = 8;
 const handover = 50;
-const sheetRoutes = ['/devices', '/track-actions', '/track-info', '/add-to-playlist'];
-const modeMotion = { duration: 360, easing: Easing.inOut(Easing.cubic) };
-const panelMotion = { duration: 210 };
-// Instant under Reduce Motion, as Reanimated's timings are by default.
-const chromeMotion = { duration: 300, easing: Easing.out(Easing.cubic) };
+/** Routes shown as sheets over the player: back closes them, not the player. */
+const sheetRoutes = ['/devices', '/listen-together', '/track-actions', '/track-info', '/track-credits', '/add-to-playlist', '/name-playlist'];
+const modeMotion = { duration: 380, easing: Easing.bezier(0.2, 0, 0, 1) };
+/** Material's fade through: out over 90 ms, then in over 210 ms on the emphasized decelerate curve, growing from 92 %. */
+const fadeOut = { duration: 90 };
+const fadeIn = { duration: 210, easing: Easing.bezier(0.05, 0.7, 0.1, 1) };
+/** How far above the transport the lyrics start fading into the page. */
+const washFade = 56;
+const chromeMotion = { duration: 300, easing: Easing.bezier(0.2, 0, 0, 1) };
 const clamp = Extrapolation.CLAMP;
-
-const Glass = Animated.createAnimatedComponent(BlurView);
+/** How far the predictive back gesture carries the player towards the mini-player before it is let go. */
+const backReach = 0.22;
 
 type DetailPage = Exclude<PlayerPage, 'player'>;
+type Sheet = 'sleep' | 'speed' | null;
 
 /** The artwork on its way between the bubble's cover and its place in the player, `y` from the panel's top. */
 function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): ArtworkFrame & { margin: number } {
   'worklet';
   const coverX = bubble.x + bubble.coverInset;
   const coverY = (bubble.height - bubble.coverSize) / 2;
-  // Drop clear of the bubble's title before growing across it.
   const drop = 1 - (1 - follow) ** 3;
   return {
     x: coverX + (placed.x - coverX) * follow,
@@ -88,97 +100,87 @@ function artworkInFlight(bubble: Bubble, follow: number, placed: ArtworkFrame): 
   };
 }
 
-/**
- * How much of the panel's own glass and backdrop shows. Under the bubble the mini-player's
- * Liquid Glass is already there, so the panel clears once its top edge is back on the bubble's,
- * well before the trailing spring settles and the mini-player takes over. Left to `follow`, the
- * fill was still showing on the last frame and the bubble turned from tinted to glass in one.
- */
+/** How much of the page's own fill shows: none while the panel's top edge is still on the bubble's. */
 function fill(lead: number) {
   'worklet';
   return interpolate(lead, [0.02, 0.1], [0, 1], clamp);
 }
 
 /**
- * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
- * it is touched. Collapsed, it is invisible and lets every touch through.
+ * Android's Now Playing: a full-screen page in the colours of the song's cover (Material's
+ * content-based colour), growing out of the docked mini-player and going back into it. It stays
+ * mounted, collapsed and invisible, so it can grow the moment the mini-player is touched.
+ * iOS's is `Player.ios.tsx`.
  */
-/** Now Playing, over its cover's backdrop: everything in it takes the artwork palette. */
 export default function Player() {
-  return <ArtworkSurface><NowPlaying /></ArtworkSurface>;
+  return <NowPlaying />;
 }
 
 function NowPlaying() {
-  const colors = useColors();
-  const styles = useStyles();
+  const appColors = useM3Colors();
+  const chromeColors = useShownPageColors();
   const router = useRouter();
   const { motion, variants, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
   const [seenQueue, setSeenQueue] = useState(false);
-  // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
+  const [sheet, setSheet] = useState<Sheet>(null);
   const [lyricsHideControls, setLyricsHideControls] = useState(false);
+  // The song's row over the lyrics and the queue: the lyrics run up under it.
+  const [songRowHeight, setSongRowHeight] = useState(0);
+  // How far the transport has come back. It takes touches only once it has (a tap that brings it
+  // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
+  const transportShown = useSharedValue(1);
   const lyricsPage = useRef<LyricsHandle>(null);
   const [transportHeight, setTransportHeight] = useState(0);
   const [availableHeight, setAvailableHeight] = useState(0);
-  const [tabletMetadataHeight, setTabletMetadataHeight] = useState(0);
   const { width, height, fontScale } = useWindowDimensions();
-  // The artwork sits right under the grabber, as in Apple Music.
-  const headerHeight = grabberHeight;
   const insets = useSafeAreaInsets();
   const top = insets.top || initialWindowMetrics?.insets.top || 0;
   const bottom = insets.bottom || initialWindowMetrics?.insets.bottom || 0;
   const contentWidth = width - insets.left - insets.right;
-  const tablet = Platform.OS === 'ios' && Platform.isPad;
-  const tabletTransport = tablet && contentWidth >= 540;
-  const paneWidth = tablet ? tabletPaneWidth(contentWidth, height, fontScale) : 0;
-  const docked = paneWidth > 0;
-  const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
-  const rhythm = rhythmFor(tablet ? Math.min(height, 667) : height);
-  // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
-  // devices) leave this whole tree alone, though it stays mounted while collapsed.
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
   const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
-  const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
+  const artworkImage = useArtworkImage(artwork, 440);
+  const pageColors = useArtworkScheme(artwork) ?? appColors;
+  // Sheets opened from Now Playing (a song's details, its credits) take its colours.
+  useShowPlayerScheme(artwork, usePlayerShown());
+  const { dark } = useM3Scheme();
+  const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
   const detail = useSharedValue(0);
-  const queueShown = useSharedValue(0);
-  const nowPlayingShift = useSharedValue(0);
   const trackDrag = useSharedValue(0);
+  // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
+  // queue), for the one title and artist that fly between the mini-player and the page.
+  const pageRef = useRef<ComponentRef<typeof View>>(null);
+  const fullLines = useSharedValue<LinesFrame | null>(null);
+  const compactLines = useSharedValue<LinesFrame | null>(null);
   const dragStart = useSharedValue(0);
   const startLead = useSharedValue(1);
   const startFollow = useSharedValue(1);
-  const paneProgress = useSharedValue(0);
-  const paneDragStart = useSharedValue(0);
-  const paneOpen = docked && page !== 'player';
-  const smallScreen = height < 750;
-  const deckHeight = availableHeight || height - (tablet ? 245 : 360);
-  const artworkRoom = metadataHeight + rhythm.artworkGap;
-  const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
-    Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
-  const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
-  // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
-  const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
-  const artworkPage = docked || page === 'player';
-  const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
+  const smallScreen = height < 760;
+  const metadataHeight = Math.ceil((smallScreen ? 56 : 64) * Math.min(fontScale, displayFontScale));
+  const artworkGap = smallScreen ? 16 : 24;
+  const deckHeight = availableHeight || height - 380;
+  const artSize = Math.max(1, Math.min(contentWidth - edgeInset * 2, 440, Math.max(96, deckHeight - metadataHeight - artworkGap)));
+  const artworkPage = page === 'player';
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
   const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
-  // What playback has to say (a skipped song, a pause the server caused) takes the artist's
-  // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
   const status = usePlaybackStatus();
   const statusLabel = status ? (status.detail ? `${status.message}. ${status.detail}` : status.message) : undefined;
-  // Phones with a home indicator have rounded displays; a square card would show in their corners.
-  const screenCorner = Platform.OS === 'ios' && !Platform.isPad && bottom > 0 ? 40 : 0;
 
   useEffect(() => {
     detail.set(withTiming(artworkPage ? 0 : 1, modeMotion));
-    queueShown.set(withTiming(!docked && page === 'queue' ? 1 : 0, modeMotion));
-  }, [artworkPage, detail, docked, page, queueShown]);
-
+  }, [artworkPage, detail]);
+  // The queue is mounted, hidden, once the player has settled open, so its first showing fades
+  // in at once rather than after a frame of building it.
+  const settled = usePlayerSettled();
   useEffect(() => {
-    paneProgress.set(docked ? withTiming(paneOpen ? 1 : 0, modeMotion) : 0);
-  }, [docked, paneOpen, paneProgress]);
+    if (!settled || seenQueue) return;
+    const timer = setTimeout(() => setSeenQueue(true), 400);
+    return () => clearTimeout(timer);
+  }, [settled, seenQueue]);
 
   useAnimatedReaction(
     () => motion.active.value,
@@ -215,119 +217,74 @@ function NowPlaying() {
       settle(motion, !closes, bubble ? -event.velocityY / travel(bubble) : 0);
     },
   } satisfies Parameters<typeof usePanGesture>[0];
-  const grabberDismiss = usePanGesture(dismissPan);
+  const topBarDismiss = usePanGesture(dismissPan);
   const artworkDismiss = usePanGesture(dismissPan);
-  // Swiping down over the controls closes Now Playing too; the sliders take only sideways drags.
   const transportDismiss = usePanGesture(dismissPan);
   const skipTrack = (direction: number) => {
-    selectionFeedback();
+    haptics.gestureEnd();
     if (direction < 0) actions.next();
     else actions.previousTrack();
   };
+  // Swiping the artwork sideways changes the song, as on the mini-player: the cover follows the finger a little.
   const skipSwipe = usePanGesture({
     activeOffsetX: [-14, 14],
     failOffsetY: [-12, 12],
     onUpdate: (event) => {
-      if (motion.expanding.value) trackDrag.value = Math.max(-48, Math.min(48, event.translationX * 0.32));
+      if (motion.expanding.value) trackDrag.value = Math.max(-56, Math.min(56, event.translationX * 0.35));
     },
     onDeactivate: (event) => {
       if (motion.expanding.value && !event.canceled && skipCommits(event.translationX, event.velocityX)) {
         scheduleOnRN(skipTrack, event.translationX);
       }
-      trackDrag.value = withSpring(0, { damping: 25, stiffness: 280 });
+      trackDrag.value = withSpring(0, m3.spatial.default);
     },
   });
   const artworkGesture = useCompetingGestures(artworkDismiss, skipSwipe);
-  const closePane = () => {
-    selectionFeedback();
-    setPage('player');
-  };
-  const paneDismiss = usePanGesture({
-    enabled: paneOpen,
-    activeOffsetX: 14,
-    failOffsetX: -14,
-    failOffsetY: [-12, 12],
-    onActivate: event => { paneDragStart.value = event.translationX; },
-    onUpdate: event => {
-      paneProgress.value = Math.max(0, Math.min(1, 1 - (event.translationX - paneDragStart.value) / paneWidth));
-    },
-    onDeactivate: event => {
-      if (!event.canceled && (paneProgress.value < 0.66 || event.velocityX > 650)) {
-        scheduleOnRN(closePane);
-      } else {
-        paneProgress.value = withTiming(1, modeMotion);
-      }
-    },
-  });
 
-  // Keep writing the width when the iPad window becomes too narrow for a pane. Removing
-  // the animated style would leave the last width on the native view.
-  const deckWidthStyle = useAnimatedStyle(() => ({ width: contentWidth - paneWidth * paneProgress.value }));
-  const paneStyle = useAnimatedStyle(() => ({ transform: [{ translateX: paneWidth * (1 - paneProgress.value) }] }));
-  const artworkSlotStyle = useAnimatedStyle(() => ({ height: artSize + (artSizeBesidePane - artSize) * paneProgress.value }));
-
-  // On the iOS queue the song playing scrolls with the page, which draws its artwork and lines
-  // once the player has carried them there (`onQueue`); taking them back, the player's start
-  // from where the page has them (`queueShift`), no further than just off its edges. The page
-  // reports where that is as it comes to rest and as it is left, never as it scrolls, so its
-  // scrolling runs none of these styles. Each style reads the shared values itself and passes
-  // them in, so it runs again when they change.
-  const onQueue = (d: number, shown: number, follow: number) => {
+  const placedArtwork = (d: number, drag: number): ArtworkFrame => {
     'worklet';
-    return queueShowsNowPlaying && d >= 1 && shown >= 1 && follow >= 1;
-  };
-  const queueShift = (shown: number, shift: number) => {
-    'worklet';
-    if (!queueShowsNowPlaying) return 0;
-    const reach = compactArtworkTop + compactArtworkSize;
-    return Math.max(-reach, Math.min(Math.max(0, availableHeight - reach), shift)) * shown;
-  };
-
-  // `pane` is the side pane's progress, passed in so each style that places the artwork reads it itself:
-  // a style reruns only for the shared values its own closure reads.
-  const placedArtwork = (d: number, drag: number, shift = 0, pane = 0): ArtworkFrame => {
-    'worklet';
-    const fraction = docked ? pane : 0;
-    const size = artSize + (artSizeBesidePane - artSize) * fraction;
-    const artX = (contentWidth - paneWidth * fraction - size) / 2;
-    const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) : 0;
+    const artX = (contentWidth - artSize) / 2;
     return {
-      x: insets.left + artX + (artworkInset - artX) * d + drag * (1 - d),
-      y: top + headerHeight + artY + (compactArtworkTop - artY) * d + shift,
-      size: size + (compactArtworkSize - size) * d,
+      x: insets.left + artX + (edgeInset - artX) * d + drag * (1 - d),
+      y: top + topBarHeight + (compactArtworkTop) * d,
+      size: artSize + (compactArtworkSize - artSize) * d,
       radius: artworkRadius + (compactArtworkRadius - artworkRadius) * d,
     };
   };
 
+  const pageColor = pageColors.surfaceContainer;
+  // The mini-player's card, in the colours of the page it sits under (`MaterialTabs`).
+  const bubbleColor = chromeColors.secondaryContainer;
   const panelStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const { lead, follow } = progress(motion);
-    if (!bubble) return { left: 0, top: 0, width, height, borderRadius: 0, opacity: lead };
+    if (!bubble) return { left: 0, top: 0, width, height, borderRadius: 0, opacity: lead, backgroundColor: pageColor };
     const { left, right } = sideInsets(bubble, follow, width);
-    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value));
+    const placed = placedArtwork(detail.value, trackDrag.value);
+    const art = artworkInFlight(bubble, follow, placed);
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
+    // Room under the cover for the title and artist flying with it (`TitleFlight`); over the
+    // lyrics or the queue they sit beside the small cover instead.
+    const lines = fullLines.value;
+    const linesRoom = lines
+      ? Math.max(0, lines.y + lines.height - placed.y - placed.size) * (art.size / placed.size) * linesUnderCover(lead, follow) * (1 - detail.value)
+      : 0;
     return {
       left,
       top: edge,
       width: width - left - right,
-      // Never shorter than the artwork it carries: collapsing, the glass closes around the cover last.
-      height: Math.max(bubble.height, floor - edge, art.y + art.size + art.margin),
-      borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
+      height: Math.max(bubble.height, floor - edge, art.y + art.size + art.margin + linesRoom),
+      // Square only once fully open, so a predictive back's first move already rounds the corners as it shrinks the page.
+      borderRadius: interpolate(follow, [0, 0.3, 1 - backReach, 1], [bubble.radius ?? bubble.height / 2, shape.extraLarge, shape.extraLarge, 0]),
       opacity: 1,
+      backgroundColor: interpolateColor(follow, [0, 0.35], [bubbleColor, pageColor]),
     };
   });
 
-  // The page keeps its place on screen sideways and rides the panel's top edge.
   const pageStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     return { transform: [{ translateX: bubble ? -sideInsets(bubble, progress(motion).follow, width).left : 0 }] };
-  });
-
-  const glassProps = useAnimatedProps(() => {
-    if (!motion.bubble.value) return { intensity: 0 };
-    const { lead, follow } = progress(motion);
-    return { intensity: interpolate(follow, [0, 0.1, 0.45, 0.6], [0, 70, 70, 0], clamp) * fill(lead) };
   });
 
   const backdropStyle = useAnimatedStyle(() => {
@@ -340,28 +297,46 @@ function NowPlaying() {
     opacity: motion.bubble.value ? interpolate(progress(motion).lead, [0.3, 0.62], [0, 1], clamp) : 1,
   }));
 
-  // Whatever sits where the bubble's own title rides gives way to it first.
-  const grabberStyle = useAnimatedStyle(() => ({
+  const topBarStyle = useAnimatedStyle(() => ({
     opacity: motion.bubble.value ? interpolate(progress(motion).lead, [0.72, 0.95], [0, 1], clamp) : 1,
   }));
 
-  // Laid out once at its size in the player and moved there by transforms, so the image is
-  // decoded once, at full size, and nothing is laid out while it flies. It is drawn from the decoded
-  // cover itself: a copy resized to the view (`allowDownscaling`) is made on the main thread, which
-  // a skip would wait on mid-swipe.
-  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number, shift = 0, pane = 0): ArtworkFrame => {
+  // Laid out once at its size in the player and moved there by transforms, so the cover is
+  // decoded once, at full size, and nothing is laid out while it flies.
+  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number): ArtworkFrame => {
     'worklet';
-    const placed = placedArtwork(d, drag, shift, pane);
+    const placed = placedArtwork(d, drag);
     if (!bubble) return placed;
     const art = artworkInFlight(bubble, follow, placed);
     return { ...art, x: art.x - sideInsets(bubble, follow, width).left };
   };
+  // The cover's flight, for the title and artist to keep beside it (`TitleFlight`).
+  // A worklet rather than a derived value, so the lines read the cover's frame as it is drawn, not a frame late.
+  const coverPath = (): CoverPath | null => {
+    'worklet';
+    const bubble = motion.bubble.value;
+    if (!bubble) return null;
+    const follow = progress(motion).follow;
+    const placed = placedArtwork(detail.value, trackDrag.value);
+    const art = artworkInFlight(bubble, follow, placed);
+    const left = sideInsets(bubble, follow, width).left;
+    return {
+      x: art.x - left,
+      y: art.y,
+      size: art.size,
+      miniX: bubble.x + bubble.coverInset - left,
+      miniY: (bubble.height - bubble.coverSize) / 2,
+      miniSize: bubble.coverSize,
+      placedX: placed.x - left,
+      placedY: placed.y,
+      placedSize: placed.size,
+    };
+  };
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
-    const follow = progress(motion).follow;
-    const frame = artworkFrame(bubble, follow, detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value);
-    const hidden = onQueue(detail.value, queueShown.value, bubble ? follow : 1) ? 0 : 1;
-    return { ...artworkTransform(frame, artSize), opacity: hidden };
+    const frame = artworkFrame(bubble, progress(motion).follow, detail.value, trackDrag.value);
+    // The small cover over the lyrics goes with the song's row when the transport fades away.
+    return { ...artworkTransform(frame, artSize), opacity: transportShown.value };
   });
   const artworkDetailsStyle = useAnimatedStyle(() => ({
     opacity: interpolate(detail.value, [0, 0.44], [1, 0], clamp),
@@ -371,179 +346,288 @@ function NowPlaying() {
     opacity: interpolate(detail.value, [0.38, 0.92], [0, 1], clamp) *
       (motion.bubble.value ? interpolate(progress(motion).lead, [0.72, 0.95], [0, 1], clamp) : 1),
   }));
-  const compactNowPlayingStyle = useAnimatedStyle(() => ({
-    opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : 1,
-    transform: [{ translateY: queueShift(queueShown.value, nowPlayingShift.value) }],
-  }));
-  // The queue draws the song playing's artwork itself once the player's has landed there.
-  const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
-  const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
-  const lyricsStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
-    bottom: withTiming(controlsHidden ? -(transportHeight + bottom) : 0, chromeMotion),
-  }));
+  const controlsHidden = page === 'lyrics' && lyricsHideControls;
+  // The lyrics and the queue swap with the artwork by Material's fade through: the page going
+  // fades out quickly, then the one coming fades in as it grows from 92 %.
+  const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
+  useEffect(() => {
+    transportShown.set(withTiming(controlsHidden ? 0 : 1, chromeMotion));
+  }, [controlsHidden, transportShown]);
   const transportStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(controlsHidden ? 0 : 1, chromeMotion),
-    transform: [{ translateY: withTiming(controlsHidden ? 18 : 0, chromeMotion) }],
+    opacity: transportShown.value,
+    transform: [{ translateY: (1 - transportShown.value) * 24 }],
+    pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
   }));
-  // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
-  // rises by half the room the artwork leaves, as the artwork and title sit that far down from the top.
-  // In the compact Queue and Lyrics views the content uses that room, so the transport stays below it.
-  const transportLiftStyle = useAnimatedStyle(() => {
-    const size = artSize + (artSizeBesidePane - artSize) * (docked ? paneProgress.value : 0);
-    const lift = tablet ? Math.max(0, deckHeight - size - artworkRoom) / 2 : 0;
-    return { transform: [{ translateY: -lift * (1 - detail.value) }] };
-  });
-  const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
+  const queueStyle = useAnimatedStyle(() => fadeThrough(page === 'queue'));
+  // The song's row (and the small cover beside it) fades with the transport, leaving the lyrics the screen.
+  const songRowStyle = useAnimatedStyle(() => ({
+    opacity: transportShown.value,
+    pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
+  }));
+  // Under the transport, the lyrics fade into the page's colour while it shows, so no line runs
+  // under the buttons; the lyrics themselves always reach the bottom of the screen, and take it
+  // when the transport fades away (nothing is laid out again as it does).
+  const washStyle = useAnimatedStyle(() => ({ opacity: transportShown.value }));
+  const washHeight = transportHeight + bottom + washFade;
+  const washTop = (height - washHeight) / height;
+  const wash = [
+    withAlpha(backdropColorAt(backdrop, washTop), 0),
+    backdropColorAt(backdrop, washTop + washFade / height),
+    backdropColorAt(backdrop, 1),
+  ] as const;
 
   const togglePage = (next: DetailPage) => {
-    selectionFeedback();
+    haptics.segmentTick();
     if (next === 'queue') setSeenQueue(true);
     setPage(current => current === next ? 'player' : next);
   };
-  const openTrackMenu = (id: string, albumId?: string | null) => router.push({ pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
-  const trackDetails = (compact: boolean) => (
-    <>
-      <View style={styles.trackCopy}>
-        <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
-          {/* Two lines, as Apple Music gives a long title; `metadataHeight` keeps room for both. */}
-          <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={displayFontScale}
-            style={compact ? styles.compactTrackTitle : [styles.trackTitle, smallScreen && styles.compactTitle]}>{title}</Text>
-          {/* Two lines too: a featured artist ("feat. Pharrell Williams & Nile Rodgers") is part of the credit. */}
-          {status
-            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale}
-              accessibilityLabel={statusLabel}
-              style={[compact ? styles.compactTrackArtist : styles.artist, styles.status]}>
-              {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
-            </Text>
-            : <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale} style={compact ? styles.compactTrackArtist : styles.artist}>{subtitle}</Text>}
-        </TrackLinksMenu>
-      </View>
-      {/* A queue edit the status line tells can be taken back from here, beside what it says. */}
-      {status?.action && <Pressable accessibilityRole="button" accessibilityLabel={status.action.label} onPress={status.action.run} hitSlop={6}
-        style={({ pressed }) => [styles.statusAction, pressed && { opacity: 0.5 }]}>
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.statusActionLabel}>{status.action.label}</Text>
-      </Pressable>}
-      {track && <PlayerButton
-        icon={heart.icon}
-        label={heart.label}
-        selected={heart.selected}
-        onPress={toggleLiked}
-        color={heartColor(heart, colors, colors.text)}
-      />}
-      {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
-    </>
-  );
+  const openTrackMenu = (id: string, albumId?: string | null) => pushSheet(router, { pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
+  // The song playing has its own order of the menu (`nowPlayingMenu`).
+  const trackMenu = track
+    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying' } })
+    : undefined;
+
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'queue'}
     importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, queueStyle]}>
-    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} nowPlaying={!docked && queueShowsNowPlaying}
-      nowPlayingShift={docked ? undefined : nowPlayingShift} nowPlayingArtwork={docked ? undefined : queueArtworkShown} />
+    <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} />
   </Animated.View>;
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
-    style={[StyleSheet.absoluteFill, lyricsStyle]}>
-    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
-      onControlsHidden={setLyricsHideControls} />
+    style={[StyleSheet.absoluteFill, { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
+    <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls}
+      topChrome={songRowHeight} chromeShown={transportShown} />
+    <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
+      <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, washFade / washHeight, 1]} />
+    </Animated.View>
   </Animated.View>;
 
   return (
-    <Overlay>
-      {/* Outside the panel, which is laid out again on every frame of the morph. */}
+    <Overlay onPageBack={page === 'player' ? null : () => setPage('player')}>
       <ArtworkPrefetch size={artSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
-        <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
-        <Animated.View style={[styles.page, { width, height }, pageStyle]}>
-          {/* The cover's colours, as behind its album's page: the text over them takes the artwork palette. */}
-          <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-            <ArtworkBackdrop artwork={artwork} />
-          </Animated.View>
-          {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
-          <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
-            paddingRight: insets.right }, contentStyle]}>
-            <GestureDetector gesture={grabberDismiss}>
-              <Animated.View style={[styles.grabberTouch, { height: headerHeight }, grabberStyle]}>
-                <View style={styles.collapse} pointerEvents="box-none"><CollapseButton onPress={close} /></View>
-                {/* As on the pages under the player: only downloaded and cached songs play. */}
-                <OfflineBadge style={styles.offline} />
-                <SleepTimerBadge style={styles.sleepTimer} />
-              </Animated.View>
-            </GestureDetector>
-            <View style={styles.playerStage}>
-              <Animated.View style={[styles.deckFrame, tablet && deckWidthStyle]}>
-                <View style={styles.deckFrame} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
+        <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
+          {/* Everything on the page takes the cover's scheme; the mini-player growing out of it keeps the app's. */}
+          <ContentScheme artwork={artwork}><BackdropContext value={backdrop}>
+            <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
+              <Backdrop backdrop={backdrop} />
+            </Animated.View>
+            <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
+              <GestureDetector gesture={topBarDismiss}>
+                <Animated.View style={[styles.topBar, topBarStyle]}>
+                  <TopBar onCollapse={close} onSheet={setSheet} />
+                </Animated.View>
+              </GestureDetector>
+              <View style={styles.stage}>
+                <View style={styles.deck} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
                   <GestureDetector gesture={artworkGesture} touchAction="none">
-                    <View collapsable={false} style={[styles.nowPlaying, tablet && styles.tabletNowPlaying, { gap: rhythm.artworkGap }]}
+                    <View collapsable={false} style={[styles.nowPlaying, { gap: artworkGap }]}
                       pointerEvents={artworkPage ? 'auto' : 'none'} accessibilityElementsHidden={!artworkPage}
                       importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
-                      <Animated.View style={artworkSlotStyle} />
-                      <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(360, artSize) } : { height: metadataHeight }, artworkDetailsStyle]}>
-                        <View style={[styles.metadata, tablet && styles.tabletMetadata]}
-                          onLayout={tablet ? event => setTabletMetadataHeight(event.nativeEvent.layout.height) : undefined}>
-                          {trackDetails(false)}
-                        </View>
+                      {/* The artwork's room: the artwork itself flies above everything, outside the page. */}
+                      <View style={{ height: artSize }} />
+                      <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, artworkDetailsStyle]}>
+                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} onTrackMenu={trackMenu}
+                          page={pageRef} layoutKey={artSize} onLinesFrame={frame => fullLines.set(frame)} />
                       </Animated.View>
                     </View>
                   </GestureDetector>
-                  {!docked && <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
+                  <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
                     accessibilityElementsHidden={artworkPage} importantForAccessibility={artworkPage ? 'no-hide-descendants' : 'auto'}>
-                    <Animated.View style={[styles.metadata, styles.compactMetadata, compactNowPlayingStyle]}>{trackDetails(true)}</Animated.View>
-                    <View style={styles.detailPanel}>
-                      {lyricsPanel}
-                      {!queueShowsNowPlaying && queuePanel}
-                    </View>
-                    {/* Over the song playing too, which scrolls with it. */}
-                    {queueShowsNowPlaying && queuePanel}
-                  </Animated.View>}
-                </View>
-                <Animated.View style={transportLiftStyle}>
-                  <GestureDetector gesture={transportDismiss}>
-                    {/* Lyrics left to play hide the transport; a touch on it keeps it up. */}
-                    <Animated.View style={transportStyle} pointerEvents={controlsHidden ? 'none' : 'auto'}
-                      accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
-                      onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
-                      onTouchStart={() => lyricsPage.current?.touchControls()}>
-                      <Transport entryId={currentId} compact={smallScreen || tablet}
-                        tabletWidth={tabletTransport ? Math.max(408, artSize + 48) : undefined}
-                        rhythm={rhythm} page={page} onToggle={togglePage}
-                        onDevices={() => router.push('/devices')} />
+                    {/* The lyrics take the whole block, running up under the song's row (see `LyricsPage`). */}
+                    {lyricsPanel}
+                    <Animated.View style={[styles.compactMetadata, songRowStyle]}
+                      onLayout={(event) => setSongRowHeight(Math.round(event.nativeEvent.layout.height) + compactMetadataGap)}>
+                      <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact onTrackMenu={trackMenu}
+                        page={pageRef} layoutKey={artSize} onLinesFrame={frame => compactLines.set(frame)} />
                     </Animated.View>
-                  </GestureDetector>
-                </Animated.View>
-              </Animated.View>
-              {docked && <GestureDetector gesture={paneDismiss}>
-                <Animated.View style={[styles.tabletPane, { width: paneWidth - 12 }, paneStyle]}
-                  pointerEvents={paneOpen ? 'auto' : 'none'} accessibilityElementsHidden={!paneOpen}
-                  importantForAccessibility={paneOpen ? 'auto' : 'no-hide-descendants'}>
-                  <View style={styles.detailPanel}>{lyricsPanel}{queuePanel}</View>
-                </Animated.View>
-              </GestureDetector>}
-            </View>
-          </Animated.View>
+                    <View style={styles.detailPanel} pointerEvents="box-none">
+                      {queuePanel}
+                    </View>
+                  </Animated.View>
+                </View>
+                <GestureDetector gesture={transportDismiss}>
+                  <Animated.View style={transportStyle}
+                    accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
+                    onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
+                    onTouchStart={() => lyricsPage.current?.touchControls()}>
+                    <Transport entryId={currentId} compact={smallScreen} page={page} onToggle={togglePage}
+                      onDevices={() => pushSheet(router, '/devices')} />
+                  </Animated.View>
+                </GestureDetector>
+              </View>
+            </Animated.View>
+            {sheet === 'sleep' && <SleepTimerSheet onClose={() => setSheet(null)} />}
+            {sheet === 'speed' && <PlaybackSpeedSheet onClose={() => setSheet(null)} />}
+          </BackdropContext></ContentScheme>
         </Animated.View>
-        {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
-        <ArtworkSurface on={false}>
-          {variants.map(variant => (
-            <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
-          ))}
-        </ArtworkSurface>
-        <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize }, artworkStyle]}>
+        {/* The mini-player as it grows, in the mini-player's (the app's) colours. */}
+        {variants.map(variant => (
+          <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+        ))}
+        <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={appColors}
+          full={fullLines} compact={compactLines} detail={detail} width={width} cover={coverPath} />
+        <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize, backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}>
           {artworkImage
             ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
-              contentFit="cover" cachePolicy="memory-disk" allowDownscaling={false} transition={160} style={StyleSheet.absoluteFill} />
-            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} pane={paneProgress} />}
+              contentFit="cover" cachePolicy="memory-disk" allowDownscaling={false} transition={{ duration: 280, effect: 'cross-dissolve' }}
+              style={StyleSheet.absoluteFill} />
+            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} color={pageColors.onSurfaceVariant} />}
         </Animated.View>
       </Animated.View>
     </Overlay>
   );
 }
 
+/** A detail page's look as it comes (`on`) or goes, by Material's fade through. */
+function fadeThrough(on: boolean) {
+  'worklet';
+  return on
+    ? {
+      opacity: withDelay(fadeOut.duration, withTiming(1, fadeIn)),
+      transform: [{ scale: withSequence(withTiming(0.92, { duration: 0 }), withDelay(fadeOut.duration, withTiming(1, fadeIn))) }],
+    }
+    : { opacity: withTiming(0, fadeOut), transform: [{ scale: 1 }] };
+}
+
+/** Opens a sheet route once, however quickly the button is pressed again. */
+let lastSheetPush = 0;
+function pushSheet(router: ReturnType<typeof useRouter>, target: Parameters<ReturnType<typeof useRouter>['push']>[0]) {
+  const now = Date.now();
+  if (now - lastSheetPush < 700) return;
+  lastSheetPush = now;
+  router.push(target);
+}
+
+/**
+ * The page's fill: the cover's own colours carried down the whole page (`coverBackdrop`). A new
+ * song's colours fade in over the old ones; the old gradient is drawn only while they do, as
+ * every full-screen layer here costs a frame its time while the page moves.
+ */
+function Backdrop({ backdrop }: { backdrop: BackdropColors }) {
+  const [shown, setShown] = useState<{ current: BackdropColors; previous: BackdropColors | null }>({ current: backdrop, previous: null });
+  if (shown.current !== backdrop) setShown({ current: backdrop, previous: shown.current });
+  const fade = useSharedValue(1);
+  useEffect(() => {
+    if (!shown.previous) return;
+    const settled = () => setShown(now => now.previous ? { current: now.current, previous: null } : now);
+    fade.set(0);
+    fade.set(withTiming(1, { duration: 420, easing: Easing.bezier(0.2, 0, 0, 1) }, done => { if (done) scheduleOnRN(settled); }));
+  }, [fade, shown]);
+  const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
+  return <View style={StyleSheet.absoluteFill}>
+    {shown.previous && <BackdropFill backdrop={shown.previous} />}
+    <Animated.View style={[StyleSheet.absoluteFill, fadeStyle]}><BackdropFill backdrop={shown.current} /></Animated.View>
+  </View>;
+}
+
+function BackdropFill({ backdrop }: { backdrop: BackdropColors }) {
+  return <LinearGradient style={StyleSheet.absoluteFill} colors={backdrop.colors} locations={backdrop.locations} />;
+}
+
+/** Collapse, where the music plays from, and the sleep timer and speed, which iOS keeps in its ⋯ menu. */
+const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () => void; onSheet: (sheet: Sheet) => void }) {
+  const colors = useM3Colors();
+  const { context } = usePlaybackModes();
+  const fromAutoplay = useCurrentFromAutoplay();
+  const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null);
+  const sleep = useSleepTimer();
+  const speed = usePlaybackSpeed();
+  const rate = speed.rate ?? 1;
+  return <View style={styles.topBarRow}>
+    <IconButton icon="chevron.down" accessibilityLabel="Collapse player" onPress={onCollapse} color={colors.onSurface} />
+    <OfflineMark />
+    <View style={styles.context} accessible accessibilityLabel={label ? `${label.heading}, ${label.title}` : undefined}>
+      {label && <>
+        <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.heading}</Text>
+        <Text variant="titleSmallEmphasized" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.title}</Text>
+      </>}
+    </View>
+    <View style={styles.topActions}>
+      {speed.available && (rate !== 1
+        ? <Button size="xs" variant="tonal" label={speedLabel(rate)} accessibilityLabel={`Playback speed, ${rate} times`}
+          onPress={() => onSheet('speed')} />
+        : <IconButton icon="gauge.with.dots.needle.67percent" accessibilityLabel="Playback speed" onPress={() => onSheet('speed')} color={colors.onSurfaceVariant} />)}
+      {sleep.canSet && (sleep.label
+        ? <Button size="xs" variant="tonal" icon="moon.zzz" label={sleep.label} accessibilityLabel={sleep.spoken ?? 'Sleep timer'}
+          onPress={() => onSheet('sleep')} />
+        : <IconButton icon="moon.zzz" accessibilityLabel="Sleep timer" onPress={() => onSheet('sleep')} color={colors.onSurfaceVariant} />)}
+    </View>
+  </View>;
+});
+
+/**
+ * The song's title and artist (or what playback has to say, with its Undo). The title opens a
+ * menu leading to the album and the artists, as iOS's does.
+ */
+function TrackDetails({ track, title, subtitle, status, statusLabel, compact, onTrackMenu, page, layoutKey, onLinesFrame }: {
+  track: TrackSummary | undefined;
+  title: string;
+  subtitle: string;
+  status: ReturnType<typeof usePlaybackStatus>;
+  statusLabel: string | undefined;
+  compact: boolean;
+  onTrackMenu?: () => void;
+  /** The page the lines are measured in, and where they are reported (`TitleFlight`). */
+  page: RefObject<ComponentRef<typeof View> | null>;
+  /** Changes when the page moves the lines without their own layout changing (the artwork's size). */
+  layoutKey: number;
+  onLinesFrame: (frame: LinesFrame) => void;
+}) {
+  const colors = useM3Colors();
+  const palette = useColors();
+  const { motion } = usePlayerTransition();
+  const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
+  const run = useRunTrackAction(false);
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  const links = track ? trackLinks(track) : [];
+  const linesRef = useRef<ComponentRef<typeof View>>(null);
+  const measureLines = useCallback(() => {
+    const node = linesRef.current;
+    const pageNode = page.current;
+    if (node && pageNode) node.measureLayout(pageNode, (x, y, width, height) => onLinesFrame({ x, y, width, height }));
+  }, [onLinesFrame, page]);
+  useEffect(measureLines, [layoutKey, measureLines]);
+  // While `TitleFlight` carries the title and artist, these stay hidden: one of each shows at a time.
+  const linesStyle = useAnimatedStyle(() => ({ opacity: titleFlying(motion) ? 0 : 1 }));
+  const lines = <Animated.View ref={linesRef} collapsable={false} style={linesStyle} onLayout={measureLines}>
+    <Text variant={compact ? 'titleMediumEmphasized' : 'headlineMediumEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
+    {status
+      ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
+        {status.message}
+      </Text>
+      : <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{subtitle}</Text>}
+  </Animated.View>;
+  return <View style={styles.metadata}>
+    {links.length
+      ? <View style={styles.trackCopy}><MenuAnchor anchorRef={anchor}>
+        <Touchable radius={shape.small} contentColor={colors.onSurface} onPress={() => { haptics.segmentTick(); setOpen(true); }}
+          accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')} accessibilityHint="Shows the album and artist"
+          contentStyle={styles.trackCopyInner}>{lines}</Touchable>
+      </MenuAnchor></View>
+      : <View style={styles.trackCopy} accessible accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>{lines}</View>}
+    {status?.action && <Button variant="text" size="s" label={status.action.label} onPress={status.action.run} />}
+    {/* The heart and the menu beside the title, as iOS has them. */}
+    {!status?.action && track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+      color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
+        (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
+        toggleLiked();
+      }} />}
+    <IconButton icon="ellipsis" accessibilityLabel="Song options" disabled={!onTrackMenu} onPress={onTrackMenu} color={colors.onSurfaceVariant} />
+    <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)}
+      entries={links.map(link => ({
+        title: link.id === 'album' ? 'Go to album' : 'Go to artist', subtitle: link.subtitle, icon: link.icon,
+        onPress: () => { setOpen(false); run(link); },
+      }))} />
+  </View>;
+}
+
 /**
  * The lyrics of the song playing, fetched ahead of time and mounted behind Now Playing once it
- * settles open so revealing lyrics is immediate and already in position. Switching songs while
- * hidden waits past skip swipes and the panel's fade-out (`planLyricsPrepare`).
+ * settles open so revealing lyrics is immediate and already in position (`planLyricsPrepare`).
  */
 function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   const shown = usePlayerShown();
@@ -551,7 +635,6 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   const visible = props.selected && shown;
   const entryId = useCurrentEntryId();
   const track = useCurrentTrack();
-  // Fetched now, so the page has the lines even on the very first reveal.
   useTrackLyrics(track);
   const current = useMemo<HeldLyrics>(() => ({ entryId, track }), [entryId, track]);
   const [held, setHeld] = useState<HeldLyrics | null>(() => (visible ? current : null));
@@ -574,34 +657,38 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
 }
 
 /** The note shown without artwork, kept at its size as the frame around it grows. */
-function NoArtwork({ base, frame, motion, detail, trackDrag, pane }: {
+function NoArtwork({ base, frame, motion, detail, trackDrag, color }: {
   base: number;
-  frame: (bubble: Bubble | null, follow: number, d: number, drag: number, shift: number, pane: number) => ArtworkFrame;
+  frame: (bubble: Bubble | null, follow: number, d: number, drag: number) => ArtworkFrame;
   motion: Motion;
   detail: SharedValue<number>;
   trackDrag: SharedValue<number>;
-  pane: SharedValue<number>;
+  color: string;
 }) {
-  const colors = useColors();
-  const styles = useStyles();
   const style = useAnimatedStyle(() => ({
-    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value, 0, pane.value).size }],
+    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value).size }],
   }));
   return <View style={styles.noArtwork}>
-    <Animated.View style={style}><Icon name="music.note" size={48} color={colors.quiet} /></Animated.View>
+    <Animated.View style={style}><Icon name="music.note" size={56} color={color} /></Animated.View>
   </View>;
 }
 
 /**
  * Covers the screen while the player is up. Touches are taken and released on the animation's
- * own thread, and React hears about the player only once it has settled, so nothing re-renders
- * while it is moving.
+ * own thread, and React hears about the player only once it has settled. Back closes it, and on
+ * Android 14 and later the predictive back gesture carries it towards the mini-player as the
+ * finger moves, committing or springing back when let go.
  */
-function Overlay({ children }: PropsWithChildren) {
+function Overlay({ onPageBack, children }: PropsWithChildren<{
+  /** With the lyrics or the queue showing, back returns to the player first (ahead of closing it). */
+  onPageBack: (() => void) | null;
+}>) {
   const pathname = usePathname();
   const { motion, close } = usePlayerTransition();
   const [expanded, setExpanded] = useState(false);
+  const [open, setOpen] = useState(false);
   const sheetOpen = sheetRoutes.includes(pathname);
+  const backFrom = useSharedValue<{ lead: number; follow: number } | null>(null);
 
   useAnimatedReaction(
     () => {
@@ -612,159 +699,271 @@ function Overlay({ children }: PropsWithChildren) {
       if (now !== null && now !== before) scheduleOnRN(setExpanded, now);
     },
   );
+  // Open (or opening) for back: unlike `expanded`, it holds while a gesture carries the player.
+  useAnimatedReaction(
+    () => motion.active.value && motion.expanding.value,
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setOpen, now);
+    },
+  );
 
+  const backEnabled = open && !sheetOpen;
   useEffect(() => {
-    if (!expanded || sheetOpen) return;
+    if (PredictiveBack || !backEnabled) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       close();
       return true;
     });
     return () => back.remove();
-  }, [close, expanded, sheetOpen]);
+  }, [backEnabled, close]);
 
   const style = useAnimatedStyle(() => ({
-    // Collapsed, the overlay draws exactly what the mini-player does. Linger a few frames so the
-    // bubble is never empty while its own content comes back.
     opacity: motion.active.value ? 1 : withDelay(handover, withTiming(0, { duration: 0 })),
-    // Let touches through to the tabs again once the player is most of the way back in the bubble.
     pointerEvents: motion.active.value && (motion.expanding.value || motion.lead.value > 0.25) ? 'auto' : 'none',
   }));
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
+      {PredictiveBack && <PredictiveBack enabled={backEnabled} style={styles.zero}
+        onBackStart={() => {
+          backFrom.set({ lead: motion.lead.get(), follow: motion.follow.get() });
+          grab(motion);
+        }}
+        onBackProgress={({ nativeEvent: { progress: amount } }) => {
+          const from = backFrom.get();
+          if (!from) return;
+          // The gesture's progress eases off as it goes, as Material's predictive back does.
+          const eased = 1 - (1 - amount) ** 2;
+          motion.lead.set(from.lead - backReach * eased);
+          motion.follow.set(from.follow - backReach * eased);
+        }}
+        onBackCancel={() => {
+          backFrom.set(null);
+          settle(motion, true);
+        }}
+        onBackInvoke={() => {
+          backFrom.set(null);
+          haptics.gestureEnd();
+          if (motion.dragging.get()) settle(motion, false);
+          else close();
+        }} />}
+      {/* After the player's own back, so it registers later and Android asks it first. */}
+      <SystemBack enabled={backEnabled && onPageBack !== null} onBack={() => onPageBack?.()} />
       {children}
     </Animated.View>
   );
 }
 
+/** The title and artist lines' frame on the page, measured where they rest. */
+type LinesFrame = { x: number; y: number; width: number; height: number };
+
+/** The cover in flight, with where it starts (in the mini-player) and lands (on the page), in the panel. */
+type CoverPath = {
+  x: number; y: number; size: number;
+  miniX: number; miniY: number; miniSize: number;
+  placedX: number; placedY: number; placedSize: number;
+};
+
+/** Where the mini-player's lines start: after its cover and the gap beside it. */
+const miniTextGap = 12;
+/** The mini-player's lines grow with the system font size up to this (`MiniPlayerContent`). */
+const miniFontScale = 1.3;
+
+/**
+ * How far the flying title and artist have gone from beside the cover to under it. Closing, the
+ * panel's top runs ahead of the cover (`lead` before `follow`), so they go back beside the cover
+ * while the shrinking panel still has room for them under it.
+ */
+function linesUnderCover(lead: number, follow: number) {
+  'worklet';
+  return interpolate(Math.min(lead, follow), [0, 0.3], [0, 1], clamp);
+}
+
+/**
+ * Whether the title and artist are in flight between the mini-player and the page: from the
+ * moment Now Playing starts to grow out of the mini-player until it has settled open, and while a
+ * drag or the back gesture carries it. The page's own lines and the mini-player's hide meanwhile.
+ */
+function titleFlying(motion: Motion) {
+  'worklet';
+  return motion.active.value && motion.bubble.value !== null && progress(motion).follow < 0.999;
+}
+
+/**
+ * The song's title and artist on their way between the mini-player and the page: one of each,
+ * laid out as on the page and scaled down to the mini-player's size at its end, kept beside the
+ * flying cover (at its side, as in the mini-player, then under it, as on the page) so the cover,
+ * the title and the artist travel together. Nothing else shows them meanwhile
+ * (`titleFlying`), so the text is never doubled mid-way, opening, dragging down or going back.
+ * Its colour turns from the mini-player's to the page's as the panel does.
+ */
+function TitleFlight({ title, subtitle, status, colors, appColors, full, compact, detail, width, cover }: {
+  title: string;
+  subtitle: string;
+  status: boolean;
+  colors: ReturnType<typeof useM3Colors>;
+  appColors: ReturnType<typeof useM3Colors>;
+  full: SharedValue<LinesFrame | null>;
+  compact: SharedValue<LinesFrame | null>;
+  detail: SharedValue<number>;
+  width: number;
+  cover: () => CoverPath | null;
+}) {
+  const { motion } = usePlayerTransition();
+  const { fontScale } = useWindowDimensions();
+  const titleHeight = useSharedValue(0);
+  // The overlay stays a moment (`handover`) after the player has closed, over the mini-player's
+  // own lines: the title and artist stay with it.
+  const linger = useSharedValue(0);
+  useAnimatedReaction(() => motion.active.value, (now, before) => {
+    if (before && !now) linger.value = withSequence(withTiming(1, { duration: 0 }), withDelay(handover * 2, withTiming(0, { duration: 0 })));
+    else if (now) linger.value = 0;
+  });
+  // Text sizes as drawn (Android scales them, and their lines, with the system font size up to each cap).
+  const sized = (role: Parameters<typeof typeStyle>[0], cap: number) => {
+    const style = typeStyle(role);
+    const scale = Math.min(fontScale, cap);
+    return { size: (style.fontSize ?? 14) * scale, line: (style.lineHeight ?? 20) * scale };
+  };
+  const miniTitle = sized('titleSmall', miniFontScale);
+  const miniSubtitle = sized('bodyMedium', miniFontScale);
+  const pageTitle = sized('headlineMediumEmphasized', displayFontScale).size;
+  const pageSubtitle = sized('bodyLarge', secondaryFontScale).size;
+  const compactTitle = sized('titleMediumEmphasized', displayFontScale).size / pageTitle;
+  const compactSubtitle = sized('bodyMedium', secondaryFontScale).size / pageSubtitle;
+  const titleFrom = miniTitle.size / pageTitle;
+  const subtitleFrom = miniSubtitle.size / pageSubtitle;
+  const miniLines = miniTitle.line + 1 + miniSubtitle.line;
+  const subtitleColor = status ? colors.primary : colors.onSurfaceVariant;
+  const appSubtitleColor = status ? appColors.primary : appColors.onSurfaceVariant;
+
+  const flight = (line: 'title' | 'subtitle') => {
+    'worklet';
+    const bubble = motion.bubble.value;
+    const rest = full.value;
+    const path = cover();
+    if (!bubble || !rest || !path || !(titleFlying(motion) || linger.value > 0)) return null;
+    const { lead, follow } = progress(motion);
+    const d = detail.value;
+    const side = sideInsets(bubble, follow, width);
+    const target = compact.value ?? rest;
+    const titleScale = 1 + (compactTitle - 1) * d;
+    // On the page (with the artwork, or compact over the lyrics or queue), where the page sits in the panel.
+    const pageX = rest.x + (target.x - rest.x) * d - side.left;
+    const pageY = (rest.y + (target.y - rest.y) * d) + (line === 'subtitle' ? titleHeight.value * titleScale : 0);
+    // In the mini-player, riding the panel's top.
+    const miniX = path.miniX + path.miniSize + miniTextGap;
+    const miniY = (bubble.height - miniLines) / 2 + (line === 'subtitle' ? miniTitle.line + 1 : 0);
+    // Kept beside the flying cover: at its side as in the mini-player, then under it as on the
+    // page. The lines drop under the cover before they move across, so they never cross it.
+    const besideX = path.x + path.size + (miniX - path.miniX - path.miniSize);
+    const underX = path.x + (pageX - path.placedX);
+    const besideY = path.y + (miniY - path.miniY);
+    // The gap under the cover grows with it, so the lines stay close to a small cover.
+    const underY = path.y + path.size + (pageY - path.placedY - path.placedSize) * (path.size / path.placedSize);
+    const down = linesUnderCover(lead, follow);
+    const across = Math.min(interpolate(follow, [0.15, 0.75], [0, 1], clamp), interpolate(down, [0.6, 1], [0, 1], clamp));
+    const from = line === 'title' ? titleFrom : subtitleFrom;
+    const to = line === 'title' ? titleScale : 1 + (compactSubtitle - 1) * d;
+    return {
+      opacity: 1,
+      transform: [
+        { translateX: besideX + (underX - besideX) * across },
+        { translateY: besideY + (underY - besideY) * down },
+        { scale: from + (to - from) * follow },
+      ],
+    };
+  };
+  const hidden = { opacity: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
+  const titleStyle = useAnimatedStyle(() => {
+    const pose = flight('title');
+    if (!pose) return { ...hidden, color: colors.onSurface };
+    return { ...pose, color: interpolateColor(progress(motion).follow, [0, 0.35], [appColors.onSurface, colors.onSurface]) };
+  });
+  const subtitleStyle = useAnimatedStyle(() => {
+    const pose = flight('subtitle');
+    if (!pose) return { ...hidden, color: subtitleColor };
+    return { ...pose, color: interpolateColor(progress(motion).follow, [0, 0.35], [appSubtitleColor, subtitleColor]) };
+  });
+  const lineWidth = { width: Math.max(1, (full.get()?.width ?? width)) };
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <Animated.Text numberOfLines={1} maxFontSizeMultiplier={displayFontScale} onLayout={event => titleHeight.set(event.nativeEvent.layout.height)}
+      style={[typeStyle('headlineMediumEmphasized'), styles.flight, lineWidth, titleStyle]}>{title}</Animated.Text>
+    <Animated.Text numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}
+      style={[typeStyle('bodyLarge'), styles.flight, lineWidth, subtitleStyle]}>{subtitle}</Animated.Text>
+  </View>;
+}
+
 /** The mini-player's own content, riding the top of the panel until the player has taken shape. */
 function BubbleContent({ variant, width }: { variant: BubbleVariant; width: number }) {
-  const styles = useStyles();
   const { motion } = usePlayerTransition();
   const style = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     if (!bubble || bubble.compact !== variant.compact) return { opacity: 0, transform: [{ translateX: 0 }] };
-    const { lead, follow } = progress(motion);
+    const { follow } = progress(motion);
+    // Its buttons and progress line give way as soon as the page starts to take shape (its title and
+    // artist have already gone to `TitleFlight`), and come back only as it lands.
     return {
-      opacity: interpolate(lead, [0.5, 0.85], [1, 0], clamp),
+      opacity: interpolate(follow, [0, 0.15], [1, 0], clamp),
       transform: [{ translateX: bubble.x - sideInsets(bubble, follow, width).left }],
     };
   });
   return (
     <Animated.View pointerEvents="none" style={[styles.bubbleContent, { width: variant.width, height: variant.height }, style]}>
-      <MiniPlayerContent native={variant.native} compact={variant.compact} preview />
+      <MiniPlayerContent native={variant.native} compact={variant.compact} preview titles={false} />
     </Animated.View>
   );
 }
 
 /**
- * This phone's volume slider. Collapsed, Now Playing stays mounted but unseen, so the native
- * volume view is detached until Now Playing is open: side buttons show the system's volume
- * indicator while collapsed, and suppress it once Now Playing is on screen.
- */
-function PlayerSystemVolume() {
-  const styles = useStyles();
-  const colors = useColors();
-  const shown = usePlayerShown();
-  if (!SystemVolumeSlider) return null;
-  return <SystemVolumeSlider tint={colors.accent} trackTint={colors.sliderTrack} onScreen={shown} style={styles.systemVolume} />;
-}
-
-/**
- * The clock the scrubber shows. Where the native bar and times keep time themselves (iOS), the
- * clock as it moves, set again only when it does; elsewhere the position four times a second,
- * as a stopped clock, so the scrubber re-renders as it ticks.
- */
-const useScrubberClock: (durationMs: number, enabled: boolean) => Clock = SliderBar && ScrubberTimes ? usePositionClock : usePolledClock;
-
-function usePolledClock(durationMs: number, enabled: boolean): Clock {
-  const position = usePosition(enabled);
-  return useMemo(() => stoppedClock(position, durationMs), [durationMs, position]);
-}
-
-/**
- * The only part of the transport that follows the playback clock. On iOS the bar and the times
- * keep time natively, so nothing here re-renders as it ticks; elsewhere each tick redraws just this.
+ * The only part of the transport that follows the playback clock. The wavy bar keeps time
+ * natively; the times beside it are read once a second, so only they re-render as it plays.
  */
 function Scrubber() {
-  const styles = useStyles();
-  const colors = useColors();
-  const reduceMotion = useReducedMotion();
-  const { fontScale } = useWindowDimensions();
+  const colors = useM3Colors();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
   const actions = usePlaybackActions();
-  // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
   const shownPlayer = usePlayerShown();
-  const live = useScrubberClock(duration, shownPlayer);
+  const live = usePositionClock(duration, shownPlayer);
   const [draft, setDraft] = useState<number | null>(null);
-  // Where the last drag let go, shown until playback reports it, so the bar never flicks back meanwhile.
   const [landing, setLanding] = useState<number | null>(null);
   const pinned = draft ?? landing;
   const clock = useMemo(() => (pinned === null ? live : stoppedClock(pinned, duration)), [duration, live, pinned]);
-  // Drawn here only without the native times, where the clock is stopped: this is where it stands.
-  const shown = clockPosition(clock, clock.at);
-  const elapsed = formatDuration(shown);
-  const scrubbing = useSharedValue(0);
-  const [active, setActive] = useState(false);
+  const ticking = usePositionEvery(1000, shownPlayer && pinned === null);
+  const shown = pinned ?? (live.rate > 0 ? ticking : clockPosition(live, live.at));
+  const [scrubbing, setScrubbing] = useState(false);
 
   useEffect(() => {
     if (landing !== null && seekLanded(clockPosition(live, Date.now()), landing)) setLanding(null);
   }, [landing, live]);
   useEffect(() => {
     if (landing === null) return;
-    // A seek that never lands, such as one the server refused, lets go after a while.
     const timer = setTimeout(() => setLanding(null), 2500);
     return () => clearTimeout(timer);
   }, [landing]);
 
-  // While a finger scrubs, the times grow a little and brighten, as Apple Music's do; with
-  // Reduce Motion they only brighten.
-  const timeStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(scrubbing.value, [0, 1], [colors.quiet, colors.text]),
-    transform: [{ scale: reduceMotion ? 1 : 1 + 0.12 * scrubbing.value }],
-  }));
-
-  return (
-    <>
-      <TransportSlider
-        label="Playback position"
-        clock={clock}
-        running={shownPlayer}
-        accessibilityStep={10_000}
-        valueText={elapsed}
-        onChange={value => {
-          if (!current) return;
-          setLanding(value);
-          actions.seek(value);
-        }}
-        onPreview={setDraft}
-        previewStep={1000}
-        onScrubbing={scrubs => {
-          if (ScrubberTimes) return setActive(scrubs);
-          scrubbing.set(withTiming(scrubs ? 1 : 0, { duration: scrubs ? 160 : 260 }));
-        }}
-      />
-      {ScrubberTimes ? (
-        <View style={styles.timeRow}>
-          {/* Never seen: it gives the row the height of the times, at the system text size. */}
-          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeSpacer]}
-            accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
-          <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
-            fontSize={styles.time.fontSize * Math.min(fontScale, secondaryFontScale)} color={colors.quiet} activeColor={colors.text} />
-          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-        </View>
-      ) : (
-        <View style={styles.timeRow}>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
-            {formatRemaining(shown, duration)}
-          </Animated.Text>
-        </View>
-      )}
-    </>
-  );
+  const timeColor = scrubbing ? colors.onSurface : colors.onSurfaceVariant;
+  return <>
+    <WavyScrubber clock={clock} running={shownPlayer} playing={live.rate > 0 && pinned === null}
+      label="Playback position" valueText={formatDuration(shown)} accessibilityStep={10_000}
+      onChange={value => {
+        if (!current) return;
+        setLanding(value);
+        actions.seek(value);
+      }}
+      onPreview={setDraft}
+      onScrubbing={setScrubbing} />
+    <View style={styles.timeRow}>
+      <Text variant={scrubbing ? 'labelLargeEmphasized' : 'labelMedium'} color={timeColor} style={styles.time} maxFontSizeMultiplier={secondaryFontScale}>
+        {formatDuration(shown)}
+      </Text>
+      <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+      <Text variant={scrubbing ? 'labelLargeEmphasized' : 'labelMedium'} color={timeColor} style={[styles.time, styles.timeEnd]} maxFontSizeMultiplier={secondaryFontScale}>
+        {formatRemaining(shown, duration)}
+      </Text>
+    </View>
+  </>;
 }
 
 /** What plays, in the pill between the times: drawn again when that changes, not with each tick of the clock. */
@@ -772,21 +971,18 @@ const StreamFormat = memo(function StreamFormat() {
   const router = useRouter();
   const signal = usePlaybackSignal();
   const format = useMemo(() => streamFormat(signal), [signal]);
-  return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
+  return <FormatPill format={format} onPress={() => pushSheet(router, '/track-info')} />;
 });
 
-function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+function Transport({ entryId, compact, page, onToggle, onDevices }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
-  tabletWidth?: number;
-  rhythm: Rhythm;
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
 }) {
-  const colors = useColors();
-  const styles = useStyles();
+  const colors = useM3Colors();
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
   const hostControls = useHostControls();
@@ -795,129 +991,106 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   // In someone else's listening session the host plays, pauses and skips; the buttons say so.
   const control = (run: () => void) => () => {
-    selectionFeedback();
-    if (hostControls) return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+    if (hostControls) {
+      haptics.reject();
+      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+    }
     run();
   };
-  const locked = hostControls ? styles.locked : undefined;
+  const deviceName = detached ? DETACHED_LABEL : output.name;
+  const highlighted = remote || detached;
+  // The queue and the lyrics want the room: the volume shows with the artwork only.
+  const detailed = page !== 'player';
 
   return (
-    <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
+    <View style={[styles.transport, compact && styles.transportCompact]}>
       <Scrubber key={entryId ?? 'none'} />
-      <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
-        <PlayerButton icon="backward.fill" label="Previous track" size={27} onPress={control(actions.previous)} style={locked} />
-        <PlayerButton
-          icon={playing ? 'pause.fill' : 'play.fill'}
-          label={playPauseLabel(playing, loading)}
-          busy={loading !== 'none'}
-          size={40}
-          color={colors.text}
-          onPress={control(actions.playPause)}
-          style={[styles.primaryButton, compact && styles.primaryButtonCompact, locked]}
-        />
-        <PlayerButton icon="forward.fill" label="Next track" size={27} onPress={control(actions.next)} style={locked} />
+      <View style={[styles.transportButtons, (compact || detailed) && styles.transportButtonsCompact]}>
+        <SkipButton icon="backward.end.fill" label="Previous track" locked={hostControls} onPress={control(actions.previous)} />
+        <PlayPauseButton playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
+          dimmed={hostControls} onPress={control(actions.playPause)} />
+        <SkipButton icon="forward.end.fill" label="Next track" locked={hostControls} onPress={control(actions.next)} />
       </View>
-      {/* Choose the sound output in the device sheet. */}
-      <View style={styles.volumeRow}>
-        <Icon name="speaker.fill" size={13} color={colors.muted} style={styles.volumeLow} />
-        <View style={styles.volumeSlider}>
-          {/* This phone's volume is the system's, which the side buttons move too; another device's is the session's. */}
-          {!remote && SystemVolumeSlider
-            ? <PlayerSystemVolume />
-            : <TransportSlider label={`Volume, ${output.name}`} value={shownVolume} maximum={1} accessibilityStep={0.1} onChange={setVolume} />}
-        </View>
-        <Icon name="speaker.wave.3.fill" size={15} color={colors.muted} style={styles.volumeHigh} />
-      </View>
-      <View style={[styles.footer, { paddingTop: rhythm.footerTop }]}>
-        <View style={styles.footerSide}>
-          <PlayerButton icon="quote.bubble"
-            label={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
-            selected={page === 'lyrics'}
-            filled={page === 'lyrics'}
-            size={22}
-            color={colors.muted}
-            onPress={() => onToggle('lyrics')} />
-        </View>
-        <View style={styles.output}>
-          <DeviceButton highlighted={remote || detached} icon={detached ? DETACHED_SYMBOL : output.icon} name={detached ? DETACHED_LABEL : output.name}
-            onPress={() => { selectionFeedback(); onDevices(); }} />
-        </View>
-        <View style={styles.footerSide}>
-          <PlayerButton icon="list.bullet"
-            label={page === 'queue' ? 'Hide queue' : 'Show queue'}
-            selected={page === 'queue'}
-            filled={page === 'queue'}
-            size={22}
-            color={colors.muted}
-            onPress={() => onToggle('queue')} />
-        </View>
+      {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
+      {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
+        <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
+        <VolumeSlider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} />
+        <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
+      </View>}
+      {/* Lyrics, where it plays and the queue, as iOS lays them out: wide icon buttons (48 dp and
+          more to touch) in `onSurface`, the open page's on a tonal pill. */}
+      <View style={styles.actions}>
+        <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} width="wide"
+          color={page === 'lyrics' ? undefined : colors.onSurface}
+          selected={page === 'lyrics'} variant={page === 'lyrics' ? 'tonal' : 'standard'} onPress={() => onToggle('lyrics')} />
+        <Touchable radius={shape.full} contentColor={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}
+          containerColor={highlighted ? colors.secondaryContainer : undefined}
+          accessibilityLabel={`Playback device: ${deviceName}`} onPress={() => { haptics.segmentTick(); onDevices(); }}
+          style={styles.device} contentStyle={styles.deviceInner}>
+          <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={24} color={highlighted ? colors.primary : colors.onSurface} />
+          <Text variant="labelLarge" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale} style={styles.deviceName}
+            color={highlighted ? colors.onSecondaryContainer : colors.onSurface}>{deviceName}</Text>
+        </Touchable>
+        <IconButton icon="text.line.last.and.arrowtriangle.forward" accessibilityLabel={page === 'queue' ? 'Hide queue' : 'Show queue'} width="wide"
+          color={page === 'queue' ? undefined : colors.onSurface}
+          selected={page === 'queue'} variant={page === 'queue' ? 'tonal' : 'standard'} onPress={() => onToggle('queue')} />
       </View>
     </View>
   );
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  panel: { position: 'absolute', overflow: 'hidden', borderCurve: 'continuous' },
+/** Previous and next: tonal pills either side of play, their filled glyphs large enough to find without looking. */
+function SkipButton({ icon, label, locked, onPress }: { icon: string; label: string; locked: boolean; onPress: () => void }) {
+  const colors = useM3Colors();
+  return <Touchable radius={skipSize.height / 2} pressedRadius={iconButtonSizes.m.pressed} containerColor={colors.secondaryContainer}
+    contentColor={colors.onSecondaryContainer} accessibilityLabel={label} onPress={onPress}
+    style={[{ width: skipSize.width, height: skipSize.height }, locked && styles.locked]} contentStyle={styles.skip}>
+    <Icon name={icon} size={skipSize.icon} color={colors.onSecondaryContainer} filled />
+  </Touchable>;
+}
+
+/** A medium icon button at its wide width, holding a 32 dp glyph. */
+const skipSize = { width: iconButtonSizes.m.widths.wide, height: iconButtonSizes.m.height, icon: 32 } as const;
+
+const styles = StyleSheet.create({
+  zero: { position: 'absolute', width: 0, height: 0 },
+  panel: { position: 'absolute', overflow: 'hidden' },
+  wash: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   page: { position: 'absolute', top: 0, left: 0 },
   bubbleContent: { position: 'absolute', top: 0, left: 0 },
+  flight: { position: 'absolute', top: 0, left: 0, transformOrigin: 'left top' },
   safe: { flex: 1 },
-  grabberTouch: { alignItems: 'center' },
-  collapse: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center' },
-  offline: { position: 'absolute', top: 2, left: artworkInset },
-  sleepTimer: { position: 'absolute', top: 2, right: artworkInset },
-  playerStage: { flex: 1 },
-  deckFrame: { flex: 1 },
-  // The artwork at the top, the title's room under it; a tall screen's spare height goes below them.
-  nowPlaying: { flex: 1, justifyContent: 'flex-start', alignItems: 'center', paddingHorizontal: edgeInset },
-  tabletNowPlaying: { justifyContent: 'center', paddingHorizontal: artworkInset },
-  tabletPane: { position: 'absolute', right: 12, top: 0, bottom: 12, overflow: 'hidden' },
-  artwork: { position: 'absolute', top: 0, left: 0, overflow: 'hidden', backgroundColor: colors.surface },
+  topBar: { height: topBarHeight },
+  topBarRow: { height: topBarHeight, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
+  context: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
+  topActions: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 48, justifyContent: 'flex-end' },
+  stage: { flex: 1 },
+  deck: { flex: 1 },
+  nowPlaying: { flex: 1, alignItems: 'center', paddingHorizontal: edgeInset },
+  artwork: { position: 'absolute', top: 0, left: 0, overflow: 'hidden' },
   noArtwork: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   details: { ...StyleSheet.absoluteFill, paddingTop: compactArtworkTop },
   detailPanel: { flex: 1 },
-  compactMetadata: { alignSelf: 'stretch', width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize,
-    marginLeft: artworkInset + compactArtworkSize + 12, marginRight: artworkInset, marginBottom: 9 },
-  compactTrackTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
-  compactTrackArtist: { color: colors.muted, marginTop: 2, fontSize: 14 },
+  compactMetadata: { minHeight: compactArtworkSize, marginLeft: edgeInset + compactArtworkSize + 16, marginRight: 8, marginBottom: compactMetadataGap, justifyContent: 'center' },
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
-  metadata: { width: '100%', maxWidth: 440, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  tabletMetadata: { maxWidth: undefined },
-  trackCopy: { minWidth: 0, flex: 1 },
-  trackTitle: { fontSize: 30, fontWeight: '700', letterSpacing: -1, color: colors.text },
-  compactTitle: { fontSize: 25 },
-  artist: { marginTop: 3, color: colors.muted, fontWeight: '500', fontSize: 16 },
-  status: { color: colors.accent, fontWeight: '600' },
-  statusAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
-  statusActionLabel: { color: colors.accent, fontSize: 15, fontWeight: '600' },
-  statusDetail: { color: colors.muted, fontWeight: '500' },
-  transport: { width: '100%', maxWidth: 500, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 8, paddingBottom: 6 },
-  transportCompact: { paddingTop: 2, paddingBottom: 2 },
-  tabletTransport: { paddingHorizontal: artworkInset },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -1, paddingHorizontal: 1 },
-  time: { color: colors.quiet, fontVariant: ['tabular-nums'], fontSize: 12, fontWeight: '600' },
-  // Each time grows from the end it sits at.
-  timeStart: { transformOrigin: 'left top' },
-  timeSpacer: { opacity: 0 },
-  // Over the row's padding, as the times drawn with text sit.
-  nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
-  timeEnd: { transformOrigin: 'right top' },
-  // The format pill, a little taller than the times, centred on their line.
-  timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
-  transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
-  primaryButton: { width: 66, height: 66 },
-  primaryButtonCompact: { width: 56, height: 56 },
+  metadata: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  trackCopy: { flex: 1, minWidth: 0 },
+  trackCopyInner: { paddingVertical: 2, paddingHorizontal: 2 },
+  transport: { width: '100%', maxWidth: 520, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 4, paddingBottom: 8, gap: 4 },
+  transportCompact: { paddingBottom: 4, gap: 0 },
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 28 },
+  time: { fontVariant: ['tabular-nums'] },
+  timeEnd: { textAlign: 'right' },
+  timeCenter: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 12, marginBottom: 16 },
+  transportButtonsCompact: { marginTop: 4, marginBottom: 8 },
   locked: { opacity: 0.4 },
-  volumeRow: { flexDirection: 'row', alignItems: 'center' },
-  // The speakers' outer edges at the scrubber's ends, and the same room between each and the track.
-  // speaker.fill draws about 2 pt inside its 13 pt box; speaker.wave.3.fill about 1 pt inside its 15 pt one.
-  volumeLow: { marginLeft: -2, marginRight: 10 },
-  volumeHigh: { marginLeft: 11, marginRight: -1 },
+  volumeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 },
   volumeSlider: { flex: 1 },
-  // The whole bar takes touches, 44pt tall, laid out as the 28pt the other sliders take.
-  systemVolume: { height: 44, marginVertical: -8 },
-  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  footerSide: { flex: 1, alignItems: 'center' },
-  // The sides hold one 44 pt button each, centred under the previous and next buttons as in
-  // Apple Music; the device's name, such as "Only on this device", gets the rest.
-  output: { flex: 1.4, minWidth: 0 },
-}));
+  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginHorizontal: -8 },
+  skip: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  device: { flexShrink: 1, minWidth: 48, maxWidth: 180, height: 48 },
+  deviceInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, height: 48 },
+  deviceName: { flexShrink: 1 },
+});
+

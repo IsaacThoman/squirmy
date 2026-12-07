@@ -73,7 +73,7 @@ const graceTimers = new Map<string, unknown>()
  * Active devices that went away while playing, by the grace timer's key: when, and where
  * the music was then. The session's clock stops meanwhile (see `startGrace`).
  */
-const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string }>()
+const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; advance: boolean }>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
 const sleepTimers = new Map<string, { endsAt: number; handle: unknown }>()
 /** The current entry whose tracks were last looked up again, by session key (see `refreshUpcoming`). */
@@ -140,7 +140,7 @@ async function recheck(record: SessionRecord): Promise<void> {
   for (const trackId of preparing) {
     const availability = tracks.get(trackId)?.availability ?? 'none'
     const stillNeedsFormat = preparingEntries.some(entry => entry.trackId === trackId && needingFormat.has(`${entry.trackId}:${entry.albumId ?? ''}`))
-    if (availability === 'server' && !stillNeedsFormat) applyServer(record, { type: 'setEntryState', trackId, state: 'ready' })
+    if (availability === 'server' && !stillNeedsFormat) markReady(record, trackId)
     // `none` now: a provider missed it, or none is left that could fetch it.
     else if (availability === 'none') applyFailure(record, trackId, { failure: 'unavailable' })
   }
@@ -263,6 +263,11 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
     record.failedInARow = 0
     record.skippedTracks.clear()
   }
+  if (next.current && previous.current?.id === next.current.id && previous.current.state === 'preparing' && next.current.state === 'ready') {
+    record.unconfirmedReadyEntryId = next.current.id
+  } else if (record.unconfirmedReadyEntryId !== null && (next.current?.id !== record.unconfirmedReadyEntryId || next.current?.state !== 'ready')) {
+    record.unconfirmedReadyEntryId = null
+  }
   const { open, closed } = followPlay(record.play, previous, next, now)
   if (open && open !== record.play) notifyPlayStart(record.userId, open)
   record.play = open
@@ -370,6 +375,30 @@ function broadcast(record: SessionRecord, change: Change): void {
 function applyServer(record: SessionRecord, command: AnySessionCommand, now = settings.now()): void {
   const change = commit(record, reduceSession(record.session, { command, now, commandId: newId() }), now)
   if (!change) return
+  broadcast(record, change)
+  afterChange(record)
+}
+
+/**
+ * Marks `trackId` ready in `record`. When the current entry moves from `preparing` to
+ * `ready` while its active device is disconnected, the clock stays stalled at 0 (and does
+ * not advance when that device returns) rather than ticking while no device can start it.
+ */
+function markReady(record: SessionRecord, trackId: string, now = settings.now()): void {
+  const previous = record.session
+  let next = reduceSession(previous, { command: { type: 'setEntryState', trackId, state: 'ready' }, now, commandId: newId() })
+  const becameReady = next.current !== null && previous.current?.id === next.current.id
+    && previous.current.state === 'preparing' && next.current.state === 'ready'
+  const active = next.activeDeviceId
+  const freeze = becameReady && !following(record) && next.playing && active !== null && !connectedDevice(record.userId, active)
+  if (freeze) {
+    next = reduceSession(next, { command: { type: 'syncPosition', entryId: next.current!.id, positionMs: 0, stalled: true }, now, commandId: newId() })
+  }
+  const change = commit(record, next, now)
+  if (!change) return
+  if (freeze && active && record.session.current && record.session.stalled) {
+    awayClocks.set(`${record.key}#${active}`, { at: now, positionMs: 0, entryId: record.session.current.id, advance: false })
+  }
   broadcast(record, change)
   afterChange(record)
 }
@@ -682,8 +711,10 @@ function stopClock(record: SessionRecord, key: string, at: number): void {
   if (following(record)) return
   const { current } = session
   if (!current || current.state !== 'ready' || !session.playing || session.stalled) return
-  const positionMs = positionAt(session, at)
-  awayClocks.set(key, { at, positionMs, entryId: current.id })
+  const unconfirmed = record.unconfirmedReadyEntryId === current.id
+  const positionMs = unconfirmed ? 0 : positionAt(session, at)
+  if (unconfirmed && record.play?.entryId === current.id) record.play = null
+  awayClocks.set(key, { at, positionMs, entryId: current.id, advance: !unconfirmed })
   applyServer(record, { type: 'syncPosition', entryId: current.id, positionMs, stalled: true }, at)
 }
 
@@ -703,7 +734,8 @@ function restartClock(record: SessionRecord, deviceId: string): void {
     && session.current?.id === away.entryId && session.anchorAt === away.at
   if (!unchanged) return
   const now = settings.now()
-  applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs: away.positionMs + Math.max(0, now - away.at) * session.rate, stalled: false }, now)
+  const positionMs = away.advance ? away.positionMs + Math.max(0, now - away.at) * session.rate : away.positionMs
+  applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs, stalled: false }, now)
 }
 
 /** Cancels the grace period of a device in the shared session and in its own. */
@@ -842,6 +874,7 @@ export function detach(userId: string, deviceId: string | null, socketId: string
       skippedTracks: new Set(shared.skippedTracks),
       deferred: new Map(shared.deferred),
       autoplayAskedFor: shared.autoplayAskedFor,
+      unconfirmedReadyEntryId: shared.unconfirmedReadyEntryId,
       lastSeenAt: now,
     })
     // The play goes on, now in the device's own session.
@@ -1019,6 +1052,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     }
     const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
     if (step) record.undo = pushUndo(record.undo, step)
+    if (command.type === 'seek') record.unconfirmedReadyEntryId = null
     // Something new to play starts a new count of failures, and nothing before it is undone.
     if (command.type === 'playTracks') {
       record.failedInARow = 0
@@ -1155,6 +1189,9 @@ export function applyReport(userId: string, deviceId: string | null, raw: unknow
     const at = Math.min(engine.at, settings.now())
     // A report from before the last change, or one that has not caught up with play/pause yet.
     if (at < session.anchorAt || (engine.status !== 'paused') !== session.playing) return
+    if (engine.status === 'playing' && record.unconfirmedReadyEntryId === engine.entryId) {
+      record.unconfirmedReadyEntryId = null
+    }
     const stalled = engine.status === 'buffering' || engine.status === 'error'
     // A jam's members follow this clock, so it keeps closer to the host's audio.
     const threshold = session.jam ? JAM_DRIFT_MS : DRIFT_THRESHOLD_MS
@@ -1657,7 +1694,7 @@ async function setRecordingState(recordingId: string, failure: FetchFailure | nu
       if (failure) return applyFailure(record, recordingId, failure)
       // Something was delivered: a run of songs not to be had is over.
       record.skippedTracks.clear()
-      applyServer(record, { type: 'setEntryState', trackId: recordingId, state: 'ready' })
+      markReady(record, recordingId)
     })))
 }
 
@@ -1750,7 +1787,7 @@ export async function syncVersionPick(userId: string, type: 'album' | 'track', e
           reask = true
         } else if (!wantsPreparing && entry.state === 'preparing' && track.availability === 'server') {
           record.requested.delete(entry.trackId)
-          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'ready' })
+          markReady(record, entry.trackId)
         }
       }
       if (reask) requestUpcoming(record)

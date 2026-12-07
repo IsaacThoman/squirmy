@@ -5,7 +5,7 @@ import { Cover, Icon } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Colors } from '../MaterialTheme';
 import { withAlpha } from '../scheme';
-import { list, shape, state, type as typeScale } from '../tokens';
+import { list, listPressDelay, shape, state, type as typeScale } from '../tokens';
 
 export type ListLeading =
   | { icon: string; color?: string }
@@ -17,6 +17,8 @@ type Segment = { first: boolean; last: boolean };
 
 export type ListItemProps = {
   headline: string;
+  /** The headline wraps to this many lines (0: as many as it needs), for settings whose names are sentences. */
+  headlineLines?: number;
   supporting?: string | null;
   overline?: string | null;
   leading?: ListLeading;
@@ -24,8 +26,8 @@ export type ListItemProps = {
   trailing?: ReactNode;
   onPress?: (event: GestureResponderEvent) => void;
   onLongPress?: (event: GestureResponderEvent) => void;
-  /** Supporting text may wrap to two lines (a three-line item). */
-  supportingLines?: 1 | 2;
+  /** Supporting text may wrap to two lines (a three-line item), or to as many as it needs with 0 (a setting's description). */
+  supportingLines?: number;
   selected?: boolean;
   disabled?: boolean;
   /** Headline colour override (a gray, unavailable song uses `useColors().fadedTitle`). */
@@ -46,11 +48,12 @@ export type ListItemProps = {
  * far more to mount; see docs/android-design.md), and covers decoded at their display size.
  */
 export const ListItem = memo(function ListItem({
-  headline, supporting, overline, leading, trailing, onPress, onLongPress, supportingLines = 1, selected = false,
+  headline, headlineLines = 1, supporting, overline, leading, trailing, onPress, onLongPress, supportingLines = 1, selected = false,
   disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint, style, segment, testID,
 }: ListItemProps) {
   const colors = useM3Colors();
-  const lines = overline || supportingLines === 2 ? 3 : supporting ? 2 : 1;
+  // Wrapping freely (0), it starts at two lines' height and grows with its text.
+  const lines = overline || (supporting && supportingLines >= 2) ? 3 : supporting ? 2 : 1;
   const minHeight = lines === 3 ? list.height.three : lines === 2 ? list.height.two : list.height.one;
   const faded = disabled ? state.disabledContent : 1;
   const container = selected ? colors.secondaryContainer : segment ? colors.surfaceContainer : undefined;
@@ -64,8 +67,8 @@ export const ListItem = memo(function ListItem({
     {leading ? <Leading leading={leading} /> : null}
     <View style={styles.text}>
       {overline ? <NativeText numberOfLines={1} style={[styles.overline, { color: colors.onSurfaceVariant }]}>{overline}</NativeText> : null}
-      <NativeText numberOfLines={1} style={[styles.headline, { color: headlineColor ?? (selected ? colors.onSecondaryContainer : colors.onSurface) }]}>{headline}</NativeText>
-      {supporting ? <NativeText numberOfLines={supportingLines} style={[styles.supporting, { color: supportingColor ?? colors.onSurfaceVariant }]}>{supporting}</NativeText> : null}
+      <NativeText numberOfLines={headlineLines || undefined} style={[styles.headline, { color: headlineColor ?? (selected ? colors.onSecondaryContainer : colors.onSurface) }]}>{headline}</NativeText>
+      {supporting ? <NativeText numberOfLines={supportingLines || undefined} style={[styles.supporting, { color: supportingColor ?? colors.onSurfaceVariant }]}>{supporting}</NativeText> : null}
     </View>
     {typeof trailing === 'string'
       ? <NativeText numberOfLines={1} style={[styles.trailingText, { color: colors.onSurfaceVariant }]}>{trailing}</NativeText>
@@ -81,6 +84,7 @@ export const ListItem = memo(function ListItem({
           onLongPress(event);
         })}
         disabled={disabled}
+        unstable_pressDelay={listPressDelay}
         android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}

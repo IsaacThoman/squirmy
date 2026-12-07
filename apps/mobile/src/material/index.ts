@@ -2,10 +2,12 @@
  * Squirmy's Material 3 Expressive design system for Android. Import from here in Android
  * (non-`.ios`) files only; iOS and tvOS never load it. The rulebook is docs/android-design.md.
  */
-export { ContentScheme, MaterialThemeProvider, useArtworkScheme, useM3Colors, useM3Scheme, type SchemeSource } from './MaterialTheme';
+export { ContentScheme, MaterialThemeProvider, ShownPageScheme, useArtworkScheme, useM3Colors, useM3Scheme, useShowPageScheme, useShowPlayerScheme, useShownPageColors, useShownPageSeed, type SchemeSource } from './MaterialTheme';
+export { coverSwatches, pageMesh, readableUnder, tileColor, type PageMesh, type Swatch } from './coverPalette';
 export { artworkSeed, brandSeed, contrast, schemeFromSeed, withAlpha, type M3Colors, type M3Role } from './scheme';
-export { appBar, buttonSizes, dockedMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
+export { appBar, buttonSizes, dockedMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, listPressDelay, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
 export { haptics } from './haptics';
+export { useKeyboardInset } from './keyboard';
 export { Symbol } from './Symbol';
 export { Text, typeStyle } from './components/Text';
 export { Touchable, type TouchableProps } from './components/Touchable';
@@ -14,11 +16,14 @@ export { IconButton, type IconButtonProps, type IconButtonVariant } from './comp
 export { ButtonGroup, ConnectedButtonGroup, SegmentedButtons, type GroupOption } from './components/ButtonGroup';
 export { Fab, type FabColor } from './components/Fab';
 export { ListGroup, ListItem, type ListItemProps, type ListLeading } from './components/ListItem';
+export { QuickActions, type QuickAction } from './components/QuickActions';
+export { splitQuick } from './splitQuick';
 export { SectionHeader } from './components/SectionHeader';
 export { Card, type CardVariant } from './components/Card';
 export { Chip, type ChipKind } from './components/Chip';
 export { AppBarTitle, TopAppBar, useAppBarScroll, type AppBarAction } from './components/TopAppBar';
 export { SearchBar } from './components/SearchBar';
 export { NavigationBar, type NavigationItem } from './components/NavigationBar';
-export { BottomSheet, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, Slider, Switch, type DialogAction, type ModalBottomSheetRef } from './components/Compose';
+export { TextField, type TextFieldHandle, type TextFieldProps } from './components/TextField';
+export { BottomSheet, ChoiceDialog, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, MaterialShape, Slider, Switch, type ChoiceOption, type DialogAction, type MaterialShapeName, type ModalBottomSheetRef } from './components/Compose';
 export { DropdownMenu, MenuAnchor, MenuSheet, type MenuEntry } from './components/Menu';

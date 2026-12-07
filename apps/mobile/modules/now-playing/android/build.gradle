@@ -1,0 +1,18 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.squirmy.nowplaying'
+version = '1.0.0'
+
+android {
+  namespace 'com.squirmy.nowplaying'
+  // Keeps the React Native field PredictiveBackModule reaches by name through R8.
+  defaultConfig { consumerProguardFiles 'consumer-rules.pro' }
+}
+
+dependencies {
+  // OnBackPressedCallback with the predictive back gesture's progress (1.8+).
+  implementation 'androidx.activity:activity:1.10.1'
+}

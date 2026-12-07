@@ -470,6 +470,17 @@ describe('MseEngine', () => {
     audio.fire('playing')
     expect(engine.getStatus().state).toBe('playing')
   })
+
+  it('starts playing when play() is called while still loading paused', async () => {
+    served.set('/a', { frames: 1000, hold: true })
+    engine.load({ entryId: 'e1', url: '/a', startMs: 0, autoplay: false, gain: 1, media: media(1000) })
+    await flush()
+    expect(engine.getStatus().state).toBe('loading')
+    engine.play()
+    held.forEach(send => send())
+    await flush()
+    expect(engine.getStatus().state).toBe('playing')
+  })
 })
 
 describe('which browsers get MseEngine', () => {

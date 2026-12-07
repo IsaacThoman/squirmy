@@ -1,0 +1,155 @@
+import { MANUAL_QUEUE_TITLE, nextFromTitle, plural, previousFromTitle, queueBehind } from '@squirmy/client-core';
+import type { PlaybackContext, QueueEntry } from '@squirmy/contracts';
+import type { QueuePart } from './queueList';
+
+/**
+ * The Android queue page as one flat, virtualized list (`QueuePage.tsx`): what each item is,
+ * how tall it is, and the arithmetic its drag to reorder and swipe to remove run on the UI
+ * thread. Plain data, so tests read it.
+ */
+export type QueuePageItem =
+  | { kind: 'heading'; key: string; title: string; detail?: string; action?: 'clearHistory' | 'clearQueue' }
+  | { kind: 'autoplay'; key: 'autoplay'; on: boolean }
+  | { kind: 'toggles'; key: 'toggles' }
+  | { kind: 'empty'; key: 'empty'; autoplay: boolean }
+  | { kind: 'row'; key: string; part: QueuePart; entry: QueueEntry; index: number; total: number };
+
+export type QueuePageInput = {
+  queue: {
+    history: readonly QueueEntry[];
+    playedInCycle?: readonly QueueEntry[];
+    manual: readonly QueueEntry[];
+    queue: readonly QueueEntry[];
+    autoplayQueue: readonly QueueEntry[];
+  };
+  autoplay: boolean;
+  context: PlaybackContext | null | undefined;
+};
+
+const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', manual: 'm:', upNext: 'q:', autoplay: 'a:' };
+
+/** Parts whose rows move: reorder within their list, swipe away, Play next. */
+export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
+
+/**
+ * The page top to bottom: Listening history and Previous from (above, out of view at rest), the
+ * Shuffle / Repeat / Autoplay toggles (where the page rests: `home` is their index), Next in
+ * queue, Next from, or the empty state when nothing is up next, then Autoplay and its suggestions.
+ */
+export function queuePageItems({ queue, autoplay, context }: QueuePageInput): { items: QueuePageItem[]; home: number } {
+  const behind = queueBehind(queue.history, queue.playedInCycle ?? []);
+  const items: QueuePageItem[] = [];
+  const rows = (part: QueuePart, entries: readonly QueueEntry[]) => entries.forEach((entry, index) => {
+    items.push({ kind: 'row', key: rowPrefix[part] + entry.id, part, entry, index, total: entries.length });
+  });
+
+  if (behind.history.length) {
+    items.push({ kind: 'heading', key: 'heading:history', title: 'Listening history', action: 'clearHistory' });
+    rows('history', behind.history);
+  }
+  if (behind.previous.length) {
+    items.push({ kind: 'heading', key: 'heading:previous', title: previousFromTitle(context) });
+    rows('previous', behind.previous);
+  }
+  const home = items.length;
+  items.push({ kind: 'toggles', key: 'toggles' });
+
+  if (queue.manual.length) {
+    items.push({ kind: 'heading', key: 'heading:manual', title: MANUAL_QUEUE_TITLE, detail: plural(queue.manual.length, 'song'), action: 'clearQueue' });
+    rows('manual', queue.manual);
+  }
+  if (queue.queue.length) {
+    items.push({ kind: 'heading', key: 'heading:upNext', title: nextFromTitle(context), detail: plural(queue.queue.length, 'song') });
+    rows('upNext', queue.queue);
+  } else if (!queue.manual.length) {
+    items.push({ kind: 'empty', key: 'empty', autoplay });
+  }
+
+  items.push({ kind: 'autoplay', key: 'autoplay', on: autoplay });
+  if (autoplay) rows('autoplay', queue.autoplayQueue);
+  return { items, home };
+}
+
+export type QueueItemHeights = { row: number; heading: number; autoplay: number; toggles: number; empty: number };
+
+/**
+ * Every item's height in dp at a system font scale. The page sets these as the items' fixed
+ * heights, so the list's geometry (`getItemLayout`, where the page rests, where a dragged row
+ * lands) is exact rather than estimated. Lines grow with the font scale as Text's do.
+ */
+export function queueItemHeights(fontScale: number): QueueItemHeights {
+  const line = (height: number) => Math.ceil(height * fontScale);
+  return {
+    // A 48 dp cover beside bodyLarge (24) and bodyMedium (20) lines, 8 dp above and below: 64 dp, as the app's song rows.
+    row: Math.max(64, line(24) + line(20) + 16),
+    // titleMedium (24) beside a text button, 8 dp above.
+    heading: 8 + Math.max(40, line(24) + 8),
+    // titleMedium over a bodyMedium note.
+    autoplay: 12 + Math.max(48, line(24) + line(20) + 8),
+    // Three 40 dp toggle buttons with labelLarge (20), 8 dp above and below.
+    toggles: 16 + toggleHeight(fontScale),
+    // A 56 dp icon, titleMedium and three lines of bodyMedium.
+    empty: 24 + 56 + 12 + line(24) + 4 + line(60) + 24,
+  };
+}
+
+/** A toggle button's height: 40 dp, or its label's line and 8 dp either side at large text. */
+export function toggleHeight(fontScale: number): number {
+  return Math.max(40, Math.ceil(20 * fontScale) + 16);
+}
+
+export function queueItemHeight(item: QueuePageItem, heights: QueueItemHeights): number {
+  switch (item.kind) {
+    case 'row': return heights.row;
+    case 'heading': return heights.heading;
+    case 'autoplay': return heights.autoplay;
+    case 'toggles': return heights.toggles;
+    case 'empty': return heights.empty;
+  }
+}
+
+/** Where each item starts; the last value is where the list ends. */
+export function queueItemOffsets(items: readonly QueuePageItem[], heights: QueueItemHeights): number[] {
+  const offsets = [0];
+  for (const item of items) offsets.push(offsets[offsets.length - 1]! + queueItemHeight(item, heights));
+  return offsets;
+}
+
+/** The slot a dragged row is over: where it started plus the rows it has travelled, kept in its list. */
+export function queueDragTarget(from: number, travel: number, rowHeight: number, count: number): number {
+  'worklet';
+  return Math.max(0, Math.min(count - 1, from + Math.round(travel / rowHeight)));
+}
+
+/** How far a row swipes before letting go acts: a third of its width, at least 96 dp. */
+export function queueSwipeThreshold(width: number): number {
+  'worklet';
+  return Math.max(96, width * 0.33);
+}
+
+/**
+ * What letting go of a swiped row does. End to start (left) removes it, start to end (right)
+ * plays it next: past the threshold, or flung that way fast enough from 32 dp out.
+ */
+export function queueSwipeOutcome(x: number, velocityX: number, width: number): 'remove' | 'promote' | 'none' {
+  'worklet';
+  const threshold = queueSwipeThreshold(width);
+  const flung = Math.abs(velocityX) > 1000 && Math.abs(x) > 32 && Math.sign(velocityX) === Math.sign(x);
+  if (x <= -threshold || (flung && x < 0)) return 'remove';
+  if (x >= threshold || (flung && x > 0)) return 'promote';
+  return 'none';
+}
+
+/**
+ * How fast to scroll while a dragged row is held near the list's top or bottom edge, in dp per
+ * frame: up to 14, ramping in over the last 64 dp. Negative scrolls up.
+ */
+export function queueEdgeScroll(fingerY: number, top: number, height: number): number {
+  'worklet';
+  const edge = Math.min(64, height / 4);
+  const above = top + edge - fingerY;
+  if (above > 0) return -14 * Math.min(1, above / edge);
+  const below = fingerY - (top + height - edge);
+  if (below > 0) return 14 * Math.min(1, below / edge);
+  return 0;
+}

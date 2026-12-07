@@ -1,0 +1,85 @@
+import { useEffect } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
+import { motion, state, useM3Colors, withAlpha } from '../material';
+import { Icon } from '../ui';
+
+/**
+ * Android's play/pause: Material 3 Expressive's shape morph on a toggle. Paused, it is round
+ * and holds a play glyph; playing, it widens into a rounded square holding a pause glyph, on
+ * the fast spatial spring (which overshoots a little). Pressing squares it further. The glyphs
+ * cross-fade and turn on the effects spring. Everything moves on the UI thread.
+ *
+ * `size` "large" is Now Playing's (96 dp tall, in a 128 dp slot); "small" the mini-player's.
+ */
+export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false }: {
+  playing: boolean;
+  /** The song is loading: the glyph gives way to a spinner. The button still works. */
+  busy: boolean;
+  label: string;
+  onPress?: () => void;
+  size?: 'large' | 'small';
+  /** Shown but not ours to press (a listening session's host plays and pauses). */
+  dimmed?: boolean;
+}) {
+  const colors = useM3Colors();
+  const reduceMotion = useReducedMotion();
+  const spec = sizes[size];
+  const on = useSharedValue(playing ? 1 : 0);
+  const pressed = useSharedValue(0);
+  useEffect(() => {
+    on.value = reduceMotion ? (playing ? 1 : 0) : withSpring(playing ? 1 : 0, motion.spatial.fast);
+  }, [on, playing, reduceMotion]);
+
+  // Filled in both sizes and both themes: the one primary action wherever it is.
+  const container = colors.primary;
+  const content = colors.onPrimary;
+
+  const shape = useAnimatedStyle(() => {
+    const t = on.value;
+    const radius = spec.round + (spec.square - spec.round) * t;
+    return {
+      width: spec.height + (spec.wide - spec.height) * t,
+      borderRadius: Math.max(spec.pressed, radius - (radius - spec.pressed) * pressed.value),
+    };
+  });
+  const playGlyph = useAnimatedStyle(() => ({
+    opacity: 1 - Math.min(1, Math.max(0, on.value)),
+    transform: [{ rotate: `${on.value * 90}deg` }, { scale: 1 - 0.3 * Math.min(1, Math.max(0, on.value)) }],
+  }));
+  const pauseGlyph = useAnimatedStyle(() => ({
+    opacity: Math.min(1, Math.max(0, on.value)),
+    transform: [{ rotate: `${(on.value - 1) * 90}deg` }, { scale: 0.7 + 0.3 * Math.min(1, Math.max(0, on.value)) }],
+  }));
+
+  return <View style={[styles.slot, { width: spec.wide, height: spec.height }, dimmed && styles.dimmed]}>
+    <Animated.View style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy }}
+        onPress={onPress}
+        onPressIn={() => { pressed.value = withSpring(1, motion.effects.default); }}
+        onPressOut={() => { pressed.value = withSpring(0, motion.effects.default); }}
+        android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }}
+        style={styles.fill}>
+        {busy
+          ? <ActivityIndicator color={content} size={size === 'large' ? 'large' : 'small'} />
+          : <>
+            <Animated.View style={[styles.glyph, playGlyph]}><Icon name="play.fill" size={spec.icon} color={content} filled /></Animated.View>
+            <Animated.View style={[styles.glyph, pauseGlyph]}><Icon name="pause.fill" size={spec.icon} color={content} filled /></Animated.View>
+          </>}
+      </Pressable>
+    </Animated.View>
+  </View>;
+}
+
+const sizes = {
+  large: { height: 96, wide: 128, round: 48, square: 28, pressed: 16, icon: 40 },
+  small: { height: 44, wide: 56, round: 22, square: 14, pressed: 10, icon: 24 },
+} as const;
+
+const styles = StyleSheet.create({
+  slot: { alignItems: 'center', justifyContent: 'center' },
+  container: { overflow: 'hidden' },
+  fill: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  glyph: { position: 'absolute' },
+  dimmed: { opacity: 0.4 },
+});

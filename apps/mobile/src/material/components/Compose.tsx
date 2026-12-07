@@ -1,13 +1,18 @@
 import {
   AlertDialog,
+  Box,
   CircularProgressIndicator,
   CircularWavyProgressIndicator,
+  Column,
+  FlowRow,
   ContainedLoadingIndicator,
   Host,
   LinearProgressIndicator,
   LinearWavyProgressIndicator,
   LoadingIndicator as ComposeLoadingIndicator,
   ModalBottomSheet,
+  RadioButton,
+  Row,
   RNHostView,
   Slider as ComposeSlider,
   Switch as ComposeSwitch,
@@ -16,10 +21,14 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { useMemo, type ReactNode, type Ref } from 'react';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
+import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { sentenceCase } from '../../dialogButtons';
+import { materialSymbol } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
+import { withAlpha } from '../scheme';
 import { fonts } from '../tokens';
 
 /**
@@ -32,6 +41,28 @@ export function M3Host({ children, ...props }: Omit<HostProps, 'colorScheme' | '
   const { colors, dark } = useM3Scheme();
   const overrides = useMemo(() => ({ ...colors }) as HostProps['colorOverrides'], [colors]);
   return <Host {...props} colorScheme={dark ? 'dark' : 'light'} colorOverrides={overrides}>{children}</Host>;
+}
+
+export type MaterialShapeName = keyof typeof Shapes.Material;
+
+/**
+ * One of Expressive's `MaterialShapes` (a cookie, a clover, a burst…) filled with `color`, with
+ * React Native children centred on it: a hero's brand mark, an empty state's icon. Decoration,
+ * so a single one on a screen, never per row.
+ */
+export function MaterialShape({ name, size, color, children, style }: {
+  name: MaterialShapeName;
+  size: number;
+  color: string;
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return <View style={[styles.shape, { width: size, height: size }, style]}>
+    <M3Host style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Box modifiers={[sized(size, size), clip(Shapes.Material[name]), background(color)]} />
+    </M3Host>
+    {children}
+  </View>;
 }
 
 /**
@@ -140,45 +171,181 @@ export function CircularProgress({ progress, wavy = false, style }: { progress: 
 
 export type { ModalBottomSheetRef };
 
-export type DialogAction = { label: string; onPress: () => void };
+/** A dialog's button. `destructive` draws it in `error`, for an action that deletes or ends something. */
+export type DialogAction = { label: string; onPress: () => void; destructive?: boolean };
+
+const buttonText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20, fontWeight: '500' } as const;
+
+function DialogButton({ action }: { action: DialogAction }) {
+  const { colors } = useM3Scheme();
+  return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}>
+    <ComposeText style={buttonText}>{action.label}</ComposeText>
+  </TextButton>;
+}
 
 /**
- * Material's basic dialog (Compose `AlertDialog`): 28 dp corners on `surfaceContainerHigh`, a
- * headlineSmall title, bodyMedium text and text-button actions, with the platform's dialog
- * window (scrim, back to dismiss, TalkBack focus). For a decision that must interrupt, such as
- * a destructive confirmation; menus and choices go in a sheet. Render it while `visible`.
+ * Material's basic dialog (Compose `AlertDialog`): 28 dp corners on `surfaceContainerHigh`, an
+ * optional icon over a headlineSmall title (centred under an icon, as M3 has it), bodyMedium
+ * text and text-button actions at the end, with the platform's dialog window (scrim, back to
+ * dismiss, TalkBack focus). For a decision that must interrupt, such as a destructive
+ * confirmation; menus go in a sheet. Render it while `visible`.
+ *
+ * `dismiss` sits before `confirm`; `actions` (rare: a third choice) go between them. Back and a
+ * tap on the scrim call `onDismiss`, unless `dismissible` is false (a dialog that must be
+ * answered with one of its buttons).
  */
-export function Dialog({ visible, title, text, confirm, dismiss, onDismiss }: {
+export function Dialog({ visible, title, text, icon, confirm, dismiss, actions, onDismiss, dismissible = true }: {
   visible: boolean;
   title: string;
   text?: string;
+  /** An SF Symbol name, drawn as its Material Symbol in `secondary` above the title. */
+  icon?: string;
   confirm: DialogAction;
   dismiss?: DialogAction;
+  actions?: readonly DialogAction[];
   onDismiss: () => void;
+  dismissible?: boolean;
 }) {
   const { colors } = useM3Scheme();
   if (!visible) return null;
+  const buttons = [...dismiss ? [dismiss] : [], ...actions ?? [], confirm];
   return <M3Host style={styles.zero}>
-    <AlertDialog onDismissRequest={onDismiss} colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurfaceVariant }}>
+    <AlertDialog onDismissRequest={onDismiss}
+      properties={{ dismissOnBackPress: dismissible, dismissOnClickOutside: dismissible }}
+      colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurfaceVariant, iconContentColor: colors.secondary }}>
+      {icon ? <AlertDialog.Icon>
+        <ComposeText style={{ fontFamily: 'MaterialSymbolsRounded', fontSize: 24, lineHeight: 24 }}>{materialSymbol(icon)}</ComposeText>
+      </AlertDialog.Icon> : null}
       <AlertDialog.Title>
-        <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32 }}>{title}</ComposeText>
+        <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>
       </AlertDialog.Title>
       {text ? <AlertDialog.Text>
         <ComposeText style={{ fontFamily: fonts.text, fontSize: 14, lineHeight: 20 }}>{text}</ComposeText>
       </AlertDialog.Text> : null}
+      {/* All the buttons in the confirm slot, wrapping to a second line when they do not fit
+          (three buttons, a large font): Compose's own two slots hold one button each. */}
       <AlertDialog.ConfirmButton>
-        <TextButton onClick={confirm.onPress}>
-          <ComposeText style={{ fontFamily: fonts.text, fontSize: 14, fontWeight: '500' }}>{confirm.label}</ComposeText>
-        </TextButton>
+        <FlowRow horizontalArrangement={{ spacedBy: 8 }}>
+          {buttons.map(action => <DialogButton key={action.label} action={action} />)}
+        </FlowRow>
       </AlertDialog.ConfirmButton>
-      {dismiss ? <AlertDialog.DismissButton>
-        <TextButton onClick={dismiss.onPress}>
-          <ComposeText style={{ fontFamily: fonts.text, fontSize: 14, fontWeight: '500' }}>{dismiss.label}</ComposeText>
-        </TextButton>
-      </AlertDialog.DismissButton> : null}
     </AlertDialog>
   </M3Host>;
 }
+
+export type ChoiceOption<T extends string | number> = { value: T; label: string; description?: string };
+
+/**
+ * Material's single-choice dialog: a radio list (each row 56 dp, the whole row the target), the
+ * current value checked. Picking one applies it and closes the dialog, as Android's own settings
+ * do; Cancel closes it unchanged. For a setting with a handful of values (a quality, a limit).
+ * `stops`: for an ordered scale (a length of time), a slider with a stop at each value instead,
+ * the choice in large type above it, applied with OK. Labels are put in sentence case.
+ */
+export function ChoiceDialog<T extends string | number>({ visible, ...props }: ChoiceDialogProps<T> & { visible: boolean }) {
+  if (!visible) return null;
+  return props.stops ? <StopsDialog {...props} /> : <RadioDialog {...props} />;
+}
+
+type ChoiceDialogProps<T extends string | number> = {
+  title: string;
+  /** Under the title, above the choices: what the setting does. */
+  text?: string;
+  options: readonly ChoiceOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  onDismiss: () => void;
+  stops?: boolean;
+};
+
+const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32 } as const;
+const dialogText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20 } as const;
+
+function RadioDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {
+  const { colors } = useM3Scheme();
+  const pick = (next: T) => {
+    if (next !== value) haptics.segmentTick();
+    onDismiss();
+    if (next !== value) onChange(next);
+  };
+  return <M3Host style={styles.zero}>
+    <AlertDialog onDismissRequest={onDismiss}
+      colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurface }}>
+      <AlertDialog.Title>
+        <ComposeText style={dialogTitle}>{sentenceCase(title)}</ComposeText>
+      </AlertDialog.Title>
+      <AlertDialog.Text>
+        <Column modifiers={[selectableGroup(), verticalScroll()]}>
+          {text ? <ComposeText color={colors.onSurfaceVariant} style={dialogText}
+            modifiers={[padding(0, 0, 0, 8)]}>{sentenceCase(text)}</ComposeText> : null}
+          {options.map(option => <Row key={String(option.value)} verticalAlignment="center" horizontalArrangement={{ spacedBy: 16 }}
+            modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 56 }), clip(Shapes.RoundedCorner(12)),
+              selectable(option.value === value, () => pick(option.value), 'radioButton')]}>
+            <RadioButton selected={option.value === value}
+              colors={{ selectedColor: colors.primary, unselectedColor: colors.onSurfaceVariant }} />
+            <Column modifiers={[weight(1)]}>
+              <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 16, lineHeight: 24 }}>{sentenceCase(option.label)}</ComposeText>
+              {option.description ? <ComposeText color={colors.onSurfaceVariant}
+                style={dialogText}>{sentenceCase(option.description)}</ComposeText> : null}
+            </Column>
+          </Row>)}
+        </Column>
+      </AlertDialog.Text>
+      <AlertDialog.ConfirmButton>
+        <DialogButton action={{ label: 'Cancel', onPress: onDismiss }} />
+      </AlertDialog.ConfirmButton>
+    </AlertDialog>
+  </M3Host>;
+}
+
+function StopsDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {
+  const { colors } = useM3Scheme();
+  const [index, setIndex] = useState(() => Math.max(0, options.findIndex(option => option.value === value)));
+  const last = options.length - 1;
+  const apply = () => {
+    onDismiss();
+    if (options[index].value !== value) onChange(options[index].value);
+  };
+  return <M3Host style={styles.zero}>
+    <AlertDialog onDismissRequest={onDismiss}
+      colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurface }}>
+      <AlertDialog.Title>
+        <ComposeText style={dialogTitle}>{sentenceCase(title)}</ComposeText>
+      </AlertDialog.Title>
+      <AlertDialog.Text>
+        <Column modifiers={[verticalScroll()]}>
+          {text ? <ComposeText color={colors.onSurfaceVariant} style={dialogText}
+            modifiers={[padding(0, 0, 0, 16)]}>{sentenceCase(text)}</ComposeText> : null}
+          <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 32, lineHeight: 40, textAlign: 'center' }}
+            modifiers={[fillMaxWidth()]}>{sentenceCase(options[index].label)}</ComposeText>
+          <ComposeSlider value={index} min={0} max={last} steps={Math.max(0, last - 1)} modifiers={[fillMaxWidth(), padding(0, 8, 0, 0)]}
+            onValueChange={next => {
+              const step = Math.round(next);
+              if (step === index) return;
+              haptics.segmentTick();
+              setIndex(step);
+            }} />
+          <Row horizontalArrangement="spaceBetween" modifiers={[fillMaxWidth()]}>
+            <ComposeText color={colors.onSurfaceVariant} style={dialogText}>{sentenceCase(options[0].label)}</ComposeText>
+            <ComposeText color={colors.onSurfaceVariant} style={dialogText}>{sentenceCase(options[last].label)}</ComposeText>
+          </Row>
+        </Column>
+      </AlertDialog.Text>
+      <AlertDialog.ConfirmButton>
+        <FlowRow horizontalArrangement={{ spacedBy: 8 }}>
+          <DialogButton action={{ label: 'Cancel', onPress: onDismiss }} />
+          <DialogButton action={{ label: 'OK', onPress: apply }} />
+        </FlowRow>
+      </AlertDialog.ConfirmButton>
+    </AlertDialog>
+  </M3Host>;
+}
+
+/**
+ * How much a modal sheet's scrim dims what is under it. Material's 32 % barely shows over a pale
+ * page, and the sheet's surface is pale too; a darker scrim sets the sheet apart in both.
+ */
+const sheetScrim = { light: 0.4, dark: 0.5 } as const;
 
 /**
  * A modal bottom sheet: Compose's own (`surfaceContainerLow`, 28 dp top corners, the drag
@@ -194,10 +361,11 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
-  const { colors } = useM3Scheme();
+  const { colors, dark } = useM3Scheme();
   return <M3Host style={styles.zero}>
     <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!fullHeight}
-      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle>
+      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle
+      scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>
         <View>{children}</View>
       </RNHostView>
@@ -206,6 +374,7 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
 }
 
 const styles = StyleSheet.create({
+  shape: { alignItems: 'center', justifyContent: 'center' },
   fill: { flex: 1 },
   zero: { position: 'absolute', width: 0, height: 0 },
   switch: { width: 52, height: 32 },

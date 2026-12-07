@@ -1,0 +1,81 @@
+import { formatBytes, plural } from '@squirmy/client-core';
+import { useQuery } from '@tanstack/react-query';
+import Constants from 'expo-constants';
+import * as Haptics from 'expo-haptics';
+import { useIsFocused, useRouter } from 'expo-router';
+import { Platform } from 'react-native';
+import { closeSheet } from '../closeSheet';
+import { useUserSettings } from '../data/queries';
+import { showAlert } from '../dialog';
+import { useDownloadsSummary } from '../downloads/DownloadsProvider';
+import { deviceNoun } from '../thisDevice';
+import { appVersion } from './address';
+import { useAccount, useSignedInApi } from './AccountProvider';
+
+/**
+ * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
+ * so no transition event reaches this screen to say when it has.
+ */
+const dismissMs = 400;
+
+/** This app's version and build, for bug reports: `Squirmy for iOS 1.0.0 (12)`. */
+export function appLine(): string {
+  const build = Platform.OS === 'ios' ? Constants.platform?.ios?.buildNumber : null;
+  return `Squirmy for ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${appVersion(Constants.expoConfig?.version, build)}`.trim();
+}
+
+/** What the account sheet shows and does, on every platform: the accounts, downloads, and signing out. */
+export function useAccountSheet() {
+  const router = useRouter();
+  const { state, unsaved, accounts, signOut, addAccount, switchTo } = useAccount();
+  const downloads = useDownloadsSummary();
+  const kept = Boolean(downloads?.collections.length);
+  const others = accounts.filter(account => !account.current);
+  // The sheet closes first, and the account goes once it is off screen: otherwise the next
+  // screen appears beneath a sheet still showing this account while it slides away.
+  const leave = (perform: () => void) => () => {
+    closeSheet(router);
+    setTimeout(perform, dismissMs);
+  };
+  const confirmSignOut = () => {
+    if (state.status !== 'signedIn') return;
+    // Downloads belong to this account on this server and wait for its next sign-in; Storage removes them.
+    const message = kept && downloads
+      ? `You can sign back in at any time. The ${plural(downloads.count, 'song')} (${formatBytes(downloads.usedBytes)}) you downloaded stay on this ${deviceNoun()} for then; remove them in Settings, under Storage.`
+      : 'You can sign back in at any time.';
+    void Haptics.selectionAsync();
+    showAlert(`Sign out of ${state.server.name}?`, message, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign Out', style: 'destructive', onPress: leave(signOut) },
+    ]);
+  };
+  return {
+    router, state, unsaved, others, kept,
+    keptLine: downloads ? `${plural(downloads.count, 'song')} · ${formatBytes(downloads.usedBytes)}` : '',
+    close: () => closeSheet(router),
+    switchTo: (key: string) => leave(() => void switchTo(key)),
+    addAccount: leave(addAccount),
+    confirmSignOut,
+  };
+}
+
+/** Who else on the server is listening now, while the sheet is on screen, for people who share it. */
+export function useListeningNow() {
+  const api = useSignedInApi();
+  const { state } = useAccount();
+  const mobileSettings = useUserSettings();
+  const focused = useIsFocused();
+  const activity = useQuery({
+    queryKey: ['me', 'activity'],
+    queryFn: () => api!.userdata.activity(),
+    enabled: focused && !!api,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 15_000,
+  });
+  const allowExplicit = state.status === 'signedIn' && !state.user.explicitRestricted && mobileSettings.data?.allowExplicit !== false;
+  const items = focused && !activity.isError && activity.isFetchedAfterMount
+    ? activity.data?.items.filter(item => allowExplicit || !item.track.explicit)
+    : null;
+  return items ?? [];
+}

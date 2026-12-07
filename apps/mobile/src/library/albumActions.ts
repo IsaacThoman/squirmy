@@ -70,10 +70,10 @@ export function albumMixAvailable(album: AlbumDetail, viewer: Viewer | null | un
 export function playActions(plays: boolean, run: Pick<AlbumMenuRunners, 'play' | 'enqueue'>): RowAction[] {
   if (!plays) return [];
   return [
-    { title: 'Play', icon: 'play.fill', onPress: () => run.play(false) },
-    { title: 'Shuffle', icon: 'shuffle', onPress: () => run.play(true) },
-    { title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', onPress: () => run.enqueue('next') },
-    { title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', onPress: () => run.enqueue('last') },
+    { title: 'Play', icon: 'play.fill', onPress: () => run.play(false), quick: true },
+    { title: 'Shuffle', icon: 'shuffle', onPress: () => run.play(true), quick: true },
+    { title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', onPress: () => run.enqueue('next'), quick: true },
+    { title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', onPress: () => run.enqueue('last'), quick: true },
   ];
 }
 

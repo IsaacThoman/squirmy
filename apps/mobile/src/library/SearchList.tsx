@@ -1,13 +1,14 @@
 import { searchItemKey } from '@squirmy/client-core';
-import { memo, useCallback, useMemo } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
-import { ScrollEdge } from '../ScrollEdge';
-import { createThemedStyles } from '../theme';
+import { memo, useCallback, useEffect, useMemo } from 'react';
+import { StyleSheet, View } from 'react-native';
+import Animated, { useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { Button, Text, gutter, motion, shape, typeStyle, useM3Colors } from '../material';
+import { displayFontScale } from '../fontScale';
 import { CollectionRow } from './BrowseControls';
 import { sameRow, type SongListItems, type SongRowItem } from './rows';
-import { RecentHeading, resultCollection, resultCover, underSearchField, type CollectionResult, type SearchListProps } from './searchResults';
-import { CollectionCover, gutter, songRowLead } from './shared';
-import { useSongListItems } from './songListRows';
+import { resultCollection, type CollectionResult, type SearchListProps } from './searchResults';
+import { CollectionCover, songRowLead, tapFeedback } from './shared';
+import { rowCoverSize, useSongListItems } from './songListRows';
 
 export type { SearchListProps } from './searchResults';
 
@@ -21,23 +22,27 @@ const searchRowKey = (row: SearchRow) => row.key;
 /** What every result row draws with. One object while none of it changes, so rows that stay skip redrawing. */
 type ResultContext = Pick<SearchListProps, 'link' | 'collectionDim' | 'menuFor' | 'onSelect'> & {
   renderSong: SongListItems['renderItem'];
-  styles: ReturnType<typeof useStyles>;
+  /** The snippet's colour under a song: what in it matched. */
+  muted: string;
+  /** Behind a cover until it decodes, when it has no colour of its own. */
+  placeholder: string;
 };
 
 /** A result's own row: a song, with what in it matched, or an artist, album or playlist. */
 const ResultContent = memo(function ResultContent({ row, context }: { row: ResultRow; context: ResultContext }) {
-  const { styles } = context;
   if (row.kind === 'song') {
     return <View style={styles.songs}>
       {context.renderSong({ item: row.song })}
-      {row.snippet ? <Text numberOfLines={2} style={styles.searchMatchDetail}>{row.snippet}</Text> : null}
+      {row.snippet ? <Text variant="bodySmall" color={context.muted} numberOfLines={2} style={styles.searchMatchDetail}>{row.snippet}</Text> : null}
     </View>;
   }
   const item = context.collectionDim(resultCollection(row.item, context.link));
-  // The size of a song row's cover, so titles line up down the mixed list.
-  return <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href} preview={item.preview}
-    cover={<CollectionCover item={item} size={resultCover} radius={item.round ? resultCover / 2 : 8} />}
-    onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item)} />;
+  // Placed and sized as a song row (its cover, its gaps, its menu column), so titles and buttons line up down the mixed list.
+  return <View style={styles.songs}>
+    <CollectionRow title={item.title} subtitle={item.subtitle} size={rowCoverSize} dim={item.dim} href={item.href} preview={item.preview}
+      cover={<CollectionCover item={item} size={rowCoverSize} radius={item.round ? rowCoverSize / 2 : shape.small} background={context.placeholder} />}
+      onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item)} />
+  </View>;
 }, (a, b) => a.context === b.context && sameResult(a.row, b.row));
 
 function sameResult(a: ResultRow, b: ResultRow) {
@@ -59,10 +64,32 @@ const SearchResult = memo(function SearchResult({ stale, ...content }: { row: Re
   </View>;
 });
 
-/** Search's results, every kind mixed as the server ranks them, in a React Native list; on iOS a native list draws them (`SearchList.ios.tsx`). */
-export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset }: SearchListProps) {
-  const styles = useStyles();
+/** Recently viewed, over what was opened or played from Search lately, with Clear all at its end (under it at accessibility sizes). */
+function RecentHeading({ stacked, onClear }: { stacked: boolean; onClear: () => void }) {
+  return <View style={[styles.recentHeading, stacked && styles.recentHeadingStacked]}>
+    <Text variant="titleLargeEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={!stacked && styles.flex}>Recently viewed</Text>
+    <Button variant="text" label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => { tapFeedback(); onClear(); }} />
+  </View>;
+}
+
+/**
+ * Search's results on Android, every kind mixed as the server ranks them, in a React Native list
+ * whose position the header above follows (`scrollY`); on iOS a native list draws them
+ * (`SearchList.ios.tsx`). Rows pad themselves, so headers and the genre cards can reach the edges.
+ */
+export function SearchList({ shown, active, songs: songProps, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer, onEndReached, bottomInset, scrollY }: SearchListProps) {
+  const colors = useM3Colors();
+  const onScroll = useAnimatedScrollHandler(event => {
+    if (scrollY) scrollY.value = event.contentOffset.y;
+  });
   const songs = useSongListItems(songProps);
+  // Earlier results fade back while the next ones load, and the answer fades up over them: a
+  // Material effects spring on the UI thread rather than a jump.
+  const shade = useSharedValue(stale ? staleOpacity : 1);
+  useEffect(() => {
+    shade.value = withSpring(stale ? staleOpacity : 1, stale ? motion.effects.fast : motion.effects.default);
+  }, [shade, stale]);
+  const fade = useAnimatedStyle(() => ({ opacity: shade.value }));
   const rows = useMemo((): SearchRow[] => {
     const byTrack = new Map(songs.data.map(song => [song.track.id, song]));
     const results = shown.map((item): SearchRow => (item.type === 'track'
@@ -72,30 +99,34 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
     return [{ kind: 'heading', key: 'h:viewed' }, ...results];
   }, [active, shown, songs.data]);
   const renderSong = songs.renderItem;
-  const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, styles }),
-    [collectionDim, link, menuFor, onSelect, renderSong, styles]);
+  const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, muted: colors.onSurfaceVariant, placeholder: colors.surfaceContainerHighest }),
+    [collectionDim, colors.onSurfaceVariant, colors.surfaceContainerHighest, link, menuFor, onSelect, renderSong]);
   const renderRow = useCallback(({ item: row }: { item: SearchRow }) => row.kind === 'heading'
     ? <RecentHeading stacked={stackHeading} onClear={onClearRecents} />
     : <SearchResult row={row} stale={stale} context={context} />,
   [context, onClearRecents, stackHeading, stale]);
 
-  return <View style={styles.flex}><ScrollEdge solid={0} fade={underSearchField} />
-    <FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey} strictMode
-      keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-      onEndReached={onEndReached} onEndReachedThreshold={1.5}
-      extraData={stale} style={stale && styles.stale}
-      contentContainerStyle={[styles.searchBody, styles.belowSearchField, { paddingBottom: bottomInset }]}
-      showsVerticalScrollIndicator={false} ListHeaderComponent={header} ListFooterComponent={footer} /></View>;
+  return <Animated.FlatList data={rows} renderItem={renderRow} keyExtractor={searchRowKey} strictMode
+    onScroll={onScroll} scrollEventThrottle={16}
+    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+    onEndReached={onEndReached} onEndReachedThreshold={1.5}
+    extraData={stale} style={[styles.flex, fade]}
+    contentContainerStyle={[styles.belowSearchField, { paddingBottom: bottomInset }]}
+    showsVerticalScrollIndicator={false} ListHeaderComponent={header} ListFooterComponent={footer} />;
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
+const styles = StyleSheet.create({
   flex: { flex: 1 },
-  belowSearchField: { paddingTop: 12 },
-  searchBody: { paddingHorizontal: gutter },
-  // Under the title: past the row's lead, its cover and the space after it.
-  searchMatchDetail: { color: colors.muted, fontSize: 13, marginStart: songRowLead + resultCover + 12, marginBottom: 8 },
-  // Among rows on the gutter, a song row starts where song lists do (`songListInset`) and pads its
-  // cover back to the gutter, so covers, titles and separators line up; its menu ends on the gutter too, as theirs do.
-  songs: { marginStart: -songRowLead },
-  stale: { opacity: 0.6 },
-}));
+  belowSearchField: { paddingTop: 8 },
+  recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingStart: gutter, paddingEnd: 4, marginTop: 4 },
+  recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
+  // Under the title, in the text column: past the row's padding, its cover and the gap after it,
+  // tucked up into the row's own bottom padding.
+  searchMatchDetail: { ...typeStyle('bodySmall'), marginStart: 16 + rowCoverSize + 16, marginEnd: 16, marginTop: -6, marginBottom: 10 },
+  // A song row pads its cover in by `songRowLead`: it starts that far before the gutter, so covers
+  // and titles line up with the other results; its menu ends on the gutter, as their buttons do.
+  songs: { marginStart: gutter - songRowLead, marginEnd: gutter - songRowLead },
+});
+
+/** How far results that answer an earlier search fade while the next ones load. */
+const staleOpacity = 0.5;
