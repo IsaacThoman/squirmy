@@ -1707,10 +1707,11 @@ export async function syncBlocks(userId: string): Promise<void> {
 }
 
 /**
- * Re-evaluates queued entries of `entityId` on every loaded session of `userId` after their
- * album or track version pick changes: upcoming tracks missing the newly selected format move
- * to `preparing` so they prefetch in it, while preparing tracks already satisfied become ready.
- * Never interrupts a track that is currently playing.
+ * Re-evaluates entries of `entityId` on every loaded session of `userId` after their
+ * album or track version pick changes: tracks missing the newly selected format move
+ * to `preparing` so they fetch in it, while preparing tracks already satisfied become ready.
+ * Includes the current track so switching format while playing fetches and reloads it in
+ * the chosen format.
  */
 export async function syncVersionPick(userId: string, type: 'album' | 'track', entityId: string): Promise<void> {
   const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
@@ -1720,10 +1721,9 @@ export async function syncVersionPick(userId: string, type: 'album' | 'track', e
     for (const key of keys) {
       const record = recordOf(key)
       if (!record || following(record)) continue
-      const { current, manual, queue, autoplayQueue, playing } = record.session
-      const activeTrackId = playing ? current?.trackId ?? null : null
-      const matching = [...(current && !playing ? [current] : []), ...manual, ...queue, ...autoplayQueue]
-        .filter(entry => !entry.blocked && entry.trackId !== activeTrackId
+      const { current, manual, queue, autoplayQueue } = record.session
+      const matching = [...(current ? [current] : []), ...manual, ...queue, ...autoplayQueue]
+        .filter(entry => !entry.blocked
           && (type === 'album' ? entry.albumId === entityId : entry.trackId === entityId))
       if (!matching.length) continue
       const tracks = await lookupTracks([...new Set(matching.map(entry => entry.trackId))])
