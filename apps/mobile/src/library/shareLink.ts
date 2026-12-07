@@ -3,6 +3,7 @@ import type { ShareExpiry, ShareKind } from '@squirmy/contracts';
 import { Alert, Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
+import { requestShareLink } from './shareLinkRequest';
 
 /** What a public link is made for: an album, a playlist, or a song with the album it is shown from. */
 export type ShareLinkTarget = { kind: ShareKind; id: string; albumId?: string | null; title: string };
@@ -15,25 +16,41 @@ export const shareExpiryChoices: { label: string; expiresIn: ShareExpiry }[] = [
   { label: 'Until I revoke it', expiresIn: 'never' },
 ];
 
+export const shareLinkMessage = 'Anyone with the link can see it and listen, as this server allows, without an account. How long should it work?';
+
+/** Why a link could not be made, in a sentence. */
+export function shareLinkFailure(error: unknown): string {
+  return error instanceof ApiError && error.status !== 0 ? error.message : 'Check your connection and try again.';
+}
+
 /**
  * Share from a menu, as web's Share…: asks how long the link should work, makes it on the
  * server, then opens the share sheet with it. The link is shown only there; the server keeps
- * only its hash, and the web app's settings list and revoke it.
+ * only its hash, and the web app's settings list and revoke it. iOS asks in an alert; Android's
+ * alert keeps only three buttons, so it asks in a Material dialog (`ShareLinkDialogHost`),
+ * which shows a failure in place to try again.
  */
 export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget) {
+  const create = async (expiresIn: ShareExpiry) => {
+    const link = await api.share.create({ kind: target.kind, id: target.id, albumId: target.albumId ?? null, expiresIn });
+    return streamUrl(serverUrl, { url: link.url ?? '' });
+  };
+  if (Platform.OS === 'android') {
+    requestShareLink({ title: target.title, create });
+    return;
+  }
   const make = async (expiresIn: ShareExpiry) => {
     try {
-      const link = await api.share.create({ kind: target.kind, id: target.id, albumId: target.albumId ?? null, expiresIn });
-      const url = streamUrl(serverUrl, { url: link.url ?? '' });
-      // iOS shares the title beside the link; Android has only the message.
+      const url = await create(expiresIn);
+      // iOS shares the title beside the link; elsewhere there is only the message.
       await Share.share(Platform.OS === 'ios' ? { url, message: target.title } : { message: url });
     } catch (error) {
-      Alert.alert('Couldn’t make a share link', error instanceof ApiError && error.status !== 0 ? error.message : 'Check your connection and try again.');
+      Alert.alert('Couldn’t make a share link', shareLinkFailure(error));
     }
   };
   Alert.alert(
     `Share “${target.title}”`,
-    'Anyone with the link can see it and listen, as this server allows, without an account. How long should it work?',
+    shareLinkMessage,
     [...shareExpiryChoices.map(choice => ({ text: choice.label, onPress: () => void make(choice.expiresIn) })), { text: 'Cancel', style: 'cancel' as const }],
   );
 }

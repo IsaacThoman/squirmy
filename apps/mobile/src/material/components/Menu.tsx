@@ -61,18 +61,21 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
  * its anchor on the fast spatial spring and fades out. For short choices tied to a control: a
  * sort order, a filter, a ⋯ button in a toolbar. Longer menus and song menus use `MenuSheet`.
  */
-export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
+export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false }: {
   /** The view it opens from (a `ref` on the button's wrapping `View`, `collapsable={false}`). */
   anchor: RefObject<ViewType | null>;
   visible: boolean;
   onDismiss: () => void;
   entries: readonly MenuEntry[];
+  /** As wide as the anchor (an exposed dropdown field's menu) rather than 224 dp. */
+  matchAnchorWidth?: boolean;
 }) {
   const colors = useM3Colors();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const [frame, setFrame] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const shown = useSharedValue(0);
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
   useEffect(() => {
     if (!visible) {
       setFrame(null);
@@ -94,17 +97,27 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
     then?.();
   };
   if (!visible || !frame) return null;
-  const width = 224;
+  const width = matchAnchorWidth ? Math.max(112, Math.min(frame.width, window.width - gutter)) : 224;
   const below = frame.y + frame.height + 4;
-  const estimated = entries.length * 44 + 8;
-  const opensUp = below + estimated > window.height - insets.bottom - 48;
+  const estimated = entries.length * itemHeight + 8;
+  // Opens down when it fits, else up when it fits there; a list too long for either side (a
+  // rule's fields, decades) takes the roomier one and scrolls.
+  const roomBelow = window.height - insets.bottom - 8 - below;
+  const roomAbove = frame.y - 4 - insets.top - 8;
+  const opensUp = estimated > roomBelow && (estimated <= roomAbove || roomAbove > roomBelow);
+  const maxHeight = Math.max(itemHeight + 8, opensUp ? roomAbove : roomBelow);
+  const selectedIndex = entries.findIndex(entry => entry.selected);
   // Start-aligned with the anchor; end-aligned when that would run off the screen.
   const fitsStart = frame.x + width <= window.width - gutter / 2;
   const left = Math.max(gutter / 2, fitsStart ? frame.x : frame.x + frame.width - width);
   const position = opensUp ? { bottom: window.height - frame.y + 4 } : { top: below };
   return <Modal transparent visible animationType="none" onRequestClose={() => close()} statusBarTranslucent navigationBarTranslucent>
     <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Close menu" onPress={() => close()} />
-    <Animated.View style={[styles.menu, { left, width, backgroundColor: colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
+    <Animated.View style={[styles.menu, { left, width, maxHeight, backgroundColor: colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
+      <ScrollView bounces={false} contentContainerStyle={styles.menuItems} onContentSizeChange={(_, height) => {
+        // A long list opens scrolled to the current choice.
+        if (selectedIndex > 0 && height > maxHeight) list.current?.scrollTo({ y: Math.max(0, (selectedIndex + 0.5) * itemHeight - maxHeight / 2), animated: false });
+      }} ref={list}>
       {entries.map((entry, index) => {
         const tone = entry.destructive ? colors.error : entry.selected ? colors.onTertiaryContainer : colors.onSurface;
         return <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
@@ -116,6 +129,7 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
           {entry.selected ? <Icon name="checkmark" size={20} color={colors.onTertiaryContainer} /> : null}
         </Pressable>;
       })}
+      </ScrollView>
     </Animated.View>
   </Modal>;
 }
@@ -125,10 +139,13 @@ export function MenuAnchor({ anchorRef, children }: { anchorRef: RefObject<ViewT
   return <View ref={anchorRef} collapsable={false}>{children}</View>;
 }
 
+const itemHeight = 44;
+
 const styles = StyleSheet.create({
   header: { paddingHorizontal: 24, paddingBottom: 12, gap: 4 },
   rows: { paddingBottom: 8 },
-  menu: { position: 'absolute', borderRadius: shape.large, paddingVertical: 4, paddingHorizontal: 4, elevation: elevation.level2, overflow: 'hidden' },
-  item: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, overflow: 'hidden', borderRadius: shape.extraSmall },
+  menu: { position: 'absolute', borderRadius: shape.large, elevation: elevation.level2, overflow: 'hidden' },
+  menuItems: { paddingVertical: 4, paddingHorizontal: 4 },
+  item: { minHeight: itemHeight, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, overflow: 'hidden', borderRadius: shape.extraSmall },
   itemText: { flex: 1 },
 });

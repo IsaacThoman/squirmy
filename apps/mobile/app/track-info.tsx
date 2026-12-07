@@ -1,2 +1,1 @@
-export { TrackInfoSheet as default } from '../src/SessionSheets';
-export { SheetError as ErrorBoundary } from '../src/ScreenError';
+export { TrackInfoSheet as default, TrackSheetError as ErrorBoundary } from '../src/library/TrackSheets';

@@ -22,3 +22,4 @@ export { SearchBar } from './components/SearchBar';
 export { NavigationBar, type NavigationItem } from './components/NavigationBar';
 export { BottomSheet, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, Slider, Switch, type DialogAction, type ModalBottomSheetRef } from './components/Compose';
 export { DropdownMenu, MenuAnchor, MenuSheet, type MenuEntry } from './components/Menu';
+export { TextField } from './components/TextField';
