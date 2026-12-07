@@ -17,6 +17,22 @@ describe('sentenceCase', () => {
     expect(sentenceCase('Out')).toBe('Out');
     expect(sentenceCase('OK')).toBe('OK');
   });
+
+  it('writes settings choices in sentence case', () => {
+    expect(sentenceCase('Per Song')).toBe('Per song');
+    expect(sentenceCase('2 Seconds')).toBe('2 seconds');
+    expect(sentenceCase('Bass Boost')).toBe('Bass boost');
+    expect(sentenceCase('Late Night')).toBe('Late night');
+    expect(sentenceCase('Data Saver')).toBe('Data saver');
+    expect(sentenceCase('Share Listening Activity')).toBe('Share listening activity');
+  });
+
+  it('keeps the first word of each sentence and quoted names in a note', () => {
+    expect(sentenceCase('Fills out the bass. Late Night is quieter. Data Saver: Album Rules.'))
+      .toBe('Fills out the bass. Late night is quieter. Data saver: Album rules.');
+    expect(sentenceCase('Remove “Late Night Album” From This Download?')).toBe('Remove “Late Night Album” From This download?');
+    expect(sentenceCase('Delete “Night”?')).toBe('Delete “Night”?');
+  });
 });
 
 describe('dialogButtons', () => {

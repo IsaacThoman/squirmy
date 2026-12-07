@@ -22,8 +22,9 @@ import {
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
 import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
-import { useMemo, type ReactNode, type Ref } from 'react';
+import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { sentenceCase } from '../../dialogButtons';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
 import { fonts } from '../tokens';
@@ -236,9 +237,15 @@ export type ChoiceOption<T extends string | number> = { value: T; label: string;
  * Material's single-choice dialog: a radio list (each row 56 dp, the whole row the target), the
  * current value checked. Picking one applies it and closes the dialog, as Android's own settings
  * do; Cancel closes it unchanged. For a setting with a handful of values (a quality, a limit).
+ * `stops`: for an ordered scale (a length of time), a slider with a stop at each value instead,
+ * the choice in large type above it, applied with OK. Labels are put in sentence case.
  */
-export function ChoiceDialog<T extends string | number>({ visible, title, options, value, onChange, onDismiss, text }: {
-  visible: boolean;
+export function ChoiceDialog<T extends string | number>({ visible, ...props }: ChoiceDialogProps<T> & { visible: boolean }) {
+  if (!visible) return null;
+  return props.stops ? <StopsDialog {...props} /> : <RadioDialog {...props} />;
+}
+
+type ChoiceDialogProps<T extends string | number> = {
   title: string;
   /** Under the title, above the choices: what the setting does. */
   text?: string;
@@ -246,9 +253,14 @@ export function ChoiceDialog<T extends string | number>({ visible, title, option
   value: T;
   onChange: (value: T) => void;
   onDismiss: () => void;
-}) {
+  stops?: boolean;
+};
+
+const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32 } as const;
+const dialogText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20 } as const;
+
+function RadioDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {
   const { colors } = useM3Scheme();
-  if (!visible) return null;
   const pick = (next: T) => {
     if (next !== value) haptics.segmentTick();
     onDismiss();
@@ -258,27 +270,70 @@ export function ChoiceDialog<T extends string | number>({ visible, title, option
     <AlertDialog onDismissRequest={onDismiss}
       colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurface }}>
       <AlertDialog.Title>
-        <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32 }}>{title}</ComposeText>
+        <ComposeText style={dialogTitle}>{sentenceCase(title)}</ComposeText>
       </AlertDialog.Title>
       <AlertDialog.Text>
         <Column modifiers={[selectableGroup(), verticalScroll()]}>
-          {text ? <ComposeText color={colors.onSurfaceVariant} style={{ fontFamily: fonts.text, fontSize: 14, lineHeight: 20 }}
-            modifiers={[padding(0, 0, 0, 8)]}>{text}</ComposeText> : null}
+          {text ? <ComposeText color={colors.onSurfaceVariant} style={dialogText}
+            modifiers={[padding(0, 0, 0, 8)]}>{sentenceCase(text)}</ComposeText> : null}
           {options.map(option => <Row key={String(option.value)} verticalAlignment="center" horizontalArrangement={{ spacedBy: 16 }}
             modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 56 }), clip(Shapes.RoundedCorner(12)),
               selectable(option.value === value, () => pick(option.value), 'radioButton')]}>
             <RadioButton selected={option.value === value}
               colors={{ selectedColor: colors.primary, unselectedColor: colors.onSurfaceVariant }} />
             <Column modifiers={[weight(1)]}>
-              <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 16, lineHeight: 24 }}>{option.label}</ComposeText>
+              <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 16, lineHeight: 24 }}>{sentenceCase(option.label)}</ComposeText>
               {option.description ? <ComposeText color={colors.onSurfaceVariant}
-                style={{ fontFamily: fonts.text, fontSize: 14, lineHeight: 20 }}>{option.description}</ComposeText> : null}
+                style={dialogText}>{sentenceCase(option.description)}</ComposeText> : null}
             </Column>
           </Row>)}
         </Column>
       </AlertDialog.Text>
       <AlertDialog.ConfirmButton>
         <DialogButton action={{ label: 'Cancel', onPress: onDismiss }} />
+      </AlertDialog.ConfirmButton>
+    </AlertDialog>
+  </M3Host>;
+}
+
+function StopsDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {
+  const { colors } = useM3Scheme();
+  const [index, setIndex] = useState(() => Math.max(0, options.findIndex(option => option.value === value)));
+  const last = options.length - 1;
+  const apply = () => {
+    onDismiss();
+    if (options[index].value !== value) onChange(options[index].value);
+  };
+  return <M3Host style={styles.zero}>
+    <AlertDialog onDismissRequest={onDismiss}
+      colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurface }}>
+      <AlertDialog.Title>
+        <ComposeText style={dialogTitle}>{sentenceCase(title)}</ComposeText>
+      </AlertDialog.Title>
+      <AlertDialog.Text>
+        <Column modifiers={[verticalScroll()]}>
+          {text ? <ComposeText color={colors.onSurfaceVariant} style={dialogText}
+            modifiers={[padding(0, 0, 0, 16)]}>{sentenceCase(text)}</ComposeText> : null}
+          <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 32, lineHeight: 40, fontWeight: '600', textAlign: 'center' }}
+            modifiers={[fillMaxWidth()]}>{sentenceCase(options[index].label)}</ComposeText>
+          <ComposeSlider value={index} min={0} max={last} steps={Math.max(0, last - 1)} modifiers={[fillMaxWidth(), padding(0, 8, 0, 0)]}
+            onValueChange={next => {
+              const step = Math.round(next);
+              if (step === index) return;
+              haptics.segmentTick();
+              setIndex(step);
+            }} />
+          <Row horizontalArrangement="spaceBetween" modifiers={[fillMaxWidth()]}>
+            <ComposeText color={colors.onSurfaceVariant} style={dialogText}>{sentenceCase(options[0].label)}</ComposeText>
+            <ComposeText color={colors.onSurfaceVariant} style={dialogText}>{sentenceCase(options[last].label)}</ComposeText>
+          </Row>
+        </Column>
+      </AlertDialog.Text>
+      <AlertDialog.ConfirmButton>
+        <FlowRow horizontalArrangement={{ spacedBy: 8 }}>
+          <DialogButton action={{ label: 'Cancel', onPress: onDismiss }} />
+          <DialogButton action={{ label: 'OK', onPress: apply }} />
+        </FlowRow>
       </AlertDialog.ConfirmButton>
     </AlertDialog>
   </M3Host>;
