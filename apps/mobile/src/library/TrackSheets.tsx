@@ -1,5 +1,6 @@
 import { plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -335,7 +336,8 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
   const control = useSheetControl();
   const router = useRouter();
   const colors = useM3Colors();
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { songs, track, album } = useSongsToAdd(trackId, albumId);
   const { state } = useAccount();
   const userId = state.status === 'signedIn' ? state.user.id : null;
@@ -438,13 +440,15 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
     {album && songs?.length === 0 && <Note>The server doesn’t know this album’s songs yet.</Note>}
     {/* With the keyboard up the list is shorter, so the sheet still fits above it. */}
     <FlatList data={shown} keyExtractor={playlist => playlist.id} extraData={adding}
-      style={{ maxHeight: height * (searching ? 0.3 : 0.55) }} contentContainerStyle={styles.rows} keyboardShouldPersistTaps="handled"
+      // As wide as the sheet, so a long name wraps (two lines) and ends in an ellipsis inside it rather than running off its edge.
+      style={{ maxHeight: height * (searching ? 0.3 : 0.55), width }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}
+      keyboardShouldPersistTaps="handled"
       ListHeaderComponent={query ? undefined : <ListItem headline="New playlist" onPress={create} leading={{ node:
         <View style={[styles.newPlaylist, { backgroundColor: colors.primaryContainer }]}>
           <Icon name="plus" size={list.icon} color={colors.onPrimaryContainer} />
         </View> }} />}
       ListEmptyComponent={query ? <Note>No playlists match.</Note> : undefined}
-      renderItem={({ item: playlist }) => <ListItem headline={playlist.name} supporting={plural(playlist.trackCount, 'song')}
+      renderItem={({ item: playlist }) => <ListItem headline={playlist.name} headlineLines={2} supporting={plural(playlist.trackCount, 'song')}
         leading={{ node: <CollectionCover item={{ artworks: playlist.artworks }} size={list.image} radius={shape.small} /> }}
         trailing={adding === playlist.id ? <CircularProgress progress={null} /> : undefined}
         accessibilityHint={adding === playlist.id ? 'Adding' : undefined} onPress={() => add(playlist)} />} />
