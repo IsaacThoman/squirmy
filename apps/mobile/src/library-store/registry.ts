@@ -1,4 +1,5 @@
 import type { ChangePlan } from '@squirmy/client-core';
+import type { PlaybackContext } from '@squirmy/contracts';
 import type { QueryClient } from '@tanstack/react-query';
 
 /** What the data layer asks of the library store that keeps the same account as a query client. */
@@ -7,6 +8,8 @@ export type PatchTarget = {
   patch: (plan: ChangePlan) => void;
   /** Whether the store keeps the page under `key` current itself, so a reconnect need not fetch it. */
   covers: (key: readonly unknown[]) => boolean;
+  /** Optimistically bumps a library collection to the front of Recently played when playback starts here. */
+  markPlayed?: (context: PlaybackContext | null | undefined) => void;
 };
 
 const stores = new WeakMap<QueryClient, PatchTarget>();

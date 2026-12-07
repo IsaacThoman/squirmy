@@ -1,7 +1,7 @@
 import type { ChangePlan } from '@squirmy/client-core';
 import {
   LIKED_SONGS_ID, syncTrackKey,
-  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaylistDetail, type PlaylistSummary,
+  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaybackContext, type PlaylistDetail, type PlaylistSummary,
   type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
@@ -26,6 +26,19 @@ const emptyDirty = (): Dirty => ({ albums: new Set(), artists: new Set(), playli
 
 /** Likes newest first, as the server lists Liked Songs. */
 const newestFirst = (a: SyncLike, b: SyncLike) => (a.likedAt < b.likedAt ? 1 : a.likedAt > b.likedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** Playlists most recently updated first, matching the server's `playlistOrdering`. */
+const playlistUpdatedFirst = (a: PlaylistHead, b: PlaylistHead) =>
+  (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** The library collection id a playback context names, matching the server's `playedCollection`. */
+function playedCollectionId(context: PlaybackContext | null | undefined): string | null {
+  if (!context) return null;
+  if (context.type === 'liked') return LIKED_SONGS_ID;
+  if (!context.id) return null;
+  if (context.type !== 'album' && context.type !== 'playlist' && context.type !== 'artist' && context.type !== 'mix') return null;
+  return context.id;
+}
 
 const albumSummaryOf = (row: SyncAlbum): AlbumSummary => ({
   id: row.id, mbid: row.mbid, title: row.title, artistCredit: row.artistCredit, artists: row.artists, year: row.year, type: row.type,
@@ -351,6 +364,35 @@ export class LibraryIndex {
     return changed;
   }
 
+  /**
+   * Optimistically bumps a library collection to the front of `played` (after `pins`) when
+   * playback starts from it on this device. Keeps `library.hash` as the server's last-known
+   * hash and does not mark `dirty.state`, so the `/sync/changes` delta that follows reconciles
+   * authoritatively and persists it.
+   */
+  markPlayed(context: PlaybackContext | null | undefined, playedAtIso: string): boolean {
+    const library = this.library;
+    if (!library || !this.synced) return false;
+    const id = playedCollectionId(context);
+    if (!id) return false;
+    const played = library.order.played ?? [];
+    const index = played.indexOf(id);
+    if (index === -1) {
+      // Pinned items stay in `pins` in pin order; items outside the library are never added by play.
+      if (!library.pins.includes(id)) return false;
+      this.library = { ...library, playedAt: { ...library.playedAt, [id]: playedAtIso } };
+      return true;
+    }
+    if (index === 0) return false;
+    const nextPlayed = [id, ...played.slice(0, index), ...played.slice(index + 1)];
+    this.library = {
+      ...library,
+      order: { ...library.order, played: nextPlayed },
+      playedAt: { ...library.playedAt, [id]: playedAtIso },
+    };
+    return true;
+  }
+
   // Pages out.
 
   private compose<T>(key: string, from: readonly unknown[], make: () => T): T {
@@ -486,6 +528,45 @@ export class LibraryIndex {
     const item = make();
     this.rowItems.set(row, { playedAt, pinned, item });
     return item;
+  }
+
+  /** Visible playlists, newest updated first, as `GET /playlists` pages them. */
+  playlistSummaries(): readonly PlaylistSummary[] | undefined {
+    if (!this.loaded || !this.synced) return undefined;
+    const rows = [...this.playlists.values()].sort(playlistUpdatedFirst);
+    return this.compose('playlists', rows, () => rows.map(row => this.playlistSummary(row)));
+  }
+
+  /** Saved mixes, pinned then newest saved first, matching `GET /me/likes/mix`. */
+  mixSummaries(): readonly MixSummary[] | undefined {
+    const library = this.library;
+    if (!this.loaded || !this.synced || !library) return undefined;
+    const seen = new Set<string>();
+    const rows: SyncMix[] = [];
+    for (const id of [...library.pins, ...(library.order.recent ?? []), ...this.mixes.keys()]) {
+      if (seen.has(id)) continue;
+      const row = this.mixes.get(id);
+      if (!row) continue;
+      seen.add(id);
+      rows.push(row);
+    }
+    return this.compose('mixes', rows, () => rows.map(row => this.mixSummary(row)));
+  }
+
+  /** Cached per-row playlist and mix summaries so unchanged entries keep object identity. */
+  private readonly rowPlaylists = new WeakMap<PlaylistHead, PlaylistSummary>();
+  private readonly rowMixes = new WeakMap<SyncMix, MixSummary>();
+
+  private playlistSummary(row: PlaylistHead): PlaylistSummary {
+    let summary = this.rowPlaylists.get(row);
+    if (!summary) this.rowPlaylists.set(row, summary = playlistSummaryOf(row));
+    return summary;
+  }
+
+  private mixSummary(row: SyncMix): MixSummary {
+    let summary = this.rowMixes.get(row);
+    if (!summary) this.rowMixes.set(row, summary = mixSummaryOf(row));
+    return summary;
   }
 
   /** A library artist's summary, for the header of its page while the page loads. */
