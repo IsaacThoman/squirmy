@@ -31,10 +31,10 @@ const minWideColumns = 3;
 /** At accessibility text sizes a wide window's tiles are this much wider, so titles keep more of their words. */
 const largeTextWiden = 4 / 3;
 
-function gridColumns(width: number, fontScale: number, size: GridSize): number {
+function gridColumns(width: number, fontScale: number, size: GridSize, edge: number): number {
   if (width >= wideGridWidth) {
     const about = wideTileWidth[size] * (fontScale >= largeTextScale ? largeTextWiden : 1);
-    return Math.max(minWideColumns, Math.round((width - gutter * 2 + gridGap) / (about + gridGap)));
+    return Math.max(minWideColumns, Math.round((width - edge * 2 + gridGap) / (about + gridGap)));
   }
   // At accessibility text sizes a phone shows two, wider, so a title keeps more than its first
   // few letters, and at the largest sizes one.
@@ -42,10 +42,13 @@ function gridColumns(width: number, fontScale: number, size: GridSize): number {
   return size === 'large' || fontScale >= largeTextScale ? 2 : 3;
 }
 
-/** A grid's columns, and the width of tiles that fill the window between its gutters. A phone shows small as medium. */
-export function gridLayout(width: number, fontScale: number, size: GridSize): { columns: number; tileSize: number } {
-  const columns = gridColumns(width, fontScale, size);
-  return { columns, tileSize: Math.floor((width - gutter * 2 - (columns - 1) * gridGap) / columns) };
+/**
+ * A grid's columns, and the width of tiles that fill the window between its gutters (`edge`:
+ * the page's, or Material's 16 dp on Android). A phone shows small as medium.
+ */
+export function gridLayout(width: number, fontScale: number, size: GridSize, edge = gutter): { columns: number; tileSize: number } {
+  const columns = gridColumns(width, fontScale, size, edge);
+  return { columns, tileSize: Math.floor((width - edge * 2 - (columns - 1) * gridGap) / columns) };
 }
 
 /** How the Library shows its collections. `size` is kept while it is a list, for the grid it goes back to. */

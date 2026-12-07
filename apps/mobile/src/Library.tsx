@@ -16,6 +16,9 @@ import {
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
+import {
+  fabClearance, FilterChips, materialTabs, SearchViewHeader, TabAppBar, TabFab, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
+} from './library/MaterialTab';
 import { LibraryList, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
 import { emptyServer } from './library/libraryEmpty';
@@ -36,7 +39,7 @@ import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from '
 import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
-  albumCollection, artistCollection, EmptyState, gutter, largeTextScale, likedCollection, matches,
+  albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
   mixCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
@@ -167,20 +170,29 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const list = useRef<LibraryListHandle>(null);
   // Re-tapping Home goes back to its top, as the system's tabs do.
   useTabRetap(() => list.current?.scrollToTop(true));
+  // Android: Material's large top app bar, which follows the list's scroll on the UI thread.
+  const scrollY = useTabScroll();
+  const states = <>
+    {!home.data && <QueryState query={home} what="your music" />}
+    {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
+      action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
+  </>;
 
   return <View style={styles.page}>
-    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu}
-      top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
+    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} scrollY={scrollY}
+      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : rowTop - top} bottomInset={bottomInset} header={materialTabs ? <>
+      <TabTitle title="Listen now" />
+      {states}
+    </> : <>
       {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
         title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
           style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </TitleRow>
-      {!home.data && <QueryState query={home} what="your music" />}
-      {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
-        action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
+      {states}
     </>} />
+    {materialTabs && <TabAppBar title="Listen now" scrollY={scrollY} account={onOpenAccount} />}
   </View>;
 }
 
@@ -189,6 +201,8 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 const libraryCategories = ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'] as const;
 type LibraryCategory = typeof libraryCategories[number];
 const librarySections = [{ options: libraryCategories }];
+/** Android's filter chips: every category but Library, which is none of them chosen. */
+const libraryChips: readonly ChipGroup<LibraryCategory>[] = [{ options: libraryCategories.filter(category => category !== 'Library') }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
 
 /** Where the Library's Songs play from. */
@@ -231,7 +245,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const folders = usePlaylistFolders(playlistScope);
   const currentFolder = folders.data?.find(folder => folder.id === folderId);
   const sort = sortOptions[sortName];
-  const { columns, tileSize } = gridLayout(width, fontScale, view.size);
+  const { columns, tileSize } = gridLayout(width, fontScale, view.size, tabGutter);
+  const scrollY = useTabScroll();
   const libraryItems = useLibraryItems(sort, !server);
   const serverAlbums = useServerAlbums(server && sort !== 'played' ? sort : serverSort(serverDefaultSort), server);
   const songSort = sortOptions[songSortName];
@@ -328,7 +343,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
 
-  const title = server ? 'On this server' : currentFolder?.name ?? category;
+  // Android's chips say what is shown; its title stays the Library's.
+  const title = server ? 'On this server' : currentFolder?.name ?? (materialTabs ? 'Library' : category);
   const scrollToTop = () => list.current?.scrollToTop(false);
   const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
@@ -354,11 +370,61 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     },
   };
 
+  // What says why there is nothing to show, or that it is loading.
+  const states = <>
+    {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
+    {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
+    {mixScope && !query && active.data && empty
+      && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
+    {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
+      && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
+        description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
+    {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
+    {query && active.data && empty && !loadMore && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
+      description="Try another search." />}
+  </>;
+  const folderRows = <>
+    {currentFolder && <View style={styles.sortRow}>
+      <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
+    </View>}
+    {playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
+      <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
+        onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
+    {showSearch && <View style={styles.librarySearch}>
+      <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
+    </View>}
+  </>;
+  /* Matches from the server come best first, whatever the sort. */
+  const sortControl = !playlistScope && !mixScope && !searching && (showSongs
+    ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
+    : server
+    ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
+    : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />);
+  const viewControl = !showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
+    onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />;
+  const newPlaylistShown = !offline && !server;
+
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} songs={songList} showSongHeading={!showSongs}
-      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined}
-      top={top} contentTop={contentTop} bottomInset={bottomInset} onOpen={onOpen}
-      header={<>
+      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
+      top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset + (materialTabs && newPlaylistShown ? fabClearance : 0)} onOpen={onOpen}
+      header={materialTabs ? <>
+        {/* The title and chips reach the screen's edges; the list pads its rows. */}
+        <View style={styles.bleed}>
+          <TabTitle title={title} />
+          {!server && <FilterChips groups={libraryChips} value={category === 'Library' ? null : category} onChange={next => {
+            setCategory(next ?? 'Library');
+            setFolderId(null);
+            scrollToTop();
+          }} />}
+        </View>
+        <View style={styles.materialFolders}>{folderRows}</View>
+        <View style={styles.sortRow}>
+          {sortControl}
+          <View style={styles.libraryActions}>{viewControl}</View>
+        </View>
+        {states}
+      </> : <>
         <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} style={styles.libraryHeader} title={server
           ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
           : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} value={category} onChange={next => {
@@ -370,51 +436,34 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
           {!searchInTabBar && <BrowseButton glass {...searchButton} />}
         </TitleRow>
-        {currentFolder && <View style={styles.sortRow}>
-          <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
-        </View>}
-        {playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
-          <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
-            onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
-        {showSearch && <View style={styles.librarySearch}>
-          <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
-        </View>}
+        {folderRows}
         <View style={styles.sortRow}>
-          {/* Matches from the server come best first, whatever the sort. */}
-          {!playlistScope && !mixScope && !searching && (showSongs
-            ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
-            : server
-            ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
-            : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />)}
+          {sortControl}
           <View style={styles.libraryActions}>
-            {!offline && !server && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
-            {!showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
-              onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />}
+            {newPlaylistShown && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
+            {viewControl}
           </View>
         </View>
-        {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
-        {mixScope && !query && active.data && empty
-          && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
-        {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
-          && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
-            description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
-        {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
-        {query && active.data && empty && !loadMore && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
-          description="Try another search." />}
+        {states}
       </>}
       footer={<>
-        {(!playlistScope && !mixScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <ActivityIndicator style={styles.more} />}
+        {(!playlistScope && !mixScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <BusyIndicator style={styles.more} />}
         {loadMore && !library.isFetchingNextPage && (library.isFetchNextPageError || (category !== 'Library' && !showSongs)) && <View style={styles.sortRow}>
           <BrowseButton label={library.isFetchNextPageError ? 'Try again' : 'Load more'}
             title={library.isFetchNextPageError ? 'Try again' : 'Load more'} onPress={library.loadMore} />
         </View>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
+    {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
       {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
     </View>}
+    {materialTabs && <TabAppBar title={title} scrollY={scrollY} onBack={onBack} actions={[
+      ...onOpenDownloads && !server ? [{ icon: 'arrow.down.circle', label: 'Downloads', onPress: onOpenDownloads }] : [],
+      // The field opens at the top of the list.
+      { icon: searchButton.icon, label: searchButton.label, onPress: () => { if (!showSearch) scrollToTop(); searchButton.onPress(); } },
+    ]} />}
+    {materialTabs && newPlaylistShown && <TabFab icon="plus" label="New playlist" onPress={newPlaylist} scrollY={scrollY} />}
   </View>;
 }
 
@@ -424,6 +473,8 @@ const searchSections = [
   { title: 'Words in songs', options: ['lyrics', 'credits'] as const },
 ];
 const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything' : searchFilterLabels[filter];
+/** Android's scope chips: the kinds of thing, then the words in songs under their heading. Everything is none chosen. */
+const searchChips: readonly ChipGroup<SearchFilter>[] = searchSections.map(section => ({ ...section, options: section.options.filter(option => option !== 'all') }));
 const recentItems = 10;
 
 /**
@@ -435,7 +486,7 @@ function RetryNote({ message, retrying, onRetry }: { message: string; retrying: 
   const styles = useStyles();
   return <View style={styles.retryNote}>
     <Text style={styles.retryNoteText}>{message}</Text>
-    {retrying ? <ActivityIndicator style={styles.retryBusy} color={colors.muted} accessibilityLabel="Trying again" />
+    {retrying ? <BusyIndicator style={styles.retryBusy} color={colors.muted} accessibilityLabel="Trying again" />
       : <BrowseButton label="Try again" title="Try again" onPress={() => { tapFeedback(); onRetry(); }} />}
   </View>;
 }
@@ -473,7 +524,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const genreColumns = fontScale >= largeTextScale ? 1 : 2;
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
-  const genreWidth = Math.floor((width - gutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
+  const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
   const { offline } = useRealtime();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
@@ -482,6 +533,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const likeFailures = useLikeFailures();
 
   useTabRetap(() => searchInput.current?.focus());
+  // Android: the search view is open (Material's search bar expands into it on focus).
+  const [searchView, setSearchView] = useState(false);
+  const scrollY = useTabScroll();
 
   // The server answers nothing under two characters; keep what was searched before until a search can find something.
   const term = query.trim();
@@ -553,18 +607,18 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const header = active ? <>
     {noticeText ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}
       action={noticeText.retry ? { title: 'Try again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } } : undefined} />
-      : notice === 'searching' ? <View style={styles.searching}><ActivityIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
+      : notice === 'searching' ? <View style={styles.searching}><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
         : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
   </> : undefined;
   const footer = active ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
-    : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
+    : end === 'loading' ? <BusyIndicator style={styles.more} color={colors.muted} /> : undefined)
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
     : genreNames.length === 0 ? shown.length ? undefined : genres.data
       ? <EmptyState icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />
       : <QueryState query={genres} what="genres" />
-    : <View style={styles.searchGenres}>
-      <SectionTitle title="Browse by genre" />
-      <View style={styles.genres}>
+    : <View style={materialTabs ? styles.materialGenres : styles.searchGenres}>
+      {materialTabs ? <TabSection title="Browse by genre" /> : <SectionTitle title="Browse by genre" />}
+      <View style={materialTabs ? styles.materialGenreGrid : styles.genres}>
         <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
           const artwork = genreCovers[index]?.artwork;
           return {
@@ -575,15 +629,33 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       </View>
     </View>;
 
+  const searchList = <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
+    stale={list.stale} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
+    onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />;
+
+  if (materialTabs) {
+    return <View style={styles.page}>
+      <SearchViewHeader title="Search" value={query} onChangeText={setQuery} placeholder={searchPlaceholders[filter]} scrollY={scrollY}
+        active={searchView || query.length > 0} busy={active && list.pending && !offline} inputRef={searchInput}
+        onActiveChange={open => {
+          setSearchView(open);
+          // Closing the search view starts the next search from everything again.
+          if (!open) setFilter('all');
+        }}>
+        <FilterChips groups={searchChips} value={filter === 'all' ? null : filter} label={filter => searchFilterLabels[filter]}
+          onChange={next => setFilter(next ?? 'all')} />
+      </SearchViewHeader>
+      {searchList}
+    </View>;
+  }
+
   return <View style={[styles.page, { paddingTop: rowTop }]}>
     <TitleRow titleRoom={titleRoom} title={<TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds"
       sections={searchSections} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />}>
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
     </TitleRow>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
-    <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
-      stale={list.stale} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer}
-      onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />
+    {searchList}
   </View>;
 }
 
@@ -612,4 +684,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   searchHeader: { marginHorizontal: gutter, marginTop: 13 },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
+  // Android's (`materialTabs`).
+  bleed: { marginHorizontal: -tabGutter },
+  materialFolders: { marginTop: 8 },
+  materialGenres: { marginTop: 8 },
+  materialGenreGrid: { paddingHorizontal: tabGutter, paddingTop: 4 },
 }));
