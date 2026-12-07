@@ -26,6 +26,7 @@ import { ownedRecordings } from './catalog.js'
 import { busyWaitSeconds, ProviderCallError, resolveItems } from './client.js'
 import { currentMisses, expireMisses, recordMisses } from './misses.js'
 import { activeProviders, noteProviderError, supportsDolbyAtmos, type ActiveProvider } from './providers.js'
+import { offerMatchesTier } from './tiers.js'
 
 export { MISS_TTL_MS, recordMisses } from './misses.js'
 /** A positive resolve counts for coverage this long. */
@@ -341,7 +342,9 @@ async function freshOffers(providerId: string, recordingId: string, targetTier?:
   const [row] = await cachedOffers([providerId], [recordingId], FRESH_OFFER_MS)
   if (!row) return null
   const offers = usableOffers(row.offers)
-  if (targetTier) return offers.length === row.offers.length ? offers : null
+  if (targetTier) {
+    return offers.length === row.offers.length && offers.some((offer) => offerMatchesTier(offer, targetTier)) ? offers : null
+  }
   return offers.length ? offers : null
 }
 

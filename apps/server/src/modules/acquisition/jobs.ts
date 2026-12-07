@@ -328,12 +328,16 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
  *   can supply it so waiting sessions never hang in `preparing`.
  */
 async function settleTierFallback(row: JobRow, recordingIds: readonly string[], cause: EntryFailure) {
-  const existing = await ownedRecordings(recordingIds, null)
-  const ready = recordingIds.filter((id) => existing.has(id))
+  const targetTier = requestedTier(row)
+  const stillFetchingTier = targetTier ? await stillWorking(recordingIds, targetTier, row.id) : new Set<string>()
+  const unresolved = recordingIds.filter((id) => !stillFetchingTier.has(id))
+  if (unresolved.length === 0) return
+  const existing = await ownedRecordings(unresolved, null)
+  const ready = unresolved.filter((id) => existing.has(id))
   if (ready.length > 0) await announceOutcome({ ready })
-  const missing = recordingIds.filter((id) => !existing.has(id))
+  const missing = unresolved.filter((id) => !existing.has(id))
   if (missing.length === 0) return
-  const working = await stillWorking(missing, null)
+  const working = await stillWorking(missing, null, row.id)
   for (const id of missing) {
     if (working.has(id)) continue
     if (!row.requestedBy) {
@@ -393,7 +397,13 @@ export async function requestTrack(
  * playing tracks twice. Fails like `requestTrack`; a member who reaches the job limit part
  * way through keeps the jobs already made.
  */
-export async function requestAlbum(userId: string, albumId: string, origin: AcquisitionOrigin = 'library', targetTier: AudioTier | null = null): Promise<JobRow[]> {
+export async function requestAlbum(
+  userId: string,
+  albumId: string,
+  origin: AcquisitionOrigin = 'library',
+  targetTier: AudioTier | null = null,
+  options: { excludeJobId?: string } = {},
+): Promise<JobRow[]> {
   const target = await resolveOne('albums', albumId)
   const found = target ? await albumWithTracks(target, targetTier) : null
   if (!found) throw notFound('No such album', 'album_not_found')
@@ -402,7 +412,7 @@ export async function requestAlbum(userId: string, albumId: string, origin: Acqu
   const requester = await checkRequest(userId)
   const [existing] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.idempotencyKey, `album:${found.album.id}${tierSuffix(targetTier)}`))
   if (existing) return [await promote(existing, origin)]
-  const inFlight = await stillWorking(unowned, targetTier)
+  const inFlight = await stillWorking(unowned, targetTier, options.excludeJobId)
   const missing = unowned.filter((id) => !inFlight.has(id))
   if (missing.length === 0) {
     return db.select().from(acquisitionJobs).where(and(isNull(acquisitionJobs.completedAt), jobMatchesTier(targetTier), sql`${acquisitionJobs.recordingIds} && ${uuidArray(unowned)}`))
@@ -552,8 +562,29 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
       return
     }
     if ('reason' in choice) {
-      if (job.recordingId === null) await fetchTracksInstead(job, choice.reason)
-      else await finishJob(jobId, { status: 'failed', error: choice.reason, outage: choice.outage, cause: choice.cause })
+      if (job.recordingId === null) {
+        await fetchTracksInstead(job, choice.reason)
+      } else {
+        // When a playback/prefetch per-recording tier resolve had no matching offer, try an
+        // album-level job if an album-capable provider supports that tier (some providers only
+        // offer Atmos or specific tiers at album scope) before falling back to an existing file.
+        if (targetTier && job.albumId && job.requestedBy && !choice.outage && (job.origin === 'play' || job.origin === 'prefetch')) {
+          const since = new Date(Date.now() - 10 * 60_000)
+          const [recentAlbum] = await db.execute<{ ok: boolean }>(sql`
+            select true as ok from acquisition_jobs
+            where album_id = ${job.albumId} and recording_id is null and ${jobTier('acquisition_jobs')} = ${targetTier}
+              and (completed_at is null or completed_at > ${since.toISOString()})
+            limit 1`)
+          if (!recentAlbum?.ok) {
+            const albumCapable = (await candidates(providers, job.recordingIds, targetTier))
+              .some((candidate) => candidate.capabilities.kinds.includes('album'))
+            if (albumCapable) {
+              await requestAlbum(job.requestedBy, job.albumId, job.origin, targetTier, { excludeJobId: job.id }).catch(() => {})
+            }
+          }
+        }
+        await finishJob(jobId, { status: 'failed', error: choice.reason, outage: choice.outage, cause: choice.cause })
+      }
       return
     }
     ;({ provider, offer } = choice)
@@ -727,7 +758,13 @@ async function fetchTracksInstead(job: JobRow, reason: string) {
   if (!ended) return
   const targetTier = requestedTier(job)
   const owned = await ownedRecordings(job.recordingIds, targetTier)
-  for (const recordingId of job.recordingIds.filter((id) => !owned.has(id))) {
+  const recentlyFailed = targetTier
+    ? new Set((await db.execute<{ id: string }>(sql`
+      select distinct recording_id as id from acquisition_jobs
+      where recording_id = any(${uuidArray(job.recordingIds)}) and ${jobTier('acquisition_jobs')} = ${targetTier}
+        and status in ('failed', 'rejected') and completed_at > ${new Date(Date.now() - 10 * 60_000).toISOString()}`)).map((row) => row.id))
+    : new Set<string>()
+  for (const recordingId of job.recordingIds.filter((id) => !owned.has(id) && !recentlyFailed.has(id))) {
     try {
       await requestTrack(job.requestedBy, recordingId, job.albumId, job.origin, undefined, targetTier)
     } catch (error) {
@@ -836,23 +873,55 @@ export async function finishDelivery(jobId: string) {
           : 'The delivered files are not what was asked for'
         await finishJob(jobId, { status: 'failed', error, missed: job.recordingIds })
       } else {
+        // Place files on the requested album before announcing ready so `selectFile` sees the
+        // new format on that album immediately instead of falling back to an older copy.
+        await placeLate(job)
         const error = unmatched.length > 0 ? `${unmatched.length} of ${job.recordingIds.length} tracks were not in the delivery` : null
         await finishJob(jobId, { status: 'completed', error, ready, missed: unmatched })
-        await placeLate(job)
       }
       await discardUnrequested(job).catch(report)
       return
     }
     const early = (await verifyDelivery(job, { early: true })).filter((id) => !announced.has(id))
     if (early.length > 0) {
-      for (const id of early) announced.add(id)
-      await announceOutcome({ ready: early })
-      await announceAvailability(early)
+      // When adding a format alongside existing files on the album (or fetching an explicit tier),
+      // place the delivered files on the album before announcing ready so `selectFile` immediately
+      // picks the new format instead of falling back to an older file on that album. Multi-file
+      // deliveries defer placement until the import finishes, so wait for `completed` there too.
+      const needsPlacement = Boolean(job.albumId && (requestedTier(job) || await hasCompetingAlbumFile(job, early)))
+      let readyNow = true
+      if (needsPlacement) {
+        if ((done.counts?.audioFiles ?? 0) !== 1) {
+          readyNow = false
+        } else {
+          const outcome = await placeDelivery(job, { early: true, seen }).catch((error) => {
+            report(error)
+            return { placed: [], deferred: [] }
+          })
+          if (outcome.deferred.length > 0) readyNow = false
+        }
+      }
+      if (readyNow) {
+        for (const id of early) announced.add(id)
+        await announceOutcome({ ready: early })
+        await announceAvailability(early)
+      }
     }
     // After the announcement: placing may wait a few seconds for the album's track list.
     await placeDelivery(job, { early: true, seen }).catch(report)
     await sleep(timing.pollMs)
   }
+}
+
+async function hasCompetingAlbumFile(job: JobRow, recordingIds: readonly string[]): Promise<boolean> {
+  if (!job.albumId || recordingIds.length === 0) return false
+  const [row] = await db.execute<{ ok: boolean }>(sql`
+    select true as ok from media_files
+    where album_id = ${job.albumId} and missing_since is null
+      and recording_id = any(${uuidArray(recordingIds)})
+      and (${job.importId}::uuid is null or import_id is distinct from ${job.importId})
+    limit 1`)
+  return Boolean(row?.ok)
 }
 
 /**
