@@ -2,7 +2,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { contrast } from './contrast';
-import { coverSwatches, pageMesh, readableUnder, seedColor, tileColor } from './coverPalette';
+import { coverSwatches, meshAccents, pageMesh, readableUnder, seedColor, tileColor } from './coverPalette';
 import { artworkSeed, schemeFromSeed } from './scheme';
 
 type Paint = (x: number, y: number) => [number, number, number];
@@ -27,6 +27,10 @@ const paleFruit = cover((x, y) => ((x - 0.4) ** 2 + (y - 0.55) ** 2 < 0.06 ? [24
 /** Black, with a small lime mark: Concrete Gospel's. */
 const blackWithLime = cover((x, y) => (Math.abs(x - 0.5) < 0.1 && Math.abs(y - 0.5) < 0.1 ? [200, 250, 50] : [12, 12, 12]));
 const grey = cover(() => [128, 128, 128]);
+/** A pale sepia map: beige paper with a few brown lines, the long-title album's cover. */
+const sepia = cover((x, y) => (Math.abs(Math.sin(x * 20 + y * 7)) < 0.08 ? [150, 120, 90] : [222, 212, 190]));
+/** Black with a lime mark and a lilac speck: the explicit album's lime and lilac. */
+const limeAndLilac = cover((x, y) => (Math.abs(x - 0.5) < 0.12 && Math.abs(y - 0.4) < 0.12 ? [200, 250, 50] : x > 0.75 && y > 0.75 ? [170, 140, 230] : [14, 14, 14]));
 
 describe('cover colours', () => {
   it('picks the colour that covers the cover, not its most vivid speck', () => {
@@ -83,6 +87,37 @@ describe('cover colours', () => {
         expect(contrast('#FFFFFF', tile)).toBeGreaterThanOrEqual(4.5);
         if (thumbhash !== grey) expect(hct(tile).chroma).toBeGreaterThan(30);
       }
+    }
+  });
+
+  it('gives a low-chroma cover an accent that reads as a control, not a disabled grey', () => {
+    const seed = artworkSeed({ thumbhash: sepia, color: null })!;
+    for (const dark of [false, true]) expect(hct(schemeFromSeed(seed, dark, 'content').primary).chroma).toBeGreaterThan(30);
+  });
+
+  it('keeps the page a quiet surface and lets the cover’s colours glow on it', () => {
+    for (const thumbhash of [nightSky, paleFruit, sepia]) {
+      for (const dark of [false, true]) {
+        const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, dark, 'content');
+        const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, dark, readableUnder(scheme));
+        // Material's surfaces are near-neutral: never a full-chroma slab (Night Drive's electric blue in dark).
+        expect(hct(mesh.top).chroma).toBeLessThanOrEqual(dark ? 21 : 15);
+        expect(hct(mesh.bottom).chroma).toBeLessThanOrEqual(dark ? 16 : 12);
+        // The glows carry the colour, more of it than the surface.
+        expect(Math.max(hct(mesh.start).chroma, hct(mesh.end).chroma)).toBeGreaterThan(hct(mesh.top).chroma + 8);
+      }
+    }
+  });
+
+  it('glows in colours that sit together, never a cover’s near-complement', () => {
+    const all = coverSwatches(limeAndLilac);
+    // The cover has both colours…
+    expect(all.some(swatch => swatch.hue > 260 && swatch.hue < 320 && swatch.chroma >= 6)).toBe(true);
+    const accents = meshAccents(all);
+    const lime = accents[0]!;
+    for (const other of accents.slice(1)) {
+      const d = Math.abs(other.hue - lime.hue) % 360;
+      expect(Math.min(d, 360 - d)).toBeLessThanOrEqual(150);
     }
   });
 });

@@ -4,7 +4,7 @@ import { GestureDetector, useCompetingGestures, usePanGesture, useTapGesture } f
 import Animated, { useAnimatedProps, useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { WavyBar } from '../../modules/now-playing';
-import { haptics, useM3Colors } from '../material';
+import { haptics, useM3Colors, withAlpha } from '../material';
 import { clockPosition, type Clock } from './clock';
 
 const AnimatedWavyBar = WavyBar && Animated.createAnimatedComponent(WavyBar);
@@ -131,7 +131,7 @@ export function WavyScrubber({ clock, running, playing, label, valueText, access
         if (actionName === 'decrement') onChange(Math.max(0, now() - accessibilityStep));
       }}>
       {AnimatedWavyBar && <AnimatedWavyBar pointerEvents="none" style={styles.bar} clock={clock} running={running} playing={playing}
-        tint={colors.primary} trackTint={colors.secondaryContainer} animatedProps={barProps} />}
+        tint={colors.primary} trackTint={withAlpha(colors.onSurfaceVariant, 0.32)} animatedProps={barProps} />}
     </View>
   </GestureDetector>;
 }
