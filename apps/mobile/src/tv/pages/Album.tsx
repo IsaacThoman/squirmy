@@ -83,7 +83,7 @@ export function AlbumPage({ id }: { id: string }) {
   if (!data) return <QueryPageState query={album} what="this album" />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
-  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer);
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
   const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context, prepare });
   const playable = tracks.some(canPlay);
   const awaiting = album.isPlaceholderData || lookingUp;

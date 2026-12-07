@@ -1,5 +1,5 @@
 import { ApiError, artworkUrl, canFetch, streamUrl, type Viewer } from '@squirmy/client-core';
-import type { AlbumDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, DolbyAtmosMode, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
@@ -9,7 +9,7 @@ import { accountItem } from '../data/accountStorage';
 import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
-import { playbackRequest } from '../player/engine';
+import { playbackRequest, supportedCodecs } from '../player/engine';
 import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { downloadIndex, downloadUsageAsync } from './database';
@@ -133,6 +133,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       options: {
         quality: settings?.downloadQuality ?? 'original', wifiOnly: settings?.downloadOnWifiOnly ?? true, capBytes: savedLimit(capItem.read()), canFetch: fetches, viewer,
       },
+      codecs: supportedCodecs,
     });
     // Read off the JavaScript thread; until the index is read there are no downloads, and
     // playback waits for it (`ready`).
@@ -154,6 +155,17 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (settings) manager?.setOptions({ quality: settings.downloadQuality, wifiOnly: settings.downloadOnWifiOnly });
   }, [manager, settings?.downloadQuality, settings?.downloadOnWifiOnly]);
+
+  // Changing Dolby Atmos can change which file the server chooses for downloaded tracks.
+  useEffect(() => {
+    if (!manager || !account || !settings) return;
+    const next = settings.dolbyAtmos ?? 'off';
+    const item = accountItem<DolbyAtmosMode>('dolbyAtmosDownloads', account);
+    const previous = item.read();
+    if (previous === next) return;
+    item.write(next);
+    if (previous !== null || next === 'auto') manager.recheck();
+  }, [account, manager, settings?.dolbyAtmos]);
 
   useEffect(() => {
     manager?.setOptions({ canFetch: fetches, viewer });
