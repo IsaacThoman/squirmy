@@ -413,14 +413,17 @@ const QueueToggles = memo(function QueueToggles({ height }: { height: number }) 
   return <View style={[styles.toggles, { height }]}>
     <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button}
       onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
-    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
+    {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
+    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
       onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
     <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button}
       onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
   </View>;
 });
 
-function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label: string; on: boolean; height: number; onPress: () => void }) {
+function ModeToggle({ icon, label, accessibilityLabel = label, on, height, onPress }: {
+  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; onPress: () => void;
+}) {
   const colors = useM3Colors();
   const tone = buttonColors(colors, 'filled', on ? 'on' : 'off');
   return <Touchable
@@ -432,7 +435,7 @@ function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label:
     selected={on}
     selectedRadius={buttonSizes.s.square}
     accessibilityRole="switch"
-    accessibilityLabel={label}
+    accessibilityLabel={accessibilityLabel}
     accessibilityState={{ checked: on }}
     hitSlop={height < 48 ? { top: (48 - height) / 2, bottom: (48 - height) / 2 } : undefined}
     style={styles.toggle}
