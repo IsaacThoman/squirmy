@@ -8,7 +8,7 @@ import { Keyboard, Pressable, ScrollView, StyleSheet, View, type NativeScrollEve
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRatingsEnabled } from '../data/queries';
 import {
-  Button, ButtonGroup, Card, DropdownMenu, IconButton, MenuAnchor, SectionHeader, SegmentedButtons, Switch, Text, TextField,
+  Button, ButtonGroup, Card, ConnectedButtonGroup, DropdownMenu, IconButton, MenuAnchor, SectionHeader, Switch, Text, TextField,
   gutter, haptics, shape, state, useM3Colors, withAlpha, type GroupOption,
 } from '../material';
 import { Icon } from '../ui';
@@ -95,12 +95,12 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
 
 type Editor = ReturnType<typeof useSmartPlaylistEditor>;
 
-/** All or any, as segmented buttons with their label above. */
+/** All or any, as Expressive's connected button group (it replaces segmented buttons) with its label above. */
 function MatchChoice({ value, onChange }: { value: 'all' | 'any'; onChange: (value: 'all' | 'any') => void }) {
   const colors = useM3Colors();
   return <View style={styles.match}>
     <Text variant="labelLarge" color={colors.onSurfaceVariant}>Match</Text>
-    <SegmentedButtons fill accessibilityLabel="Match" options={matchChoices} value={value} onChange={onChange} />
+    <ConnectedButtonGroup fill accessibilityLabel="Match" options={matchChoices} value={value} onChange={onChange} />
   </View>;
 }
 
@@ -108,7 +108,7 @@ function MatchChoice({ value, onChange }: { value: 'all' | 'any'; onChange: (val
 function GroupCard({ group, number, ratings, editor }: { group: DraftGroup; number: number; ratings: boolean; editor: Editor }) {
   const colors = useM3Colors();
   return <Card style={{ backgroundColor: colors.surfaceContainerHigh }} contentStyle={styles.card}>
-    <Text variant="titleMedium" accessibilityRole="header">{`Rule ${number}: a group`}</Text>
+    <Text variant="titleMediumEmphasized" accessibilityRole="header">{`Rule ${number}: a group`}</Text>
     <MatchChoice value={group.match} onChange={match => editor.changeRule(group.key, () => ({ ...group, match }))} />
     {group.conditions.map((condition, index) => <RuleCard key={condition.key} title={`Rule ${number}.${index + 1}`} condition={condition}
       ratings={ratings} notch={colors.surfaceContainerHighest} unfinished={editor.unfinished.has(condition.key)}

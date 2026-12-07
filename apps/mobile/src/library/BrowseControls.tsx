@@ -8,7 +8,7 @@ import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { isAccessibilitySize } from '../fontScale';
 import {
-  Button, DropdownMenu, IconButton, SearchBar, Text, haptics, shape, state, useArtworkScheme, useM3Colors, withAlpha, type MenuEntry,
+  Button, DropdownMenu, IconButton, SearchBar, Text, haptics, listPressDelay, shape, state, useArtworkScheme, useM3Colors, withAlpha, type MenuEntry,
 } from '../material';
 import { collectionLabel } from './collectionLabel';
 import { libraryViewLabels, type GridSize, type LibraryViewOption } from './gridLayout';
@@ -26,7 +26,8 @@ export type SearchFieldProps = {
   inputRef?: Ref<SearchHandle>;
 };
 
-export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; onPress: () => void };
+/** `tonal` (Android): a labelled tonal button, for a page's main way to make something (New playlist). */
+export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; tonal?: boolean; onPress: () => void };
 export type FilterProps<T extends string> = { options: readonly T[]; value: T; onChange: (option: T) => void };
 /** `sizes`: the grid sizes the window offers (`gridSizesFor`). */
 export type LibraryViewMenuProps = { sizes: readonly GridSize[]; value: LibraryViewOption; onChange: (option: LibraryViewOption) => void };
@@ -90,9 +91,9 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
  * A text button (with `title`), or a standard icon button. "See all ›" is the text alone, as
  * Material's text buttons go without a trailing chevron.
  */
-export function BrowseButton({ label, icon, title, onPress }: BrowseButtonProps) {
+export function BrowseButton({ label, icon, title, tonal, onPress }: BrowseButtonProps) {
   if (title) {
-    return <Button variant="text" label={title} accessibilityLabel={label} icon={icon === 'chevron.right' ? undefined : icon} onPress={onPress} />;
+    return <Button variant={tonal ? 'tonal' : 'text'} label={title} accessibilityLabel={label} icon={icon === 'chevron.right' ? undefined : icon} onPress={onPress} />;
   }
   return <IconButton icon={icon ?? 'ellipsis'} accessibilityLabel={label} onPress={onPress} />;
 }
@@ -194,7 +195,7 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
   const menu = useActionMenu(title, actions);
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
-    disabled={disabled} accessibilityState={{ busy, disabled }}
+    disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
     {({ pressed }) => <View style={pressed && styles.tilePressed}>
@@ -219,24 +220,29 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
 }
 
 /**
- * A list row: the cover, the title in bodyLarge over the subtitle, and the menu's button (or a
- * chevron) at the end. The list draws any separators, as it does between song rows.
+ * A list row, laid out as a song row is (`songListRows.tsx`) so the two line up in one list
+ * (search results, a library list with songs): the cover 16 dp in, the title (bodyLarge,
+ * emphasized) over the subtitle 16 dp after it, and the menu's button (or a chevron) in the
+ * same 44 dp column at the end. No separators, as between song rows.
  */
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
-    onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu}
+    onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={styles.collectionRow}>
     <ZoomSource radius={coverRadius(cover, size, radii.tile)} style={dim && styles.dim}>{cover}</ZoomSource>
-    <View style={styles.flex}>
-      <Text variant="bodyLarge" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={1}>{title}</Text>
+    <View style={styles.rowText}>
+      <Text variant="bodyLargeEmphasized" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={1}>{title}</Text>
       <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
     </View>
     {menu
-      ? <IconButton icon="ellipsis" accessibilityLabel={`More options for ${title}`} onPress={menu} />
-      : <Icon name="chevron.right" size={20} color={colors.onSurfaceVariant} />}
+      ? <Pressable onPress={menu} accessibilityRole="button" accessibilityLabel={`More options for ${title}`}
+        android_ripple={{ color: withAlpha(colors.onSurfaceVariant, 0.12), borderless: true, radius: 20 }} style={styles.rowMenu}>
+        <Icon name="ellipsis.vertical" size={24} color={colors.onSurfaceVariant} />
+      </Pressable>
+      : <View style={styles.rowMenu}><Icon name="chevron.right" size={20} color={colors.onSurfaceVariant} /></View>}
     {sheet}
   </Pressable>;
 }
@@ -282,8 +288,10 @@ const styles = StyleSheet.create({
   tilePressed: { transform: [{ scale: 0.97 }] },
   tileText: { paddingTop: 8, paddingBottom: 4, gap: 2 },
   pinnedLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  // The song row's gap between cover and title, so the two line up in a mixed list (search results).
-  collectionRow: { minHeight: 64, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  // The song row's geometry (`songListRows.tsx`), so the two line up in a mixed list (search results).
+  collectionRow: { minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4, gap: 16 },
+  rowText: { flex: 1, justifyContent: 'center', paddingVertical: 8 },
+  rowMenu: { width: 44, height: 48, alignItems: 'center', justifyContent: 'center' },
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   genre: { borderRadius: shape.large, overflow: 'hidden' },

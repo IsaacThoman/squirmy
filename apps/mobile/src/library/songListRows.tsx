@@ -8,7 +8,7 @@ import { useRealtime } from '../data/realtime';
 import { useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { DownloadMarkIcon } from '../downloads/DownloadMarkIcon';
 import { trackMark, unavailableReason } from '../downloads/model';
-import { haptics, LoadingIndicator, motion, shape, type as typeScale, useM3Colors, withAlpha, type M3Colors } from '../material';
+import { haptics, listPressDelay, LoadingIndicator, motion, shape, type as typeScale, useM3Colors, withAlpha, type M3Colors } from '../material';
 import { PlayingBars } from '../native/PlayingBars';
 import { useCurrentElsewhere, useCurrentTrackState, usePlaybackActions, useTrackLoading } from '../playback';
 import { STILL_LOADING_LABEL } from '../player/loading';
@@ -126,7 +126,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       </View>}
     </View>;
   const row = <Pressable onPress={playable ? onPlay : item.opens ? () => handlers.unavailable(index) : onMenu}
-    onLongPress={() => { haptics.longPress(); onMenu(); }} delayLongPress={400}
+    onLongPress={() => { haptics.longPress(); onMenu(); }} delayLongPress={400} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, 0.12), foreground: true }}
     accessibilityRole="button" accessibilityLabel={label} accessibilityActions={a11yActions}
     onAccessibilityAction={event => {
@@ -255,7 +255,7 @@ const styles = StyleSheet.create({
   faded: { opacity: unavailableOpacity },
   text: { flex: 1, justifyContent: 'center', paddingVertical: 8 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  title: { ...typeScale.bodyLarge, flexShrink: 1 },
+  title: { ...typeScale.bodyLargeEmphasized, flexShrink: 1 },
   credit: { ...typeScale.bodyMedium },
   explicit: { width: 16, height: 16, borderRadius: shape.extraSmall, alignItems: 'center', justifyContent: 'center' },
   explicitText: { ...typeScale.labelSmallEmphasized, fontSize: 10, lineHeight: 12, letterSpacing: 0 },

@@ -21,7 +21,7 @@ export default function LyricsEmpty({ lyrics, track }: { lyrics: ReturnType<type
         <Icon name={empty.icon} size={32} color={colors.onSecondaryContainer} />
       </View>
       <View style={styles.words}>
-        <Text variant="titleMedium" color={colors.onSurfaceVariant} style={styles.centred}>{empty.title}</Text>
+        <Text variant="titleLargeEmphasized" style={styles.centred}>{empty.title}</Text>
         {empty.detail && <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.centred}>{empty.detail}</Text>}
       </View>
       {empty.retry && <Button variant="tonal" icon="arrow.clockwise" label="Try again" onPress={() => { void lyrics.refetch(); }} />}

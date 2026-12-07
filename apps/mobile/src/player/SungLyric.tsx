@@ -1,5 +1,5 @@
 import type { LyricWord } from '@squirmy/contracts';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { displayFontScale } from '../fontScale';
@@ -7,7 +7,8 @@ import { shape, state, useM3Colors, withAlpha } from '../material';
 import { useIsPlaying, useWordsStarted } from '../playback';
 import type { LyricButtonProps } from './Controls';
 import { wordFadeMs, wordLightsUp } from './lyricsMotion';
-import { comingWordAlpha, lyricText } from './lyricText';
+import { keepTogether, keepWordsTogether } from './lyricBreaks';
+import { comingWordAlpha, lyricBreakStrategy, lyricText } from './lyricText';
 
 /** Which words are lit, and how long the newest takes to light up (0: it is lit already). */
 type Lighting = { count: number; fadeMs: number };
@@ -46,19 +47,22 @@ export function SungLyricButton({ words, live = true, endMs, line, active, onPre
   // Under a fading word, the dim text it lights up from.
   const litBelow = fading ? current.count - 1 : current.count;
 
+  // Joined where the phrase runs on, so it never breaks mid-phrase (`keepWordsTogether`).
+  const texts = useMemo(() => keepWordsTogether(words.map(word => word.text)), [words]);
   const content = <>
     <View>
-      <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.line, { color: lit }]}>
-        {words.map((word, index) => <Text key={index} style={{ color: index < litBelow ? lit : coming }}>{word.text}</Text>)}
+      <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy} style={[lyricText.line, { color: lit }]}>
+        {texts.map((text, index) => <Text key={index} style={{ color: index < litBelow ? lit : coming }}>{text}</Text>)}
       </Text>
       {fading && <Animated.Text key={current.count} maxFontSizeMultiplier={displayFontScale} accessible={false}
-        importantForAccessibility="no-hide-descendants"
+        importantForAccessibility="no-hide-descendants" textBreakStrategy={lyricBreakStrategy}
         entering={FadeIn.duration(current.fadeMs).easing(Easing.out(Easing.quad)).reduceMotion(ReduceMotion.Never)}
         style={[lyricText.line, styles.overlay, { color: hidden }]}>
-        {words.map((word, index) => <Text key={index} style={{ color: index === current.count - 1 ? lit : hidden }}>{word.text}</Text>)}
+        {words.map((_, index) => <Text key={index} style={{ color: index === current.count - 1 ? lit : hidden }}>{texts[index]}</Text>)}
       </Animated.Text>}
     </View>
-    {translation ? <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{translation}</Text> : null}
+    {translation ? <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy}
+      style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{keepTogether(translation)}</Text> : null}
   </>;
   if (!onPress) return <View style={lyricText.row} accessible accessibilityLabel={line}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={translation ? `${line}\n${translation}` : line} accessibilityHint="Seek to this line"

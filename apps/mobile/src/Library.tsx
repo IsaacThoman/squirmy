@@ -430,8 +430,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         <View style={styles.sortRow}>
           {sortControl}
           <View style={styles.libraryActions}>
-            {/* Where playlists are listed, beside the view (as on iOS): a FAB here covered the grid's covers and rows' buttons. */}
-            {newPlaylistShown && (category === 'Library' || playlistScope) && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
+            {/* Where playlists are listed, beside the view (as on iOS), labelled: a FAB here covered the grid's covers and rows' buttons. */}
+            {newPlaylistShown && (category === 'Library' || playlistScope) && <BrowseButton label="New playlist" title="New playlist" icon="plus" tonal onPress={newPlaylist} />}
             {/* Nothing to arrange in an empty list of mixes. */}
             {!(mixScope && empty) && viewControl}
           </View>

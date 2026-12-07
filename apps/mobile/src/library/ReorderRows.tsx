@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
   row: { height: rowHeight, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4, gap: 16, borderRadius: shape.medium },
   remove: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1 },
-  title: { ...typeScale.bodyLarge },
+  title: { ...typeScale.bodyLargeEmphasized },
   credit: { ...typeScale.bodyMedium },
   handle: { width: 48, height: 56, alignItems: 'center', justifyContent: 'center', marginLeft: -8 },
 });
