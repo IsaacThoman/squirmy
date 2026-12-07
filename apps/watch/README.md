@@ -181,7 +181,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift` (the last two b
 | `SQUIRMY_FREE_BYTES=<bytes>` | the free space the watch reports (Downloads' storage bar, the room a download needs), for showing the low-space warning |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
 | `SQUIRMY_ALWAYS_ON=1` | draws Now Playing as Always On does |
-| `SQUIRMY_LOST_OUTPUT=<name>` or `<name>\|<kind>` | Now Playing shows that device (a TV unless a `DeviceKind` follows) as disconnected, with Try again and Play here |
+| `SQUIRMY_LOST_OUTPUT=<name>`, `<name>\|<kind>` or `<name>\|<kind>\|reconnecting` | Now Playing shows that device (a TV unless a `DeviceKind` follows) as disconnected, with Try again and Play here, or as reconnecting |
 | `SQUIRMY_SLOW_TOASTS=1` | toasts stay four times as long, for tests that measure or screenshot one |
 
 With `simctl`, prefix them with `SIMCTL_CHILD_`. With XCUITest, set them in `launchEnvironment`.
@@ -264,6 +264,12 @@ New playlist), Download / Remove download / Cancel download, Start radio, Simila
 share link), Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu at once and answer with a
 toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondary lines take the cover's palette.
 
+A long menu keeps its first screen short: items marked `rare` (Up next on Now Playing; Start radio, Similar songs, a
+sleep timer not yet running, Share and Block song on a song; Pin, Similar songs and Share on an album) move behind a
+**More** row, which pushes `SheetStep.more(subject)` with the rest (`MenuBuilder.items(for:on: .more)`). It nests only
+when there are at least two rare items and more than `MenuBuilder.firstScreenLimit` (8) in all. Continue from here
+stays first. In UI tests, `app.openMenuMore()` and `app.rareMenuItem(id)` (`UITests/MenuHelpers.swift`) reach them.
+
 ### Components
 
 | Component | Use |
@@ -328,7 +334,7 @@ never make clients of their own.
 
 | Property | Meaning |
 |---|---|
-| `phase` | `.launching`, `.signedOut`, `.ready` |
+| `phase` | `.launching`, `.signedOut`, `.ready`; with a saved account the app reads its saved session and songs before the first frame and starts `.ready` on the cached root, connecting behind it (no launch screen) |
 | `account`, `user` | who is signed in: server, username, display name, role; `user` once `/auth/me` answers |
 | `connection`, `isOffline` | `.online`, `.connecting`, `.offline`; offline still browses the cache and plays downloads |
 | `signIn` | the sign-in screen's state (below) |
@@ -467,8 +473,11 @@ commands applied.
 - `app.playsHere`, or `app.remoteDevice` (a `DeviceInfo`: `name`, `kind`). Use `deviceKindSymbol(kind)` and
   `deviceKindLabel(kind)`.
 - `app.disconnectedOutput` holds the last remote output lost during the current song, including after the server's
-  grace period. When present, Now Playing can say “<name> disconnected” and offer **Play here**
+  grace period. While `reconnecting` (the server's 20 s grace, plus a little, unless it ends sooner) Now Playing and
+  Devices say “Reconnecting…” with a spinner; after it, Now Playing says “<name> disconnected” and offers **Play here**
   (`await app.playHereAfterDisconnect()`) or **Try again** (`await app.retryDisconnectedOutput()`).
+- `handoffFailureMessage(reason, device:)` (`Features/Devices/HandoffFailure.swift`) is the one wording of a refused or
+  failed handoff, used by Devices and by Now Playing's lost device.
   Both return `SessionMoveResult`. Starting a new song or getting a confirmed output clears the notice.
 - The device picker uses `DeviceIdentity.localName` for **This Watch** and shows the current song and cover for each
   output that has one. Task cancellation sends `session:handoffCancel` while the receiver is preparing.
@@ -625,12 +634,17 @@ changes. A widget reads it with:
 - the cover at `SquirmyShared.nowPlayingArtworkURL` when `hasArtwork`;
 - `interval`, which drives `ProgressView(timerInterval:)` without waking the app.
 
-The extension (`Widgets/`, views in `Shared/NowPlayingWidgetViews.swift`) has two widgets:
+The extension (`Widgets/`, views in `Shared/NowPlayingWidgetViews.swift`) has these widgets and a control:
 
 | Kind | Families | Shows |
 |---|---|---|
 | `SquirmyNowPlaying` | rectangular, circular, corner, inline | the cover, song and artist, a progress bar or ring that runs by itself, the device it plays on, and a play/pause button (rectangular); Smart Stack relevance is high while it plays |
+| `SquirmyNowPlayingSuggestion` | rectangular (Smart Stack only) | the same card, offered by a `RelevanceConfiguration` when headphones connect, during a workout, and until the song ends (15 minutes when paused) |
 | `SquirmyLauncher` | circular, corner | the worm, opening the app |
+| `SquirmyPlayPause` | control (Control Center, the Action button) | a `ControlWidgetToggle` that plays or pauses through `PlayPauseControlIntent` |
+
+- `NowPlayingPublisher` invalidates both now-playing kinds' relevance and reloads the control as the song or play
+  state changes. Settings › Widget gallery (DEBUG) draws the suggestion and a mock of the control.
 
 - The play/pause button is `Button(intent: PlayPauseIntent(play:))` (`Shared/PlayPauseIntent.swift`, in both
   targets). The system runs it in the app's process, where `AppModel.serveIntents()` sets its handler.

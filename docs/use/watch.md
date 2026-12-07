@@ -23,6 +23,16 @@ Each way gives the watch its own sign-in, listed as an Apple Watch in **Settings
 
 The code and manual screens list the servers you can pick instead of typing an address: the one your paired iPhone is signed in to, any Squirmy server found on your local network (a server shows up there when [LAN discovery](../server/authentication.md#lan-discovery) is on and watchOS lets the watch look; if yours isn't listed, enter its address), and the last few you signed in to on the watch. You can change the address before signing in.
 
+## Finding your way around
+
+Once signed in, Squirmy opens straight on what it showed last time, then refreshes it from your server. **Listen now** has the same sections, in the same order, as the iOS app's Home. When your server can't be reached, it keeps showing what it last loaded: what needs a connection is greyed out, and your downloads still play.
+
+The ⋯ menu keeps its first screen short. Less common actions, such as **Similar songs**, **Share**, **Block song**, a **Sleep timer** or Now Playing's **Up next**, are under **More** at the bottom of a long menu. **Up next** is also the page below Now Playing: swipe up to reach it.
+
+## Watch faces, Smart Stack and Control Center
+
+Squirmy's complications show the song playing, with a play/pause button on the rectangular one. The Smart Stack suggests the now playing card while music plays, when headphones connect and during a workout. **Play/pause** can be added to Control Center or the Action button.
+
 ## Downloading on the watch
 
 A download starts from an album's, playlist's or mix's ⋯ menu. While it downloads, the page's header shows its progress ("3 of 12", or why it waits: "Wi-Fi needed", "No room"). **Downloads** shows how much the downloads take against the watch's real free space, and warns when less than a gigabyte is left. Before a download starts, the watch checks that it will fit; if not, nothing starts and a notice offers **Free up space**, which opens Downloads.
@@ -54,7 +64,7 @@ The menu is not offered while the watch is signed in to another account: the wat
 
 Choose a **Squirmy Connect** device in the playback device picker. The cards show what each device is playing or whether it is idle. Your current output keeps playing while the new device gets ready. If the song ends or you skip meanwhile, the new device gets ready for the song that plays now and takes over with it. Tap **Cancel** to stop waiting. If the receiving device drops out or takes too long, playback continues on the current output and you can try again. Devices playing a separate session show their own song and stay separate. Use **Bluetooth** to choose headphones for **This Watch**.
 
-If the device playing your song disconnects, choose **Play here** to continue on your watch or **Try again** after the device comes back.
+If the device playing your song disconnects, the watch says **Reconnecting…** for about 20 seconds while your server waits for it to come back. If it doesn't, choose **Play here** to continue on your watch or **Try again** after the device comes back.
 
 The watch can offer your paired iPhone while Squirmy is closed on it. Choosing it wakes the iOS app and connects it to the session.
 
