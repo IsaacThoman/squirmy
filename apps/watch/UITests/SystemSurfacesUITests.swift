@@ -127,7 +127,10 @@ final class SystemSurfacesUITests: XCTestCase {
     let carousel = XCUIApplication(bundleIdentifier: "com.apple.Carousel")
     let choose = carousel.buttons["Choose Action"].firstMatch
     if choose.waitForExistence(timeout: 5) { choose.tap(); RunLoop.current.run(until: Date().addingTimeInterval(3)) }
-    let control = carousel.descendants(matching: .any).matching(NSPredicate(format: "label == 'Control'")).firstMatch
+    // "Choose Action" hands over to the Settings app.
+    let settings = XCUIApplication(bundleIdentifier: "com.apple.NanoSettings")
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    let control = settings.descendants(matching: .any).matching(NSPredicate(format: "label == 'Control'")).firstMatch
     XCTAssertTrue(control.waitForExistence(timeout: 10), "no Control entry")
     control.tap()
     RunLoop.current.run(until: Date().addingTimeInterval(4))
@@ -137,8 +140,8 @@ final class SystemSurfacesUITests: XCTestCase {
       RunLoop.current.run(until: Date().addingTimeInterval(2))
       shot("actioncontrol-\(k)")
     }
-    print("Control list tree:\n\(carousel.debugDescription)")
-    let squirmy = carousel.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Squirmy'")).firstMatch
+    print("Control list tree:\n\(settings.debugDescription)")
+    let squirmy = settings.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Squirmy'")).firstMatch
     print("Squirmy in the list: \(squirmy.exists)")
   }
 
