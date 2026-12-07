@@ -134,7 +134,8 @@ function Routes() {
         </Stack.Protected>
       </Stack.Protected>
     </Stack>
-    {signedIn && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
+    {/* Android's Now Playing is part of the tabs screen (MaterialTabs), so the sheets above it in this stack show over it. */}
+    {signedIn && Platform.OS !== 'android' && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
   </>;
 }
 
