@@ -369,9 +369,14 @@ extension AppModel {
       try await downloads.add(kind, id, title: title)
       if announce, !downloads.showsProgressOnItsPage(kind, id) { notice = Notice("Downloading", kind: .success) }
     } catch let wontFit as DownloadWontFit {
+      // Short enough to sit beside its button on the larger watches; the free space is the
+      // quieter second line, and VoiceOver hears the whole of it.
+      let needed = formatBytes(wontFit.needed)
+      let free = formatBytes(max(0, wontFit.free))
       notice = Notice(
-        "Needs \(formatBytes(wontFit.needed)), \(formatBytes(max(0, wontFit.free))) free", kind: .error, symbol: "externaldrive.badge.exclamationmark",
-        action: Notice.Action(title: "Free up space") { [weak self] in self?.route = .downloads }
+        "Needs \(needed)", kind: .error, symbol: "externaldrive.badge.exclamationmark",
+        action: Notice.Action(title: "Free up space") { [weak self] in self?.route = .downloads },
+        detail: "\(free) free", spoken: "Not enough room on this watch. The download needs \(needed); \(free) is free."
       )
       Haptics.failure()
     } catch {

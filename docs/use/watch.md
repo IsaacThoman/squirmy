@@ -35,7 +35,7 @@ Squirmy's complications show the song playing, with a play/pause button on the r
 
 ## Downloading on the watch
 
-A download starts from an album's, playlist's or mix's ⋯ menu. While it downloads, the page's header shows its progress ("3 of 12", or why it waits: "Wi-Fi needed", "No room"). **Downloads** shows how much the downloads take against the watch's real free space, and warns when less than a gigabyte is left. Before a download starts, the watch checks that it will fit; if not, nothing starts and a notice offers **Free up space**, which opens Downloads.
+A download starts from an album's, playlist's or mix's ⋯ menu. While it downloads, the page's header shows its progress ("3 of 12", or why it waits: "Wi-Fi needed", "No room"). **Downloads** shows how much the downloads take against the watch's real free space, and warns when less than a gigabyte is left. Before a download starts, the watch checks that it will fit; if not, nothing starts and a notice says how much room it needs ("Needs 14 MB", with the free space under it) and offers **Free up space**, which opens Downloads.
 
 ## Continuing from a list
 
@@ -64,7 +64,9 @@ The menu is not offered while the watch is signed in to another account: the wat
 
 Choose a **Squirmy Connect** device in the playback device picker. The cards show what each device is playing or whether it is idle. Your current output keeps playing while the new device gets ready. If the song ends or you skip meanwhile, the new device gets ready for the song that plays now and takes over with it. Tap **Cancel** to stop waiting. If the receiving device drops out or takes too long, playback continues on the current output and you can try again. Devices playing a separate session show their own song and stay separate. Use **Bluetooth** to choose headphones for **This Watch**.
 
-If the device playing your song disconnects, the watch says **Reconnecting…** for about 20 seconds while your server waits for it to come back. If it doesn't, choose **Play here** to continue on your watch or **Try again** after the device comes back.
+While another device plays, Now Playing names it under the song. On smaller watches and at large text sizes, where there is no room for that, it names the device in the artist's place for a few seconds when it opens or wakes; the button by the clock shows the device's symbol all along.
+
+If the device playing your song disconnects, the watch says **Reconnecting…** for about 20 seconds while your server waits for it to come back. If it doesn't, Now Playing says so under the song ("Living Room TV disconnected"); choose **Play here** to continue on your watch or **Try again** after the device comes back.
 
 The watch can offer your paired iPhone while Squirmy is closed on it. Choosing it wakes the iOS app and connects it to the session.
 

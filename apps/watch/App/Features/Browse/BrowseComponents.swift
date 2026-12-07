@@ -21,6 +21,20 @@ extension View {
   func pageTitle(_ title: String) -> some View {
     modifier(BrowseTitle(title: title, inContent: true, large: false))
   }
+
+  /// At accessibility text sizes the bar's title and buttons are large and rows scroll right
+  /// under them: a hard edge there, so a title or a row never reads over another.
+  func largeTextScrollEdge() -> some View {
+    modifier(LargeTextScrollEdge())
+  }
+}
+
+private struct LargeTextScrollEdge: ViewModifier {
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  func body(content: Content) -> some View {
+    content.scrollEdgeEffectStyle(typeSize.isAccessibilitySize ? .hard : nil, for: .top)
+  }
 }
 
 private struct BrowseTitle: ViewModifier {
@@ -34,6 +48,7 @@ private struct BrowseTitle: ViewModifier {
       .navigationTitle(inContent && typeSize.isAccessibilitySize ? "" : title)
       .toolbarTitleDisplayMode(large ? .large : .automatic)
       .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+      .largeTextScrollEdge()
   }
 }
 

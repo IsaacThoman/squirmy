@@ -126,8 +126,10 @@ What simulators do not do as devices do:
 
 `UITests/NowPlayingLayoutUITests.swift` takes the same server variables and checks Now Playing's layout on the
 simulator's watch size: no device chip while the watch plays, a cover at least 45 % of the width (60 % at rest) with
-the title and a toast clear of it, the seek control's value, a tap on the clock's band waking the resting player, and
-the "…" menu's labels on one line. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text
+the title and a toast clear of it, the title and artist on two lines, a lost device's line under the title and whole,
+the seek control's value, a tap on the clock's band waking the resting player, and the "…" menu's labels on one line.
+With `TEST_RUNNER_SQUIRMY_DEVICE` naming a device that already plays (start the stack's TV first), it checks that
+Now Playing names it in text: on the chip, or in the artist's place as it opens and wakes where the chip has no room. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text
 size.
 
 `UITests/BrowsePagesUITests.swift` (the same three variables) covers the finer points of browsing: Search opening on
@@ -135,7 +137,9 @@ recents or suggestions and listing three results on the first screen of the larg
 and Clear, Continue from here (offered for the song playing from another list, not in the list that plays it),
 Play and Shuffle on Liked Songs, an artist's latest release, one shape for the Library's tiles, a download's progress
 in the page's header and no toast over the title (`SQUIRMY_HOLD_DOWNLOADS`), a download that would not fit
-(`SQUIRMY_FREE_BYTES`) and the storage warning, and the manual sign-in's full-size button and server choices.
+(`SQUIRMY_FREE_BYTES`: "Needs …" on one line) and the storage warning, the manual sign-in's full-size button and
+server choices, the welcome screen's first way in on the first screen at any text size, and, at accessibility sizes,
+a title the bar would clip shown whole in the content.
 
 `UITests/TourUITests.swift` screenshots every screen and state for design review, only when
 `TEST_RUNNER_SQUIRMY_SHOTS=<folder>` is set (see the file for its other variables). Its `browse`, `dl` and `widgets`
@@ -146,7 +150,7 @@ symbol (the close buttons) take the symbol's name as their identifier on watchOS
 ("Close").
 
 `UITests/PlayerSystemTourUITests.swift` does the same for Playing Next, the output page, lyrics, settings,
-onboarding, a detail page's toast, and Now Playing awake, at rest, with its menu, a toast, a lost device, in Always On
+onboarding, a detail page's toast, toasts at the foot of a cover page and a list (`toasts`), and Now Playing awake, at rest, with its menu, a toast, a lost device, in Always On
 and with the volume. `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>`
 draws it at another text size and `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=queue,devices,…` takes only some parts.
 
@@ -240,8 +244,9 @@ This also works on slow connections. Starting music from the watch opens it too.
 
 Layers: the root stack, the player (a full-screen cover: Now Playing and, a swipe or a crown turn below it, Up next,
 as vertical pages over one cover backdrop), and one sheet over either (the menu or a player page, with an X at the
-top left). Each is a `presentationLayer()`; a toast shows on the top one (at the top of Now Playing, clear of its title
-and transport; at the bottom elsewhere, Up next included, clear of the song playing, with the content clipped above it). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
+top left). Each is a `presentationLayer()`; a toast shows on the top one (in Now Playing's transport, clear of its title
+and cover; at the bottom elsewhere, Up next included, over a soft scrim that blurs what lies there while the page's
+backdrop stays, and a detail page's cover moves up for a tall one). Covers report their dismissal (`coverDidDismiss`), and a push waits for it
 rather than a fixed delay. Don't present sheets of your own for these; use the navigator.
 
 ### The "…" menu
@@ -284,7 +289,7 @@ stays first. In UI tests, `app.openMenuMore()` and `app.rareMenuItem(id)` (`UITe
 | `SongRow(track:leading:subtitle:)` | a song: cover or number (bars on the one playing), explicit badge, download glyph, gray when it can't play; at accessibility sizes on 40 and 41 mm the cover goes above the title |
 | `NavigationRow(title:symbol:detail:)`, `SectionHeader`, `SeeAllButton` | list rows and headers |
 | `EqualizerBars(playing:)`, `ProgressRing(progress:)`, `ExplicitBadge()`, `DownloadGlyph(state:)` | indicators; `app.downloadState(of: track)` or `app.downloadState(kind, id)` gives the glyph's state |
-| `MarqueeText(text:explicit:)` | one line that scrolls when it does not fit (still with Reduce Motion and in Always On) |
+| `MarqueeText(text:explicit:passes:)` | one line that scrolls when it does not fit, stopping after `passes` (Now Playing at rest); still with Reduce Motion and in Always On |
 | `GlassCircleButton(symbol:label:action:)`, `GlassCircleStyle(tint:prominent:)` | round glass buttons |
 | `EmptyStateView(title:message:symbol:action:)`, `.failed(error, retry:)` | empty and error states with the worm |
 | `SkeletonRows(count:compact:)`, `SkeletonCard()`, `.shimmering()` | placeholders for a first load and a next page |
@@ -296,8 +301,13 @@ Toasts: set `app.notice = Notice("Added to Golden Hour", kind: .success, symbol:
 layer shows it as a pill for two seconds and VoiceOver reads it. With `action: Notice.Action(title: "Undo") { … }` it
 carries a button (`toastAction`) and stays for four and a half. The button sits beside the message while the whole
 message fits there (or its `short` form, which must still say what matters); otherwise the message takes the lines it
-needs above a full-width button, at any size. A toast at the bottom has its own band: the layer clips its content
-above it (`ToastBandClip`), and Up next does the same through its `ToastSlot`, so a toast never sits over a row.
+needs above a full-width button, at any size. A toast at the bottom has its own band: the layer draws a `ToastScrim` there
+(blurred and darkened, rising from a soft edge, never a straight cut), a detail page's cover moves up to clear a tall
+toast (`toastInset`), and Up next's list fades out above its `ToastSlot` (`ToastFadeMask`, which the lyrics' Now button
+uses too), so a toast never sits over a row; at accessibility sizes its rows also fade out just above the list's frame,
+under the X and History (`BarFadeMask`). Give a message with figures a `spoken` form when its few words leave
+something out ("Needs 14 MB" says the rest to VoiceOver); SquirmyKit's `formatBytes`, `formatTotalDuration` and
+`plural` join a figure to its unit with a no-break space.
 
 ### Browsing pieces
 
@@ -305,7 +315,7 @@ above it (`ToastBandClip`), and Up next does the same through its `ToastSlot`, s
 
 | Piece | Use |
 |---|---|
-| `.browseTitle(_:inContent:)`, `.pageTitle(_:)`, `ContentTitle(_:)` | a screen's large white title, as Apple's "Music"; with `inContent` (and `pageTitle`, for a menu's pickers) the title moves out of the bar at accessibility text sizes and the screen's `ContentTitle` row shows it whole |
+| `.browseTitle(_:inContent:)`, `.pageTitle(_:)`, `ContentTitle(_:)` | a screen's large white title, as Apple's "Music"; with `inContent` (and `pageTitle`, for a menu's pickers) the title moves out of the bar at accessibility text sizes and the screen's `ContentTitle` row shows it whole; at those sizes the list's top edge is hard (`largeTextScrollEdge()`), so rows never read under the bar's title and buttons |
 | `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections. From the xxxLarge text size the first page stacks and scrolls: Play, the art (sized from what the measured title leaves) and the "…" in a row, then the whole title and subtitle |
 | `MixView(source:)`, `SimilarSongsSection(seed:id:)` | a mix page, for a mix or Similar songs; the first of a song's or album's similar songs under its page |
 | `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details (Liked Songs, whose list is long, puts Play, Shuffle and Download first) |

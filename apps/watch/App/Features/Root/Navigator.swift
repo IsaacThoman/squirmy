@@ -80,6 +80,9 @@ final class Navigator {
   private(set) var sheetRoot: SheetRoot?
   /// Steps pushed inside the sheet.
   var sheetPath: [SheetStep] = []
+  /// The detail pages on screen in the root stack that show their cover page: one makes room for a
+  /// toast itself (its cover moves up), so the toast needs no scrim there.
+  var coverPages: Set<UUID> = []
 
   struct SheetPresentation: Identifiable, Equatable {
     let id = UUID()
@@ -301,9 +304,11 @@ extension Route {
 
 /**
  * Makes a view a layer that can present the "…" menu and player pages, and show toasts: the
- * root, Now Playing and each sheet are one. Only the top layer shows a toast: at its foot, where
- * a screen with something there steps it aside (`toastInset`), or, with `ownToasts`, in the
- * place its screens keep for one (`ToastSlot`).
+ * root, Now Playing and each sheet are one. Only the top layer shows a toast: at its foot, over a
+ * soft scrim that blurs and darkens what lies there (the page's own backdrop stays under it, and
+ * nothing is cut off in a straight line), while a screen with something there makes room for it
+ * (`toastInset`: a detail page's cover moves up). With `ownToasts` its screens show toasts in the
+ * place they keep for one (`ToastSlot`).
  */
 struct PresentationLayer: ViewModifier {
   @Environment(Navigator.self) private var navigator
@@ -318,12 +323,18 @@ struct PresentationLayer: ViewModifier {
     let onTop = navigator.topHost == id
     let bottom: CGFloat = ScreenSize.isCompact ? 5 : 7
     let showing = onTop && !ownToasts && toastHeight > 0
+    let scrim = showing && !(!navigator.coverPages.isEmpty && !isSheet)
     content
       .environment(\.toastLayerOnTop, onTop)
       .environment(\.toastInset, onTop && !ownToasts ? toastHeight : 0)
-      // The toast's place at the foot is kept for it: what the screen shows there (a list's rows)
-      // ends above it while it shows, rather than lying under it.
-      .animation(Motion.arrive(reduceMotion)) { $0.clipShape(ToastBandClip(band: showing ? toastHeight + bottom + 4 : 0)) }
+      .overlay(alignment: .bottom) {
+        // What lies in the toast's band (a list's last rows) fades under the scrim rather than
+        // showing through the pill or being cut off.
+        ToastScrim(band: toastHeight + bottom + 4)
+          .opacity(scrim ? 1 : 0)
+          .animation(Motion.arrive(reduceMotion), value: scrim)
+          .ignoresSafeArea(edges: .bottom)
+      }
       .overlay(alignment: .bottom) {
         if onTop && !ownToasts {
           // Level with a detail page's bottom row, whose place it takes (see `HeroPage`).
@@ -338,27 +349,6 @@ struct PresentationLayer: ViewModifier {
       }
       .onAppear { navigator.register(id, isSheet: isSheet) }
       .onDisappear { navigator.unregister(id) }
-  }
-}
-
-/**
- * Clips a view `band` points above its bottom edge, the band a toast keeps for itself, and
- * nowhere else: past its top and sides it draws as far as it likes (a list under the clock).
- * With `band` 0 nothing is clipped, unless `atEdge`: then it is clipped at its bottom edge.
- */
-struct ToastBandClip: Shape {
-  var band: CGFloat = 0
-  var atEdge = false
-
-  var animatableData: CGFloat {
-    get { band }
-    set { band = newValue }
-  }
-
-  func path(in rect: CGRect) -> Path {
-    let far: CGFloat = 2000
-    let bottom = band > 0.5 ? rect.maxY - band : atEdge ? rect.maxY : rect.maxY + far
-    return Path(CGRect(x: rect.minX - far, y: rect.minY - far, width: rect.width + 2 * far, height: bottom - rect.minY + far))
   }
 }
 

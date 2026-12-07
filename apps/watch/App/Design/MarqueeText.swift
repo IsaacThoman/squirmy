@@ -5,17 +5,14 @@ import SwiftUI
  * pass, as the titles on Apple's players do. A title only a little too long shrinks slightly
  * instead (to `minimumScale`), so a short one never scrolls. While it scrolls, both ends fade:
  * the far one always, the near one only while the text is moving, so the first letters are
- * crisp while it waits. It stays still with Reduce Motion and in Always On, dropping a joined
- * artist before it cuts the title short. Give it a font and colour with the usual modifiers.
+ * crisp while it waits. With `passes` it stops at its start after that many (Now Playing at rest,
+ * as Apple's resting player keeps its text still), its far end faded. It stays still with Reduce
+ * Motion and in Always On. Give it a font and colour with the usual modifiers.
  */
 struct MarqueeText: View {
   let text: String
   /// Ends with the explicit badge, which scrolls with the title.
   var explicit = false
-  /// Follows the title on the same line, in `trailingColor`: Now Playing's artist where there is
-  /// no room for its own line.
-  var trailing: String?
-  var trailingColor: Color = .secondary
   var alignment: HorizontalAlignment = .center
   /// Points a second.
   var speed: Double = 28
@@ -23,6 +20,8 @@ struct MarqueeText: View {
   var gap: CGFloat = 32
   /// How far a line that nearly fits may shrink rather than scroll.
   var minimumScale: CGFloat = 0.9
+  /// Stops after this many passes (nil: keeps going).
+  var passes: Int?
   /// Keeps it still, as in Always On, where the screen that owns it knows best (a page's
   /// container may not pass the luminance down).
   var still = false
@@ -30,6 +29,8 @@ struct MarqueeText: View {
   @State private var available: CGFloat = 0
   @State private var natural: CGFloat = 0
   @State private var start = Date()
+  /// The passes it was given are done: it rests at its start.
+  @State private var finished = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isLuminanceReduced) private var dimmed
 
@@ -37,18 +38,13 @@ struct MarqueeText: View {
   private let fade: CGFloat = 12
 
   private var label: Text {
-    guard let trailing, !trailing.isEmpty else { return title }
-    return Text("\(title)\(Text("  ·  \(trailing)").foregroundStyle(trailingColor))")
-  }
-
-  private var title: Text {
     let badge = explicit ? Text(" \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))") : Text("")
     return Text("\(text)\(badge)")
   }
 
   /// Too long even at the smallest size it may take.
   private var overflows: Bool { natural * minimumScale > available + 1 && available > 0 }
-  private var scrolls: Bool { overflows && !reduceMotion && !dimmed && !still }
+  private var scrolls: Bool { overflows && !reduceMotion && !dimmed && !still && !finished }
 
   var body: some View {
     // The hidden copy sets the line's height and measures the room; the shown one is drawn over it.
@@ -62,15 +58,16 @@ struct MarqueeText: View {
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { natural = $0 }
       }
       .overlay(alignment: Alignment(horizontal: alignment, vertical: .center)) {
-        // Whichever form it takes, one line is drawn: a change (the artist joined to the title as
-        // the player rests, scrolling starting) swaps it at once rather than cross-fading two
-        // copies while the layout around them moves.
+        // Whichever form it takes, one line is drawn: a change (scrolling starting or stopping as
+        // the player wakes or rests) swaps it at once rather than cross-fading two copies while
+        // the layout around them moves.
         shown.contentTransition(.identity)
       }
-      .onChange(of: text) { start = Date() }
+      .onChange(of: text) { restart() }
+      .onChange(of: passes) { restart() }
+      .task(id: StopKey(start: start, passes: passes, overflows: overflows, natural: natural)) { await stopAfterPasses() }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(explicit ? "\(text), Explicit" : text)
-      .accessibilityValue(trailing ?? "")
       .accessibilityAddTraits(.isStaticText)
   }
 
@@ -88,17 +85,43 @@ struct MarqueeText: View {
         .mask(edgeFade(leading: leadingFade(offset)))
       }
       .transition(.identity)
+    } else if overflows && finished {
+      // Done scrolling: at its start, the far end fading as it did while it waited.
+      label.lineLimit(1).fixedSize()
+        .frame(width: available, alignment: .leading)
+        .clipped()
+        .mask(edgeFade(leading: 0))
+        .transition(.identity)
     } else if overflows {
-      // Still and too long: the title alone where the artist was joined to it, else cut short.
-      ViewThatFits(in: .horizontal) {
-        title.lineLimit(1)
-        title.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
-      }
-      .transition(.identity)
+      // Still and too long (Reduce Motion, Always On): cut short.
+      label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
+        .transition(.identity)
     } else {
       label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
         .transition(.identity)
     }
+  }
+
+  private struct StopKey: Equatable {
+    var start: Date
+    var passes: Int?
+    var overflows: Bool
+    var natural: CGFloat
+  }
+
+  private func restart() {
+    start = Date()
+    finished = false
+  }
+
+  /// With `passes`, waits for them to run, then rests the line at its start.
+  private func stopAfterPasses() async {
+    guard let passes, overflows, natural > 0 else { return }
+    let cycle = pause + Double(natural + gap) / speed
+    let left = start.addingTimeInterval(Double(passes) * cycle).timeIntervalSinceNow
+    if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+    guard !Task.isCancelled else { return }
+    finished = true
   }
 
   private func offset(at date: Date) -> CGFloat {

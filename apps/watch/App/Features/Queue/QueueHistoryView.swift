@@ -51,6 +51,7 @@ struct QueueHistoryView: View {
     .environment(\.defaultMinListRowHeight, 10)
     .navigationTitle("History")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+    .largeTextScrollEdge()
     .animation(Motion.snappy(reduceMotion), value: history.map(\.id))
     .confirmationDialog("Clear your listening history?", isPresented: $confirmClear, titleVisibility: .visible) {
       Button("Clear history", role: .destructive) {
