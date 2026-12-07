@@ -688,14 +688,20 @@ struct Notice: Equatable, Identifiable {
   var short: String?
   /// A quieter second line where there is room for it (the song removed).
   var detail: String?
+  /// What VoiceOver says where the toast's few words leave something out; else the message and detail.
+  var spoken: String?
 
-  init(_ message: String, kind: Kind = .info, symbol: String? = nil, action: Action? = nil, short: String? = nil, detail: String? = nil) {
+  init(
+    _ message: String, kind: Kind = .info, symbol: String? = nil, action: Action? = nil, short: String? = nil, detail: String? = nil,
+    spoken: String? = nil
+  ) {
     self.message = message
     self.kind = kind
     self.symbol = symbol
     self.action = action
     self.short = short
     self.detail = detail
+    self.spoken = spoken
   }
 
   static func == (lhs: Notice, rhs: Notice) -> Bool { lhs.id == rhs.id }

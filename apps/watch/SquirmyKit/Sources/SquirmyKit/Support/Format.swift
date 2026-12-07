@@ -1,6 +1,12 @@
 import Foundation
 
 /// Formatting shared with the other apps, ported from client-core's `format.ts`.
+///
+/// A number and its unit are joined by a no-break space (`nbsp`), so a line never breaks
+/// between them ("98 / KB free").
+
+/// U+00A0, which keeps a figure with its unit on one line.
+public let nbsp = "\u{00A0}"
 
 /// A track time as `m:ss`. Minutes are not wrapped into hours (`75:00`).
 public func formatDuration(_ ms: Double) -> String {
@@ -21,8 +27,8 @@ public func formatTotalDuration(_ ms: Int) -> String {
   let minutes = max(1, Int((Double(ms) / 60_000).rounded()))
   let hours = minutes / 60
   let rest = minutes % 60
-  if hours == 0 { return "\(rest) min" }
-  return rest > 0 ? "\(hours) hr \(rest) min" : "\(hours) hr"
+  if hours == 0 { return "\(rest)\(nbsp)min" }
+  return rest > 0 ? "\(hours)\(nbsp)hr \(rest)\(nbsp)min" : "\(hours)\(nbsp)hr"
 }
 
 /// `1 song`, `1,234 songs`.
@@ -30,7 +36,7 @@ public func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String
   let formatter = NumberFormatter()
   formatter.numberStyle = .decimal
   let number = formatter.string(from: NSNumber(value: count)) ?? String(count)
-  return "\(number) \(count == 1 ? one : many ?? "\(one)s")"
+  return "\(number)\(nbsp)\(count == 1 ? one : many ?? "\(one)s")"
 }
 
 /// `12 songs · 48 min`.
@@ -49,7 +55,7 @@ public func formatBytes(_ bytes: Int64) -> String {
     unit += 1
   }
   let digits = value < 10 && unit > 0 ? 1 : 0
-  return "\(String(format: "%.\(digits)f", value)) \(units[unit])"
+  return "\(String(format: "%.\(digits)f", value))\(nbsp)\(units[unit])"
 }
 
 /// A release type as a word: `Album`, `EP`; `other` reads `Release`.

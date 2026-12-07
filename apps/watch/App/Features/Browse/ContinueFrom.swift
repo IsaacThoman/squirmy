@@ -51,7 +51,9 @@ extension AppModel {
       return
     }
     Haptics.success()
-    notice = Notice(list.context.title.map { "Continuing from \($0)" } ?? "Continuing from here", kind: .success, symbol: "arrow.turn.down.right")
+    // One line on the toast: where the list's name has no room, "Continuing here" (VoiceOver hears the name).
+    let message = list.context.title.map { "Continuing from \($0)" } ?? "Continuing from here"
+    notice = Notice(message, kind: .success, symbol: "arrow.turn.down.right", short: "Continuing here", spoken: message)
   }
 
   /**
