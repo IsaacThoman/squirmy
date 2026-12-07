@@ -19,7 +19,9 @@ import { ZoomLink } from './ZoomLink';
 /** Jump back in shows at most this many cards, two to a row (one at accessibility text sizes). */
 const quickLimit = 8;
 const quickGap = 8;
-const quickHeight = 64;
+const quickHeight = 56;
+/** The least room a card's title needs beside its cover, at the default text size: a long word stays whole. */
+const quickTextRoom = 76;
 /** Between a rail's tiles. */
 const railGap = 12;
 
@@ -41,7 +43,7 @@ function QuickCardButton({ item, width, actions, onPress }: { item: Collection; 
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.quick, { width, backgroundColor: colors.surfaceContainerHigh }, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
     <View style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
-      <CollectionCover item={item} size={item.round ? 44 : quickHeight} radius={0} />
+      <CollectionCover item={item} size={item.round ? 40 : quickHeight} radius={0} />
     </View>
     <Text variant="titleSmall" numberOfLines={2} color={item.dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} style={styles.quickTitle}>{item.title}</Text>
     {menu.sheet}
@@ -57,8 +59,10 @@ const QuickGrid = memo(function QuickGrid({ section, link }: { section: HomeSect
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   const items = useMemo(() => homeRailItems(section, link).slice(0, quickLimit).map(collectionDim), [collectionDim, link, section]);
-  const columns = fontScale >= largeTextScale ? 1 : 2;
-  const cardWidth = Math.floor((width - gutter * 2 - quickGap * (columns - 1)) / columns);
+  // One to a row where two would leave the title too little room: large text, a narrow phone.
+  const twoWide = Math.floor((width - gutter * 2 - quickGap) / 2);
+  const columns = fontScale >= largeTextScale || twoWide - quickHeight - 20 < quickTextRoom * fontScale ? 1 : 2;
+  const cardWidth = columns === 2 ? twoWide : width - gutter * 2;
   return <View style={styles.quickGrid}>
     {items.map(item => <ZoomLink key={item.key} href={item.href} preview={item.preview}>
       <QuickCardButton item={item} width={cardWidth} actions={actionsFor(item)} />
@@ -71,7 +75,7 @@ const RailGap = () => <View style={styles.railGap} />;
 
 /**
  * A rail of tiles that flings sideways. Every tile is the same width, so the list places them
- * without measuring, and draws a screen's worth either side of what shows.
+ * without measuring, and keeps a screen's worth either side of what shows.
  */
 const Rail = memo(function Rail({ items, size: baseSize }: { items: readonly Collection[]; size: number }) {
   const { width, fontScale } = useWindowDimensions();
@@ -86,7 +90,7 @@ const Rail = memo(function Rail({ items, size: baseSize }: { items: readonly Col
   const getItemLayout = useCallback((_: unknown, index: number) => ({ length: size + railGap, offset: gutter + (size + railGap) * index, index }), [size]);
   const visible = Math.ceil(width / (size + railGap)) + 1;
   return <FlatList horizontal data={data} renderItem={renderItem} keyExtractor={railKey} ItemSeparatorComponent={RailGap}
-    getItemLayout={getItemLayout} initialNumToRender={visible} maxToRenderPerBatch={visible} windowSize={5}
+    getItemLayout={getItemLayout} initialNumToRender={visible} maxToRenderPerBatch={visible} windowSize={3}
     showsHorizontalScrollIndicator={false} contentContainerStyle={styles.railContent} />;
 });
 
@@ -144,6 +148,6 @@ const styles = StyleSheet.create({
   quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: quickGap, paddingHorizontal: gutter, marginTop: 4 },
   quick: { height: quickHeight, borderRadius: shape.medium, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
   quickCover: { width: quickHeight, height: quickHeight },
-  quickAvatar: { width: 44, height: 44, marginHorizontal: 10, borderRadius: 22, overflow: 'hidden' },
-  quickTitle: { flex: 1, paddingHorizontal: 12 },
+  quickAvatar: { width: 40, height: 40, marginHorizontal: 8, borderRadius: 20, overflow: 'hidden' },
+  quickTitle: { flex: 1, paddingStart: 12, paddingEnd: 8 },
 });

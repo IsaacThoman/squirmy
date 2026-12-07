@@ -169,8 +169,9 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
 }
 
 /**
- * A tile's press: the ripple (Android's own, on the render thread) and the tile easing down a
- * little, as a CSS transition Reanimated runs on the UI thread. No shared values per tile.
+ * A few large cards' press: the ripple (Android's own, on the render thread) and the card easing
+ * down a little, as a CSS transition Reanimated runs on the UI thread. Tiles, of which a grid has
+ * hundreds, take the ripple and the scale without the transition: no animated view per tile.
  */
 const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
@@ -182,14 +183,14 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     disabled={disabled} accessibilityState={{ busy, disabled }}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
-    {({ pressed }) => <Animated.View style={[pressScale, { transform: [{ scale: pressed ? 0.96 : 1 }] }]}>
+    {({ pressed }) => <View style={pressed && styles.tilePressed}>
       <View style={[styles.tileCover, dim && styles.dim]}>{cover}</View>
       <View style={styles.tileText}>
         <Text variant="titleSmall" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={lines.title}>{title}</Text>
         <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
       </View>
       {menu.sheet}
-    </Animated.View>}
+    </View>}
   </Pressable>;
 }
 
@@ -234,15 +235,20 @@ function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, act
 function GenreCard({ title, width, cover, artwork, onPress }: GenreCardProps) {
   const app = useM3Colors();
   const colors = useArtworkScheme(artwork) ?? app;
+  // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
+  const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
     android_ripple={{ color: withAlpha(colors.onSecondaryContainer, state.pressed * 1.6), foreground: true }}
-    style={[styles.genre, { width, backgroundColor: colors.secondaryContainer }]}>
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1), backgroundColor: colors.secondaryContainer }]}>
     {({ pressed }) => <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-      <Text variant="titleMediumEmphasized" color={colors.onSecondaryContainer} numberOfLines={2}>{title}</Text>
       <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+      <Text variant="titleMediumEmphasized" color={colors.onSecondaryContainer} numberOfLines={2}>{title}</Text>
     </Animated.View>}
   </Pressable>;
 }
+
+const genreHeight = 112;
+const genreTitleLine = 24;
 
 export function GenreGrid({ items }: GenreGridProps) {
   return <View style={styles.genreGrid}>
@@ -259,12 +265,13 @@ const styles = StyleSheet.create({
   titleMenu: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 48, flexShrink: 1, borderRadius: shape.medium, overflow: 'hidden' },
   tile: { borderRadius: shape.medium, overflow: 'hidden' },
   tileCover: { borderRadius: shape.medium, overflow: 'hidden' },
+  tilePressed: { transform: [{ scale: 0.97 }] },
   tileText: { paddingTop: 8, paddingBottom: 4, gap: 2 },
   pinnedLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   collectionRow: { minHeight: 64, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 16 },
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  genre: { minHeight: 104, borderRadius: shape.large, overflow: 'hidden' },
+  genre: { borderRadius: shape.large, overflow: 'hidden' },
   genreBody: { flex: 1, padding: 16 },
-  genreCover: { position: 'absolute', bottom: -11, right: -6, transform: [{ rotate: '19deg' }] },
+  genreCover: { position: 'absolute', bottom: -30, right: -10, transform: [{ rotate: '19deg' }] },
 });
