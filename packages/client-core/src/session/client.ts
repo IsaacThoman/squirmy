@@ -325,6 +325,8 @@ export class SessionClient {
   private readonly steadyNow: (() => number) | null
   /** The local and steady clocks when the server's time was last reckoned (`followClockStep`). */
   private clockMark: { local: number; steady: number } | null = null
+  /** The local clock moved against the steady one and the server has not given its time since (`followClockStep`). */
+  private clockSettling = false
   private readonly driftThresholdMs: number
   private readonly reportIntervalMs: number
   private readonly jamAlignIntervalMs: number
@@ -591,10 +593,15 @@ export class SessionClient {
 
   /**
    * The offset holds only for the local clock it was measured against. When that clock is set
-   * while the app runs, every position reckoned from the session's anchor would be off by the
-   * step: the engine is seeked there, its report re-anchors the session at the server's time,
-   * which is off by the step again, and playback jumps back and forth on every update. A step
-   * seen against the steady clock moves the offset with it, and the clock is sampled again.
+   * while the app runs (network time, an emulator catching up with its host), every position
+   * reckoned from the session's anchor is off by the step: the engine is seeked there, its
+   * report re-anchors the session at a server time that is off by the step again, and
+   * playback jumps back and forth on every update.
+   *
+   * A step against the steady clock is not corrected here, because a device that slept looks
+   * the same (the steady clock stops while it sleeps; the local one, and so the offset, stay
+   * right). The server is asked the time again instead, and until it answers
+   * (`clockSettling`) no position is trusted enough to seek the engine or to report.
    */
   private followClockStep(): void {
     if (!this.steadyNow) return
@@ -604,10 +611,9 @@ export class SessionClient {
     if (!last) return
     const step = (mark.local - last.local) - (mark.steady - last.steady)
     if (Math.abs(step) < CLOCK_STEP_MS) return
-    this.offset -= step
+    this.clockSettling = true
+    // Offline, the next connection's hello samples the clock afresh.
     if (this.connection !== 'online') return
-    // A steady clock that stood still while the device slept looks like a step too: the
-    // server's own time settles it.
     this.bestRtt = Infinity
     this.syncClock(this.attempt, CLOCK_SAMPLES)
   }
@@ -845,6 +851,7 @@ export class SessionClient {
     const status = this.player.engine.getStatus()
     if (status.entryId !== current.id || status.state !== 'playing') return
     const expected = positionAt(session, this.serverNow())
+    if (this.clockSettling) return
     if (Math.abs(expected - status.positionMs) > JAM_DRIFT_MS) this.player.engine.seek(expected)
   }
 
@@ -960,6 +967,7 @@ export class SessionClient {
     this.offset = serverTime - (sentAt + rtt / 2)
     // A step before this sample is in it already.
     this.clockMark = this.steadyNow ? { local: receivedAt, steady: this.steadyNow() } : null
+    this.clockSettling = false
   }
 
   private onQueue(update: { version: number; queueVersion: number; queue: SessionQueue }): void {
@@ -1298,7 +1306,8 @@ export class SessionClient {
     const moved = previous.current?.id !== current.id || previous.positionMs !== session.positionMs || previous.anchorAt !== session.anchorAt
     if (forceSeek || moved) {
       const expected = positionAt(session, this.serverNow())
-      if (forceSeek || Math.abs(expected - status.positionMs) > this.driftThresholdMs) engine.seek(expected)
+      // While the clock settles, only a seek someone asked for moves the engine.
+      if (forceSeek || (!this.clockSettling && Math.abs(expected - status.positionMs) > this.driftThresholdMs)) engine.seek(expected)
     }
     const running = status.state === 'playing' || status.state === 'buffering' || status.state === 'loading'
     if (session.playing && (!running || (status.state === 'loading' && !previous.playing))) engine.play()
@@ -1638,6 +1647,9 @@ export class SessionClient {
   private report(status: EngineStatus, periodic: boolean): void {
     const reported = REPORTED[status.state]
     if (!reported || !status.entryId || !this.isActive() || this.connection !== 'online' || status.entryId !== this.local.current?.id) return
+    // Stamped with a server time that may be off by the step: the next report, once the clock is settled, says it.
+    this.serverNow()
+    if (this.clockSettling) return
     const key = `${status.entryId}:${reported}`
     if (!periodic && key === this.lastReport) return
     this.lastReport = key
