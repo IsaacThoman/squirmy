@@ -93,7 +93,7 @@ export function DeleteAccountScreen({ onClose }: { onClose: () => void }) {
   const error = remove.error ? deletionError(remove.error, server.name)
     : deletion.error ? `Couldn’t check what deleting your account needs. ${signInErrorMessage(deletion.error, server.name)}` : null;
 
-  return <AuthPage title="Delete Account" message={message}>
+  return <AuthPage title="Delete Account" message={message} destructive>
     {info && !info.blocked && <>
       <AuthSection footer={error ?? (info.confirm === 'password' ? 'Enter your password to confirm.' : `Type your username, ${user.username}, to confirm.`)}
         tone={error ? 'error' : 'note'}>

@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { StyleSheet, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AppBarTitle, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, SectionHeader, Switch, Text, TopAppBar, gutter, useAppBarScroll,
-  useM3Colors, type ChoiceOption, type ListItemProps,
+  useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
 } from '../material';
 
 /**
@@ -22,9 +22,11 @@ export function SettingsPage({ title, onBack, children, footer }: {
   const colors = useM3Colors();
   const { bottom } = useSafeAreaInsets();
   const { scrollY, onScroll } = useAppBarScroll();
-  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <Animated.ScrollView onScroll={onScroll} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-      automaticallyAdjustKeyboardInsets contentContainerStyle={{ paddingBottom: bottom + 24 }}>
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const keyboard = useKeyboardInset(scroll);
+  return <View style={[styles.page, { backgroundColor: colors.surface, paddingBottom: keyboard }]}>
+    <Animated.ScrollView ref={scroll} onScroll={onScroll} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      contentContainerStyle={{ paddingBottom: bottom + 24 }}>
       <AppBarTitle title={title} />
       {children}
     </Animated.ScrollView>
