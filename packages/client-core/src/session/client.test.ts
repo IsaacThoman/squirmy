@@ -356,9 +356,10 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading, clock }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
+  clock?: { now: () => number; steadyNow: () => number }
 } = {}) {
   const transport = new FakeTransport(server)
   const engine = fading ? new FadingEngine() : new FakeEngine()
@@ -371,6 +372,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
     player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
+    ...clock,
   })
   client.start()
   const settle = async () => {
@@ -931,6 +933,52 @@ describe('SessionClient engine', () => {
     server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: 9000, stalled: false }, PHONE)
     transport.flush()
     expect(calls('seek')).toEqual([['seek', 9000]])
+  })
+
+  /** A phone whose own clock can be set (`skew`) and whose steady clock can stand still (`asleep`). */
+  async function playingWithClock() {
+    const clock = { skew: 0, asleep: 0, sleptAt: 0 }
+    const context = setup({ clock: {
+      now: () => Date.now() + clock.skew,
+      steadyNow: () => (clock.sleptAt ? clock.sleptAt : Date.now()) - clock.asleep,
+    } })
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    return { ...context, clock }
+  }
+
+  it('asks the server the time again when the phone\'s clock is set, and does not seek on the way', async () => {
+    const { client, server, transport, engine, calls, settle, clock } = await playingWithClock()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(client.serverNow()).toBe(server.now())
+    clock.skew = 10_000
+    // The engine's reports re-anchor the session at the server's time, where it plays: no seek,
+    // neither before the server answers nor after.
+    for (let report = 0; report < 3; report += 1) {
+      server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: engine.getStatus().positionMs, stalled: false }, PHONE)
+      transport.flush()
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(calls('seek')).toEqual([])
+    expect(client.serverNow()).toBe(server.now())
+    clock.skew = -20_000
+    client.serverNow()
+    await settle()
+    expect(client.serverNow()).toBe(server.now())
+  })
+
+  it('keeps the server\'s time through a sleep, which the steady clock only seems to skip', async () => {
+    const { client, server, settle, clock } = await playingWithClock()
+    expect(client.serverNow()).toBe(server.now())
+    // The steady clock stands still for a minute while the local one runs on.
+    clock.sleptAt = Date.now()
+    await vi.advanceTimersByTimeAsync(60_000)
+    clock.asleep = 60_000
+    clock.sleptAt = 0
+    expect(client.serverNow()).toBe(server.now())
+    await settle()
+    expect(client.serverNow()).toBe(server.now())
   })
 
   it('advances by itself at the end of a track, gaplessly and without the server', async () => {
