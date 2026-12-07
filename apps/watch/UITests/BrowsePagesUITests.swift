@@ -205,14 +205,18 @@ final class BrowsePagesUITests: XCTestCase {
     item.tap()
     let action = app.buttons["toastAction"]
     XCTAssertTrue(action.waitForExistence(timeout: 10), "no way to free up space")
-    // The wearer learns how much it needs and how much is free: the whole message, beside the
-    // button where it fits, else on its own lines above it, never squeezed to "N…" beside it.
-    let message = app.descendants(matching: .staticText).matching(NSPredicate(format: "label BEGINSWITH 'Needs ' AND label CONTAINS ' free'")).firstMatch
+    // The wearer learns how much it needs ("Needs 14 MB", the free space under it where there is
+    // room, all of it for VoiceOver): beside the button where it fits, else above it, never
+    // squeezed to "N…" beside it, and one line, so a figure never breaks from its unit.
+    let message = app.descendants(matching: .staticText).matching(NSPredicate(format: "label CONTAINS[c] 'needs ' AND label CONTAINS ' free'")).firstMatch
     XCTAssertTrue(message.exists, "the toast does not say how much space is needed")
     let screen = app.frame
     XCTAssertTrue(screen.contains(message.frame), "the message runs off the screen: \(message.frame)")
     let above = message.frame.maxY <= action.frame.minY + 1
     XCTAssertTrue(above || message.frame.width >= action.frame.width, "the message is squeezed beside the button: \(message.frame) by \(action.frame)")
+    XCTAssertLessThanOrEqual(message.frame.height, 30, "the message wraps: \(message.frame)")
+    let toast = app.descendants(matching: .any)["toast"].firstMatch
+    XCTAssertTrue(screen.insetBy(dx: -1, dy: -1).contains(toast.frame), "the toast runs off the screen: \(toast.frame)")
     if let folder = environment["SQUIRMY_SHOTS"] {
       try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("dl-noroom.png"))
     }
@@ -274,6 +278,38 @@ final class BrowsePagesUITests: XCTestCase {
     XCTAssertTrue(choice.label.contains("Used before") || choice.label.contains("On your network") || choice.label.contains("From your iPhone"), "the choice does not say where it is from: \(choice.label)")
     // Signed back in for whatever runs next.
     _ = try signedIn(route: "home")
+  }
+
+  /// The welcome screen's first way in ("Use a code" without the iPhone app) shows whole on the
+  /// first screen, without scrolling, at any text size.
+  @MainActor func testWelcomeShowsItsFirstWayInWithoutScrolling() throws {
+    let server = try XCTUnwrap(environment["SQUIRMY_SERVER"], "no server")
+    let app = XCUIApplication()
+    app.launchEnvironment = ["SQUIRMY_RESET": "1"]
+    app.launchArguments = ["-onboarding.servers", "(\"\(server)\")"] + (environment["SQUIRMY_SHOTS_TEXT"].map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
+    app.launch()
+    let code = app.buttons["signInWithCode"]
+    XCTAssertTrue(code.waitForExistence(timeout: 30), "no sign-in screen")
+    RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    XCTAssertTrue(code.isHittable, "Use a code is not on the first screen")
+    XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(code.frame), "Use a code runs off the screen: \(code.frame) of \(app.frame)")
+    XCTAssertEqual(code.label, "Use a code")
+    // Signed back in for whatever runs next.
+    _ = try signedIn(route: "home")
+  }
+
+  /// At accessibility text sizes a pushed screen whose title the bar would clip ("Widget gal…")
+  /// shows it whole as its first row instead.
+  @MainActor func testLargeTextTitlesShowWhole() throws {
+    guard let text = environment["SQUIRMY_SHOTS_TEXT"], text.contains("Accessibility") else { throw XCTSkip("Run at an accessibility text size.") }
+    let app = try signedIn(route: "settings")
+    let row = app.buttons["setting-widgetGallery"]
+    guard find(app, row, turns: 40, delta: 0.5) else { throw XCTSkip("No widget gallery (a release build).") }
+    row.tap()
+    let title = app.staticTexts["contentTitle"]
+    XCTAssertTrue(title.waitForExistence(timeout: 10), "the title is not shown in the content")
+    XCTAssertEqual(title.label, "Widget gallery")
+    XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(title.frame), "the title runs off the screen: \(title.frame)")
   }
 
   // MARK: Helpers

@@ -13,7 +13,7 @@ import XCTest
  *
  * `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` draws it at another text size,
  * `TEST_RUNNER_SQUIRMY_SHOTS_ONLY=<a,b>` takes only the named parts (queue, devices, lyrics,
- * player, detail, settings, onboarding), and `TEST_RUNNER_SQUIRMY_DEVICE=<name>` adds the output page
+ * player, detail, toasts, settings, onboarding), and `TEST_RUNNER_SQUIRMY_DEVICE=<name>` adds the output page
  * while that Connect device plays. Onboarding runs last: it signs the watch out.
  */
 final class PlayerSystemTourUITests: XCTestCase {
@@ -219,6 +219,33 @@ final class PlayerSystemTourUITests: XCTestCase {
         }
       }
     }
+    if wants("toasts") {
+      // Toasts at the foot of other screens: a download that would not fit, on an album's cover
+      // page (the cover moves up for it), then one over a list of songs (the rows fade under it).
+      let album = try server.albumId(titled: environment["SQUIRMY_SHOTS_ALBUM"] ?? "Afterglow Drive")
+      let page = launch("album/\(album)", extra: ["SQUIRMY_SLOW_TOASTS": "1", "SQUIRMY_FREE_BYTES": "1000000"])
+      let more = page.buttons["pageMore"].firstMatch
+      if more.waitForExistence(timeout: 30) {
+        pause(2)
+        more.tap()
+        if tapMenuItem(page, "download") {
+          pause(0.25)
+          shot("toast-noroom-moving")
+          pause(1.2)
+          shot("toast-noroom")
+        }
+      }
+      let songs = launch("album/\(album)", extra: ["SQUIRMY_SLOW_TOASTS": "1", "SQUIRMY_DETAIL_PAGE": "1"])
+      let row = songs.buttons["track-2"].firstMatch
+      if row.waitForExistence(timeout: 30) {
+        pause(1.5)
+        row.press(forDuration: 1.2)
+        if tapMenuItem(songs, "next") {
+          pause(1)
+          shot("toast-list")
+        }
+      }
+    }
     if wants("settings") {
       let app = launch("settings")
       _ = app.descendants(matching: .any)["accountCard"].waitForExistence(timeout: 30)
@@ -321,6 +348,31 @@ final class PlayerSystemTourUITests: XCTestCase {
     let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
     from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
     pause(0.8)
+  }
+
+  /// Brings a menu item to the screen's middle with the crown, then taps it.
+  @MainActor private func tapMenuItem(_ app: XCUIApplication, _ id: String) -> Bool {
+    let item = app.buttons["menu-\(id)"].firstMatch
+    guard item.waitForExistence(timeout: 5) else { return false }
+    let middle = app.frame.midY
+    var turn = 0.0
+    for _ in 0..<12 {
+      // The simulator turns the crown late: a turn can carry the item off the screen; turn back half as far.
+      guard item.exists else {
+        turn = -turn / 2
+        XCUIDevice.shared.rotateDigitalCrown(delta: turn)
+        pause(1)
+        continue
+      }
+      let y = item.frame.midY
+      if abs(y - middle) < app.frame.height * 0.2 { break }
+      turn = y > middle ? 0.15 : -0.15
+      XCUIDevice.shared.rotateDigitalCrown(delta: turn)
+      pause(1)
+    }
+    guard item.exists else { return false }
+    item.tap()
+    return true
   }
 
   private var server: TestServer { TestServer.configured! }

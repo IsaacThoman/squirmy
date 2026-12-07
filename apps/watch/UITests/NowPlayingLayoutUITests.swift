@@ -2,7 +2,8 @@ import XCTest
 
 /**
  * Now Playing's layout on this watch and text size: the cover's share of the screen, the text
- * and toasts kept clear of it, resting and waking, the seek control, and the "…" menu's
+ * and toasts kept clear of it, the title and artist on two lines, a lost device's line under the
+ * title, another device named in text, resting and waking, the seek control, and the "…" menu's
  * one-line items. Needs a test server with the demo library, like `SmokeUITests`;
  * `TEST_RUNNER_SQUIRMY_SHOTS_TEXT=<UIContentSizeCategory>` runs it at another text size.
  */
@@ -62,6 +63,69 @@ final class NowPlayingLayoutUITests: XCTestCase {
     XCTAssertTrue(waitUntil(5) { app.buttons["playPause"].isHittable }, "the transport did not come back")
   }
 
+  /// The title and the artist keep two lines of their own, one under the other, as Apple's do:
+  /// never one "Title · Artist" line, at any watch or text size.
+  @MainActor func testTitleAndArtistKeepTwoLines() throws {
+    let app = try playing()
+    let title = app.staticTexts["nowPlayingTitle"]
+    let artist = app.staticTexts["nowPlayingArtist"]
+    XCTAssertTrue(waitUntil { title.exists && title.label != "Loading…" && artist.exists }, "no artist line")
+    pause(1)
+    XCTAssertGreaterThanOrEqual(artist.frame.minY, title.frame.maxY - 2, "the artist is not under the title")
+    XCTAssertFalse(title.label.contains(" · "), "the artist joined the title: \(title.label)")
+    shot("two-lines")
+    for line in [title, artist] {
+      XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(line.frame), "\(line.identifier) runs off the screen: \(line.frame)")
+    }
+  }
+
+  /// A lost device: the song's title stays, and the trouble line ("Kitchen disconnected", or
+  /// "Kitchen lost" where that has no room) sits under it, whole on the screen.
+  @MainActor func testLostDeviceKeepsTheTitle() throws {
+    let app = try playing(extra: ["SQUIRMY_LOST_OUTPUT": "Living Room TV"])
+    let title = app.staticTexts["nowPlayingTitle"]
+    let trouble = app.descendants(matching: .any)["playerTrouble"].firstMatch
+    XCTAssertTrue(waitUntil { title.exists && title.label != "Loading…" && trouble.exists }, "no trouble line")
+    XCTAssertTrue(app.buttons["lostPlayHere"].waitForExistence(timeout: 10))
+    pause(1)
+    XCTAssertGreaterThan(title.frame.height, 4, "the title is gone")
+    XCTAssertGreaterThanOrEqual(trouble.frame.minY, title.frame.maxY - 2, "the trouble line is not under the title")
+    XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(trouble.frame), "the trouble line runs off the screen: \(trouble.frame)")
+    XCTAssertTrue(trouble.label.hasPrefix("Living Room TV disconnected"), "VoiceOver does not hear the whole line: \(trouble.label)")
+    XCTAssertFalse(trouble.frame.intersects(app.buttons["lostPlayHere"].frame), "the trouble line runs into Play here")
+    shot("lost")
+  }
+
+  /// With another device playing (`TEST_RUNNER_SQUIRMY_DEVICE`, already the output), Now Playing
+  /// names it in text: on the chip under the title, or, where the chip has no room (40 mm, large
+  /// text), in the artist's place as the player opens and again as it wakes from rest.
+  @MainActor func testRemoteDeviceIsNamedInText() throws {
+    guard let name = environment["SQUIRMY_DEVICE"] else { throw XCTSkip("Set TEST_RUNNER_SQUIRMY_DEVICE to the device playing.") }
+    let app = launch(route: "now-playing")
+    XCTAssertTrue(app.buttons["playPause"].waitForExistence(timeout: 30), "Now Playing never showed")
+    let chip = app.descendants(matching: .any)["playerStatus"].firstMatch
+    let line = app.descendants(matching: .any)["nowPlayingDevice"].firstMatch
+    func named() -> Bool {
+      (chip.exists && chip.label.contains(name)) || (line.exists && line.label.contains(name))
+    }
+    XCTAssertTrue(waitUntil(20) { named() }, "\(name) is not named in text")
+    pause(0.6)
+    shot("remote-open")
+    if chip.exists { return }
+    // Named for a while, then the artist again.
+    XCTAssertTrue(waitUntil(10) { !line.exists && app.staticTexts["nowPlayingArtist"].exists }, "the device line never gave the artist back")
+    pause(0.6)
+    shot("remote-later")
+    // At rest, then woken: named again.
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    if waitUntil(20, { !(more.exists && more.isHittable) }) {
+      app.tap()
+      XCTAssertTrue(waitUntil(5) { named() }, "\(name) is not named again on waking")
+      pause(0.8)
+      shot("remote-woken")
+    }
+  }
+
   /// The menu's titles keep to one line at the default text size (a subtitle adds a second).
   @MainActor func testMenuItemsFitOneLine() throws {
     if let text = environment["SQUIRMY_SHOTS_TEXT"], text.contains("Accessibility") { throw XCTSkip("Titles wrap at accessibility sizes.") }
@@ -84,20 +148,24 @@ final class NowPlayingLayoutUITests: XCTestCase {
   // MARK: Helpers
 
   /// Now Playing with Pale Fruit, an album in the demo library, playing on this watch.
-  @MainActor private func playing() throws -> XCUIApplication {
+  @MainActor private func playing(extra: [String: String] = [:]) throws -> XCUIApplication {
     let server = try XCTUnwrap(TestServer.configured)
     let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
+    // Toasts stay long enough to measure.
+    let app = launch(route: "now-playing", extra: ["SQUIRMY_INTENT": "play:album:\(album)", "SQUIRMY_SLOW_TOASTS": "1"].merging(extra) { $1 })
+    XCTAssertTrue(app.buttons["playPause"].waitForExistence(timeout: 30), "Now Playing never showed")
+    XCTAssertTrue(waitUntil { app.buttons["playPause"].label == "Pause" }, "never played")
+    return app
+  }
+
+  @MainActor private func launch(route: String, extra: [String: String] = [:]) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment = [
       "SQUIRMY_SERVER": environment["SQUIRMY_SERVER"]!, "SQUIRMY_USERNAME": environment["SQUIRMY_USERNAME"]!,
-      "SQUIRMY_PASSWORD": environment["SQUIRMY_PASSWORD"]!, "SQUIRMY_ROUTE": "now-playing", "SQUIRMY_INTENT": "play:album:\(album)",
-      // Toasts stay long enough to measure.
-      "SQUIRMY_SLOW_TOASTS": "1",
-    ]
+      "SQUIRMY_PASSWORD": environment["SQUIRMY_PASSWORD"]!, "SQUIRMY_ROUTE": route,
+    ].merging(extra) { $1 }
     app.launchArguments = environment["SQUIRMY_SHOTS_TEXT"].map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
     app.launch()
-    XCTAssertTrue(app.buttons["playPause"].waitForExistence(timeout: 30), "Now Playing never showed")
-    XCTAssertTrue(waitUntil { app.buttons["playPause"].label == "Pause" }, "never played")
     return app
   }
 
@@ -130,6 +198,14 @@ final class NowPlayingLayoutUITests: XCTestCase {
     let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
     from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 250, thenHoldForDuration: 0.2)
     pause(0.6)
+  }
+
+  /// With `TEST_RUNNER_SQUIRMY_SHOTS`, a screenshot for review (`<prefix>-<name>.png`).
+  @MainActor private func shot(_ name: String) {
+    guard let folder = environment["SQUIRMY_SHOTS"] else { return }
+    let prefix = environment["SQUIRMY_SHOTS_PREFIX"].map { "\($0)-" } ?? ""
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(prefix)\(name).png"))
   }
 
   private func pause(_ seconds: TimeInterval) {
