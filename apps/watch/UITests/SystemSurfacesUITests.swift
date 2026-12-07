@@ -116,6 +116,32 @@ final class SystemSurfacesUITests: XCTestCase {
     print("Action setup tree:\n\(carousel.debugDescription)")
   }
 
+  /// The Action button's setup → Control: the controls it offers, looking for Squirmy's play/pause. Doesn't play
+  /// anything (no server traffic), so it can run beside other tests on the same account.
+  @MainActor func testActionButtonControlList() throws {
+    guard XCUIDevice.shared.hasHardwareButton(.action) else { throw XCTSkip("No Action button on this watch.") }
+    XCUIDevice.shared.press(.home)
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    XCUIDevice.shared.press(.action)
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    let carousel = XCUIApplication(bundleIdentifier: "com.apple.Carousel")
+    let choose = carousel.buttons["Choose Action"].firstMatch
+    if choose.waitForExistence(timeout: 5) { choose.tap(); RunLoop.current.run(until: Date().addingTimeInterval(3)) }
+    let control = carousel.descendants(matching: .any).matching(NSPredicate(format: "label == 'Control'")).firstMatch
+    XCTAssertTrue(control.waitForExistence(timeout: 10), "no Control entry")
+    control.tap()
+    RunLoop.current.run(until: Date().addingTimeInterval(4))
+    shot("actioncontrol-0")
+    for k in 1...10 {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.3)
+      RunLoop.current.run(until: Date().addingTimeInterval(2))
+      shot("actioncontrol-\(k)")
+    }
+    print("Control list tree:\n\(carousel.debugDescription)")
+    let squirmy = carousel.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Squirmy'")).firstMatch
+    print("Squirmy in the list: \(squirmy.exists)")
+  }
+
   @MainActor private func playing() throws -> XCUIApplication {
     let server = try XCTUnwrap(TestServer.configured)
     let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
