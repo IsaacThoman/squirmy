@@ -13,9 +13,9 @@ function descriptor(url: string): PlaybackDescriptor {
   };
 }
 
-function sources(has: { download?: boolean; cache?: boolean; lesser?: boolean; server?: boolean }) {
+function sources(has: { download?: boolean; staleDownload?: boolean; cache?: boolean; lesser?: boolean; server?: boolean }) {
   return {
-    downloaded: vi.fn(() => has.download ? descriptor('file:///downloads/a.flac') : null),
+    downloaded: vi.fn((_trackId: string, any?: boolean) => has.download || (any && has.staleDownload) ? descriptor('file:///downloads/a.flac') : null),
     cached: vi.fn((_trackId: string, _quality: string, any?: boolean) => has.cache || (any && has.lesser) ? descriptor('file:///cache/a.flac') : null),
     server: vi.fn(async () => {
       if (!has.server) throw new Error('unreachable');
@@ -61,5 +61,18 @@ describe('where an entry plays from', () => {
     const nothing = sources({ server: true });
     expect((await resolvePlayback(entry, 'original', nothing, true)).url).toBe('/api/v1/stream/a?sig=x');
     expect(nothing.cached).toHaveBeenCalledWith(entry.trackId, 'original', true);
+  });
+
+  it('skips a stale download online to stream from the server, but falls back to it offline or on error', async () => {
+    const online = sources({ staleDownload: true, server: true });
+    expect((await resolvePlayback(entry, 'original', online, false)).url).toBe('/api/v1/stream/a?sig=x');
+    expect(online.downloaded).toHaveBeenCalledWith(entry.trackId, false);
+
+    const offline = sources({ staleDownload: true, server: true });
+    expect((await resolvePlayback(entry, 'original', offline, true)).url).toBe('file:///downloads/a.flac');
+    expect(offline.server).not.toHaveBeenCalled();
+
+    const unreachable = sources({ staleDownload: true, lesser: true, server: false });
+    expect((await resolvePlayback(entry, 'original', unreachable, false)).url).toBe('file:///downloads/a.flac');
   });
 });

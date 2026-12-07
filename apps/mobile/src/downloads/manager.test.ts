@@ -215,13 +215,15 @@ function job(status: AcquisitionJob['status'], trackId: string | null): Acquisit
   };
 }
 
-async function setup({ account = 'a', online = true, canFetch = false } = {}) {
+async function setup({ account = 'a', online = true, canFetch = false, codecs }: {
+  account?: string; online?: boolean; canFetch?: boolean; codecs?: () => ReadonlySet<string>;
+} = {}) {
   const index = new MemoryIndex(account);
   const files = new FakeFiles();
   const network = new FakeNetwork();
   const source = new FakeSource();
   const options = { quality: 'original' as StreamQuality, wifiOnly: true, capBytes: null as number | null, canFetch };
-  const create = () => new DownloadManager({ index, files, network, source, options: { ...options } });
+  const create = () => new DownloadManager({ index, files, network, source, options: { ...options }, codecs });
   const manager = create();
   await manager.start();
   manager.setOnline(online);
@@ -877,6 +879,79 @@ describe('DownloadManager sync', () => {
     const { manager, source } = await setup({ online: false });
     await manager.sync();
     expect(source.collection).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a codec-transcoded Atmos download immediately once E-AC-3 is decoded natively', async () => {
+    const { manager, source, files, index, settle } = await setup({
+      online: false,
+      codecs: () => new Set(['flac', 'aac', 'opus', 'eac3']),
+    });
+    const staleAtmos: PlaybackDescriptor = {
+      trackId: id(1), albumId, fileId: id(1), url: `/api/v1/stream/${id(1)}/opus_mp4_192?sig=x&download=1`, expiresAt: '2030-01-01T00:00:00.000Z',
+      profile: 'opus_mp4_192', transcoded: true, mime: 'audio/mp4', codec: 'opus', lossless: false, bitrate: 192_000,
+      sampleRate: 48_000, bitDepth: null, durationMs: 1000, bytes: null, normalization: null,
+      source: { codec: 'eac3', lossless: false, bitrate: 781_000, sampleRate: 48_000, bitDepth: 16, channels: 6, bytes: 1000, versionId: null },
+      transcodeReason: 'codec', timing: null,
+    };
+    const { url: _url, expiresAt: _expiresAt, ...kept } = staleAtmos;
+    index.putDownloads([{
+      trackId: id(1), albumId, state: 'done', quality: 'original', file: 'stale-opus.mp4', art: null, bytes: 1000,
+      descriptor: kept, track: track(1), attempts: 0, retryAt: null, error: null, gone: false, addedAt: 1, doneAt: 1, checkedAt: Date.now(),
+    }]);
+    index.putCollection({
+      id: playlistCollectionId(id(500)), kind: 'playlist', title: 'Mix', subtitle: '', artworks: [], album: null, playlist: null,
+      trackIds: [id(1)], art: [], gone: false, addedAt: 1, syncedAt: 1,
+    });
+    files.disk.set('stale-opus.mp4', 1000);
+    manager.dispose();
+
+    const reopened = new DownloadManager({
+      index, files, network: new FakeNetwork(), source,
+      options: { quality: 'original', wifiOnly: true, capBytes: null, canFetch: false },
+      codecs: () => new Set(['flac', 'aac', 'opus', 'eac3']),
+    });
+    await reopened.start();
+    // Online playback skips the stale transcode, while offline playback keeps using it.
+    expect(reopened.playback(id(1), false)).toBeNull();
+    expect(reopened.playback(id(1), true)?.url).toBe('file:///downloads/stale-opus.mp4');
+
+    source.describe.mockImplementation(async (trackId, album) => ({
+      ...staleAtmos,
+      trackId, albumId: album, url: `/api/v1/stream/${trackId}?sig=x&download=1`,
+      profile: 'original', transcoded: false, codec: 'eac3', bitrate: 781_000, bytes: 1000, transcodeReason: null,
+    }));
+    reopened.setOnline(true);
+    await settle();
+    expect(files.transfers).toHaveLength(1);
+    files.transfers[0]!.complete();
+    await settle();
+    expect(reopened.playback(id(1), false)).toMatchObject({ profile: 'original', transcoded: false, codec: 'eac3' });
+    expect(files.disk.has('stale-opus.mp4')).toBe(false);
+    reopened.dispose();
+  });
+
+  it('rechecks named downloads after a version pick and confirms unchanged ones locally', async () => {
+    const { manager, source, files, settle } = await downloaded([track(1), track(2)]);
+    manager.setOnline(false);
+    manager.recheck([id(1), id(2)]);
+    expect(manager.playback(id(1), false)).toBeNull();
+    expect(manager.playback(id(1), true)?.url).toBe('file:///downloads/file-1.flac');
+
+    // Track 1 unchanged: confirm keeps and returns the local file.
+    const same = await source.describe(id(1), albumId, 'original');
+    expect(manager.confirm(id(1), same)?.url).toBe('file:///downloads/file-1.flac');
+    expect(manager.playback(id(1), false)?.url).toBe('file:///downloads/file-1.flac');
+
+    // Track 2 now resolves to a new file (e.g. Dolby Atmos): confirm queues a re-download and returns null.
+    source.fileIds.set(id(2), id(902));
+    const changed = await source.describe(id(2), albumId, 'original');
+    expect(manager.confirm(id(2), changed)).toBeNull();
+    manager.setOnline(true);
+    await settle();
+    expect(files.transfers.at(-1)?.url).toContain(id(902));
+    files.transfers.at(-1)!.complete();
+    await settle();
+    expect(manager.playback(id(2), false)).toMatchObject({ fileId: id(902) });
   });
 });
 
