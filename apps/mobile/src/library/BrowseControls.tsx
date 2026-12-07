@@ -1,15 +1,19 @@
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
-import { useImperativeHandle, useRef, type ComponentRef, type ReactElement, type Ref } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useImperativeHandle, useRef, useState, type ComponentRef, type ReactElement, type Ref } from 'react';
+import { Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
-import { displayFontScale, isAccessibilitySize } from '../fontScale';
+import { isAccessibilitySize } from '../fontScale';
+import {
+  Button, DropdownMenu, IconButton, SearchBar, Text, haptics, shape, state, useArtworkScheme, useM3Colors, withAlpha, type MenuEntry,
+} from '../material';
 import { collectionLabel } from './collectionLabel';
 import { libraryViewLabels, type GridSize, type LibraryViewOption } from './gridLayout';
 import { tileLines } from './tileLines';
-import { createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
+import { unavailableOpacity } from '../theme';
 import { ZoomLink } from './ZoomLink';
 
 export type SearchHandle = Pick<ComponentRef<typeof TextInput>, 'focus' | 'blur'> & { setText: (text: string) => void };
@@ -58,73 +62,82 @@ export type GenreCardProps = { title: string; color: string; width: number; cove
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
 /** `columns`: two, or one when large text needs the width. */
 export type GenreGridProps = { items: readonly (GenreCardProps & { id: string })[]; columns?: number };
+
+/*
+ * Android's browse controls, in Material 3 Expressive (src/material): the search bar, text and
+ * icon buttons, anchored dropdown menus for the sort, the view and a title's choices, and the
+ * tiles, rows and genre cards of Home, Library and Search. iOS draws its own (`.ios.tsx`).
+ */
+
+/** Material's search bar, for finding within a page (the Library's search). */
 export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
-  const colors = useColors();
-  const styles = useStyles();
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   useImperativeHandle(inputRef, () => ({
     focus: () => field.current?.focus(),
     blur: () => field.current?.blur(),
     setText: onChange,
   }), [onChange]);
-  return <View style={styles.searchField}>
-    <Icon name="magnifyingglass" size={18} color={colors.muted} />
-    <TextInput ref={field} value={value} onChangeText={onChange}
-      placeholder={placeholder} accessibilityLabel={placeholder} placeholderTextColor={colors.muted}
-      autoFocus={autoFocus} autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={styles.searchInput} />
-    {!!value.length && <BrowseButton label="Clear search" icon="xmark.circle.fill" onPress={() => onChange('')} />}
+  return <SearchBar inputRef={field} value={value} onChangeText={onChange} placeholder={placeholder} accessibilityLabel={placeholder}
+    autoFocus={autoFocus} autoCorrect={false} autoCapitalize="none" />;
+}
+
+/**
+ * A text button (with `title`), or a standard icon button. "See all ›" is the text alone, as
+ * Material's text buttons go without a trailing chevron.
+ */
+export function BrowseButton({ label, icon, title, onPress }: BrowseButtonProps) {
+  if (title) {
+    return <Button variant="text" label={title} accessibilityLabel={label} icon={icon === 'chevron.right' ? undefined : icon} onPress={onPress} />;
+  }
+  return <IconButton icon={icon ?? 'ellipsis'} accessibilityLabel={label} onPress={onPress} />;
+}
+
+/** A control that opens an anchored menu of `entries` (`DropdownMenu`). */
+function useDropdown() {
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  return { anchor, open, show: () => setOpen(true), hide: () => setOpen(false) };
+}
+
+/** The sort: a text button naming the order, opening an anchored menu with a check on the current one. */
+export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
+  const menu = useDropdown();
+  return <View ref={menu.anchor} collapsable={false} style={styles.sort}>
+    <Button variant="text" icon="arrow.up.arrow.down" label={value} accessibilityLabel={`Sort library, ${value}`} accessibilityHint="Opens the sort orders"
+      onPress={menu.show} />
+    <DropdownMenu anchor={menu.anchor} visible={menu.open} onDismiss={menu.hide}
+      entries={options.map(option => ({ title: option, selected: option === value, onPress: () => { haptics.segmentTick(); onChange(option); } }))} />
   </View>;
 }
 
-export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButtonProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-    style={({ pressed }) => [styles.button, glass && styles.glass, pressed && styles.pressed]}>
-    {/* A chevron that leads somewhere ("See all ›") follows its title. */}
-    {icon && !(title && icon === 'chevron.right') && <Icon name={icon} size={title ? 15 : 19} color={colors.text} />}
-    {title && <Text style={styles.buttonTitle}>{title}</Text>}
-    {icon && title && icon === 'chevron.right' && <Icon name={icon} size={15} color={colors.text} />}
-  </Pressable>;
-}
+const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2', medium: 'square.grid.3x3', small: 'square.grid.4x3.fill', list: 'list.bullet' };
 
-export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
-  const menu = useMenuSheet();
-  return <>
-    <BrowseButton label={`Sort library, ${value}`} title={value} icon="arrow.up.arrow.down"
-      onPress={() => menu.open('Sort your library', options.map(option => ({
-        title: option, icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
-      })))} />
-    {menu.sheet}
-  </>;
-}
-
-/** The grid/list button, a menu of the grid's tile sizes and the list, as on iOS. */
+/** The grid/list button: an icon button showing the current view, opening a menu of the grid's sizes and the list. */
 export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
-  const menu = useMenuSheet();
-  return <>
-    <BrowseButton label={`View, ${libraryViewLabels[value]}`} icon={value === 'list' ? 'list.bullet' : 'square.grid.2x2'}
-      onPress={() => menu.open('View', ([...sizes, 'list'] as const).map(option => ({
-        title: libraryViewLabels[option], icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
-      })))} />
-    {menu.sheet}
-  </>;
+  const menu = useDropdown();
+  return <View ref={menu.anchor} collapsable={false}>
+    <IconButton icon={viewIcons[value]} accessibilityLabel={`View, ${libraryViewLabels[value]}`} accessibilityHint="Opens the views" onPress={menu.show} />
+    <DropdownMenu anchor={menu.anchor} visible={menu.open} onDismiss={menu.hide}
+      entries={([...sizes, 'list'] as const).map(option => ({
+        title: libraryViewLabels[option], icon: viewIcons[option], selected: option === value, onPress: () => onChange(option),
+      }))} />
+  </View>;
 }
 
-/** A page's large title that is also a menu of what the page shows, as on iOS. The sheet lists the sections one after another. */
+/** A page's large title that is also a menu of what the page shows: an anchored menu, its sections under their headings. */
 export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
-  const colors = useColors();
-  const styles = useStyles();
-  const menu = useMenuSheet();
-  return <View style={styles.titleSlot}>
-    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint}
-      onPress={() => menu.open('Show', sections.flatMap(section => section.options).map(option => ({
-        title: label(option), icon: option === value ? 'checkmark' : undefined, onPress: () => onChange(option),
-      })))} style={({ pressed }) => [styles.titleMenu, pressed && styles.pressed]}>
-      <Text maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={styles.pageTitle}>{title}</Text>
-      <Icon name="chevron.down" size={20} color={colors.accent} />
+  const colors = useM3Colors();
+  const menu = useDropdown();
+  const entries = sections.flatMap(section => section.options.map((option, index): MenuEntry => ({
+    title: label(option), selected: option === value, heading: index === 0 ? section.title : undefined, onPress: () => onChange(option),
+  })));
+  return <View ref={menu.anchor} collapsable={false} style={styles.titleSlot}>
+    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} onPress={menu.show}
+      android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }} style={styles.titleMenu}>
+      <Text variant="displaySmallEmphasized" numberOfLines={2} style={styles.shrink}>{title}</Text>
+      <Icon name="chevron.down" size={28} color={colors.onSurfaceVariant} />
     </Pressable>
-    {menu.sheet}
+    <DropdownMenu anchor={menu.anchor} visible={menu.open} onDismiss={menu.hide} entries={entries} />
   </View>;
 }
 
@@ -141,33 +154,46 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
 /** A menu of `actions` under `title`, for a long press: `open` is undefined when there are none. */
 function useActionMenu(title: string, actions: readonly RowAction[] | undefined) {
   const menu = useMenuSheet();
-  return { open: actions?.length ? () => menu.open(title, actions) : undefined, sheet: menu.sheet };
+  return {
+    open: actions?.length ? () => { haptics.longPress(); menu.open(title, actions); } : undefined,
+    sheet: menu.sheet,
+  };
 }
 
 /** A pinned collection's subtitle starts with a pin. */
 function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
-  const colors = useColors();
-  const styles = useStyles();
-  const text = <Text numberOfLines={lines} style={[styles.subtitle, pinned && styles.pinnedSubtitle, dim && styles.fadedCredit]}>{subtitle}</Text>;
-  return pinned ? <View style={styles.pinnedLine}><Icon name="pin.fill" size={10} color={colors.accent} />{text}</View> : text;
+  const colors = useM3Colors();
+  const tone = dim ? withAlpha(colors.onSurfaceVariant, 0.7) : colors.onSurfaceVariant;
+  const text = <Text variant="bodyMedium" color={tone} numberOfLines={lines} style={pinned && styles.shrink}>{subtitle}</Text>;
+  return pinned ? <View style={styles.pinnedLine}><Icon name="pin.fill" size={14} color={colors.primary} />{text}</View> : text;
 }
 
+/**
+ * A tile's press: the ripple (Android's own, on the render thread) and the tile easing down a
+ * little, as a CSS transition Reanimated runs on the UI thread. No shared values per tile.
+ */
+const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
+
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, busy, disabled }: TileActionProps) {
-  const styles = useStyles();
+  const colors = useM3Colors();
   const menu = useActionMenu(title, actions);
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
     disabled={disabled} accessibilityState={{ busy, disabled }}
-    style={({ pressed }) => [{ width: size }, pressed && styles.pressed]}>
-    <View style={dim && styles.dim}>{cover}</View>
-    <Text numberOfLines={lines.title} style={[styles.collectionTitle, { marginTop: 7 }, dim && styles.fadedTitle]}>{title}</Text>
-    <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
-    {menu.sheet}
+    android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
+    style={[styles.tile, { width: size }]}>
+    {({ pressed }) => <Animated.View style={[pressScale, { transform: [{ scale: pressed ? 0.96 : 1 }] }]}>
+      <View style={[styles.tileCover, dim && styles.dim]}>{cover}</View>
+      <View style={styles.tileText}>
+        <Text variant="titleSmall" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={lines.title}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
+      </View>
+      {menu.sheet}
+    </Animated.View>}
   </Pressable>;
 }
 
 export function CollectionGridRow({ items }: CollectionGridRowProps) {
-  const styles = useStyles();
   return <View style={styles.collectionGrid}>
     {items.map(({ id, ...item }) => <CollectionTile key={id} {...item} />)}
   </View>;
@@ -177,64 +203,68 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
   return <ZoomLink href={href} preview={preview}><RowButton {...props} /></ZoomLink>;
 }
 
+/**
+ * A list row: the cover, the title in bodyLarge over the subtitle, and the menu's button (or a
+ * chevron) at the end. The list draws any separators, as it does between song rows.
+ */
 function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
-  const colors = useColors();
-  const styles = useStyles();
+  const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
     onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu}
-    style={({ pressed }) => [styles.collectionRow, pressed && styles.pressed]}>
+    android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
+    style={styles.collectionRow}>
     <View style={dim && styles.dim}>{cover}</View>
     <View style={styles.flex}>
-      <Text numberOfLines={1} style={[styles.collectionTitle, dim && styles.fadedTitle]}>{title}</Text>
+      <Text variant="bodyLarge" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={1}>{title}</Text>
       <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
     </View>
     {menu
-      ? <Pressable accessibilityRole="button" accessibilityLabel={`More options for ${title}`} onPress={menu} hitSlop={10}><Icon name="ellipsis" size={18} color={colors.muted} /></Pressable>
-      : <Icon name="chevron.right" size={12} color={colors.muted} />}
+      ? <IconButton icon="ellipsis" accessibilityLabel={`More options for ${title}`} onPress={menu} />
+      : <Icon name="chevron.right" size={20} color={colors.onSurfaceVariant} />}
     {sheet}
   </Pressable>;
 }
 
-function GenreCard({ title, color, width, cover, onPress }: GenreCardProps) {
-  const styles = useStyles();
+/**
+ * A genre's card: its name over a corner of a cover, in the cover's own tonal colours
+ * (`secondaryContainer` of the scheme made from it: a light tone in light mode and a dark one in
+ * dark, whatever the cover's own, so every card reads alike), so it holds in light and dark.
+ */
+function GenreCard({ title, width, cover, artwork, onPress }: GenreCardProps) {
+  const app = useM3Colors();
+  const colors = useArtworkScheme(artwork) ?? app;
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
-    style={({ pressed }) => [styles.genre, { width, backgroundColor: color }, pressed && styles.pressed]}>
-    <Text style={styles.genreTitle}>{title}</Text>
-    <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+    android_ripple={{ color: withAlpha(colors.onSecondaryContainer, state.pressed * 1.6), foreground: true }}
+    style={[styles.genre, { width, backgroundColor: colors.secondaryContainer }]}>
+    {({ pressed }) => <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+      <Text variant="titleMediumEmphasized" color={colors.onSecondaryContainer} numberOfLines={2}>{title}</Text>
+      <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+    </Animated.View>}
   </Pressable>;
 }
 
 export function GenreGrid({ items }: GenreGridProps) {
-  const styles = useStyles();
   return <View style={styles.genreGrid}>
     {items.map(({ id, ...item }) => <GenreCard key={id} {...item} />)}
   </View>;
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
+const styles = StyleSheet.create({
   dim: { opacity: unavailableOpacity },
-  fadedTitle: { color: colors.fadedTitle },
-  fadedCredit: { color: colors.fadedCredit },
   flex: { flex: 1 },
-  pressed: { opacity: 0.68 },
+  shrink: { flexShrink: 1 },
+  sort: { marginStart: -12 },
   titleSlot: { flex: 1, alignItems: 'flex-start' },
-  titleMenu: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, flexShrink: 1 },
-  pageTitle: { color: colors.text, fontSize: 37, letterSpacing: -1.65, fontWeight: '800', flexShrink: 1 },
-  button: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-  glass: { borderRadius: 22, backgroundColor: colors.surface },
-  buttonTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  searchField: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 12, borderRadius: radii.row, backgroundColor: colors.surface },
-  searchInput: { flex: 1, height: 44, color: colors.text, fontSize: 15, paddingVertical: 0 },
-  collectionRow: { paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 11,
-    borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.stroke },
-  collectionTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  subtitle: { color: colors.muted, fontSize: 13, marginTop: 3 },
-  pinnedLine: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
-  pinnedSubtitle: { flexShrink: 1, marginTop: 0 },
-  collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 19 },
+  titleMenu: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 48, flexShrink: 1, borderRadius: shape.medium, overflow: 'hidden' },
+  tile: { borderRadius: shape.medium, overflow: 'hidden' },
+  tileCover: { borderRadius: shape.medium, overflow: 'hidden' },
+  tileText: { paddingTop: 8, paddingBottom: 4, gap: 2 },
+  pinnedLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  collectionRow: { minHeight: 64, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 16 },
+  collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  genre: { minHeight: 106, padding: 12, borderRadius: radii.row, overflow: 'hidden' },
-  genreTitle: { color: '#F5F2FF', fontSize: 17, fontWeight: '700' },
+  genre: { minHeight: 104, borderRadius: shape.large, overflow: 'hidden' },
+  genreBody: { flex: 1, padding: 16 },
   genreCover: { position: 'absolute', bottom: -11, right: -6, transform: [{ rotate: '19deg' }] },
-}));
+});
