@@ -64,8 +64,8 @@ const qualityOptions: SelectOption<StreamQuality>[] = [
 ]
 
 const dolbyAtmosOptions: SelectOption<DolbyAtmosMode>[] = [
-  { value: 'auto', label: 'Automatic' },
   { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Automatic' },
 ]
 
 const shortcuts: { keys: string[]; action: string }[] = [
@@ -230,8 +230,8 @@ export function SettingsDialog({
                         <Select id="normalization-target" label="Target loudness" value={`${settings.normalizationTarget ?? -18}`} options={targetOptions} onValueChange={target => onSettingsChange({ normalizationTarget: Number(target) as NormalizationTarget })} className="w-52" />
                       </Row>
                     )}
-                    <Row htmlFor="dolby-atmos" label="Dolby Atmos" description="Play Dolby Atmos when available on devices that support it natively.">
-                      <Select id="dolby-atmos" label="Dolby Atmos" value={settings.dolbyAtmos ?? 'auto'} options={dolbyAtmosOptions} onValueChange={dolbyAtmos => onSettingsChange({ dolbyAtmos })} className="w-40" />
+                    <Row htmlFor="dolby-atmos" label="Dolby Atmos" description="Prefer Dolby Atmos over stereo by default on devices that support it natively. You can still choose Dolby Atmos on any album.">
+                      <Select id="dolby-atmos" label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions} onValueChange={dolbyAtmos => onSettingsChange({ dolbyAtmos })} className="w-40" />
                     </Row>
                     <Row htmlFor="quality-wifi" label="Streaming quality" description="On Wi-Fi and in the browser. Original plays the file untouched when your device supports it.">
                       <Select id="quality-wifi" label="Streaming quality" value={settings.qualityWifi} options={qualityOptions} onValueChange={qualityWifi => onSettingsChange({ qualityWifi })} className="w-40" />
