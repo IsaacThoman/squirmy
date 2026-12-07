@@ -129,18 +129,24 @@ describe('streaming originals', () => {
     }), PlaybackDescriptor)
     const settings = '/api/v1/me/settings'
     const native = 'eac3,aac,opus'
+    // Stereo is preferred over Dolby Atmos by default, even on E-AC-3-capable clients.
+    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('off')
+    expect(await playback(native)).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+    expect(await playback()).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+    expect(await playback('aac,opus')).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
+
+    const patchAuto = await call({ method: 'PATCH', url: settings, headers: member, payload: { dolbyAtmos: 'auto' } })
+    expect(body(patchAuto, UserSettings).dolbyAtmos).toBe('auto')
     expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('auto')
     const playable = await playback(native)
     expect(playable).toMatchObject({ fileId: atmosId, codec: 'eac3', profile: 'original', transcoded: false, mime: 'audio/mp4', source: { channels: 6 } })
     const streamed = await call({ url: playable.url })
     expect(streamed.statusCode).toBe(200)
     expect(streamed.rawPayload).toEqual(atmosBytes)
-    expect(await playback()).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
     expect(await playback('aac,opus')).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
 
-    const patch = await call({ method: 'PATCH', url: settings, headers: member, payload: { dolbyAtmos: 'off' } })
-    expect(body(patch, UserSettings).dolbyAtmos).toBe('off')
-    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('off')
+    const patchOff = await call({ method: 'PATCH', url: settings, headers: member, payload: { dolbyAtmos: 'off' } })
+    expect(body(patchOff, UserSettings).dolbyAtmos).toBe('off')
     expect(await playback(native)).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
 
     body(await call({ method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member, payload: { versionId: `${releaseId}:dolby_atmos` } }), Ok)

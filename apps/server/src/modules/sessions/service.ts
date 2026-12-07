@@ -23,12 +23,12 @@ import { rememberDevice } from '../auth/service.js'
 import { suggestAutoplay } from '../radio/suggest.js'
 import { AUTOPLAY_BATCH, autoplayRequest } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
-import { entryUpdates, lookupTracks, trustSeeds } from './entries.js'
+import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
 import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
 import {
-  createOwn, deleteStoredOwn, discardOwn, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, recordOf, rememberCommand,
+  createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, recordOf, rememberCommand,
   schedulePersist, serial, type SessionRecord, sessionKey, snapshotOf, storedOwn, unloadAll,
 } from './store.js'
 
@@ -126,11 +126,21 @@ async function recheck(record: SessionRecord): Promise<void> {
   if (following(record)) return refollow(record)
   await refreshEntries(record, entriesOf(record.session))
   await syncRecordBlocked(record)
-  const preparing = [...new Set(entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked).map(entry => entry.trackId))]
+  const preparingEntries = entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked)
+  const preparing = [...new Set(preparingEntries.map(entry => entry.trackId))]
   const tracks = await lookupTracks(preparing)
+  const fetchable = preparing.length ? await isRequester(record.userId) : false
+  const { needing: needingFormat, hints } = await entriesNeedingFormat(
+    record.userId,
+    preparingEntries.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+    tracks,
+    fetchable,
+  )
+  mergeFormatHints(record, preparingEntries, hints)
   for (const trackId of preparing) {
     const availability = tracks.get(trackId)?.availability ?? 'none'
-    if (availability === 'server') applyServer(record, { type: 'setEntryState', trackId, state: 'ready' })
+    const stillNeedsFormat = preparingEntries.some(entry => entry.trackId === trackId && needingFormat.has(`${entry.trackId}:${entry.albumId ?? ''}`))
+    if (availability === 'server' && !stillNeedsFormat) applyServer(record, { type: 'setEntryState', trackId, state: 'ready' })
     // `none` now: a provider missed it, or none is left that could fetch it.
     else if (availability === 'none') applyFailure(record, trackId, { failure: 'unavailable' })
   }
@@ -423,6 +433,19 @@ function toPrepare(session: Session): Wanted[] {
   ].filter(({ entry }) => entry.state === 'preparing' && !entry.blocked)
 }
 
+function mergeFormatHints(
+  record: SessionRecord,
+  entries: readonly { trackId: string; albumId?: string | null }[],
+  hints: ReadonlyMap<string, FormatHint>,
+): void {
+  for (const { trackId, albumId } of entries) {
+    const key = `${trackId}:${albumId ?? ''}`
+    const hint = hints.get(key)
+    if (hint) record.formatHints.set(key, hint)
+    else record.formatHints.delete(key)
+  }
+}
+
 /**
  * Asks acquisition for the entries `toPrepare` names, current first, so a provider with
  * few slots starts what the user is waiting for before what comes later. The requests go
@@ -446,7 +469,16 @@ function requestUpcoming(record: SessionRecord): void {
     const upcoming = origin === 'prefetch' ? window.flatMap((item) =>
       item.origin === 'prefetch' && item.entry.id !== entry.id ? [{ recordingId: item.entry.trackId, albumId: item.entry.albumId }] : [],
     ) : []
-    const request = { userId, recordingId, albumId: entry.albumId, origin, ...(upcoming.length ? { upcoming } : {}) }
+    const hint = record.formatHints.get(`${recordingId}:${entry.albumId ?? ''}`)
+    const request = {
+      userId,
+      recordingId,
+      albumId: entry.albumId,
+      origin,
+      ...(upcoming.length ? { upcoming } : {}),
+      ...(hint?.tier ? { tier: hint.tier } : {}),
+      ...(hint?.requireStereo ? { requireStereo: true } : {}),
+    }
     asks.push(async () => {
       const wanted = !stopping && recordOf(record.key) === record && toPrepare(record.session).some(({ entry }) => entry.trackId === recordingId)
       if (!wanted) {
@@ -805,6 +837,7 @@ export function detach(userId: string, deviceId: string | null, socketId: string
       // A command applied before the copy is in it; one re-sent after must not apply twice.
       commandIds: new Set(shared.commandIds),
       requested: new Map(shared.requested),
+      formatHints: new Map(shared.formatHints),
       failedInARow: shared.failedInARow,
       skippedTracks: new Set(shared.skippedTracks),
       deferred: new Map(shared.deferred),
@@ -1059,6 +1092,7 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
       const { indexes } = trusted
       const seeds = addedBy(session, trusted.seeds, userId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
+      mergeFormatHints(record, seeds, trusted.formatHints)
       if (command.startIndex === undefined) return { ...command, tracks: seeds }
       if (command.startedFrom === 'song') {
         const pickedAt = indexes.indexOf(command.startIndex)
@@ -1070,16 +1104,20 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
     }
     case 'continueFrom': {
       // The row's track must survive as the current one: the list around it may lose some.
-      const { seeds, indexes } = await trustSeeds(userId, command.tracks, { keepBlocked: true })
+      const { seeds, indexes, formatHints } = await trustSeeds(userId, command.tracks, { keepBlocked: true })
       const index = indexes.indexOf(command.index)
       if (index < 0) return 'nothing_playable'
+      mergeFormatHints(record, seeds, formatHints)
       return { ...command, tracks: addedBy(session, seeds, userId), index }
     }
     case 'enqueue': {
-      const seeds = addedBy(session, (await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1 })).seeds, userId)
+      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1 })
+      const seeds = addedBy(session, trusted.seeds, userId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       // Checked here as well as in the reducer, which would only ignore it, so the client can say why.
-      return queuedCount(session) + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
+      if (queuedCount(session) + seeds.length > QUEUE_LIMIT) return 'queue_full'
+      mergeFormatHints(record, seeds, trusted.formatHints)
+      return { ...command, tracks: seeds }
     }
     default:
       return command
@@ -1282,9 +1320,12 @@ async function jamCommand(host: SessionRecord, memberId: string, command: Sessio
       if (jam.queuePolicy !== 'everyone') return 'jam_host_only'
       // What the member may play, and of that what the host's session may hold: it fetches what is missing on the host's behalf.
       const mine = (await trustSeeds(memberId, command.tracks)).seeds
-      const seeds = mine.length ? addedBy(session, (await trustSeeds(host.userId, mine)).seeds, memberId) : []
+      const hostTrusted = mine.length ? await trustSeeds(host.userId, mine) : null
+      const seeds = hostTrusted ? addedBy(session, hostTrusted.seeds, memberId) : []
       if (!seeds.length) return 'nothing_playable'
-      return queuedCount(session) + seeds.length > QUEUE_LIMIT ? 'queue_full' : { ...command, tracks: seeds }
+      if (queuedCount(session) + seeds.length > QUEUE_LIMIT) return 'queue_full'
+      mergeFormatHints(host, seeds, hostTrusted!.formatHints)
+      return { ...command, tracks: seeds }
     }
     case 'removeFromQueue': {
       const entry = [...session.manual, ...session.queue, ...session.autoplayQueue].find(item => item.id === command.entryId)
@@ -1520,7 +1561,9 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
     const from = Math.max(0, request.currentId ? request.trackIds.indexOf(request.currentId) : 0)
     const trackIds = request.trackIds.slice(from, from + COMMAND_TRACK_LIMIT)
     const requested = trackIds.map(trackId => ({ trackId, durationMs: 0 }))
-    const { seeds, indexes } = requested.length ? await trustSeeds(userId, requested) : { seeds: [], indexes: [] }
+    const trusted = requested.length ? await trustSeeds(userId, requested) : { seeds: [], indexes: [], formatHints: new Map<string, FormatHint>() }
+    const { seeds, indexes } = trusted
+    mergeFormatHints(record, seeds, trusted.formatHints)
     const start = Math.max(0, indexes.findIndex(index => trackIds[index] === request.currentId))
     const commands: AnySessionCommand[] = seeds.length
       ? [
@@ -1659,6 +1702,58 @@ export async function syncBlocks(userId: string): Promise<void> {
     for (const key of keys) {
       const record = recordOf(key)
       if (record) await syncRecordBlocked(record)
+    }
+  })
+}
+
+/**
+ * Re-evaluates queued entries of `entityId` on every loaded session of `userId` after their
+ * album or track version pick changes: upcoming tracks missing the newly selected format move
+ * to `preparing` so they prefetch in it, while preparing tracks already satisfied become ready.
+ * Never interrupts a track that is currently playing.
+ */
+export async function syncVersionPick(userId: string, type: 'album' | 'track', entityId: string): Promise<void> {
+  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  if (!keys.length) return
+  const fetchable = await isRequester(userId)
+  await serial(userId, async () => {
+    for (const key of keys) {
+      const record = recordOf(key)
+      if (!record || following(record)) continue
+      const { current, manual, queue, autoplayQueue, playing } = record.session
+      const activeTrackId = playing ? current?.trackId ?? null : null
+      const matching = [...(current && !playing ? [current] : []), ...manual, ...queue, ...autoplayQueue]
+        .filter(entry => !entry.blocked && entry.trackId !== activeTrackId
+          && (type === 'album' ? entry.albumId === entityId : entry.trackId === entityId))
+      if (!matching.length) continue
+      const tracks = await lookupTracks([...new Set(matching.map(entry => entry.trackId))])
+      const { needing, hints } = await entriesNeedingFormat(
+        userId,
+        matching.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+        tracks,
+        fetchable,
+      )
+      mergeFormatHints(record, matching, hints)
+      const seen = new Set<string>()
+      let reask = false
+      for (const entry of matching) {
+        if (seen.has(entry.trackId)) continue
+        seen.add(entry.trackId)
+        const track = tracks.get(entry.trackId)
+        if (!track) continue
+        const wantsPreparing = track.availability === 'on_demand' || needing.has(`${entry.trackId}:${entry.albumId ?? ''}`)
+        if (wantsPreparing && entry.state === 'ready') {
+          record.requested.delete(entry.trackId)
+          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'preparing' })
+        } else if (wantsPreparing && entry.state === 'preparing') {
+          record.requested.delete(entry.trackId)
+          reask = true
+        } else if (!wantsPreparing && entry.state === 'preparing' && track.availability === 'server') {
+          record.requested.delete(entry.trackId)
+          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'ready' })
+        }
+      }
+      if (reask) requestUpcoming(record)
     }
   })
 }

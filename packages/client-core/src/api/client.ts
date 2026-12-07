@@ -571,9 +571,9 @@ export function createApiClient(options: ApiClientOptions) {
       trackSummaries: (body: TrackSummariesRequest) => send('POST', '/tracks/summaries', TrackSummariesResponse, body),
       /** Every version of a song the server holds, with the user's picks: Track info's list. */
       trackVersions: (trackId: string, query: TrackVersionsQuery = {}) => get(`/tracks/${id(trackId)}/versions`, TrackVersions, query),
-      /** Makes a version the one that plays by default for an album or a song, for this user everywhere. */
-      pickVersion: (type: VersionPickType, entityId: string, versionId: string) =>
-        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, { versionId } satisfies VersionPickRequest),
+      /** Makes a version or format tier the one that plays by default for an album or a song, for this user everywhere. */
+      pickVersion: (type: VersionPickType, entityId: string, pick: string | VersionPickRequest) =>
+        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, (typeof pick === 'string' ? { versionId: pick } : pick) satisfies VersionPickRequest),
       /** Back to Automatic: the album's own edition, each song from its best copy. */
       clearVersion: (type: VersionPickType, entityId: string) => send('DELETE', `/me/versions/${type}/${id(entityId)}`, Ok),
     },

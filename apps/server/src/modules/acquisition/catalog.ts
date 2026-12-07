@@ -8,14 +8,14 @@ import { uuidArray } from '../catalog/sql.js'
 import { tierMatchesFile, tierOf } from '../catalog/versions.js'
 
 /** Of the given recording ids, those whose recording (after merges) has a present file. */
-export async function ownedRecordings(ids: readonly string[], tier?: AudioTier | null): Promise<Set<string>> {
+export async function ownedRecordings(ids: readonly string[], tier?: AudioTier | null, { stereoOnly = false } = {}): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
   const resolved = await resolveMerged('recordings', ids)
   const targets = [...new Set(resolved.values())]
   if (targets.length === 0) return new Set()
   const rows = await db.execute<{ id: string }>(sql`
     select distinct f.recording_id as id from media_files f where f.recording_id = any(${uuidArray(targets)}) and f.missing_since is null
-      ${tier ? sql`and ${tierMatchesFile('f', tier)}` : sql``}`)
+      ${tier ? sql`and ${tierMatchesFile('f', tier)}` : stereoOnly ? sql`and coalesce(f.channels, 2) <= 2` : sql``}`)
   const owned = new Set(rows.map((row) => row.id))
   return new Set(ids.filter((id) => owned.has(resolved.get(id) ?? '')))
 }
@@ -40,7 +40,7 @@ export type AlbumTrack = {
   recordingId: string; disc: number; position: number; title: string; durationMs: number | null
   mbid: string | null; isrcs: string[]; owned: boolean
 }
-type AlbumWithTracks = { album: AlbumInfo; tracks: AlbumTrack[] }
+type AlbumWithTracks = { album: AlbumInfo; releaseId: string | null; tracks: AlbumTrack[] }
 
 /** An album (already redirect-resolved) and the tracks of the release that stands for it. Null when it does not exist. */
 export async function albumWithTracks(albumId: string, tier?: AudioTier | null): Promise<AlbumWithTracks | null> {
@@ -58,8 +58,8 @@ export async function albumWithTracks(albumId: string, tier?: AudioTier | null):
     from release_tracks rt join recordings r on r.id = rt.recording_id
     where rt.release_id = ${album.releaseId}
     order by rt.disc, rt.position`) : []
-  const { releaseId: _releaseId, ...info } = album
-  return { album: info, tracks: [...tracks] }
+  const { releaseId, ...info } = album
+  return { album: info, releaseId, tracks: [...tracks] }
 }
 
 export function providerAlbumQuery({ album, tracks }: AlbumWithTracks, wantsTrack: (track: AlbumTrack) => boolean | undefined): ProviderAlbumQuery {
