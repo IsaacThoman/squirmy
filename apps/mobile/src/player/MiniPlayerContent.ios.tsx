@@ -90,8 +90,9 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
             </RNHostView>
             {!compact && <IconButton symbol={detached ? DETACHED_SYMBOL : output.icon} label={deviceLabel}
               size={20} color={elsewhere ? colors.accent : colors.muted} onPress={onDevices} />}
+            {/* A saved song's heart is the text color, as on Now Playing and the album pages, not the accent. */}
             {!compact && track && <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected}
-              size={20} color={heartColor(heart, colors, colors.muted)} onPress={preview ? undefined : toggleLiked} />}
+              size={20} color={heartColor(heart, { danger: colors.danger, accent: colors.text }, colors.muted)} onPress={preview ? undefined : toggleLiked} />}
             <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
               busy={loading !== 'none'} size={22} onPress={preview ? undefined : actions.playPause} />
           </HStack>
