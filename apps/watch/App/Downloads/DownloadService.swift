@@ -190,9 +190,7 @@ final class DownloadService {
    */
   private func checkFits(_ collection: DownloadCollection, summaries: [TrackSummary]) throws {
     let durations = Dictionary(summaries.map { ($0.id, $0.durationMs) }, uniquingKeysWith: { first, _ in first })
-    let needed = collection.tracks
-      .filter { index.file(trackId: $0.trackId, albumId: $0.albumId) == nil }
-      .reduce(Int64(0)) { $0 + estimatedDownloadBytes(durationMs: durations[$1.trackId] ?? 0, quality: settings.downloadQuality) }
+    let needed = index.estimatedBytesToFetch(collection, durationsMs: durations, quality: settings.downloadQuality, inFlight: Set(transfers.keys))
     guard needed > 0, let free = freeBytes, !downloadFits(bytes: needed, free: free, incoming: incomingBytes) else { return }
     throw DownloadWontFit(needed: needed, free: free)
   }

@@ -34,6 +34,18 @@ struct OfflineIndexTests {
     #expect(index.progress(of: "album:a")?.state == .queued)
   }
 
+  @Test func estimatesOnlyTheSongsStillToFetchEachOnce() {
+    var index = OfflineIndex()
+    index.put(album("a", [1]))
+    index.finished(file(1))
+    // Song 1 is saved, song 2 is listed twice, song 3 is already downloading for another collection.
+    let playlist = DownloadCollection(kind: .playlist, entityId: "p", title: "P", tracks: [ref(1), ref(2), ref(2), ref(3), ref(4)])
+    let durations = ["t1": 60_000, "t2": 60_000, "t3": 60_000, "t4": 60_000]
+    let oneSong = estimatedDownloadBytes(durationMs: 60_000, quality: .high)
+    #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: [ref(3).key]) == 2 * oneSong)
+    #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: []) == 3 * oneSong)
+  }
+
   @Test func countsProgressAndBytes() {
     var index = OfflineIndex()
     index.put(album("a", [1, 2]))

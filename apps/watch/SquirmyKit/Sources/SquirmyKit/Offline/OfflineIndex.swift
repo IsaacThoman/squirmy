@@ -38,6 +38,21 @@ public func estimatedDownloadBytes(durationMs: Int, quality: StreamQuality) -> I
   return Int64(Double(max(0, durationMs)) / 1000 * bytesPerSecond)
 }
 
+extension OfflineIndex {
+  /**
+   * About how many more bytes downloading `collection` takes: its songs not saved yet, each once
+   * (a playlist may hold one twice), leaving out those already coming (`inFlight`, by
+   * `TrackRef.key`), which `downloadFits` already counts as incoming.
+   */
+  public func estimatedBytesToFetch(_ collection: DownloadCollection, durationsMs: [String: Int], quality: StreamQuality, inFlight: Set<String>) -> Int64 {
+    var seen = Set<String>()
+    return collection.tracks.reduce(Int64(0)) { total, ref in
+      guard seen.insert(ref.key).inserted, !inFlight.contains(ref.key), file(trackId: ref.trackId, albumId: ref.albumId) == nil else { return total }
+      return total + estimatedDownloadBytes(durationMs: durationsMs[ref.trackId] ?? 0, quality: quality)
+    }
+  }
+}
+
 public enum DownloadPauseReason: Equatable, Sendable {
   case offline, cellular, storage
 
