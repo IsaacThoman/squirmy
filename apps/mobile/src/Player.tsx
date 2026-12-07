@@ -11,10 +11,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { contextLabel, formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
+import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
-import { OfflineBadge } from './library/shared';
+import { OfflineMark } from './library/MaterialTab';
 import { trackLinks } from './library/trackActionList';
 import { useRunTrackAction } from './library/trackActions';
 import { MiniPlayerContent } from './MiniPlayer';
@@ -22,7 +22,7 @@ import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
   usePlaybackOutput, usePlaybackSignal, usePlaybackSpeed, usePositionClock, usePositionEvery, useSleepTimer, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
@@ -288,9 +288,16 @@ function NowPlaying() {
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
     bottom: withTiming(controlsHidden ? -(transportHeight + bottom) : 0, chromeMotion),
   }));
+  // How far the transport has come back. It takes touches only once it has (a tap that brings it
+  // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
+  const transportShown = useSharedValue(1);
+  useEffect(() => {
+    transportShown.set(withTiming(controlsHidden ? 0 : 1, chromeMotion));
+  }, [controlsHidden, transportShown]);
   const transportStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(controlsHidden ? 0 : 1, chromeMotion),
-    transform: [{ translateY: withTiming(controlsHidden ? 24 : 0, chromeMotion) }],
+    opacity: transportShown.value,
+    transform: [{ translateY: (1 - transportShown.value) * 24 }],
+    pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
   }));
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
 
@@ -355,7 +362,7 @@ function NowPlaying() {
                   </Animated.View>
                 </View>
                 <GestureDetector gesture={transportDismiss}>
-                  <Animated.View style={transportStyle} pointerEvents={controlsHidden ? 'none' : 'auto'}
+                  <Animated.View style={transportStyle}
                     accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
@@ -447,13 +454,14 @@ function mix(color: string, base: string, share: number): string {
 const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () => void; onSheet: (sheet: Sheet) => void }) {
   const colors = useM3Colors();
   const { context } = usePlaybackModes();
-  const label = contextLabel(context);
+  const fromAutoplay = useCurrentFromAutoplay();
+  const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null);
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
   const rate = speed.rate ?? 1;
   return <View style={styles.topBarRow}>
     <IconButton icon="chevron.down" accessibilityLabel="Collapse player" onPress={onCollapse} color={colors.onSurface} />
-    <OfflineBadge iconOnly style={styles.offline} />
+    <OfflineMark />
     <View style={styles.context} accessible accessibilityLabel={label ? `${label.heading}, ${label.title}` : undefined}>
       {label && <>
         <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.heading}</Text>
@@ -802,7 +810,6 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   topBar: { height: topBarHeight },
   topBarRow: { height: topBarHeight, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
-  offline: { marginLeft: 4 },
   context: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 48, justifyContent: 'flex-end' },
   stage: { flex: 1 },
