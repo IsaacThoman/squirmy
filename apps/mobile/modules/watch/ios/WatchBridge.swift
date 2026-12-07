@@ -31,6 +31,8 @@ final class WatchBridge: NSObject, WCSessionDelegate {
   private let logger = Logger(subsystem: "squirmy", category: "watch")
   private let contextKey = "SquirmyWatchPhoneContext"
   private let outboxKey = "SquirmyWatchOutbox"
+  /// The newest `watch.status` that came as a message or user info (see `noteStatus`).
+  private let statusKey = "SquirmyWatchStatus"
   /// A cold start, restoring the account and reaching the server all fit.
   private let requestTimeout: TimeInterval = 25
   /// How long the phone stays awake after a `phone.wake`, for the playback the watch hands it next.
@@ -99,8 +101,8 @@ final class WatchBridge: NSObject, WCSessionDelegate {
       "reachable": installed && session?.isReachable == true,
     ]
     // What the watch last said about itself; WatchConnectivity keeps it across launches.
-    if installed, let status = session?.receivedApplicationContext, status["t"] as? String == "watch.status" {
-      state["status"] = status
+    if installed, let session, let status = latestStatus(session) {
+      state["status"] = status.filter { $0.key != "installation" }
     }
     if installed, let session {
       state["deliveries"] = outbox().filter { installation($0, matches: session) }
@@ -193,6 +195,31 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     saveOutbox(messages)
   }
 
+  // MARK: The watch's status
+
+  /**
+   * A `watch.status` sent as a message (a sign-in changed while this app was open) or user info.
+   * The application context carries the same, but the system can deliver it late: the newer of
+   * the two by `sentAt` is the watch's state.
+   */
+  private func noteStatus(_ status: [String: Any]) {
+    guard let session, status["t"] as? String == "watch.status" else { return }
+    if let kept = latestStatus(session), sentAt(kept) > sentAt(status) { return }
+    var status = plist(status)
+    status["installation"] = session.watchDirectoryURL?.lastPathComponent
+    UserDefaults.standard.set(status, forKey: statusKey)
+    changed()
+  }
+
+  private func latestStatus(_ session: WCSession) -> [String: Any]? {
+    let context = session.receivedApplicationContext
+    let fromContext = context["t"] as? String == "watch.status" ? context : nil
+    let noted = UserDefaults.standard.dictionary(forKey: statusKey).flatMap { installation($0, matches: session) ? $0 : nil }
+    guard let noted else { return fromContext }
+    guard let fromContext else { return noted }
+    return sentAt(noted) > sentAt(fromContext) ? noted : fromContext
+  }
+
   // MARK: Requests
 
   private func receive(_ message: [String: Any], reply: (([String: Any]) -> Void)?) {
@@ -208,6 +235,11 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     }
     if type == "signIn.server" {
       reply?(serverAnswer())
+      return
+    }
+    if type == "watch.status" {
+      noteStatus(message)
+      reply?(["ok": true])
       return
     }
     guard jsRequests.contains(type) else {
@@ -327,7 +359,6 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
     queue.async {
-      if userInfo["t"] as? String == "watch.status" { return self.changed() }
       self.receive(userInfo, reply: nil)
     }
   }

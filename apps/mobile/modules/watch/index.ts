@@ -26,6 +26,8 @@ export type WatchStatus = {
   deviceName?: string;
   downloads?: WatchDownload[];
   storageBytes?: number;
+  /** When the watch sent it, in seconds since 1970: the phone keeps the newest. */
+  sentAt?: number;
 };
 
 export type WatchState = {
