@@ -23,7 +23,7 @@ final class HandoffUITests: XCTestCase {
   /// handoff follows it to the next song and completes there, the source playing on meanwhile.
   @MainActor func testHandoffFollowsTheSongWhenItEndsDuringPreparation() throws {
     let target = "D Receiver Slow"
-    let (app, output, source) = try launchPicker()
+    let (app, _, source) = try launchPicker()
     let server = try XCTUnwrap(TestServer.configured)
     let token = try server.token()
     let receiver = app.buttons["device-\(target)"]
@@ -58,12 +58,18 @@ final class HandoffUITests: XCTestCase {
     XCTAssertNotEqual(after.entry, before.entry)
     shot("connect-followed-song")
 
-    // Back to the source for the other tests.
+    // Back to the source for the other tests (the move closed the output page: open it again).
+    app.launch()
     let home = app.buttons["device-\(source)"]
+    XCTAssertTrue(home.waitForExistence(timeout: 20))
     reveal(home)
     home.tap()
-    let back = NSPredicate(format: "label == %@", "Playing on \(source)")
-    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: back, object: output)], timeout: 20), .completed)
+    let tv = try XCTUnwrap(devices.first { $0["name"] as? String == source }?["id"] as? String)
+    let moveBack = Date().addingTimeInterval(30)
+    while try confirmedPlayback(server, token: token).output != tv, Date() < moveBack {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    }
+    XCTAssertEqual(try confirmedPlayback(server, token: token).output, tv, "playback did not move back to \(source)")
   }
 
   @MainActor func testCanCancelAStalledHandoff() throws {
