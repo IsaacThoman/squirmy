@@ -1,9 +1,9 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { BackHandler, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, {
   interpolate, interpolateColor, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSpring, type SharedValue,
 } from 'react-native-reanimated';
-import { useNavigation } from 'expo-router';
+import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount } from '../account/AccountProvider';
@@ -12,6 +12,7 @@ import { displayFontScale } from '../fontScale';
 import {
   AppBarTitle, Chip, Fab, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, motion, state, useM3Colors, withAlpha,
 } from '../material';
+import { SystemBack } from '../systemBack';
 import { Icon } from '../ui';
 import type { SearchHandle } from './BrowseControls';
 
@@ -168,16 +169,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     progress.value = withSpring(active ? 1 : 0, motion.spatial.default);
   }, [active, progress]);
   // While the view is open, back closes it rather than leaving the tab; not while a page pushed over Search is in front.
-  const navigation = useNavigation();
-  useEffect(() => {
-    if (!active) return;
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!navigation.isFocused()) return false;
-      close();
-      return true;
-    });
-    return () => subscription.remove();
-  });
+  const focused = useIsFocused();
   useImperativeHandle(inputRef, () => ({
     focus: () => field.current?.focus(),
     blur: () => field.current?.blur(),
@@ -209,6 +201,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     return { marginHorizontal: gutter * (1 - open), borderRadius: 28 * (1 - open), marginBottom: 8 * (1 - open) };
   });
   return <Animated.View style={[{ paddingTop: top }, header]}>
+    <SystemBack enabled={active && focused} onBack={close} />
     <Animated.View style={[styles.searchTitleBox, titleBox]}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
         <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>

@@ -51,6 +51,7 @@ import {
   Button, ContentScheme, contrast, DropdownMenu, haptics, IconButton, MenuAnchor, Slider, Text, Touchable, motion as m3, shape,
   useArtworkScheme, useM3Colors,
 } from './material';
+import { SystemBack } from './systemBack';
 import { Icon } from './ui';
 import { useColors } from './theme';
 
@@ -314,7 +315,7 @@ function NowPlaying() {
   </Animated.View>;
 
   return (
-    <Overlay>
+    <Overlay onPageBack={page === 'player' ? null : () => setPage('player')}>
       <ArtworkPrefetch size={artSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
@@ -568,7 +569,10 @@ function NoArtwork({ base, frame, motion, detail, trackDrag, color }: {
  * Android 14 and later the predictive back gesture carries it towards the mini-player as the
  * finger moves, committing or springing back when let go.
  */
-function Overlay({ children }: PropsWithChildren) {
+function Overlay({ onPageBack, children }: PropsWithChildren<{
+  /** With the lyrics or the queue showing, back returns to the player first (ahead of closing it). */
+  onPageBack: (() => void) | null;
+}>) {
   const pathname = usePathname();
   const { motion, close } = usePlayerTransition();
   const [expanded, setExpanded] = useState(false);
@@ -633,6 +637,8 @@ function Overlay({ children }: PropsWithChildren) {
           if (motion.dragging.get()) settle(motion, false);
           else close();
         }} />}
+      {/* After the player's own back, so it registers later and Android asks it first. */}
+      <SystemBack enabled={backEnabled && onPageBack !== null} onBack={() => onPageBack?.()} />
       {children}
     </Animated.View>
   );
