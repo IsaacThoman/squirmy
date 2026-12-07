@@ -13,7 +13,8 @@ import SwiftUI
  * - anywhere else: at the foot of the screen, over a soft scrim (`ToastScrim`).
  *
  * It keeps to one line (two for an error or a note), taking the message's short form where one
- * line has no room; a message with a button that fits beside it in neither form goes above the
+ * line has no room, and where two lines are not enough for the whole message either (VoiceOver
+ * still hears all of it, `spoken`); a message with a button that fits beside it in neither form goes above the
  * button instead, never cut off. It stops growing at the first accessibility text size.
  */
 struct ToastOverlay: View {
@@ -133,11 +134,18 @@ struct ToastPill: View {
         HStack(spacing: 6) {
           icon
           VStack(alignment: .leading, spacing: 0) {
-            // The whole message on one line, else its short form, else two lines rather than a cut-off word.
+            // The whole message on one line, else its short form, else either whole on two lines
+            // rather than a cut-off word; only past all of those a little smaller.
             ViewThatFits(in: .horizontal) {
               Text(notice.message).lineLimit(1)
               if let short = notice.short { Text(short).lineLimit(1) }
-              Text(notice.message).lineLimit(2).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
+              WithinTwoLines {
+                ViewThatFits(in: .vertical) {
+                  Text(notice.message).fixedSize(horizontal: false, vertical: true)
+                  if let short = notice.short { Text(short).fixedSize(horizontal: false, vertical: true) }
+                  Text(notice.short ?? notice.message).lineLimit(2).minimumScaleFactor(0.7).fixedSize(horizontal: false, vertical: true)
+                }
+              }
             }
             detail
           }
@@ -230,6 +238,42 @@ struct ToastPill: View {
     }
     .buttonStyle(PlainRowStyle())
     .accessibilityIdentifier("toastAction")
+  }
+}
+
+/**
+ * Offers its content two lines' height at the width it gets (measured on a hidden two-line
+ * probe in the same font), so a `ViewThatFits(in: .vertical)` inside takes the first text that
+ * is whole within two lines.
+ */
+private struct WithinTwoLines<Content: View>: View {
+  @ViewBuilder var content: Content
+
+  var body: some View {
+    ProbeHeightLayout {
+      Text(verbatim: "A\nA").hidden().accessibilityHidden(true)
+      content
+    }
+  }
+}
+
+/// Lays out its second view in the height its first (a probe) takes at the same width.
+private struct ProbeHeightLayout: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 2 else { return .zero }
+    return subviews[1].sizeThatFits(offer(proposal.width, subviews))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 2 else { return }
+    let offer = offer(bounds.width, subviews)
+    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    subviews[1].place(at: bounds.origin, proposal: offer)
+  }
+
+  private func offer(_ width: CGFloat?, _ subviews: Subviews) -> ProposedViewSize {
+    // A point to spare, so a text exactly two lines high still counts as fitting.
+    ProposedViewSize(width: width, height: subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil)).height + 1)
   }
 }
 

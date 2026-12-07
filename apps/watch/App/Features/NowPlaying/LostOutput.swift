@@ -3,7 +3,7 @@ import Foundation
 /**
  * A device that stopped answering while it played (the TV switched off mid-song). Now Playing
  * says "Reconnecting…" in the artist's place while the server waits for it (about 20 seconds),
- * then "<name> disconnected" and offers Play here and Try again in the transport's. Squirmy Connect decides when that is (`disconnectedOutput`); this is the one
+ * then "<name> disconnected" (`DisconnectedWording`) and offers Play here and Try again in the transport's. Squirmy Connect decides when that is (`disconnectedOutput`); this is the one
  * place Now Playing reads it from, so the screen does not depend on how Connect tracks it.
  * The DEBUG `SQUIRMY_LOST_OUTPUT=<name>` shows it (as a TV, or `<name>|<kind>`, and
  * `<name>|<kind>|reconnecting` for the grace period), for screenshots.
@@ -47,9 +47,10 @@ extension AppModel {
       break
     case .failed(let reason):
       Haptics.failure()
-      // The output page's words (`handoffFailureMessage`): specific and short enough for the toast's two lines.
-      let message = handoffFailureMessage(reason, device: name)
-      notice = Notice(message, kind: .error)
+      // The output page's words; where the toast's two lines have no room, without the device's
+      // name, which the line above it says. VoiceOver hears the whole.
+      let failure = HandoffFailure(reason, device: name)
+      notice = Notice(failure.message, kind: .error, short: failure.short, spoken: failure.message)
     }
   }
 }

@@ -43,7 +43,7 @@ struct DevicesView: View {
                 .accessibilityIdentifier("devices-reconnecting")
             } else if let lost = app.disconnectedOutput {
               VStack(alignment: .leading, spacing: 4) {
-                Text("\(lost.name) disconnected")
+                Text(DisconnectedWording.message(lost.name))
                   .font(.footnote.weight(.semibold))
                   .fixedSize(horizontal: false, vertical: true)
                   .accessibilityIdentifier("devices-disconnected")
@@ -205,7 +205,7 @@ struct DevicesView: View {
         break
       case .failed(let reason):
         Haptics.failure()
-        failure = (target, handoffFailureMessage(reason, device: target.name), resume)
+        failure = (target, HandoffFailure(reason, device: target.name).message, resume)
       }
     }
   }

@@ -411,8 +411,7 @@ struct NowPlayingView: View {
 
   /// Trouble or waiting in the artist's place: a spinner or a symbol, and what is happening.
   private func troubleLine(_ status: PlayerStatus, palette: ArtworkPalette) -> some View {
-    // Whole with its glyph, else without the glyph, else a little smaller: never cut off.
-    // Whole with its glyph, else without it, else its short form ("Kitchen lost"), else a little
+    // Whole with its glyph, else without it, else its short form ("Disconnected"), else a little
     // smaller: never cut off, and never in the title's place. VoiceOver hears the whole of it.
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 4) {
@@ -585,8 +584,8 @@ struct NowPlayingView: View {
     if let lost, lost.reconnecting { return PlayerStatus(symbol: "dot.radiowaves.left.and.right", text: "Reconnecting…", tone: .quiet, spoken: "Reconnecting to \(lost.name)") }
     if let lost {
       return PlayerStatus(
-        symbol: "exclamationmark.triangle.fill", text: "\(lost.name) disconnected", tone: .error,
-        spoken: "\(lost.name) disconnected. Try again, or play here.", short: "\(lost.name) lost")
+        symbol: "exclamationmark.triangle.fill", text: DisconnectedWording.message(lost.name), tone: .error,
+        spoken: "\(DisconnectedWording.message(lost.name)). Try again, or play here.", short: DisconnectedWording.short)
     }
     if app.snapshot.outage != nil || current.state == .failed {
       return PlayerStatus(symbol: "exclamationmark.triangle.fill", text: "Couldn’t play this song", tone: .error)
@@ -813,7 +812,7 @@ struct PlayerStatus: Equatable {
   var text: String
   var tone: Tone
   var spoken: String?
-  /// Fewer words where the line has no room for `text` ("Kitchen lost").
+  /// Fewer words where the line has no room for `text` ("Disconnected").
   var short: String?
 }
 
