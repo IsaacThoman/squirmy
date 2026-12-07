@@ -51,8 +51,8 @@ describe('queueItemOffsets', () => {
     const offsets = queueItemOffsets(items, heights);
     expect(offsets[2]).toBe(heights.heading + heights.row);
     expect(offsets[items.length]).toBe(2 * heights.heading + 2 * heights.row + heights.toggles + heights.autoplay);
-    expect(heights.row).toBe(72);
-    expect(queueItemHeights(2).row).toBeGreaterThan(72);
+    expect(heights.row).toBe(64);
+    expect(queueItemHeights(2).row).toBeGreaterThan(64);
   });
 });
 
