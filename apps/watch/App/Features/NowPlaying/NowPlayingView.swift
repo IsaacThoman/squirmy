@@ -77,11 +77,14 @@ struct PlayerPager: View {
 private struct UpNextPage: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @State private var toastShows = false
 
   var body: some View {
     VStack(spacing: 0) {
+      // The list draws past its foot (under the bezel): while a toast shows, it ends above it.
       QueueView()
-      ToastSlot(active: navigator.playerPage == .upNext)
+        .clipShape(ToastBandClip(atEdge: toastShows))
+      ToastSlot(active: navigator.playerPage == .upNext) { toastShows = $0 > 0 }
     }
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {

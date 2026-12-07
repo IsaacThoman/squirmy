@@ -310,18 +310,24 @@ struct PresentationLayer: ViewModifier {
   var ownToasts = false
   @State private var id = UUID()
   @State private var toastHeight: CGFloat = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     let onTop = navigator.topHost == id
+    let bottom: CGFloat = ScreenSize.isCompact ? 5 : 7
+    let showing = onTop && !ownToasts && toastHeight > 0
     content
       .environment(\.toastLayerOnTop, onTop)
       .environment(\.toastInset, onTop && !ownToasts ? toastHeight : 0)
+      // The toast's place at the foot is kept for it: what the screen shows there (a list's rows)
+      // ends above it while it shows, rather than lying under it.
+      .animation(Motion.arrive(reduceMotion)) { $0.clipShape(ToastBandClip(band: showing ? toastHeight + bottom + 4 : 0)) }
       .overlay(alignment: .bottom) {
         if onTop && !ownToasts {
           // Level with a detail page's bottom row, whose place it takes (see `HeroPage`).
           ToastOverlay { toastHeight = $0 }
             .padding(.horizontal, 4)
-            .padding(.bottom, ScreenSize.isCompact ? 5 : 7)
+            .padding(.bottom, bottom)
             .ignoresSafeArea(edges: .bottom)
         }
       }
@@ -330,6 +336,27 @@ struct PresentationLayer: ViewModifier {
       }
       .onAppear { navigator.register(id, isSheet: isSheet) }
       .onDisappear { navigator.unregister(id) }
+  }
+}
+
+/**
+ * Clips a view `band` points above its bottom edge, the band a toast keeps for itself, and
+ * nowhere else: past its top and sides it draws as far as it likes (a list under the clock).
+ * With `band` 0 nothing is clipped, unless `atEdge`: then it is clipped at its bottom edge.
+ */
+struct ToastBandClip: Shape {
+  var band: CGFloat = 0
+  var atEdge = false
+
+  var animatableData: CGFloat {
+    get { band }
+    set { band = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    let far: CGFloat = 2000
+    let bottom = band > 0.5 ? rect.maxY - band : atEdge ? rect.maxY : rect.maxY + far
+    return Path(CGRect(x: rect.minX - far, y: rect.minY - far, width: rect.width + 2 * far, height: bottom - rect.minY + far))
   }
 }
 
