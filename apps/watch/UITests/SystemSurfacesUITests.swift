@@ -93,6 +93,29 @@ final class SystemSurfacesUITests: XCTestCase {
     shot("phone-4-settled")
   }
 
+  /// The Action button's own setup (an Ultra whose button has no action yet): "Choose Action", then the list it
+  /// offers, looking for Squirmy's play/pause control. Screenshots each screen; the list's tree goes to the log.
+  @MainActor func testActionButtonOffersTheControl() throws {
+    guard XCUIDevice.shared.hasHardwareButton(.action) else { throw XCTSkip("No Action button on this watch.") }
+    _ = try playing()
+    XCUIDevice.shared.press(.action)
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    shot("actionsetup-0")
+    let carousel = XCUIApplication(bundleIdentifier: "com.apple.Carousel")
+    let choose = carousel.buttons["Choose Action"].firstMatch
+    if choose.waitForExistence(timeout: 5) { choose.tap() } else {
+      print("No Choose Action button; Carousel tree:\n\(carousel.debugDescription)")
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    shot("actionsetup-1")
+    for k in 2...9 {
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.3)
+      RunLoop.current.run(until: Date().addingTimeInterval(2))
+      shot("actionsetup-\(k)")
+    }
+    print("Action setup tree:\n\(carousel.debugDescription)")
+  }
+
   @MainActor private func playing() throws -> XCUIApplication {
     let server = try XCTUnwrap(TestServer.configured)
     let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
