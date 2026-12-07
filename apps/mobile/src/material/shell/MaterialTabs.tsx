@@ -7,6 +7,7 @@ import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
 import { useM3Colors } from '../MaterialTheme';
 import { dockedMiniPlayer, motion } from '../tokens';
+import { useBottomChromeHidden } from './bottomChrome';
 
 export type MaterialTab = { route: string; label: string; icon: string };
 
@@ -55,6 +56,7 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
 
 function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
+  const hidden = useBottomChromeHidden();
   const items = useMemo<NavigationItem[]>(() => tabs.map(tab => ({ key: tab.route, label: tab.label, icon: tab.icon })), [tabs]);
   const press = (name: string) => {
     const route = state.routes.find(item => item.name === name);
@@ -64,6 +66,8 @@ function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarPro
     const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
     if (!focused && !event.defaultPrevented) navigateToTab(route.key);
   };
+  // A full-screen mode (reordering a playlist) has the screen to itself.
+  if (hidden) return null;
   return <View style={{ backgroundColor: colors.surfaceContainer }}>
     <View style={[styles.mini, { backgroundColor: colors.surfaceContainerHighest }]}>
       <MiniPlayer docked={dockedMiniPlayer} />

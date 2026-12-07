@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blurReach, lineLook } from './lyrics';
-import { lookIndex, lookTable, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
+import { followedLook, lookIndex, lookTable, unsungScale, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
 
 describe('wordFadeMs', () => {
   const words = [{ startMs: 1000, endMs: 1300 }, { startMs: 1400, endMs: 1400 }, { startMs: 1450 }, { startMs: 3000 }];
@@ -33,24 +33,43 @@ describe('wordLightsUp', () => {
 });
 
 describe('lookTable', () => {
-  it('holds lineLook for every distance, clamping beyond the reach', () => {
+  it('holds followedLook for every distance, clamping beyond the reach', () => {
     const table = lookTable(blurReach, { blur: true, timed: true });
-    for (const distance of [-30, -9, -3, -1, 0, 2, 8, 9, 40]) {
+    for (const distance of [-30, -9, -3, -1, 0, 1, 2, 8, 9, 40]) {
       const index = lookIndex(table, distance);
       const clamped = Math.max(-blurReach - 1, Math.min(blurReach + 1, distance));
-      expect({ opacity: table.opacity[index], blur: table.blur[index] }).toEqual(lineLook(clamped, { browsing: false, blur: true }));
+      expect({ opacity: table.opacity[index], blur: table.blur[index] }).toEqual(followedLook(clamped, { blur: true, reach: blurReach }));
       expect(table.browsedOpacity[index]).toBe(lineLook(clamped, { browsing: true, blur: true }).opacity);
+      expect(table.scale[index]).toBe(clamped === 0 ? 1 : unsungScale);
     }
-    // The next line is readable, quieter than the sung one and brighter than the rest.
-    expect({ opacity: table.opacity[lookIndex(table, 1)], blur: table.blur[lookIndex(table, 1)] }).toEqual(upcoming);
-    expect(upcoming.opacity).toBeGreaterThan(lineLook(2, { browsing: false, blur: true }).opacity);
     // Past the reach, lines are only dimmed.
     expect(table.blur[lookIndex(table, 40)]).toBe(0);
   });
 
-  it('keeps every line bright and sharp for plain lyrics, and unblurred without blur', () => {
+  it('keeps every line bright, sharp and full size for plain lyrics, and unblurred without blur', () => {
     const plain = lookTable(blurReach, { blur: true, timed: false });
-    expect(new Set([...plain.opacity, ...plain.browsedOpacity])).toEqual(new Set([1]));
+    expect(new Set([...plain.opacity, ...plain.browsedOpacity, ...plain.scale])).toEqual(new Set([1]));
     expect(Math.max(...lookTable(blurReach, { blur: false, timed: true }).blur)).toBe(0);
+  });
+});
+
+describe('followedLook', () => {
+  const look = (distance: number) => followedLook(distance, { blur: true, reach: blurReach });
+
+  it('leaves the sung line bright and sharp, and the next one sharp and readable', () => {
+    expect(look(0)).toEqual({ opacity: 1, blur: 0 });
+    expect(look(1)).toEqual(upcoming);
+  });
+
+  it('dims and blurs lines in steps as they get farther away, the sung ones sooner', () => {
+    for (const side of [1, -1]) {
+      for (let away = 1; away < 6; away += 1) {
+        expect(look(side * (away + 1)).opacity).toBeLessThanOrEqual(look(side * away).opacity);
+        expect(look(side * (away + 1)).blur).toBeGreaterThanOrEqual(look(side * away).blur);
+      }
+    }
+    expect(look(-1).opacity).toBeLessThan(look(1).opacity);
+    expect(look(-1).blur).toBeGreaterThan(0);
+    expect(look(2).blur).toBeLessThan(look(4).blur);
   });
 });

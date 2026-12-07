@@ -92,7 +92,7 @@ function DragHandle() {
 /** A sheet's title and close button, fixed above content that scrolls beneath them. */
 export function SheetFormHeader({ title, onClose }: SheetFrameProps) {
   return <View style={styles.header}>
-    <Text variant="headlineSmall" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.flex}>{title}</Text>
+    <Text variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.flex}>{title}</Text>
     <IconButton icon="xmark" accessibilityLabel="Close" onPress={onClose} />
   </View>;
 }
@@ -159,7 +159,7 @@ export function TrackSummary({ track, subtitle, collection, playing = true }: Tr
     <View style={styles.summary}>
       <Cover artwork={collection ? collection.artwork : track?.album?.artwork} size={56} radius={shape.medium} />
       <View style={styles.flex}>
-        <Text variant="titleMedium" numberOfLines={1}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
+        <Text variant="titleMediumEmphasized" numberOfLines={1}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle ?? track?.artistCredit ?? ''}</Text>
       </View>
       {playing && <Icon name="waveform" size={24} color={colors.primary} />}
@@ -175,7 +175,7 @@ export function SheetInfo({ icon, title, subtitle, address }: SheetInfoProps) {
         <Icon name={icon} size={24} color={colors.onSecondaryContainer} />
       </View>
       <View style={styles.flex}>
-        <Text variant="titleMedium" numberOfLines={1}>{title}</Text>
+        <Text variant="titleMediumEmphasized" numberOfLines={1}>{title}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={address ? 1 : 2} ellipsizeMode={address ? 'middle' : 'tail'}>{subtitle}</Text>
       </View>
     </View>

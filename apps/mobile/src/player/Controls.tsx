@@ -5,7 +5,8 @@ import { createThemedStyles, useColors } from '../theme';
 import { displayFontScale } from '../fontScale';
 import { shape, state, useM3Colors, withAlpha } from '../material';
 import { writtenBy } from './lyrics';
-import { blurPixels, canBlurLyrics, comingWordAlpha, lyricText } from './lyricText';
+import { keepTogether, keepWordsTogether } from './lyricBreaks';
+import { blurPixels, canBlurLyrics, comingWordAlpha, lyricBreakStrategy, lyricText } from './lyricText';
 
 export type PlayerButtonProps = {
   icon: string;
@@ -90,15 +91,18 @@ export function LyricButton({ line, active, onPress, opacity, blur = 0, words, s
   const look = opacity === undefined ? undefined
     : { opacity, filter: canBlurLyrics && blur > 0 ? [{ blur: blurPixels(blur) }] : undefined };
   const content = <>
-    <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.line, { color: lit }]}>
+    {/* Built from the words when the line has them, as the sung line is, so it wraps alike when its turn comes. */}
+    <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy} style={[lyricText.line, { color: lit }]}>
       {active && words?.length
-        ? words.map((word, index) => <Text key={index} style={{ color: index < sung ? lit : coming }}>{word.text}</Text>)
-        : line}
+        ? keepWordsTogether(words.map(word => word.text)).map((text, index) => <Text key={index} style={{ color: index < sung ? lit : coming }}>{text}</Text>)
+        : words?.length ? keepWordsTogether(words.map(word => word.text)).join('') : keepTogether(line)}
     </Text>
-    {translation ? <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{translation}</Text> : null}
+    {translation ? <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy}
+      style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{keepTogether(translation)}</Text> : null}
   </>;
-  if (!onPress) return <View style={[lyricText.row, look]}>{content}</View>;
-  return <Pressable accessibilityRole="button" accessibilityHint="Seek to this line" accessibilityState={{ selected: active }} onPress={onPress}
+  const label = translation ? `${line}\n${translation}` : line;
+  if (!onPress) return <View style={[lyricText.row, look]} accessible accessibilityLabel={label}>{content}</View>;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint="Seek to this line" accessibilityState={{ selected: active }} onPress={onPress}
     android_ripple={{ color: withAlpha(lit, state.pressed), foreground: true }} style={[lyricText.row, styles.lyricPress, look]}>
     {content}
   </Pressable>;
