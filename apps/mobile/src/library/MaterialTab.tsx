@@ -203,18 +203,24 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
         : interpolateColor(scrolled, [0, 1], [surface, scrolledColor]),
     };
   });
+  // The bar rises over the title rather than the title's box shrinking: text laid out in a box
+  // shorter than itself measures as nothing, and the title then came back blank.
   const titleBox = useAnimatedStyle(() => {
     const open = Math.min(1, Math.max(0, progress.value));
-    if (!titleHeight.value) return { opacity: 1 - open };
-    return { height: titleHeight.value * (1 - open), opacity: interpolate(open, [0, 0.5], [1, 0], 'clamp') };
+    return { marginBottom: -titleHeight.value * open, opacity: interpolate(open, [0, 0.5], [1, 0], 'clamp') };
   });
   const bar = useAnimatedStyle(() => {
     const open = Math.min(1, Math.max(0, progress.value));
     return { marginHorizontal: gutter * (1 - open), borderRadius: 28 * (1 - open), marginBottom: 8 * (1 - open) };
   });
-  return <Animated.View style={[{ paddingTop: top }, header]}>
+  // Rows scrolled under the pinned header end at a divider, not a cut the tint alone hardly marks.
+  const edge = useAnimatedStyle(() => {
+    const open = Math.min(1, Math.max(0, progress.value));
+    return { opacity: interpolate(scrollY?.value ?? 0, [0, 12], [0, 1], 'clamp') * (1 - open) };
+  });
+  return <Animated.View style={[styles.searchHeader, { paddingTop: top }, header]}>
     <SystemBack enabled={active && focused} onBack={close} />
-    <Animated.View style={[styles.searchTitleBox, titleBox]}>
+    <Animated.View pointerEvents={active ? 'none' : 'auto'} importantForAccessibility={active ? 'no-hide-descendants' : 'auto'} style={titleBox}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
         <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>
         <OfflineMark />
@@ -226,6 +232,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
         style={styles.transparent} />
     </Animated.View>
     {active ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
+    <Animated.View pointerEvents="none" style={[styles.edge, { backgroundColor: colors.outlineVariant }, edge]} />
     {active ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
   </Animated.View>;
 }
@@ -239,11 +246,12 @@ const styles = StyleSheet.create({
   chipGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   chipDivider: { width: 1, height: 24, marginHorizontal: 4 },
   fab: { position: 'absolute', right: 16, bottom: 16 },
-  searchTitleBox: { overflow: 'hidden' },
+  searchHeader: { overflow: 'hidden' },
   searchTitle: { flexDirection: 'row', alignItems: 'flex-end', gap: 12, paddingHorizontal: gutter, paddingTop: appBar.small, paddingBottom: 12 },
   searchBar: { overflow: 'hidden' },
   transparent: { backgroundColor: 'transparent' },
   progress: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  edge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
   hidden: { opacity: 0 },
   searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
 });
