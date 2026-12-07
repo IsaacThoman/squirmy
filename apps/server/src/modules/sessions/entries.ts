@@ -1,11 +1,14 @@
 import { canFetch } from '@squirmy/client-core'
-import type { QueueSeed } from '@squirmy/contracts'
+import type { AudioTier, QueueSeed } from '@squirmy/contracts'
 import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { albums, mediaFiles, recordings, users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { acquirableRecordingTiers } from '../acquisition/formats.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
+import { pickedTiersFor, tierOf } from '../catalog/versions.js'
+import { getUserSettings } from '../userdata/settings.js'
 
 /**
  * Queue entries the server can trust. Clients send track ids with durations and states;
@@ -14,7 +17,16 @@ import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/ex
 
 export type TrackAvailability = 'server' | 'on_demand' | 'none'
 
-type TrackInfo = { id: string; durationMs: number; availability: TrackAvailability; explicit: boolean }
+export type TrackInfo = {
+  id: string
+  durationMs: number
+  availability: TrackAvailability
+  explicit: boolean
+  /** Tiers currently held as present files on the server. */
+  tiers: Set<AudioTier>
+  /** True when at least one present file is mono or stereo (<= 2 channels). */
+  hasStereo: boolean
+}
 
 /** Merge chains longer than this are treated as broken. */
 const MAX_MERGE_DEPTH = 8
@@ -52,18 +64,32 @@ export async function lookupTracks(ids: readonly string[]): Promise<Map<string, 
   const [rows, files] = await Promise.all([
     db.select({ id: recordings.id, durationMs: recordings.durationMs, explicit: recordingExplicit(sql`${recordings.id}`, sql`${recordings.explicit}`).mapWith(Boolean) })
       .from(recordings).where(inArray(recordings.id, targets)),
-    db.select({ recordingId: mediaFiles.recordingId, durationMs: max(mediaFiles.durationMs) }).from(mediaFiles)
+    db.select({
+      recordingId: mediaFiles.recordingId,
+      durationMs: max(mediaFiles.durationMs),
+      tiers: sql<AudioTier[]>`array_agg(distinct ${tierOf('media_files')})`,
+      hasStereo: sql<boolean>`bool_or(coalesce(${mediaFiles.channels}, 2) <= 2)`,
+    }).from(mediaFiles)
       .where(and(inArray(mediaFiles.recordingId, targets), isNull(mediaFiles.missingSince)))
       .groupBy(mediaFiles.recordingId),
   ])
-  const owned = new Map(files.map(file => [file.recordingId!, file.durationMs ?? 0]))
-  const onDemand = await onDemandRecordings(targets.filter(id => !owned.has(id)))
-  const info = new Map(rows.map(row => [row.id, {
-    id: row.id,
-    durationMs: row.durationMs ?? owned.get(row.id) ?? 0,
-    availability: owned.has(row.id) ? 'server' as const : onDemand.has(row.id) ? 'on_demand' as const : 'none' as const,
-    explicit: row.explicit,
+  const owned = new Map(files.map(file => [file.recordingId!, {
+    durationMs: file.durationMs ?? 0,
+    tiers: new Set<AudioTier>(file.tiers ?? []),
+    hasStereo: Boolean(file.hasStereo),
   }]))
+  const onDemand = await onDemandRecordings(targets.filter(id => !owned.has(id)))
+  const info = new Map(rows.map(row => {
+    const held = owned.get(row.id)
+    return [row.id, {
+      id: row.id,
+      durationMs: row.durationMs ?? held?.durationMs ?? 0,
+      availability: held ? 'server' as const : onDemand.has(row.id) ? 'on_demand' as const : 'none' as const,
+      explicit: row.explicit,
+      tiers: held?.tiers ?? new Set<AudioTier>(),
+      hasStereo: held?.hasStereo ?? false,
+    }]
+  }))
   const result = new Map<string, TrackInfo>()
   for (const [requested, target] of resolved) {
     const track = info.get(target)
@@ -82,10 +108,61 @@ export async function isRequester(userId: string): Promise<boolean> {
 }
 
 /**
+ * For tracks that already have some file on the server (`availability === 'server'`),
+ * decides which `(trackId, albumId)` pairs should still enter `preparing` to try fetching
+ * the user's selected format (or stereo when only Dolby Atmos is held under the stereo default).
+ * Returns keys `${trackId}:${albumId ?? ''}`.
+ */
+export async function entriesNeedingFormat(
+  userId: string,
+  entries: readonly { trackId: string; albumId: string | null }[],
+  tracks: ReadonlyMap<string, TrackInfo>,
+  fetchable: boolean,
+): Promise<Set<string>> {
+  const needing = new Set<string>()
+  if (!fetchable || entries.length === 0) return needing
+  const ownedPairs = entries.filter(({ trackId }) => tracks.get(trackId)?.availability === 'server')
+  if (ownedPairs.length === 0) return needing
+  const picks = await pickedTiersFor(userId, ownedPairs.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
+
+  const missingTier: { key: string; recordingId: string; tier: AudioTier }[] = []
+  const atmosOnly: { key: string; recordingId: string }[] = []
+  for (const { trackId, albumId } of ownedPairs) {
+    const track = tracks.get(trackId)
+    if (!track) continue
+    const key = `${trackId}:${albumId ?? ''}`
+    const picked = picks.get(key)
+    if (picked) {
+      if (!track.tiers.has(picked)) missingTier.push({ key, recordingId: trackId, tier: picked })
+    } else if (!track.hasStereo && track.tiers.has('dolby_atmos')) {
+      atmosOnly.push({ key, recordingId: trackId })
+    }
+  }
+
+  if (missingTier.length > 0) {
+    const acquirable = await acquirableRecordingTiers(missingTier)
+    for (const item of missingTier) {
+      if (acquirable.has(`${item.recordingId}:${item.tier}`)) needing.add(item.key)
+    }
+  }
+  if (atmosOnly.length > 0) {
+    const settings = await getUserSettings(userId).catch(() => null)
+    if (settings?.dolbyAtmos !== 'auto') {
+      const covered = await onDemandRecordings(atmosOnly.map(item => item.recordingId))
+      for (const item of atmosOnly) {
+        if (covered.has(item.recordingId)) needing.add(item.key)
+      }
+    }
+  }
+  return needing
+}
+
+/**
  * Rebuilds client-sent seeds from the database for `userId`: canonical recording and
- * album ids, the recording's duration, and `ready` or `preparing` by availability. Tracks
- * the user cannot play are dropped: `none` for everyone, and `on_demand` for a user who
- * may not have tracks fetched, whose entry would otherwise sit preparing and then fail.
+ * album ids, the recording's duration, and `ready` or `preparing` by availability and the
+ * user's picked format. Tracks the user cannot play are dropped: `none` for everyone, and
+ * `on_demand` for a user who may not have tracks fetched, whose entry would otherwise sit
+ * preparing and then fail.
  * For a user who does not allow explicit content, an explicit track gives way to a known
  * clean version that plays for them (`cleanVersions`), with no album context, and is
  * dropped when there is none.
@@ -104,28 +181,46 @@ export async function trustSeeds(
   ])
   const explicitBlocked = (track: TrackInfo) => track.explicit && !allowsExplicit
   const clean = await cleanTracks([...tracks.values()].filter(explicitBlocked).map(track => track.id))
-  const allTargets = [...new Set([...tracks.values(), ...[...clean.values()].flat()].map(track => track.id))]
-  // Asked only when it matters, so a queue of owned tracks costs no extra query.
+  const allTracks = new Map<string, TrackInfo>()
+  for (const track of [...tracks.values(), ...[...clean.values()].flat()]) allTracks.set(track.id, track)
+  const allTargets = [...allTracks.keys()]
   const [fetchable, artistBlocked] = await Promise.all([
-    [...tracks.values(), ...[...clean.values()].flat()].some(track => track.availability === 'on_demand') ? isRequester(userId) : Promise.resolve(false),
+    allTargets.length ? isRequester(userId) : Promise.resolve(false),
     blockedRecordingsFor(userId, allTargets),
   ])
   const available = (track: TrackInfo) => !explicitBlocked(track) && (track.availability === 'server' || (track.availability === 'on_demand' && fetchable))
   const plays = (track: TrackInfo) => available(track) && !artistBlocked.has(track.id)
-  const trusted: QueueSeed[] = []
-  const indexes: number[] = []
+
+  const kept: { track: TrackInfo; albumId: string | null; blocked: boolean; index: number }[] = []
   for (const [index, seed] of seeds.entries()) {
     const original = tracks.get(seed.trackId)
     const track = original && explicitBlocked(original) ? clean.get(original.id)?.find(plays) : original
     if (!track || !available(track)) continue
     const blocked = artistBlocked.has(track.id)
     if (blocked && !options.keepBlocked) continue
-    trusted.push({
-      trackId: track.id,
+    kept.push({
+      track,
       // A clean version is on another release, so the explicit one's album is not its.
       albumId: track === original && seed.albumId ? albumMap.get(seed.albumId) ?? null : null,
+      blocked,
+      index,
+    })
+  }
+  const needingFormat = await entriesNeedingFormat(
+    userId,
+    kept.map(({ track, albumId }) => ({ trackId: track.id, albumId })),
+    allTracks,
+    fetchable,
+  )
+  const trusted: QueueSeed[] = []
+  const indexes: number[] = []
+  for (const { track, albumId, blocked, index } of kept) {
+    const needsFormat = needingFormat.has(`${track.id}:${albumId ?? ''}`)
+    trusted.push({
+      trackId: track.id,
+      albumId,
       durationMs: track.durationMs,
-      state: track.availability === 'server' ? 'ready' : 'preparing',
+      state: track.availability === 'server' && !needsFormat ? 'ready' : 'preparing',
       ...(blocked ? { blocked: true } : {}),
     })
     indexes.push(index)
