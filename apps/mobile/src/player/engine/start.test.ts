@@ -23,12 +23,13 @@ beforeEach(() => {
 
 describe('starting the engine', () => {
   it('starts the native engine off the JavaScript thread, without a synchronous call', async () => {
-    const { startEngine, createPlayerEngine, NativeEngine, playbackRequest } = await import('./index');
+    const { startEngine, createPlayerEngine, NativeEngine, playbackRequest, supportedCodecs } = await import('./index');
     await expect(startEngine()).resolves.toBe(true);
     expect(fake.native.start).toHaveBeenCalledOnce();
     expect(fake.native.getStatus).not.toHaveBeenCalled();
     expect(createPlayerEngine()).toBeInstanceOf(NativeEngine);
     expect(playbackRequest()).toEqual({ codecs: 'flac,aac,eac3', containers: 'fmp4', engine: 'native' });
+    expect([...supportedCodecs()]).toEqual(['flac', 'aac', 'eac3']);
   });
 
   it('reports failure when the native engine fails to start', async () => {
