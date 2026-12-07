@@ -41,8 +41,9 @@
           family("Inline") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline).frame(height: 22)
           }
+          // No wider than the screen on 40 mm, so the page never runs off its edges.
           family("Rectangular") { entry in
-            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular).frame(width: 172, height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular).frame(maxWidth: 172).frame(height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
           }
           family("Circular") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
