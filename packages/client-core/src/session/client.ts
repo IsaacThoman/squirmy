@@ -158,6 +158,12 @@ export type SessionPlayer = {
    * `error`.
    */
   onLoadError?: (entry: QueueEntry, error: unknown, willRetry: boolean) => void
+  /**
+   * Called synchronously before `syncEngine` when one or more preparing entries just became
+   * `ready` (the server finished acquiring or settling them), so callers can evict any
+   * stale cached copy of a previous format before `resolvePlayback` runs.
+   */
+  onEntryReady?: (trackIds: readonly string[]) => void
 }
 
 /**
@@ -585,7 +591,7 @@ export class SessionClient {
    * only when it is that track, so a cache that fills as the queue plays never restarts the
    * preload of another entry. What the engine already holds keeps playing, with its gain.
    */
-  forgetPlayback(trackId?: string): void {
+  forgetPlayback(trackId?: string, options?: { reloadCurrent?: boolean; albumId?: string }): void {
     this.forgotten += 1
     if (trackId === undefined) {
       this.allForgottenAt = this.forgotten
@@ -601,8 +607,19 @@ export class SessionClient {
         this.allForgottenAt = Math.max(this.allForgottenAt, at)
       }
       for (const key of [...this.descriptors.keys()]) if (key.startsWith(`${trackId}:`)) this.descriptors.delete(key)
-      if (this.preloadTrackId !== trackId) return
     }
+    const reloadCurrent = Boolean(options?.reloadCurrent && this.isActive())
+    if (reloadCurrent) {
+      const current = this.local.current
+      const matches = current && current.state === 'ready' && !current.blocked
+        && (trackId !== undefined ? current.trackId === trackId : !options?.albumId || current.albumId === options.albumId)
+      if (matches) {
+        this.preloadTarget = null
+        void this.load(current)
+        return
+      }
+    }
+    if (trackId !== undefined && this.preloadTrackId !== trackId) return
     this.preloadTarget = null
     if (this.isActive()) this.preloadNext()
   }
@@ -1040,12 +1057,30 @@ export class SessionClient {
       this.enqueue({ type: 'setRate', rate: 1 }, this.newCommandId())
       this.local = this.rebase()
     }
+    const becameReady = this.newlyReadyTrackIds(previous, this.local)
+    if (becameReady.length > 0) {
+      for (const id of becameReady) {
+        this.forgotten += 1
+        this.forgottenAt.delete(id)
+        this.forgottenAt.set(id, this.forgotten)
+        for (const key of [...this.descriptors.keys()]) if (key.startsWith(`${id}:`)) this.descriptors.delete(key)
+      }
+      this.player?.onEntryReady?.(becameReady)
+    }
     this.publish()
     this.syncEngine(previous, seek)
     if (resetRate) this.flush()
   }
 
   // Store
+
+  private newlyReadyTrackIds(before: Session, after: Session): string[] {
+    const entriesOf = (session: Session) => [session.current, ...session.manual, ...session.queue, ...session.autoplayQueue]
+      .filter((entry): entry is QueueEntry => entry !== null)
+    const preparing = new Set(entriesOf(before).filter(entry => entry.state === 'preparing').map(entry => entry.id))
+    if (preparing.size === 0) return []
+    return [...new Set(entriesOf(after).filter(entry => entry.state === 'ready' && preparing.has(entry.id)).map(entry => entry.trackId))]
+  }
 
   private publish(): void {
     const { state, queue } = splitSession(this.local)

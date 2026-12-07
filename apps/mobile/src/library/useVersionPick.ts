@@ -28,11 +28,14 @@ export function useVersionPick() {
       : [id];
     // The server invalidates the same key for every device of the user; here it is read again below.
     expectEcho(key);
+    // Clear cached streams before the server answers too, so a WebSocket session update
+    // arriving ahead of the HTTP response never resolves from the old format's cached file.
+    cache?.forget(songs);
     await (pick === null ? api.catalog.clearVersion(type, id) : api.catalog.pickVersion(type, id, pick));
     // A copy kept from streaming plays before the server is asked, and a song may already be
-    // resolved, the next one preloading, from the old file.
+    // resolved or playing from the old file: reload it in place when it is ready.
     cache?.forget(songs);
-    forgetPlayback(type === 'album' ? undefined : id);
+    forgetPlayback(type === 'album' ? undefined : id, { reloadCurrent: true, ...(type === 'album' ? { albumId: id } : {}) });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: key }),
       ...(type === 'album' ? [queryClient.invalidateQueries({ queryKey: queryKeys.albumFormats(id) })] : []),

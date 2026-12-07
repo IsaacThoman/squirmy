@@ -1,5 +1,5 @@
 import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
-import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
@@ -482,9 +482,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playable = useAnyPlayable(tracks);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer);
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
-    actions.playTracks(tracks, { start, shuffle, context });
+    actions.playTracks(tracks, { start, shuffle, context, prepare });
   };
   const checkNow = async () => {
     tapFeedback();

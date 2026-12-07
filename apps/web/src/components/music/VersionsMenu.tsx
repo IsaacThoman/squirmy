@@ -47,7 +47,7 @@ export function VersionsMenu({ album }: {
     await (choice.pick === null
       ? api.catalog.clearVersion('album', album.id)
       : api.catalog.pickVersion('album', album.id, choice.pick))
-    controls.forgetPlayback()
+    controls.forgetPlayback(undefined, { reloadCurrent: true, albumId: album.id })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.album(album.id) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.albumFormats(album.id) }),
