@@ -41,10 +41,7 @@
           family("Inline") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline).frame(height: 22)
           }
-          // No wider than the screen on 40 mm, so the page never runs off its edges.
-          family("Rectangular") { entry in
-            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular).frame(maxWidth: 172).frame(height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-          }
+          family("Rectangular") { entry in rectangular(entry) }
           family("Circular") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
           }
@@ -53,7 +50,7 @@
           }
           Text("Smart Stack suggestion").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
           Text("Offered by itself while music plays, with headphones on or in a workout.").font(.caption2).foregroundStyle(Theme.quiet)
-          NowPlayingWidgetView(entry: cases[0].entry, familyOverride: .accessoryRectangular).frame(width: 172, height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          rectangular(cases[0].entry)
           Text("Control").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
           Text("Control Center and the Action button: plays or pauses.").font(.caption2).foregroundStyle(Theme.quiet)
           HStack(spacing: 10) {
@@ -66,10 +63,20 @@
             LauncherWidgetView(familyOverride: .accessoryCorner).frame(width: 60, height: 60)
           }
         }
+        // Every row within the screen's width, so the page never runs off its edges on 40 mm.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
       }
       .pageTitle("Widget gallery")
       .accessibilityIdentifier("widgetGallery")
+    }
+
+    /// The rectangular widget at a face's size, narrower where the screen is (40 mm).
+    private func rectangular(_ entry: NowPlayingWidgetEntry) -> some View {
+      NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular)
+        .frame(maxWidth: 172)
+        .frame(height: 76)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     /// How Control Center draws the play/pause control (`PlayPauseControl`): its glyph in a circle, lit while on.
