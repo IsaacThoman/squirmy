@@ -1,12 +1,13 @@
 import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
+import Reanimated, { useAnimatedStyle, useSharedValue, withTiming, Easing as ReanimatedEasing } from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
-import { useM3Colors } from '../MaterialTheme';
-import { dockedMiniPlayer, motion } from '../tokens';
+import { ShownPageScheme, useM3Colors } from '../MaterialTheme';
+import { dockedMiniPlayer, elevation, motion } from '../tokens';
 
 export type MaterialTab = { route: string; label: string; icon: string };
 
@@ -35,7 +36,9 @@ const fadeThrough = {
 /**
  * Android's tabs: expo-router's JS tabs with Material's navigation bar and the docked
  * mini-player above it, as one block of `surfaceContainer` under the pages. The pages end
- * where the block starts, so nothing scrolls under it (see `useTabChrome`).
+ * where the block starts, so nothing scrolls under it (see `useTabChrome`). While a page in its
+ * cover's colours is on screen, the block takes the page's scheme (`ShownPageScheme`), so the
+ * page and its controls read as one.
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   return <View style={styles.root}>
@@ -52,9 +55,33 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   </View>;
 }
 
-function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
+function MaterialTabBar(props: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
+  return <ShownPageScheme><TabChrome {...props} /></ShownPageScheme>;
+}
+
+const [e1, e2, e3, e4] = motion.easing.standard;
+const recolour = { duration: motion.duration.medium4, easing: ReanimatedEasing.bezier(e1, e2, e3, e4) };
+
+/** A colour that eases into a new one (a page's scheme coming or going), on the UI thread. */
+function useEasedColor(color: string) {
+  const value = useSharedValue(color);
+  useEffect(() => {
+    value.set(withTiming(color, recolour));
+  }, [color, value]);
+  return useAnimatedStyle(() => ({ backgroundColor: value.get() }));
+}
+
+/**
+ * The bar and the mini-player in the scheme in effect (the app's, or the shown page's). The
+ * mini-player is a `secondaryContainer` card lifted off the bar, so it reads as the live object
+ * it is rather than a second slab of the bar's tone; in a page's scheme it is a tint of the
+ * cover. The fills ease from one scheme to the next; what sits on them reads on either.
+ */
+function TabChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
   const items = useMemo<NavigationItem[]>(() => tabs.map(tab => ({ key: tab.route, label: tab.label, icon: tab.icon })), [tabs]);
+  const bar = useEasedColor(colors.surfaceContainer);
+  const card = useEasedColor(colors.secondaryContainer);
   const press = (name: string) => {
     const route = state.routes.find(item => item.name === name);
     if (!route) return;
@@ -63,12 +90,12 @@ function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarPro
     const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
     if (!focused && !event.defaultPrevented) navigateToTab(route.key);
   };
-  return <View style={{ backgroundColor: colors.surfaceContainer }}>
-    <View style={[styles.mini, { backgroundColor: colors.surfaceContainerHighest }]}>
+  return <Reanimated.View style={bar}>
+    <Reanimated.View style={[styles.mini, { shadowColor: colors.shadow }, card]}>
       <MiniPlayer docked={dockedMiniPlayer} />
-    </View>
-    <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} />
-  </View>;
+    </Reanimated.View>
+    <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} style={styles.clear} />
+  </Reanimated.View>;
 }
 
 const styles = StyleSheet.create({
@@ -79,5 +106,7 @@ const styles = StyleSheet.create({
     marginTop: dockedMiniPlayer.margin,
     borderRadius: dockedMiniPlayer.radius,
     overflow: 'hidden',
+    elevation: elevation.level1,
   },
+  clear: { backgroundColor: 'transparent' },
 });

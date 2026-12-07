@@ -14,7 +14,7 @@ import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
-  BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
+  BottomSheet, Button, CircularProgress, ShownPageScheme, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
   splitQuick, Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
@@ -83,6 +83,17 @@ function useSheetControl(): SheetControl {
   };
 }
 
+/**
+ * A song sheet takes the colours of what it was opened from: the cover-coloured page on screen,
+ * or Now Playing while it is open, or the app's own (`ShownPageScheme`). Every song sheet
+ * follows that one rule; the menus a page opens itself sit in its scheme already.
+ */
+function inOpenerScheme<Props extends object>(Body: (props: Props) => ReactNode) {
+  return function SheetInOpenerScheme(props: Props) {
+    return <ShownPageScheme sheet><Body {...props} /></ShownPageScheme>;
+  };
+}
+
 function Sheet({ control, children }: { control: SheetControl; children: ReactNode }) {
   return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed}>{children}</BottomSheet>;
 }
@@ -144,7 +155,7 @@ function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
   return groups.filter((group): group is TrackAction[] => Boolean(group));
 }
 
-export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying = false }: {
+export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying = false }: {
   id: string; albumId?: string; playlistId?: string; itemId?: string;
   /** Opened from Now Playing for the song playing: its own order, without Play (`nowPlayingMenu`). */
   nowPlaying?: boolean;
@@ -202,7 +213,7 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying =
     {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
     <View style={{ height: insets.bottom }} />
   </Sheet>;
-}
+});
 
 /**
  * Rating, a submenu elsewhere: here a row that opens in place to five stars, filled up to the
@@ -232,7 +243,7 @@ function RatingItem({ action, expanded, onToggle, onRate }: {
  * Who wrote, produced and played on a song, from its menu's Credits: each credited artist with
  * their role (and instrument), opening their page.
  */
-export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
+export const TrackCreditsSheet = inOpenerScheme(function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
   const control = useSheetControl();
   const { height } = useWindowDimensions();
   const track = useTrack(id, albumId || null);
@@ -246,14 +257,14 @@ export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: strin
           open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } }))} />)}
     </ScrollView>
   </Sheet>;
-}
+});
 
 /**
  * Track info for the song playing: where it plays, its file, how it reaches that device and the
  * normalization applied, its tempo and key, then the versions of the song the server holds. The
  * audio facts are the playing device's own report.
  */
-export function TrackInfoSheet() {
+export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
   const control = useSheetControl();
   const { height } = useWindowDimensions();
   const { track, signal, output, session, current } = usePlaybackState();
@@ -272,7 +283,7 @@ export function TrackInfoSheet() {
         playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </ScrollView>
   </Sheet>;
-}
+});
 
 /** A section of label and value pairs, such as the song's file and how it plays. */
 function Facts({ title, rows }: { title: string; rows: readonly { label: string; value: string }[] }) {
@@ -354,7 +365,7 @@ type Repeated = {
  * Opened from a track's or an album's actions: adds the songs to one of the user's playlists,
  * most recently changed first, or to a new one. Many playlists get a search field.
  */
-export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; albumId?: string }) {
+export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; albumId?: string }) {
   const control = useSheetControl();
   const router = useRouter();
   const colors = useM3Colors();
@@ -475,10 +486,10 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
         trailing={adding === playlist.id ? <CircularProgress progress={null} /> : undefined}
         accessibilityHint={adding === playlist.id ? 'Adding' : undefined} onPress={() => add(playlist)} />} />
   </Sheet>;
-}
+});
 
 /** Names a new playlist (adding the songs of `trackId` or, without one, of `albumId`, when given) or renames one. */
-export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
+export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
   mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string;
 }) {
   const control = useSheetControl();
@@ -563,7 +574,7 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
         onPress={() => control.leave(() => router.replace('/smart-playlist'))} />
     </>}
   </Sheet>;
-}
+});
 
 /** A song sheet that hit an error, in place of what it shows: a way to try again, or close it. */
 export function TrackSheetError({ error, retry }: ErrorBoundaryProps) {

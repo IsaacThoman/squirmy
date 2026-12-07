@@ -2,8 +2,9 @@ import type { AlbumDetail, Artwork, MixDetail, PlaybackContext, TrackSummary } f
 import type { Href } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { argbFromHex, hexFromArgb, Hct } from '@material/material-color-utilities';
-import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { argbFromHex, Hct } from '@material/material-color-utilities';
+import { rgbaToDataURL } from 'thumbhash';
+import { use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,9 +12,10 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, gutter, LoadingIndicator, MaterialShape, SectionHeader, shape, Text, TopAppBar, useM3Colors, withAlpha,
-  type M3Colors,
+  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, MaterialShape, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
+  useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type M3Colors, type PageMesh,
 } from '../material';
+import { ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
 import { sentenceCase } from '../dialogButtons';
 import { usePlaybackActions } from '../playback';
@@ -94,6 +96,44 @@ export function DetailPage(props: DetailProps) {
   return <ContentScheme artwork={props.backdrop}><DetailPageContent {...props} /></ContentScheme>;
 }
 
+/**
+ * While the page is on screen (in front of its tab's stack, in the selected tab), the navigation
+ * bar, the mini-player and the sheets opened from it take its cover's scheme.
+ */
+function usePageScheme(artwork: Artwork | null | undefined) {
+  const screen = use(ScreenShownContext);
+  const shown = useCallback(() => screen?.shown ?? true, [screen]);
+  const follow = useCallback((listener: () => void) => {
+    if (!screen) return () => undefined;
+    screen.followers.add(listener);
+    return () => { screen.followers.delete(listener); };
+  }, [screen]);
+  useShowPageScheme(artwork, shown, follow);
+}
+
+type Mesh = PageMesh & { uri: string };
+const meshes = new Map<string, Mesh>();
+
+/**
+ * The page's backdrop, from its cover's colours (`pageMesh`) in the page's scheme, as a small
+ * image: drawn once and scaled up, never shaded again while the page scrolls.
+ */
+function usePageMesh(artwork: Artwork | null | undefined): Mesh {
+  const { colors, dark } = useM3Scheme();
+  const thumbhash = artwork?.thumbhash ?? null;
+  const key = `${thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
+  let mesh = meshes.get(key);
+  if (!mesh) {
+    // Without a cover, the page's own scheme gives it its colour.
+    const own = Hct.fromInt(argbFromHex(colors.primaryContainer.slice(0, 7)));
+    const made = pageMesh(coverSwatches(thumbhash), { hue: own.hue, chroma: own.chroma }, dark, readableUnder(colors));
+    mesh = { ...made, uri: rgbaToDataURL(made.w, made.h, made.rgba) };
+    if (meshes.size >= 32) meshes.delete(meshes.keys().next().value!);
+    meshes.set(key, mesh);
+  }
+  return mesh;
+}
+
 /** The cover beside the title: about a third of the width, so six or more songs fit under the header on a phone. */
 function headerCoverSize(width: number): number {
   return Math.round(Math.min(Math.max(width * 0.36, 124), 172));
@@ -101,9 +141,13 @@ function headerCoverSize(width: number): number {
 
 function DetailPageContent({
   item, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs,
-  details, download, hero,
+  details, download, hero, backdrop,
 }: DetailProps) {
   const colors = useM3Colors();
+  const mesh = usePageMesh(backdrop);
+  const tint = heroTint(colors, mesh, useM3Scheme().dark);
+  // The navigation bar and the mini-player take the page's colours while it shows.
+  usePageScheme(backdrop);
   const { top } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const started = useTransitionStarted();
@@ -157,7 +201,7 @@ function DetailPageContent({
   </>;
 
   const header = banner ? <>
-    <ArtistBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} scrollOffset={scrollOffset}
+    <ArtistBanner artwork={item.artwork!} tint={tint} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} scrollOffset={scrollOffset}
       pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined}
       onTitleLayout={(y, height) => headerLayout(y + height)} />
     <View style={styles.heroBody}>
@@ -205,8 +249,8 @@ function DetailPageContent({
 
   // The page's colour is its first layer, not one more full-screen fill over the surface: an
   // artist's tint, or the opaque backdrop.
-  return <View style={[styles.page, hero && { backgroundColor: heroTint(colors) }]}>
-    {hero ? null : <PageBackdrop />}
+  return <View style={[styles.page, hero && { backgroundColor: tint }]}>
+    {hero ? null : <PageBackdrop mesh={mesh} />}
     {songs ? (
       <SongListPage sections={started ? songs.sections : withoutRows(songs.sections)} header={header} footer={started && songs.footer}
         rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
@@ -219,7 +263,7 @@ function DetailPageContent({
     )}
     {reordering && plan.reorder
       ? <ReorderBar reorder={plan.reorder} />
-      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={barFill(colors)} fillAt={banner || hero ? undefined : 8}
+      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={mesh.top} fillAt={banner || hero ? undefined : 8}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
         trailing={<><OfflineMark />{barActions}</>} />}
     {viewer}
@@ -227,46 +271,27 @@ function DetailPageContent({
 }
 
 /**
- * The cover's colours behind the whole page, fixed while it scrolls: `primaryContainer` at the
- * top, still a tint of it at the bottom, so the page never fades to plain surface as iOS's
- * artwork backdrop does not. Its colours are mixed over the surface, so it is opaque and is the
- * page's background.
+ * The cover's colours behind the whole page, fixed while it scrolls (`pageMesh`): its dominant
+ * colour along the top, where the bar fills with it, its others glowing lower down, and still
+ * coloured at the bottom, as iOS's artwork backdrop is. It is opaque and is the page's background.
  *
- * A view that stays put is still redrawn on every frame of a scroll over it, so a gradient across
- * the screen would be shaded again each frame (about a quarter more raster work per frame of a
- * fling, measured on a software-rendered emulator). Drawn once into a hardware layer, each frame
- * only copies that texture.
+ * A view that stays put is still redrawn on every frame of a scroll over it, so it is a small
+ * still image scaled up, drawn once into a hardware layer: each frame of a fling only copies that
+ * texture (a gradient shaded again each frame cost about a quarter more raster work per frame).
  */
-function PageBackdrop() {
-  const colors = useM3Colors();
-  const primary = pageTone(colors, colors.primaryContainer);
-  return <LinearGradient pointerEvents="none" renderToHardwareTextureAndroid style={StyleSheet.absoluteFill} locations={[0, 0.42, 1]}
-    colors={[mix(colors.surface, primary, 0.92), mix(colors.surface, primary, 0.4), mix(colors.surface, pageTone(colors, colors.secondaryContainer), 0.3)]} />;
-}
-
-/** An artist's page is one even tint of the picture's colours, which the picture's foot fades into. */
-function heroTint(colors: M3Colors): string {
-  return mix(colors.surface, pageTone(colors, colors.primaryContainer), 0.45);
-}
-
-/** The bar's colour once filled: the backdrop's top, opaque, so the bar reads as the page going under it. */
-function barFill(colors: M3Colors): string {
-  return mix(colors.surface, pageTone(colors, colors.primaryContainer), 0.92);
+function PageBackdrop({ mesh }: { mesh: Mesh }) {
+  return <View pointerEvents="none" renderToHardwareTextureAndroid style={[StyleSheet.absoluteFill, { backgroundColor: mesh.top }]}>
+    <Image source={{ uri: mesh.uri }} contentFit="fill" transition={0} accessible={false} style={StyleSheet.absoluteFill} />
+  </View>;
 }
 
 /**
- * A cover colour kept on the surface's side of the tone scale. The content scheme keeps a
- * cover's own colour in its containers, so a dark cover gives a dark `primaryContainer` in a
- * light theme (and a pale one a light container in a dark theme); the page's text is
- * `onSurface`, so the tint behind it stays light (tone 85 or more) or dark (30 or less).
+ * An artist's page is one even tint, which the picture's foot fades into: the mesh's top, half
+ * over the surface in light (a photo's colours are louder than an album's, and a page of them
+ * shouts) and mostly itself in dark, where the tone keeps it quiet.
  */
-function pageTone(colors: M3Colors, color: string): string {
-  const hct = Hct.fromInt(argbFromHex(color.slice(0, 7)));
-  const light = Hct.fromInt(argbFromHex(colors.surface.slice(0, 7))).tone >= 50;
-  const tone = light ? Math.max(hct.tone, 85) : Math.min(hct.tone, 30);
-  if (tone === hct.tone) return color.slice(0, 7);
-  hct.tone = tone;
-  return hexFromArgb(hct.toInt());
+function heroTint(colors: M3Colors, mesh: PageMesh, dark: boolean): string {
+  return mix(colors.surface, mesh.top, dark ? 0.8 : 0.5);
 }
 
 /** `b` over `a` at `amount`, as an opaque #rrggbb. */
@@ -327,15 +352,13 @@ function DetailLines({ lines }: { lines: readonly DetailLine[] }) {
  * surface (the picture's own colours) with the name large over it. Pulled down past the top,
  * the picture grows to fill the gap.
  */
-function ArtistBanner({ artwork, dim, title, width, height, scrollOffset, pictureRef, hidden, onPress, onTitleLayout }: {
-  artwork: Artwork; dim: boolean; title: string; width: number; height: number; scrollOffset: SharedValue<number>;
+function ArtistBanner({ artwork, tint, dim, title, width, height, scrollOffset, pictureRef, hidden, onPress, onTitleLayout }: {
+  artwork: Artwork; tint: string; dim: boolean; title: string; width: number; height: number; scrollOffset: SharedValue<number>;
   pictureRef: React.RefObject<HostInstance | null>; hidden: boolean; onPress?: () => void;
   onTitleLayout: (y: number, height: number) => void;
 }) {
-  const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
   const image = useArtworkImage(artwork, Math.max(width, height));
-  const tint = heroTint(colors);
   const stretch = useAnimatedStyle(() => {
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };

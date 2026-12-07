@@ -2,7 +2,8 @@
  * Squirmy's Material 3 Expressive design system for Android. Import from here in Android
  * (non-`.ios`) files only; iOS and tvOS never load it. The rulebook is docs/android-design.md.
  */
-export { ContentScheme, MaterialThemeProvider, useArtworkScheme, useM3Colors, useM3Scheme, type SchemeSource } from './MaterialTheme';
+export { ContentScheme, MaterialThemeProvider, ShownPageScheme, useArtworkScheme, useM3Colors, useM3Scheme, useShowPageScheme, useShowPlayerScheme, useShownPageColors, useShownPageSeed, type SchemeSource } from './MaterialTheme';
+export { coverSwatches, pageMesh, readableUnder, tileColor, type PageMesh, type Swatch } from './coverPalette';
 export { artworkSeed, brandSeed, contrast, schemeFromSeed, withAlpha, type M3Colors, type M3Role } from './scheme';
 export { appBar, buttonSizes, dockedMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
 export { haptics } from './haptics';
