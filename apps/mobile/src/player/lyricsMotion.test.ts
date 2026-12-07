@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blurReach, lineLook } from './lyrics';
-import { lookIndex, lookTable, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
+import { lookIndex, lookTable, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
 
 describe('wordFadeMs', () => {
   const words = [{ startMs: 1000, endMs: 1300 }, { startMs: 1400, endMs: 1400 }, { startMs: 1450 }, { startMs: 3000 }];
@@ -35,12 +35,15 @@ describe('wordLightsUp', () => {
 describe('lookTable', () => {
   it('holds lineLook for every distance, clamping beyond the reach', () => {
     const table = lookTable(blurReach, { blur: true, timed: true });
-    for (const distance of [-30, -9, -3, -1, 0, 1, 2, 8, 9, 40]) {
+    for (const distance of [-30, -9, -3, -1, 0, 2, 8, 9, 40]) {
       const index = lookIndex(table, distance);
       const clamped = Math.max(-blurReach - 1, Math.min(blurReach + 1, distance));
       expect({ opacity: table.opacity[index], blur: table.blur[index] }).toEqual(lineLook(clamped, { browsing: false, blur: true }));
       expect(table.browsedOpacity[index]).toBe(lineLook(clamped, { browsing: true, blur: true }).opacity);
     }
+    // The next line is readable, quieter than the sung one and brighter than the rest.
+    expect({ opacity: table.opacity[lookIndex(table, 1)], blur: table.blur[lookIndex(table, 1)] }).toEqual(upcoming);
+    expect(upcoming.opacity).toBeGreaterThan(lineLook(2, { browsing: false, blur: true }).opacity);
     // Past the reach, lines are only dimmed.
     expect(table.blur[lookIndex(table, 40)]).toBe(0);
   });

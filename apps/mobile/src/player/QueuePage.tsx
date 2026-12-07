@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -21,6 +21,7 @@ import {
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
 import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
+import { BackdropContext, backdropColorAt } from './backdrop';
 
 export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
@@ -150,6 +151,29 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const [zone, setZone] = useState<Zone>('home');
   const [confirmClear, setConfirmClear] = useState(false);
   const homeValue = useSharedValue(homeOffset);
+  // The history's headings, pinned to the top of the page while their rows scroll under it.
+  const pinnable = useMemo(() => items.flatMap((item, index) => item.kind === 'heading' && index < home
+    ? [{ offset: offsets[index]!, title: item.title, action: item.action }]
+    : []), [home, items, offsets]);
+  const pinOffsets = useSharedValue<number[]>([]);
+  useEffect(() => pinOffsets.set(pinnable.map(pin => pin.offset)), [pinOffsets, pinnable]);
+  const [pinned, setPinned] = useState(-1);
+  useAnimatedReaction(() => {
+    const y = scroll.value;
+    if (y >= homeValue.value - zoneSlop) return -1;
+    let at = -1;
+    pinOffsets.value.forEach((offset, index) => { if (y > offset) at = index; });
+    return at;
+  }, (next, previous) => {
+    if (next !== previous) scheduleOnRN(setPinned, next);
+  });
+  const pin = pinned >= 0 ? pinnable[pinned] : undefined;
+  // The pinned heading takes the backdrop's colour where it sits, so rows go under it cleanly.
+  const backdrop = use(BackdropContext);
+  const { height: screenHeight } = useWindowDimensions();
+  const pageRef = useRef<ComponentRef<typeof View>>(null);
+  const [pageTop, setPageTop] = useState(0);
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.heading / 2) / screenHeight) : colors.surface;
   // Room under the last item for the toggles to reach the top of the page.
   const footer = Math.max(gutter, viewport - (listEnd - homeOffset));
 
@@ -301,6 +325,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     const { width, height } = event.nativeEvent.layout;
     m.width.set(width);
     setViewport(height);
+    pageRef.current?.measureInWindow((_, y) => setPageTop(y));
   }, [m]);
 
   const onHeadingAction = useCallback((action: 'clearHistory' | 'clearQueue') => {
@@ -326,7 +351,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const cellStyle = useCallback(({ item }: { item: QueuePageItem }) =>
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
-  return <View style={styles.page}>
+  return <View style={styles.page} ref={pageRef}>
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -353,11 +378,13 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
         </GestureDetector>
       </HandlersContext.Provider>
     </MotionContext.Provider>
+    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor }]}>
+      <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
+    </View>}
+    {/* Its own slot under the list, never over a row. */}
     {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
-      style={styles.backWrap} pointerEvents="box-none">
-      <View style={[styles.back, { backgroundColor: colors.secondaryContainer }]}>
-        <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
-      </View>
+      style={styles.backSlot}>
+      <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
     </Animated.View>}
     <Dialog
       visible={confirmClear}
@@ -418,15 +445,28 @@ function ModeToggle({ icon, label, on, height, onPress }: { icon: string; label:
 const Heading = memo(function Heading({ item, height, onAction }: {
   item: Extract<QueuePageItem, { kind: 'heading' }>; height: number; onAction: (action: 'clearHistory' | 'clearQueue') => void;
 }) {
-  const colors = useM3Colors();
-  const { title, detail, action } = item;
-  return <View style={[styles.heading, { height }, action ? styles.headingWithAction : null]}>
-    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
-    {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
-    {action ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
-      onPress={() => onAction(action)} /> : null}
+  return <View style={[styles.heading, { height }]}>
+    <HeadingContent title={item.title} detail={item.detail} action={item.action} onAction={onAction} />
   </View>;
 });
+
+/**
+ * A heading's one line: its title, then either its text button (Clear) or how many songs it has,
+ * never both, so a heading has two styles at most.
+ */
+function HeadingContent({ title, detail, action, onAction }: {
+  title: string; detail?: string; action?: 'clearHistory' | 'clearQueue'; onAction: (action: 'clearHistory' | 'clearQueue') => void;
+}) {
+  const colors = useM3Colors();
+  return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
+    accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
+    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    {action
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+        onPress={() => onAction(action)} />
+      : detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
+  </View>;
+}
 
 const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: boolean; height: number }) {
   const colors = useM3Colors();
@@ -724,7 +764,12 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
     onAccessibilityAction={onAccessibilityAction}
     style={[styles.row, { height: rowHeight }, handle ? styles.rowWithHandle : null]}>
     <View style={[styles.rowSong, unavailable && styles.unavailable]}>
-      <Cover artwork={track?.album?.artwork} size={coverSize} radius={shape.small} />
+      {/* Until its song arrives, a tonal square holds the cover's place. */}
+      {track
+        ? <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} style={{ backgroundColor: colors.surfaceContainerHighest }} />
+        : <View style={[styles.coverPlaceholder, { backgroundColor: colors.surfaceContainerHighest }]}>
+          <Icon name="music.note" size={20} color={colors.onSurfaceVariant} />
+        </View>}
       <View style={styles.rowCopy}>
         <Text variant="bodyLarge" numberOfLines={1} color={pending ? colors.onSurfaceVariant : colors.onSurface}>{title}</Text>
         {detail ? <Text variant="bodyMedium" numberOfLines={1} color={colors.onSurfaceVariant}>{detail}</Text> : null}
@@ -744,10 +789,14 @@ const styles = StyleSheet.create({
   toggle: { flex: 1 },
   toggleContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12 },
   toggleLabel: { flexShrink: 1 },
-  heading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 12, paddingLeft: gutter, paddingRight: gutter },
+  heading: { justifyContent: 'flex-end' },
+  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
+  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end' },
+  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingVertical: 8 },
+  coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },
-  autoplayHeading: { gap: 16 },
+  autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },
   empty: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: gutter * 2, gap: 4 },
   emptyIcon: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   emptyText: { textAlign: 'center' },
@@ -760,6 +809,4 @@ const styles = StyleSheet.create({
   backdrop: { position: 'absolute', top: 4, bottom: 4, borderRadius: shape.large, overflow: 'hidden', justifyContent: 'center' },
   backdropStart: { left: 0, alignItems: 'flex-start', paddingLeft: 24 },
   backdropEnd: { right: 0, alignItems: 'flex-end', paddingRight: 24 },
-  backWrap: { position: 'absolute', left: 0, right: 0, bottom: gutter, alignItems: 'center' },
-  back: { borderRadius: shape.full, elevation: elevation.level2 },
 });

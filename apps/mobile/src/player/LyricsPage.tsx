@@ -39,6 +39,8 @@ export type LyricsProps = {
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
+/** With the transport hidden, the sung line's top sits this share of the page down. */
+const hiddenAnchorShare = 0.22;
 /** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
 const hideFadeMs = 250;
 /** Lines ease to a new look (brighter, dimmer, sharper, softer) as iOS's do. */
@@ -161,12 +163,17 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
   const [placed, setPlaced] = useState(0);
   const lastScrolled = useRef<LyricScrollState | null>(null);
-  // The sung line's top sits this far down the page: enough for the line before it to show above.
-  const anchor = Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
+  // The sung line's top sits this far down the page: enough for the line before it to show above,
+  // and with the transport hidden (the page reaching the bottom of the screen) a quarter of the
+  // way down, so the line read stays near the middle of the lyrics in view.
+  const highest = Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
+  const lowered = Math.max(highest, Math.round(viewport * hiddenAnchorShare));
+  const anchor = timed && controlsHidden ? lowered : highest;
   // Beside the cover, the sung line is centred on the cover's middle instead. Plain lyrics start at the top either way.
   const middle = timed && coverMiddle !== undefined ? coverMiddle - scrollTop : undefined;
-  // The room above the first line: as far down as a sung line's top may sit.
-  const lead = Math.round(Math.max(anchor, middle ?? 0));
+  // The room above the first line: as far down as a sung line's top may sit, either way, so the
+  // lines never move for a change of padding.
+  const lead = Math.round(Math.max(timed ? lowered : highest, middle ?? 0));
 
   // The lines' looks follow the sung line and the reader, eased on the UI thread while the page is drawn.
   const from = useSharedValue(sung);
@@ -427,7 +434,8 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     if (!canBlurLyrics) return { opacity };
     // Scrolling by hand clears the blur.
     const blur = (table.blur[was]! + (table.blur[is]! - table.blur[was]!) * eased) * (1 - read);
-    return { opacity, filter: [{ blur: blurPixels(blur) }] };
+    // No effect at all on a sharp line: a zero blur still renders the line through a RenderEffect layer.
+    return { opacity, filter: blur > 0.01 ? [{ blur: blurPixels(blur) }] : [] };
   });
   const press = startMs === null ? undefined : () => onSeek(startMs);
   return (

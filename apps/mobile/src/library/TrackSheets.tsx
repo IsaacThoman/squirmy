@@ -28,6 +28,7 @@ import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction, type TrackActionId } from './trackActions';
 import { useVersionPick } from './useVersionPick';
+import { nowPlayingMenu } from '../player/nowPlayingMenu';
 
 /**
  * Android's song sheets: Track options, Credits, Track info, Add to playlist and Name playlist,
@@ -143,10 +144,15 @@ function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
   return groups.filter((group): group is TrackAction[] => Boolean(group));
 }
 
-export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: string; albumId?: string; playlistId?: string; itemId?: string }) {
+export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying = false }: {
+  id: string; albumId?: string; playlistId?: string; itemId?: string;
+  /** Opened from Now Playing for the song playing: its own order, without Play (`nowPlayingMenu`). */
+  nowPlaying?: boolean;
+}) {
   const control = useSheetControl();
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
   const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
   const playable = useCanPlay(track);
@@ -164,7 +170,10 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
     action.run?.();
     control.leave(() => open(action));
   };
-  const { quick, rest } = splitQuick(actions.map(action => ({ action, quick: action.id in quickTitles })));
+  const { quick, rest } = nowPlaying
+    ? { quick: [], rest: [] }
+    : splitQuick(actions.map(action => ({ action, quick: action.id in quickTitles })));
+  const groups = nowPlaying ? nowPlayingMenu(actions) : groupActions(rest.map(entry => entry.action));
   return <Sheet control={control}>
     {track
       ? <SheetHeader artwork={track.album?.artwork} title={track.title}
@@ -177,7 +186,7 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
     {!track ? <View style={styles.loading}><LoadingIndicator /></View>
       // Every row stays reachable on a small phone at a large font size: the list scrolls under the header.
       : <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
-        {groupActions(rest.map(entry => entry.action)).map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
+        {groups.map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
           {index > 0 && <Divider />}
           {group.map(action => {
             if (action.children) {
@@ -190,6 +199,8 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
           })}
         </Fragment>)}
       </ScrollView>}
+    {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
+    <View style={{ height: insets.bottom }} />
   </Sheet>;
 }
 

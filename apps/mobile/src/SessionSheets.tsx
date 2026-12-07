@@ -94,7 +94,8 @@ export function DeviceSheet() {
   const outputPhrase = Platform.OS === 'android' && output.isThisDevice ? `this ${deviceNoun()}` : output.name;
   return (
     <Sheet title="Playback device">
-      <TrackSummary track={track} subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
+      <TrackSummary track={track} playing={session.playing}
+        subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
       <SheetRows>
         {devices.map(device => (
           <SheetRow key={device.id} title={device.name} icon={device.icon} subtitle={device.subtitle}

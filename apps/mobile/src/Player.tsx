@@ -7,7 +7,7 @@ import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   Easing, Extrapolation, interpolate, interpolateColor, useAnimatedReaction, useAnimatedStyle, useSharedValue,
-  withDelay, withSpring, withTiming, type SharedValue,
+  withDelay, withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -48,9 +48,11 @@ import { clockPosition, stoppedClock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
-  Button, ContentScheme, contrast, DropdownMenu, haptics, IconButton, MenuAnchor, Slider, Text, Touchable, motion as m3, shape,
-  useArtworkScheme, useM3Colors,
+  Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Text, Touchable, motion as m3, shape,
+  useArtworkScheme, useM3Colors, useM3Scheme, withAlpha,
 } from './material';
+import { BackdropContext, backdropColorAt, coverBackdrop, type Backdrop as BackdropColors } from './player/backdrop';
+import { VolumeSlider } from './player/VolumeSlider';
 import { SystemBack } from './systemBack';
 import { Icon } from './ui';
 import { useColors } from './theme';
@@ -68,7 +70,11 @@ const handover = 50;
 /** Routes shown as sheets over the player: back closes them, not the player. */
 const sheetRoutes = ['/devices', '/listen-together', '/track-actions', '/track-info', '/track-credits', '/add-to-playlist', '/name-playlist'];
 const modeMotion = { duration: 380, easing: Easing.bezier(0.2, 0, 0, 1) };
-const panelMotion = { duration: 220 };
+/** Material's fade through: out over 90 ms, then in over 210 ms on the emphasized decelerate curve, growing from 92 %. */
+const fadeOut = { duration: 90 };
+const fadeIn = { duration: 210, easing: Easing.bezier(0.05, 0.7, 0.1, 1) };
+/** How far above the transport the lyrics start fading into the page. */
+const washFade = 56;
 const chromeMotion = { duration: 300, easing: Easing.bezier(0.2, 0, 0, 1) };
 const clamp = Extrapolation.CLAMP;
 /** How far the predictive back gesture carries the player towards the mini-player before it is let go. */
@@ -131,13 +137,15 @@ function NowPlaying() {
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, 440);
   const pageColors = useArtworkScheme(artwork) ?? appColors;
+  const { dark } = useM3Scheme();
+  const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
   const detail = useSharedValue(0);
   const trackDrag = useSharedValue(0);
   const dragStart = useSharedValue(0);
   const startLead = useSharedValue(1);
   const startFollow = useSharedValue(1);
   const smallScreen = height < 760;
-  const metadataHeight = Math.ceil((smallScreen ? 52 : 60) * Math.min(fontScale, displayFontScale));
+  const metadataHeight = Math.ceil((smallScreen ? 56 : 64) * Math.min(fontScale, displayFontScale));
   const artworkGap = smallScreen ? 16 : 24;
   const deckHeight = availableHeight || height - 380;
   const artSize = Math.max(1, Math.min(contentWidth - edgeInset * 2, 440, Math.max(96, deckHeight - metadataHeight - artworkGap)));
@@ -150,6 +158,14 @@ function NowPlaying() {
   useEffect(() => {
     detail.set(withTiming(artworkPage ? 0 : 1, modeMotion));
   }, [artworkPage, detail]);
+  // The queue is mounted, hidden, once the player has settled open, so its first showing fades
+  // in at once rather than after a frame of building it.
+  const settled = usePlayerSettled();
+  useEffect(() => {
+    if (!settled || seenQueue) return;
+    const timer = setTimeout(() => setSeenQueue(true), 400);
+    return () => clearTimeout(timer);
+  }, [settled, seenQueue]);
 
   useAnimatedReaction(
     () => motion.active.value,
@@ -236,7 +252,8 @@ function NowPlaying() {
       top: edge,
       width: width - left - right,
       height: Math.max(bubble.height, floor - edge, art.y + art.size + art.margin),
-      borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, shape.extraLarge, 0]),
+      // Square only once fully open, so a predictive back's first move already rounds the corners as it shrinks the page.
+      borderRadius: interpolate(follow, [0, 0.3, 1 - backReach, 1], [bubble.radius ?? bubble.height / 2, shape.extraLarge, shape.extraLarge, 0]),
       opacity: 1,
       backgroundColor: interpolateColor(follow, [0, 0.35], [bubbleColor, pageColor]),
     };
@@ -284,10 +301,9 @@ function NowPlaying() {
       (motion.bubble.value ? interpolate(progress(motion).lead, [0.72, 0.95], [0, 1], clamp) : 1),
   }));
   const controlsHidden = page === 'lyrics' && lyricsHideControls;
-  const lyricsStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
-    bottom: withTiming(controlsHidden ? -(transportHeight + bottom) : 0, chromeMotion),
-  }));
+  // The lyrics and the queue swap with the artwork by Material's fade through: the page going
+  // fades out quickly, then the one coming fades in as it grows from 92 %.
+  const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
   // How far the transport has come back. It takes touches only once it has (a tap that brings it
   // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
   const transportShown = useSharedValue(1);
@@ -299,7 +315,18 @@ function NowPlaying() {
     transform: [{ translateY: (1 - transportShown.value) * 24 }],
     pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
   }));
-  const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
+  const queueStyle = useAnimatedStyle(() => fadeThrough(page === 'queue'));
+  // Under the transport, the lyrics fade into the page's colour while it shows, so no line runs
+  // under the buttons; the lyrics themselves always reach the bottom of the screen, and take it
+  // when the transport fades away (nothing is laid out again as it does).
+  const washStyle = useAnimatedStyle(() => ({ opacity: transportShown.value }));
+  const washHeight = transportHeight + bottom + washFade;
+  const washTop = (height - washHeight) / height;
+  const wash = [
+    withAlpha(backdropColorAt(backdrop, washTop), 0),
+    backdropColorAt(backdrop, washTop + washFade / height),
+    backdropColorAt(backdrop, 1),
+  ] as const;
 
   const togglePage = (next: DetailPage) => {
     haptics.segmentTick();
@@ -307,6 +334,10 @@ function NowPlaying() {
     setPage(current => current === next ? 'player' : next);
   };
   const openTrackMenu = (id: string, albumId?: string | null) => pushSheet(router, { pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
+  // The song playing has its own order of the menu (`nowPlayingMenu`).
+  const trackMenu = track
+    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying' } })
+    : undefined;
 
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'queue'}
@@ -317,8 +348,11 @@ function NowPlaying() {
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
     accessibilityElementsHidden={page !== 'lyrics'}
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
-    style={[StyleSheet.absoluteFill, lyricsStyle]}>
+    style={[StyleSheet.absoluteFill, { bottom: -(transportHeight + bottom) }, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls} />
+    <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
+      <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, washFade / washHeight, 1]} />
+    </Animated.View>
   </Animated.View>;
 
   return (
@@ -327,9 +361,9 @@ function NowPlaying() {
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
           {/* Everything on the page takes the cover's scheme; the mini-player growing out of it keeps the app's. */}
-          <ContentScheme artwork={artwork}>
+          <ContentScheme artwork={artwork}><BackdropContext value={backdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-              <Backdrop />
+              <Backdrop backdrop={backdrop} />
             </Animated.View>
             <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
@@ -346,14 +380,14 @@ function NowPlaying() {
                       {/* The artwork's room: the artwork itself flies above everything, outside the page. */}
                       <View style={{ height: artSize }} />
                       <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, artworkDetailsStyle]}>
-                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} />
+                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} onTrackMenu={trackMenu} />
                       </Animated.View>
                     </View>
                   </GestureDetector>
                   <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
                     accessibilityElementsHidden={artworkPage} importantForAccessibility={artworkPage ? 'no-hide-descendants' : 'auto'}>
                     <View style={styles.compactMetadata}>
-                      <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact />
+                      <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact onTrackMenu={trackMenu} />
                     </View>
                     <View style={styles.detailPanel}>
                       {lyricsPanel}
@@ -367,15 +401,14 @@ function NowPlaying() {
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
                     <Transport entryId={currentId} compact={smallScreen} page={page} onToggle={togglePage}
-                      onDevices={() => pushSheet(router, '/devices')}
-                      onTrackMenu={track ? () => openTrackMenu(track.id, track.album?.id) : undefined} />
+                      onDevices={() => pushSheet(router, '/devices')} />
                   </Animated.View>
                 </GestureDetector>
               </View>
             </Animated.View>
             {sheet === 'sleep' && <SleepTimerSheet onClose={() => setSheet(null)} />}
             {sheet === 'speed' && <PlaybackSpeedSheet onClose={() => setSheet(null)} />}
-          </ContentScheme>
+          </BackdropContext></ContentScheme>
         </Animated.View>
         {/* The mini-player as it grows, in the mini-player's (the app's) colours. */}
         {variants.map(variant => (
@@ -393,6 +426,17 @@ function NowPlaying() {
   );
 }
 
+/** A detail page's look as it comes (`on`) or goes, by Material's fade through. */
+function fadeThrough(on: boolean) {
+  'worklet';
+  return on
+    ? {
+      opacity: withDelay(fadeOut.duration, withTiming(1, fadeIn)),
+      transform: [{ scale: withSequence(withTiming(0.92, { duration: 0 }), withDelay(fadeOut.duration, withTiming(1, fadeIn))) }],
+    }
+    : { opacity: withTiming(0, fadeOut), transform: [{ scale: 1 }] };
+}
+
 /** Opens a sheet route once, however quickly the button is pressed again. */
 let lastSheetPush = 0;
 function pushSheet(router: ReturnType<typeof useRouter>, target: Parameters<ReturnType<typeof useRouter>['push']>[0]) {
@@ -403,15 +447,13 @@ function pushSheet(router: ReturnType<typeof useRouter>, target: Parameters<Retu
 }
 
 /**
- * The page's fill in the cover's colours: the cover's own colour (`primaryContainer`) at the top,
- * easing into the surface (the panel's own fill) by the controls. A new song's colours fade in
- * over the old ones; the old gradient is drawn only while they do, as every full-screen layer
- * here costs a frame its time while the page moves.
+ * The page's fill: the cover's own colours carried down the whole page (`coverBackdrop`). A new
+ * song's colours fade in over the old ones; the old gradient is drawn only while they do, as
+ * every full-screen layer here costs a frame its time while the page moves.
  */
-function Backdrop() {
-  const colors = useM3Colors();
-  const [shown, setShown] = useState<{ current: typeof colors; previous: typeof colors | null }>({ current: colors, previous: null });
-  if (shown.current !== colors) setShown({ current: colors, previous: shown.current });
+function Backdrop({ backdrop }: { backdrop: BackdropColors }) {
+  const [shown, setShown] = useState<{ current: BackdropColors; previous: BackdropColors | null }>({ current: backdrop, previous: null });
+  if (shown.current !== backdrop) setShown({ current: backdrop, previous: shown.current });
   const fade = useSharedValue(1);
   useEffect(() => {
     if (!shown.previous) return;
@@ -420,34 +462,14 @@ function Backdrop() {
     fade.set(withTiming(1, { duration: 420, easing: Easing.bezier(0.2, 0, 0, 1) }, done => { if (done) scheduleOnRN(settled); }));
   }, [fade, shown]);
   const fadeStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
-  return <View style={styles.backdrop}>
-    {shown.previous && <BackdropFill colors={shown.previous} />}
-    <Animated.View style={[StyleSheet.absoluteFill, fadeStyle]}><BackdropFill colors={shown.current} /></Animated.View>
+  return <View style={StyleSheet.absoluteFill}>
+    {shown.previous && <BackdropFill backdrop={shown.previous} />}
+    <Animated.View style={[StyleSheet.absoluteFill, fadeStyle]}><BackdropFill backdrop={shown.current} /></Animated.View>
   </View>;
 }
 
-function BackdropFill({ colors }: { colors: ReturnType<typeof useM3Colors> }) {
-  const top = useMemo(() => backdropTop(colors), [colors]);
-  return <LinearGradient style={StyleSheet.absoluteFill} colors={[top, colors.surfaceContainer]} />;
-}
-
-/**
- * The cover's colour, faded into the surface only as far as the page's text needs to stay
- * readable on it: a pale cover in the dark (or a deep one in the light) gives way to the surface.
- */
-function backdropTop(colors: ReturnType<typeof useM3Colors>): string {
-  for (const share of [1, 0.75, 0.55, 0.4, 0.25]) {
-    const top = mix(colors.primaryContainer, colors.surfaceContainer, share);
-    if (contrast(colors.onSurfaceVariant, top) >= 4.5) return top;
-  }
-  return colors.surfaceContainer;
-}
-
-function mix(color: string, base: string, share: number): string {
-  const channel = (hex: string, shift: number) => (parseInt(hex.slice(1, 7), 16) >> shift) & 255;
-  const value = [16, 8, 0].reduce((sum, shift) =>
-    sum | (Math.round(channel(color, shift) * share + channel(base, shift) * (1 - share)) << shift), 0);
-  return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
+function BackdropFill({ backdrop }: { backdrop: BackdropColors }) {
+  return <LinearGradient style={StyleSheet.absoluteFill} colors={backdrop.colors} locations={backdrop.locations} />;
 }
 
 /** Collapse, where the music plays from, and the sleep timer and speed, which iOS keeps in its ⋯ menu. */
@@ -485,21 +507,24 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () =>
  * The song's title and artist (or what playback has to say, with its Undo). The title opens a
  * menu leading to the album and the artists, as iOS's does.
  */
-function TrackDetails({ track, title, subtitle, status, statusLabel, compact }: {
+function TrackDetails({ track, title, subtitle, status, statusLabel, compact, onTrackMenu }: {
   track: TrackSummary | undefined;
   title: string;
   subtitle: string;
   status: ReturnType<typeof usePlaybackStatus>;
   statusLabel: string | undefined;
   compact: boolean;
+  onTrackMenu?: () => void;
 }) {
   const colors = useM3Colors();
+  const palette = useColors();
+  const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   const run = useRunTrackAction(false);
   const anchor = useRef<ComponentRef<typeof View>>(null);
   const [open, setOpen] = useState(false);
   const links = track ? trackLinks(track) : [];
   const lines = <>
-    <Text variant={compact ? 'titleMediumEmphasized' : 'headlineSmallEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
+    <Text variant={compact ? 'titleMediumEmphasized' : 'headlineMediumEmphasized'} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
     {status
       ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
         {status.message}
@@ -515,6 +540,13 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact }: 
       </MenuAnchor></View>
       : <View style={styles.trackCopy} accessible accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>{lines}</View>}
     {status?.action && <Button variant="text" size="s" label={status.action.label} onPress={status.action.run} />}
+    {/* The heart and the menu beside the title, as iOS has them. */}
+    {!status?.action && track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+      color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
+        (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
+        toggleLiked();
+      }} />}
+    <IconButton icon="ellipsis" accessibilityLabel="Song options" disabled={!onTrackMenu} onPress={onTrackMenu} color={colors.onSurfaceVariant} />
     <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)}
       entries={links.map(link => ({
         title: link.id === 'album' ? 'Go to album' : 'Go to artist', subtitle: link.subtitle, icon: link.icon,
@@ -730,24 +762,20 @@ const StreamFormat = memo(function StreamFormat() {
   return <FormatPill format={format} onPress={() => pushSheet(router, '/track-info')} />;
 });
 
-function Transport({ entryId, compact, page, onToggle, onDevices, onTrackMenu }: {
+function Transport({ entryId, compact, page, onToggle, onDevices }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
   page: PlayerPage;
   onToggle: (page: DetailPage) => void;
   onDevices: () => void;
-  onTrackMenu?: () => void;
 }) {
   const colors = useM3Colors();
-  const palette = useColors();
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
   const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const loading = useLoading();
-  const track = useCurrentTrack();
-  const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   // In someone else's listening session the host plays, pauses and skips; the buttons say so.
   const control = (run: () => void) => () => {
@@ -759,29 +787,28 @@ function Transport({ entryId, compact, page, onToggle, onDevices, onTrackMenu }:
   };
   const deviceName = detached ? DETACHED_LABEL : output.name;
   const highlighted = remote || detached;
+  // The queue and the lyrics want the room: the volume shows with the artwork only.
+  const detailed = page !== 'player';
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact]}>
       <Scrubber key={entryId ?? 'none'} />
-      <View style={[styles.transportButtons, compact && styles.transportButtonsCompact]}>
-        <IconButton icon="backward.end.fill" accessibilityLabel="Previous track" size="m" variant="tonal" width="wide"
-          onPress={control(actions.previous)} style={hostControls ? styles.locked : undefined} />
+      <View style={[styles.transportButtons, (compact || detailed) && styles.transportButtonsCompact]}>
+        <SkipButton icon="backward.end.fill" label="Previous track" locked={hostControls} onPress={control(actions.previous)} />
         <PlayPauseButton playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
           dimmed={hostControls} onPress={control(actions.playPause)} />
-        <IconButton icon="forward.end.fill" accessibilityLabel="Next track" size="m" variant="tonal" width="wide"
-          onPress={control(actions.next)} style={hostControls ? styles.locked : undefined} />
+        <SkipButton icon="forward.end.fill" label="Next track" locked={hostControls} onPress={control(actions.next)} />
       </View>
       {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
-      {!output.reconnecting && <View style={styles.volumeRow}>
+      {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
         <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-        <Slider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} />
+        <VolumeSlider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} />
         <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
       </View>}
+      {/* Lyrics, where it plays and the queue, as iOS lays them out. */}
       <View style={styles.actions}>
         <IconButton icon="quote.bubble" accessibilityLabel={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
           selected={page === 'lyrics'} variant={page === 'lyrics' ? 'tonal' : 'standard'} onPress={() => onToggle('lyrics')} />
-        <IconButton icon="text.line.last.and.arrowtriangle.forward" accessibilityLabel={page === 'queue' ? 'Hide queue' : 'Show queue'}
-          selected={page === 'queue'} variant={page === 'queue' ? 'tonal' : 'standard'} onPress={() => onToggle('queue')} />
         <Touchable radius={shape.full} contentColor={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}
           containerColor={highlighted ? colors.secondaryContainer : undefined}
           accessibilityLabel={`Playback device: ${deviceName}`} onPress={() => { haptics.segmentTick(); onDevices(); }}
@@ -790,21 +817,30 @@ function Transport({ entryId, compact, page, onToggle, onDevices, onTrackMenu }:
           <Text variant="labelLarge" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale} style={styles.deviceName}
             color={highlighted ? colors.onSecondaryContainer : colors.onSurfaceVariant}>{deviceName}</Text>
         </Touchable>
-        <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={track ? heart.selected : undefined} disabled={!track}
-          color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
-            (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
-            toggleLiked();
-          }} />
-        <IconButton icon="ellipsis" accessibilityLabel="Song options" disabled={!onTrackMenu} onPress={onTrackMenu} />
+        <IconButton icon="text.line.last.and.arrowtriangle.forward" accessibilityLabel={page === 'queue' ? 'Hide queue' : 'Show queue'}
+          selected={page === 'queue'} variant={page === 'queue' ? 'tonal' : 'standard'} onPress={() => onToggle('queue')} />
       </View>
     </View>
   );
 }
 
+/** Previous and next: tonal pills either side of play, their filled glyphs large enough to find without looking. */
+function SkipButton({ icon, label, locked, onPress }: { icon: string; label: string; locked: boolean; onPress: () => void }) {
+  const colors = useM3Colors();
+  return <Touchable radius={skipSize.height / 2} pressedRadius={iconButtonSizes.m.pressed} containerColor={colors.secondaryContainer}
+    contentColor={colors.onSecondaryContainer} accessibilityLabel={label} onPress={onPress}
+    style={[{ width: skipSize.width, height: skipSize.height }, locked && styles.locked]} contentStyle={styles.skip}>
+    <Icon name={icon} size={skipSize.icon} color={colors.onSecondaryContainer} filled />
+  </Touchable>;
+}
+
+/** A medium icon button at its wide width, holding a 32 dp glyph. */
+const skipSize = { width: iconButtonSizes.m.widths.wide, height: iconButtonSizes.m.height, icon: 32 } as const;
+
 const styles = StyleSheet.create({
   zero: { position: 'absolute', width: 0, height: 0 },
   panel: { position: 'absolute', overflow: 'hidden' },
-  backdrop: { position: 'absolute', left: 0, right: 0, top: 0, height: '55%' },
+  wash: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   page: { position: 'absolute', top: 0, left: 0 },
   bubbleContent: { position: 'absolute', top: 0, left: 0 },
   safe: { flex: 1 },
@@ -836,6 +872,7 @@ const styles = StyleSheet.create({
   volumeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 },
   volumeSlider: { flex: 1 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginHorizontal: -8 },
+  skip: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   device: { flexShrink: 1, minWidth: 48, maxWidth: 180, height: 40 },
   deviceInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 40 },
   deviceName: { flexShrink: 1 },
