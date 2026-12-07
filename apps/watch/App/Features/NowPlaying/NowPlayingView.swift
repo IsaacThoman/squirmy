@@ -973,7 +973,7 @@ private struct RemoteVolume: ViewModifier {
     if enabled {
       content
         .focusable()
-        .digitalCrownRotation($value, from: 0, through: 1, by: 1.0 / 64, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+        .digitalCrownRotation($value, from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
     } else {
       content
     }

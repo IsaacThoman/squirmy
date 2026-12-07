@@ -471,7 +471,7 @@ commands applied.
   output that has one. Task cancellation sends `session:handoffCancel` while the receiver is preparing.
   Confirmed handoff plays the receiver at zero gain until the new output is committed.
 - Use `AppModel.remoteCrownVolumeStep` with low sensitivity and haptics enabled for the remote crown. A turn
-  covers roughly the full volume range.
+  covers roughly the full volume range, the same on every size.
 
 **Controls**
 - `app.togglePlay()`, `next()`, `previous()` (restart, or go back near the start), `seek(to:)`.
