@@ -15,7 +15,7 @@ import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
   BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
-  splitQuick, Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
+  Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
@@ -27,6 +27,7 @@ import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction, type TrackActionId } from './trackActions';
+import { songQuickRow, songQuickTitles } from './songQuickRow';
 import { useVersionPick } from './useVersionPick';
 import { nowPlayingMenu } from '../player/nowPlayingMenu';
 
@@ -146,13 +147,6 @@ const actionGroup: Record<TrackActionId, number> = {
   credits: 5, info: 5,
 };
 
-/**
- * The song's playing actions, as the button row atop its sheet (`QuickActions`), named as a
- * collection's are (Play, Play next, Add to queue): "Play now" and the paused song's "Play"
- * are both Play here.
- */
-const quickTitles: Partial<Record<TrackActionId, string>> = { play: 'Play', resume: 'Play', next: 'Play next', last: 'Add to queue' };
-
 function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
   const groups: TrackAction[][] = [];
   for (const action of actions) (groups[actionGroup[action.id]] ??= []).push(action);
@@ -185,17 +179,15 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying =
     action.run?.();
     control.leave(() => open(action));
   };
-  const { quick, rest } = nowPlaying
-    ? { quick: [], rest: [] }
-    : splitQuick(actions.map(action => ({ action, quick: action.id in quickTitles })));
-  const groups = nowPlaying ? nowPlayingMenu(actions) : groupActions(rest.map(entry => entry.action));
+  const { quick, rest } = songQuickRow(actions, nowPlaying);
+  const groups = nowPlaying ? nowPlayingMenu(actions) : groupActions(rest);
   return <Sheet control={control}>
     {track
       ? <SheetHeader artwork={track.album?.artwork} title={track.title}
         subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
       : <SheetHeader title="Track options" />}
-    {track && quick.length > 0 && <QuickActions actions={quick.map(({ action }) => ({
-      key: trackActionKey(action), title: quickTitles[action.id]!, icon: action.icon, onPress: () => choose(action),
+    {track && quick.length > 0 && <QuickActions actions={quick.map(action => ({
+      key: trackActionKey(action), title: songQuickTitles[action.id]!, icon: action.icon, onPress: () => choose(action),
     }))} />}
     <Divider />
     {!track ? <View style={styles.loading}><LoadingIndicator /></View>
