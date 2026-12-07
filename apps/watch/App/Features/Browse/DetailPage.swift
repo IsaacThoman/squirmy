@@ -70,7 +70,9 @@ private struct HeroGlow: View {
 /**
  * The first page of a detail page. `art` is drawn square (or round with `round`) in the room
  * left between the clock and the bottom row; Play and the "…" sit in the screen's bottom
- * corners as Apple's do, the title (scrolling when long) and the subtitle between them.
+ * corners as Apple's do, the title and the subtitle between them. A title too long for that
+ * strip takes a line of its own across the screen above them (scrolling when longer still),
+ * the art giving up that line.
  */
 struct HeroPage<Art: View>: View {
   let title: String
@@ -98,6 +100,9 @@ struct HeroPage<Art: View>: View {
   @State private var arrived = false
   /// The stacked layout's title and subtitle, measured: the art takes what they leave.
   @State private var textHeight: CGFloat = 60
+  /// The title's width on one line, measured: wider than the strip between the buttons, it goes above them.
+  @State private var titleWidth: CGFloat = 0
+  @ScaledMetric(relativeTo: .footnote) private var titleLine: CGFloat = 18
 
   var body: some View {
     Group {
@@ -126,7 +131,10 @@ struct HeroPage<Art: View>: View {
       let top = outer.safeAreaInsets.top
       GeometryReader { proxy in
         // A toast taller than the bottom row (one with a button) moves the art up to make room.
-        let metrics = Metrics(size: proxy.size, top: top, round: round, toast: toastInset)
+        let probe = Metrics(size: proxy.size, top: top, round: round)
+        let strip = proxy.size.width - 2 * probe.side - 2 * probe.button - 8
+        let long = titleWidth > strip
+        let metrics = Metrics(size: proxy.size, top: top, round: round, toast: toastInset, titleLine: long ? titleLine + 2 : 0)
         ZStack(alignment: .top) {
           art()
             .frame(width: metrics.art, height: metrics.art)
@@ -136,7 +144,15 @@ struct HeroPage<Art: View>: View {
             .opacity(arrived || reduceMotion ? 1 : 0.4)
             .padding(.top, metrics.artTop)
             .accessibilityHidden(true)
-          bottomRow(metrics)
+          bottomRow(metrics, titleAbove: long)
+            .background(alignment: .bottom) {
+              Text(explicit ? "\(title) \(Text(Image(systemName: "e.square.fill")))" : "\(title)")
+                .font(.system(.footnote, weight: .bold))
+                .fixedSize()
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { titleWidth = $0 }
+            }
             .opacity(toastInset > 0 ? 0 : 1)
             .allowsHitTesting(toastInset == 0)
             .animation(.easeInOut(duration: 0.2), value: toastInset > 0)
@@ -207,32 +223,51 @@ struct HeroPage<Art: View>: View {
     .accessibilityElement(children: .contain)
   }
 
-  private func bottomRow(_ metrics: Metrics) -> some View {
-    HStack(alignment: .center, spacing: 4) {
-      GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: metrics.button, tint: palette?.glass) { play() }
-        .disabled(!canPlay)
-        .opacity(canPlay ? 1 : 0.45)
-        .accessibilityIdentifier("playAlbum")
-      VStack(spacing: 0) {
-        MarqueeText(text: title, explicit: explicit)
-          .font(.system(.footnote, weight: .bold))
-          .foregroundStyle(.white)
-        HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .caption2)
+  private func bottomRow(_ metrics: Metrics, titleAbove: Bool) -> some View {
+    VStack(spacing: 2) {
+      if titleAbove {
+        heroTitle
+          .padding(.horizontal, metrics.side + 6)
+          .accessibilityAddTraits(.isHeader)
       }
-      .frame(maxWidth: .infinity)
-      .accessibilityElement(children: .combine)
-      .accessibilityAddTraits(.isHeader)
-      Group {
-        if let menu {
-          MenuButton(menu, size: metrics.button, tint: palette?.glass)
-            .accessibilityIdentifier("pageMore")
-        } else {
-          Color.clear.frame(width: metrics.button, height: metrics.button)
+      HStack(alignment: .center, spacing: 4) {
+        playButton(metrics)
+        VStack(spacing: 0) {
+          if !titleAbove { heroTitle }
+          HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .caption2)
         }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(titleAbove ? [] : .isHeader)
+        menuButton(metrics)
+      }
+      .padding(.horizontal, metrics.side)
+    }
+    .padding(.bottom, metrics.bottom)
+  }
+
+  private var heroTitle: some View {
+    MarqueeText(text: title, explicit: explicit)
+      .font(.system(.footnote, weight: .bold))
+      .foregroundStyle(.white)
+  }
+
+  private func playButton(_ metrics: Metrics) -> some View {
+    GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: metrics.button, tint: palette?.glass) { play() }
+      .disabled(!canPlay)
+      .opacity(canPlay ? 1 : 0.45)
+      .accessibilityIdentifier("playAlbum")
+  }
+
+  private func menuButton(_ metrics: Metrics) -> some View {
+    Group {
+      if let menu {
+        MenuButton(menu, size: metrics.button, tint: palette?.glass)
+          .accessibilityIdentifier("pageMore")
+      } else {
+        Color.clear.frame(width: metrics.button, height: metrics.button)
       }
     }
-    .padding(.horizontal, metrics.side)
-    .padding(.bottom, metrics.bottom)
   }
 
   /// Where things go on this watch's screen, from Apple's album and artist pages.
@@ -243,17 +278,18 @@ struct HeroPage<Art: View>: View {
     var side: CGFloat
     var bottom: CGFloat
 
-    init(size: CGSize, top: CGFloat, round: Bool, toast: CGFloat = 0) {
+    /// `titleLine`: the height of the title's own line above the buttons, when it has one.
+    init(size: CGSize, top: CGFloat, round: Bool, toast: CGFloat = 0, titleLine: CGFloat = 0) {
       let compact = size.width < 180
       button = compact ? 32 : 36
       // The screen's corners are round: the buttons sit in from them.
       side = compact ? 8 : 10
       bottom = compact ? 5 : 7
       // A toast takes the bottom row's place; one taller than the row pushes the art up, clear of it.
-      let rowTop = size.height - bottom - max(button, toast > 0 ? toast + 4 : 0)
+      let rowTop = size.height - bottom - max(button + titleLine, toast > 0 ? toast + 4 : 0)
       if round {
         // The portrait fills the screen; the bottom buttons overlap its lower edge.
-        art = min(size.width * 0.9, size.height - top * 0.7 - bottom - button * 0.55)
+        art = min(size.width * 0.9, size.height - top * 0.7 - bottom - button * 0.55 - titleLine)
         artTop = max(top * 0.7, (rowTop + button * 0.45 - art) / 2 + top * 0.2)
       } else {
         art = min(size.width * 0.62, rowTop - top - 8)
