@@ -61,9 +61,10 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
 
 /**
  * An anchored menu (Expressive): a `surfaceContainerLow` panel with 16 dp corners and a level 2
- * shadow, 44 dp items with 20 dp icons, the selected item in `tertiaryContainer`. It opens from
- * its anchor on the fast spatial spring and fades out. For short choices tied to a control: a
- * sort order, a filter, a ⋯ button in a toolbar. Longer menus and song menus use `MenuSheet`.
+ * shadow, 44 dp items with 20 dp icons, the selected item in `secondaryContainer` (as the
+ * navigation bar's indicator and the selected chips have it). It opens from its anchor on the
+ * fast spatial spring and fades out. For short choices tied to a control: a sort order, a
+ * filter, a ⋮ button in a toolbar. Longer menus and song menus use `MenuSheet`.
  */
 export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false }: {
   /** The view it opens from (a `ref` on the button's wrapping `View`, `collapsable={false}`). */
@@ -126,14 +127,14 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
         if (selectedIndex > 0 && height > maxHeight) list.current?.scrollTo({ y: Math.max(0, selectedTop + itemHeight / 2 - maxHeight / 2), animated: false });
       }} ref={list}>
       {entries.map((entry, index) => {
-        const tone = entry.destructive ? colors.error : entry.selected ? colors.onTertiaryContainer : colors.onSurface;
+        const tone = entry.destructive ? colors.error : entry.selected ? colors.onSecondaryContainer : colors.onSurface;
         const item = <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
           accessibilityState={{ selected: entry.selected }}
           android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
-          style={[styles.item, entry.selected && { backgroundColor: colors.tertiaryContainer, borderRadius: shape.medium }]}>
-          {entry.icon ? <Icon name={entry.icon} size={20} color={entry.destructive ? colors.error : entry.selected ? colors.onTertiaryContainer : colors.onSurfaceVariant} filled={entry.selected} /> : null}
+          style={[styles.item, entry.selected && { backgroundColor: colors.secondaryContainer, borderRadius: shape.medium }]}>
+          {entry.icon ? <Icon name={entry.icon} size={20} color={entry.destructive ? colors.error : entry.selected ? colors.onSecondaryContainer : colors.onSurfaceVariant} filled={entry.selected} /> : null}
           <Text variant="bodyLarge" color={tone} numberOfLines={1} style={styles.itemText}>{entry.title}</Text>
-          {entry.selected ? <Icon name="checkmark" size={20} color={colors.onTertiaryContainer} /> : null}
+          {entry.selected ? <Icon name="checkmark" size={20} color={colors.onSecondaryContainer} /> : null}
         </Pressable>;
         if (!entry.heading) return item;
         return <View key={`${entry.heading}${index}`}>
