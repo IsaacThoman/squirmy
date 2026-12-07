@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewProps } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue,
@@ -32,6 +32,8 @@ import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColor
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import { ArtworkPreview, type ArtworkOrigin } from './ArtworkPreview';
+import { previewArtworks, previewSubtitle } from './previewArtwork';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
@@ -221,16 +223,45 @@ function DetailPageContent({
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
   const nativeEdge = Boolean(songs) && songListDrawsEdge;
+  const previewItems = useMemo(() => previewArtworks(item), [item]);
+  const canPreview = previewItems.length > 0;
+  const [preview, setPreview] = useState<{ open: boolean; origin: ArtworkOrigin | null }>({ open: false, origin: null });
+  const coverRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const openCoverPreview = useCallback(() => {
+    if (!canPreview) return;
+    tapFeedback();
+    if (coverRef.current) {
+      coverRef.current.measureInWindow((x, y, w, h) => {
+        const origin = w > 0 && h > 0 ? { x, y, width: w, height: h, radius: artRadius } : null;
+        setPreview({ open: true, origin });
+      });
+    } else {
+      setPreview({ open: true, origin: null });
+    }
+  }, [artRadius, canPreview]);
+  const openBannerPreview = useCallback(() => {
+    if (!canPreview) return;
+    tapFeedback();
+    setPreview({ open: true, origin: null });
+  }, [canPreview]);
+  const closePreview = useCallback(() => setPreview({ open: false, origin: null }), []);
   // The shadow needs the cover's shape and an opaque fill to be drawn efficiently.
-  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }])}>
+  const coverTarget = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }])}>
     <CollectionCover item={item} size={artSize} radius={artRadius} />
   </ZoomTarget>;
+  const cover = canPreview ? (
+    <Pressable ref={coverRef} onPress={openCoverPreview} accessibilityRole="button"
+      accessibilityLabel={`View ${title} artwork`} accessibilityHint="Opens a larger preview of the artwork"
+      style={({ pressed }) => [!beside && styles.centeredArt, pressed && styles.coverPressed]}>
+      {coverTarget}
+    </Pressable>
+  ) : !beside ? <View style={styles.centeredArt}>{coverTarget}</View> : coverTarget;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      scrim={backdropColors.top} scrollOffset={scrollOffset} />
+      scrim={backdropColors.top} scrollOffset={scrollOffset} onPress={canPreview ? openBannerPreview : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
@@ -286,6 +317,10 @@ function DetailPageContent({
         {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
       </View>}
     </View>
+    {canPreview && (
+      <ArtworkPreview visible={preview.open} artworks={previewItems} sourceSize={banner ? Math.max(width, bannerHeight) : artSize}
+        origin={preview.origin} title={title} subtitle={previewSubtitle(artist, info)} onClose={closePreview} />
+    )}
   </View>;
 }
 
@@ -305,8 +340,9 @@ const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)
  * through under the name. Pulled down past the top, the picture grows to fill the gap, its foot
  * staying under the name. `dim`: faded as a blocked artist's tiles are.
  */
-function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset }: {
+function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, onPress }: {
   artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; scrim: string; scrollOffset: SharedValue<number>;
+  onPress?: () => void;
 }) {
   const styles = useStyles();
   const image = useArtworkImage(artwork, Math.max(width, height));
@@ -328,6 +364,8 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
         <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
       </MaskedView>
     </Animated.View>
+    {onPress && <Pressable accessibilityRole="button" accessibilityLabel={`View ${title} artwork`}
+      accessibilityHint="Opens a larger preview of the artwork" onPress={onPress} style={StyleSheet.absoluteFill} />}
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
   </View>;
 }
@@ -1200,9 +1238,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   status: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   header: { alignItems: 'center', paddingHorizontal: gutter },
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
-  art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
+  art: { backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
+  centeredArt: { marginTop: 8, marginBottom: 21 },
   besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
-  besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
+  besideArt: { shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   albumTracks: { marginTop: 22, marginHorizontal: songListInset },
   similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
   descriptionBlock: { marginHorizontal: gutter, marginTop: 18 },
@@ -1211,6 +1250,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: 20, marginTop: 4 },
   moreLabel: { color: colors.accent, fontSize: 14, fontWeight: '600' },
   pressed: { opacity: 0.6 },
+  coverPressed: { opacity: 0.88 },
   measure: { position: 'absolute', top: 0, left: 0, right: 0, opacity: 0 },
   // The rows' own height spaces the first song from the heading.
   trackListTitle: { marginBottom: 2 },
