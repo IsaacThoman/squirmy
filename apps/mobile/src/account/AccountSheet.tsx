@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import { useQuery } from '@tanstack/react-query';
 import { useIsFocused, useRouter } from 'expo-router';
-import { Alert, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { useUserSettings } from '../data/queries';
 import { useDownloadsSummary } from '../downloads/DownloadsProvider';
@@ -14,6 +14,7 @@ import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 import { deviceNoun } from '../thisDevice';
 import { materialGalleryEnabled } from '../dev/gallery';
+import { showAlert } from '../dialog';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -50,7 +51,7 @@ export function AccountSheet() {
 
   const confirm = (title: string, message: string, action: string, perform: () => void) => {
     void Haptics.selectionAsync();
-    Alert.alert(title, message, [
+    showAlert(title, message, [
       { text: 'Cancel', style: 'cancel' },
       { text: action, style: 'destructive', onPress: perform },
     ]);
