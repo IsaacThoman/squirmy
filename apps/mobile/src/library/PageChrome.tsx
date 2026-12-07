@@ -2,6 +2,7 @@ import type { AlbumDetail, Artwork, MixDetail, PlaybackContext, TrackSummary } f
 import type { Href } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
+import { argbFromHex, hexFromArgb, Hct } from '@material/material-color-utilities';
 import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
@@ -228,18 +229,34 @@ function DetailPageContent({
  */
 function PageBackdrop() {
   const colors = useM3Colors();
+  const primary = pageTone(colors, colors.primaryContainer);
   return <LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill} locations={[0, 0.42, 1]}
-    colors={[withAlpha(colors.primaryContainer, 0.92), withAlpha(colors.primaryContainer, 0.4), withAlpha(colors.secondaryContainer, 0.3)]} />;
+    colors={[withAlpha(primary, 0.92), withAlpha(primary, 0.4), withAlpha(pageTone(colors, colors.secondaryContainer), 0.3)]} />;
 }
 
 /** An artist's page is one even tint of the picture's colours, which the picture's foot fades into. */
 function heroTint(colors: M3Colors): string {
-  return mix(colors.surface, colors.primaryContainer, 0.45);
+  return mix(colors.surface, pageTone(colors, colors.primaryContainer), 0.45);
 }
 
 /** The bar's colour once filled: the backdrop's top, opaque, so the bar reads as the page going under it. */
 function barFill(colors: M3Colors): string {
-  return mix(colors.surface, colors.primaryContainer, 0.92);
+  return mix(colors.surface, pageTone(colors, colors.primaryContainer), 0.92);
+}
+
+/**
+ * A cover colour kept on the surface's side of the tone scale. The content scheme keeps a
+ * cover's own colour in its containers, so a dark cover gives a dark `primaryContainer` in a
+ * light theme (and a pale one a light container in a dark theme); the page's text is
+ * `onSurface`, so the tint behind it stays light (tone 85 or more) or dark (30 or less).
+ */
+function pageTone(colors: M3Colors, color: string): string {
+  const hct = Hct.fromInt(argbFromHex(color.slice(0, 7)));
+  const light = Hct.fromInt(argbFromHex(colors.surface.slice(0, 7))).tone >= 50;
+  const tone = light ? Math.max(hct.tone, 85) : Math.min(hct.tone, 30);
+  if (tone === hct.tone) return color.slice(0, 7);
+  hct.tone = tone;
+  return hexFromArgb(hct.toInt());
 }
 
 /** `b` over `a` at `amount`, as an opaque #rrggbb. */
