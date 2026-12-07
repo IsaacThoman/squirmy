@@ -769,13 +769,12 @@ private struct StatusChip: View {
   let open: () -> Void
 
   var body: some View {
-    if opens {
-      Button(action: open) { label }
-        .buttonStyle(PlainRowStyle())
-        .accessibilityHint("Shows the playback devices")
-    } else {
-      label
-    }
+    // One view whether it opens or not: switching between a button and a label as the player
+    // rests or wakes would cross-fade two chips at two places while the layout moves.
+    Button(action: open) { label }
+      .buttonStyle(PlainRowStyle())
+      .disabled(!opens)
+      .accessibilityHint(opens ? "Shows the playback devices" : "")
   }
 
   private var label: some View {
