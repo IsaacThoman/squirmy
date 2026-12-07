@@ -229,10 +229,11 @@ const outlook = (role: Outlook['role'], current: number | null, ...upcoming: (nu
   role, current: current === null ? null : entry(current), upcoming: upcoming.map(item => typeof item === 'number' ? entry(item) : item),
 });
 
-async function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false }: {
+async function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false, codecs }: {
   seed?: CacheRow[]; settings?: Partial<CacheSettings>; account?: string; online?: boolean; files?: FakeFiles; downloaded?: (trackId: string) => boolean;
   /** The native engine plays, and keeps what it streams. */
   native?: boolean;
+  codecs?: () => ReadonlySet<string>;
 } = {}) {
   const index = new MemoryIndex(account);
   index.put(seed);
@@ -241,7 +242,7 @@ async function setup({ seed = [], settings = {}, account = 'a', online = true, f
   const source = new FakeSource();
   const streams = new FakeStreams(files);
   const cache = new StreamingCache({
-    index, files, network, source, downloaded, settleMs: 0, streams: native ? streams : undefined,
+    index, files, network, source, downloaded, settleMs: 0, streams: native ? streams : undefined, codecs,
     settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high', ...settings },
   });
   const changed: number[] = [];
@@ -922,5 +923,62 @@ describe('StreamingCache with the native engine', () => {
   it('plays fragmented MP4 copies directly from the cache', async () => {
     const native = (n: number) => row(n, { quality: 'high', file: `native-${n}.mp4`, descriptor: { ...row(n, { quality: 'high' }).descriptor, profile: 'opus_mp4_192', mime: 'audio/mp4', codec: 'opus' } });
     expect((await setup({ native: true, seed: [native(2)] })).cache.playback(id(2), 'high')?.url).toBe('file:///cache/native-2.mp4');
+  });
+
+  it('skips and replaces a codec-transcoded Atmos copy once the device decodes E-AC-3 natively', async () => {
+    const base = row(2);
+    const staleAtmos: CacheRow = {
+      ...base,
+      file: 'seed-2-opus.mp4',
+      descriptor: {
+        ...base.descriptor,
+        profile: 'opus_mp4_192', transcoded: true, mime: 'audio/mp4', codec: 'opus', lossless: false, bitrate: 192_000,
+        transcodeReason: 'codec',
+        source: { ...base.descriptor.source, codec: 'eac3', lossless: false, bitrate: 781_000, channels: 6 },
+      },
+    };
+    const { cache, index, files, source, settle, finish } = await setup({
+      seed: [staleAtmos],
+      codecs: () => new Set(['flac', 'aac', 'opus', 'eac3']),
+    });
+    // Online playback skips the stale transcode; offline fallback still plays it.
+    expect(cache.playback(id(2), 'original')).toBeNull();
+    expect(cache.playback(id(2), 'original', true)?.url).toBe('file:///cache/seed-2-opus.mp4');
+
+    // Coming near in the queue checks against the server immediately (without waiting a day)
+    // and replaces the stale transcode with the native original.
+    source.describe.mockImplementation(async (trackId, albumId) => ({
+      ...descriptorFor(trackId, 'original'),
+      albumId,
+      mime: 'audio/mp4', codec: 'eac3', lossless: false, bitrate: 781_000,
+      source: { codec: 'eac3', lossless: false, bitrate: 781_000, sampleRate: 48_000, bitDepth: 16, channels: 6, bytes: 1000, versionId: null },
+    }));
+    cache.setOutlook(outlook('active', 1, 2));
+    await settle();
+    await finish();
+    expect(index.row(2)?.descriptor).toMatchObject({ profile: 'original', transcoded: false, codec: 'eac3' });
+    expect(cache.playback(id(2), 'original')?.codec).toBe('eac3');
+    // The stale file is retired while track 2 follows the playing track, then removed once the queue moves on.
+    cache.setOutlook(outlook('active', 5));
+    await settle();
+    expect(files.disk.has('seed-2-opus.mp4')).toBe(false);
+  });
+
+  it('marks cached copies for confirmation on recheckAll and reuses unchanged files via confirm', async () => {
+    const { cache, index, files } = await setup({ seed: [row(2), row(3)] });
+    cache.recheckAll();
+    // Offline fallback still plays both files; online playback skips until confirmed.
+    expect(cache.playback(id(2), 'original')).toBeNull();
+    expect(cache.playback(id(2), 'original', true)?.url).toBe('file:///cache/seed-2-original.flac');
+    expect(files.disk.has('seed-2-original.flac')).toBe(true);
+
+    // Same fileId and profile: confirmed locally without re-downloading.
+    const confirmed = cache.confirm(id(2), 'original', descriptorFor(id(2), 'original'));
+    expect(confirmed?.url).toBe('file:///cache/seed-2-original.flac');
+    expect(index.row(2)?.checkedAt).toBe(Date.now());
+    expect(cache.playback(id(2), 'original')?.url).toBe('file:///cache/seed-2-original.flac');
+
+    // Different fileId (e.g. Dolby Atmos): confirm returns null so playback streams the new file.
+    expect(cache.confirm(id(3), 'original', descriptorFor(id(3), 'original', id(999)))).toBeNull();
   });
 });

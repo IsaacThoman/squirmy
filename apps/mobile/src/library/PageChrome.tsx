@@ -250,6 +250,13 @@ function DetailPageContent({
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
   </>;
 
+  // While reordering, the contextual bar heads the rows alone: the header stays mounted (the page
+  // comes back as it was) but takes no room, and the rows start under the bar.
+  const listHeader = <>
+    {reordering && <View style={{ height: coveredTop + 8 }} />}
+    <View style={reordering && styles.gone}>{header}</View>
+  </>;
+
   // The page's colour is its first layer, not one more full-screen fill over the surface: an
   // artist's tint, or the opaque backdrop.
   return <View style={[styles.page, hero && { backgroundColor: tint }]}>
@@ -257,7 +264,7 @@ function DetailPageContent({
     {songs ? (
       // The rows come with the header, in the push's first frame: the page grows out of its tile whole
       // (the container transform), never as a header over an empty list that fills a moment later.
-      <SongListPage sections={songs.sections} header={header} footer={songs.footer}
+      <SongListPage sections={songs.sections} header={listHeader} footer={songs.footer}
         rails={songs.rails} after={songs.after} onOpen={onOpen} onEndReached={onEndReached}
         scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
@@ -267,8 +274,8 @@ function DetailPageContent({
       </Animated.ScrollView>
     )}
     {reordering && plan.reorder
-      ? <ReorderBar reorder={plan.reorder} />
-      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={mesh.top} fillAt={banner || hero ? undefined : 8}
+      ? <ReorderBar reorder={plan.reorder} title={title} />
+      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
         trailing={<><OfflineMark />{barActions}</>} />}
     {viewer}
@@ -300,13 +307,30 @@ function heroTint(mesh: PageMesh): string {
 }
 
 /**
+ * The bar's colour once the page has scrolled under it: the page's own colour a step towards
+ * onSurface (darker in light, lighter in dark), as Material's scrolled container colour
+ * (`surfaceContainer` over `surface`) is a step from the page, so filling reads as a state and
+ * not as the page's colour cut off.
+ */
+function scrolledFill(page: string, onSurface: string): string {
+  return mix(page, onSurface, 0.07);
+}
+
+/** `b` over `a` at `amount`, as an opaque #rrggbb. */
+function mix(a: string, b: string, amount: number): string {
+  const channel = (color: string, index: number) => parseInt(color.slice(1 + index * 2, 3 + index * 2), 16);
+  return `#${[0, 1, 2].map(index => Math.round(channel(a, index) + (channel(b, index) - channel(a, index)) * amount)
+    .toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
  * While a playlist's songs are reordered, a contextual top app bar replaces the page's: close
  * and Done both finish (each move is saved as it is made), and back does too.
  */
-function ReorderBar({ reorder }: { reorder: AlbumNavProps }) {
+function ReorderBar({ reorder, title }: { reorder: AlbumNavProps; title: string }) {
   const finish = () => reorder.onPress?.();
   return <>
-    <TopAppBar title="Reorder songs" filled navigation={{ icon: 'xmark', accessibilityLabel: reorder.label, onPress: finish }}
+    <TopAppBar title="Reorder songs" subtitle={title} filled navigation={{ icon: 'xmark', accessibilityLabel: reorder.label, onPress: finish }}
       trailing={<Button variant="filled" size="s" label="Done" accessibilityLabel={reorder.label} onPress={finish} style={styles.done} />} />
     <SystemBack enabled onBack={finish} />
   </>;
@@ -626,6 +650,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, overflow: 'hidden' },
   flex: { flex: 1 },
   hidden: { opacity: 0 },
+  gone: { display: 'none' },
   header: { paddingHorizontal: gutter, gap: 12 },
   identity: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   identityText: { flex: 1, gap: 4, paddingTop: 2 },

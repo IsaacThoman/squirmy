@@ -146,7 +146,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playable = useAnyPlayable(tracks);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
-  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer);
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
     actions.playTracks(tracks, { start, shuffle, context, prepare });

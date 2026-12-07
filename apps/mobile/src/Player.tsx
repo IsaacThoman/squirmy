@@ -22,7 +22,7 @@ import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentFromManual, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
   usePlaybackOutput, usePlaybackSignal, usePlaybackSpeed, usePositionClock, usePositionEvery, useSleepTimer, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
@@ -395,7 +395,7 @@ function NowPlaying() {
     setPage(current => current === next ? 'player' : next);
   };
   const openTrackMenu = (id: string, albumId?: string | null) => pushSheet(router, { pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
-  // The song playing has its own order of the menu (`nowPlayingMenu`).
+  // The song playing's menu, without Play: the player's own button plays it.
   const trackMenu = track
     ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying' } })
     : undefined;
@@ -546,7 +546,9 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () =>
   const colors = useM3Colors();
   const { context } = usePlaybackModes();
   const fromAutoplay = useCurrentFromAutoplay();
-  const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null);
+  // A song queued by hand plays from the queue, not from the album or playlist that started the session.
+  const fromManual = useCurrentFromManual();
+  const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null, { fromManual });
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
   const rate = speed.rate ?? 1;

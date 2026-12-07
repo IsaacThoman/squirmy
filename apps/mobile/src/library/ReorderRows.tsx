@@ -44,7 +44,7 @@ export function useListContentHeight() {
 
 /**
  * The rows of a playlist being reordered, drawn inside the page's own list (as its footer, with
- * no other rows) so the header stays mounted and the list keeps its place going in and out.
+ * no other rows) so the header stays mounted, hidden, and comes back as it was.
  */
 export function ReorderRows({ songs, list, scrollOffset, content, bottomInset }: {
   songs: SongListProps; list: AnimatedRef<Animated.FlatList<SongRowItem>>; scrollOffset: SharedValue<number>; content: SharedValue<number>;

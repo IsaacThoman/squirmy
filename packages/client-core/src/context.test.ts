@@ -27,6 +27,13 @@ describe('playingFromLabel', () => {
     expect(playingFromLabel(album, {})).toEqual({ heading: 'Playing from album', title: 'Dummy' })
     expect(playingFromLabel(null, null)).toBeNull()
   })
+
+  it('says the queue while a song queued by hand plays, when the player passes it', () => {
+    const album = { type: 'album' as const, id: 'a', title: 'Dummy' }
+    expect(playingFromLabel(album, {}, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Next in queue' })
+    expect(playingFromLabel(null, null, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Next in queue' })
+    expect(playingFromLabel(album, { autoplay: true }, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Autoplay' })
+  })
 })
 
 describe('nextFromTitle', () => {
