@@ -1,8 +1,9 @@
 import { ApiError, streamUrl } from '@squirmy/client-core';
 import type { ShareExpiry, ShareKind } from '@squirmy/contracts';
-import { Alert, Platform, Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
+import { showAlert } from '../dialog';
 
 /** What a public link is made for: an album, a playlist, or a song with the album it is shown from. */
 export type ShareLinkTarget = { kind: ShareKind; id: string; albumId?: string | null; title: string };
@@ -28,10 +29,10 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget) 
       // iOS shares the title beside the link; Android has only the message.
       await Share.share(Platform.OS === 'ios' ? { url, message: target.title } : { message: url });
     } catch (error) {
-      Alert.alert('Couldn’t make a share link', error instanceof ApiError && error.status !== 0 ? error.message : 'Check your connection and try again.');
+      showAlert('Couldn’t make a share link', error instanceof ApiError && error.status !== 0 ? error.message : 'Check your connection and try again.');
     }
   };
-  Alert.alert(
+  showAlert(
     `Share “${target.title}”`,
     'Anyone with the link can see it and listen, as this server allows, without an account. How long should it work?',
     [...shareExpiryChoices.map(choice => ({ text: choice.label, onPress: () => void make(choice.expiresIn) })), { text: 'Cancel', style: 'cancel' as const }],
@@ -49,6 +50,6 @@ export function useShareItem() {
   const { offline } = useRealtime();
   return (target: ShareLinkTarget, text: string) => {
     if (api && sharing && !offline) return shareLink(api, serverUrl, target);
-    void Share.share({ message: text }).catch(() => Alert.alert('Sharing unavailable'));
+    void Share.share({ message: text }).catch(() => showAlert('Sharing unavailable'));
   };
 }

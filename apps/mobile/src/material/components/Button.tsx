@@ -1,4 +1,4 @@
-import { StyleSheet, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, StyleSheet, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from '../../ui';
 import { useM3Colors } from '../MaterialTheme';
 import { withAlpha, type M3Colors } from '../scheme';
@@ -48,6 +48,10 @@ export type ButtonProps = {
   style?: StyleProp<ViewStyle>;
   /** Stretch to the width of its parent. */
   fill?: boolean;
+  /** Working: a spinner takes the icon's place and presses are ignored, keeping the colours (not the disabled look). */
+  busy?: boolean;
+  /** Deletes or signs out: `error` where the variant uses `primary` (filled: `error` / `onError`). */
+  destructive?: boolean;
   testID?: string;
 };
 
@@ -58,13 +62,19 @@ export type ButtonProps = {
  * colour on a bouncy spring.
  */
 export function Button({
-  label, onPress, onLongPress, variant = 'filled', size = 's', shape: form = 'round', icon, disabled = false, selected,
-  accessibilityLabel, accessibilityHint, style, fill = false, testID,
+  label, onPress, onLongPress, variant = 'filled', size = 's', shape: form = 'round', icon, selected,
+  accessibilityLabel, accessibilityHint, style, fill = false, testID, busy = false, destructive = false, disabled: off = false,
 }: ButtonProps) {
   const colors = useM3Colors();
   const spec = buttonSizes[size];
   const toggle = selected === undefined ? 'none' : selected ? 'on' : 'off';
-  const tone = buttonColors(colors, variant, toggle);
+  const base = buttonColors(colors, variant, toggle);
+  const tone = !destructive ? base
+    : variant === 'filled' ? { container: colors.error, content: colors.onError }
+      : variant === 'tonal' ? { container: colors.errorContainer, content: colors.onErrorContainer }
+        : { ...base, content: colors.error };
+  // Busy keeps its colours: greying out while it works would read as refused.
+  const disabled = off && !busy;
   const round = spec.height / 2;
   const radius = form === 'round' ? round : spec.square;
   const selectedRadius = toggle === 'none' ? radius : form === 'round' ? spec.square : round;
@@ -80,7 +90,7 @@ export function Button({
     testID={testID}
     onPress={onPress}
     onLongPress={onLongPress}
-    disabled={disabled}
+    disabled={disabled || busy}
     contentColor={tone.content}
     containerColor={container}
     borderColor={border}
@@ -92,11 +102,11 @@ export function Button({
     elevation={variant === 'elevated' && !disabled ? 1 : 0}
     accessibilityLabel={accessibilityLabel ?? label}
     accessibilityHint={accessibilityHint}
-    accessibilityState={selected === undefined ? undefined : { selected }}
+    accessibilityState={selected === undefined && !busy ? undefined : { selected, busy }}
     hitSlop={spec.height < 48 ? { top: (48 - spec.height) / 2, bottom: (48 - spec.height) / 2 } : undefined}
     style={[fill ? styles.fill : styles.hug, style]}
     contentStyle={[styles.content, { minHeight: spec.height, paddingHorizontal: padding, gap: spec.gap }]}>
-    {icon ? <Icon name={icon} size={spec.icon} color={content} /> : null}
+    {busy ? <ActivityIndicator size={spec.icon} color={content} /> : icon ? <Icon name={icon} size={spec.icon} color={content} /> : null}
     <Text variant={spec.label} color={content} numberOfLines={1} style={styles.label}>{label}</Text>
   </Touchable>;
 }

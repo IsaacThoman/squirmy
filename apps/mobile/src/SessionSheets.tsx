@@ -3,7 +3,6 @@ import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type T
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert } from 'react-native';
 import { useAccount } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { usePlaylistActions, useTrack } from './data/library';
@@ -32,6 +31,7 @@ import { repeatedAddPrompt } from './library/albumActions';
 import { useVersionPick } from './library/useVersionPick';
 import { useColors } from './theme';
 import { deviceNoun } from './thisDevice';
+import { showAlert } from './dialog';
 
 /** Up to this many playlists the sheet fits them all; beyond, they scroll under a search field. */
 const fittingPlaylists = 8;
@@ -307,7 +307,7 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
     const prompt = repeatedAddPrompt(playlist.name, all, repeated);
     if (!prompt) return send(playlist, all, false);
     const there = new Set(repeated.map(song => song.id));
-    Alert.alert(prompt.title, prompt.message, [
+    showAlert(prompt.title, prompt.message, [
       { text: 'Don’t Add', style: 'cancel' },
       ...prompt.skip ? [{ text: prompt.skip, onPress: () => send(playlist, all.filter(song => !there.has(song.id)), false) }] : [],
       { text: 'Add Anyway', onPress: () => send(playlist, all, true) },

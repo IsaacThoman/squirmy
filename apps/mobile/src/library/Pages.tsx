@@ -5,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue,
 } from 'react-native-reanimated';
@@ -73,6 +73,7 @@ import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled, useTransitionStarted } from './useSettled';
+import { showAlert } from '../dialog';
 
 /** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
 const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
@@ -855,7 +856,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   };
   if (!data) return <PageFallback query={playlist} what="this playlist" onBack={onBack} />;
   const rename = () => onOpen({ pathname: '/name-playlist', params: { mode: 'rename', id: data.id, name: data.name } });
-  const remove = () => Alert.alert(`Delete “${data.name}”?`, 'This can’t be undone.', [
+  const remove = () => showAlert(`Delete “${data.name}”?`, 'This can’t be undone.', [
     { text: 'Cancel', style: 'cancel' },
     // The page waits for the server, so a refusal is told here, on the playlist still there.
     { text: 'Delete Playlist', style: 'destructive', onPress: () => {
