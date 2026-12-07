@@ -22,7 +22,7 @@ Each user picks a streaming quality in **Settings → Playback** (web) or **Sett
 
 Each client reports which formats it can decode. On iOS and Apple TV, the native engine can play the original Dolby Atmos stream (Dolby Digital Plus, or E-AC-3) when the device supports it and streaming quality is **Original**.
 
-Under **Settings → Playback → Dolby Atmos**, **Automatic** (the default) prefers a Dolby Atmos copy for automatic playback when the device can decode it natively. **Off** prefers a stereo copy. This preference belongs to your account and can also be set from the web app. It applies when the server chooses a stream. The iOS and Apple TV apps can still play copies already stored on the device.
+Under **Settings → Playback → Dolby Atmos**, **Off** (the default) prefers stereo over multichannel formats for automatic playback. Choose **Automatic** to prefer a Dolby Atmos copy when the device can decode it natively. You can still select Dolby Atmos on any album from its format picker. This preference belongs to your account and can also be set from the web app. It applies when the server chooses a stream. The iOS and Apple TV apps can still play copies already stored on the device.
 
 When a client cannot decode E-AC-3 and the server plays from a Dolby Atmos file, it mixes the surround channels down to stereo. Other surround transcodes are also stereo. Mono files stay mono. Track info still shows the source file’s channel count.
 
