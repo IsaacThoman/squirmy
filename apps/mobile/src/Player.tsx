@@ -14,7 +14,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { contextLabel, formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
-import { OfflineBadge } from './library/shared';
+import { OfflineMark } from './library/MaterialTab';
 import { trackLinks } from './library/trackActionList';
 import { useRunTrackAction } from './library/trackActions';
 import { MiniPlayerContent } from './MiniPlayer';
@@ -460,7 +460,7 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () =>
   const rate = speed.rate ?? 1;
   return <View style={styles.topBarRow}>
     <IconButton icon="chevron.down" accessibilityLabel="Collapse player" onPress={onCollapse} color={colors.onSurface} />
-    <OfflineBadge iconOnly style={styles.offline} />
+    <OfflineMark />
     <View style={styles.context} accessible accessibilityLabel={label ? `${label.heading}, ${label.title}` : undefined}>
       {label && <>
         <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.heading}</Text>
@@ -809,7 +809,6 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   topBar: { height: topBarHeight },
   topBarRow: { height: topBarHeight, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
-  offline: { marginLeft: 4 },
   context: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 48, justifyContent: 'flex-end' },
   stage: { flex: 1 },

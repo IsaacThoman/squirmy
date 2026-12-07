@@ -1,19 +1,18 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   interpolate, interpolateColor, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSpring, type SharedValue,
 } from 'react-native-reanimated';
-import { useIsFocused } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { displayFontScale } from '../fontScale';
 import {
-  AppBarTitle, Chip, Fab, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, motion, state, useM3Colors, withAlpha,
+  AppBarTitle, Chip, Dialog, Fab, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, motion, state, useM3Colors, withAlpha,
 } from '../material';
 import { SystemBack } from '../systemBack';
-import { Icon } from '../ui';
 import type { SearchHandle } from './BrowseControls';
 
 /*
@@ -56,14 +55,27 @@ export function TabAppBar({ title, scrollY, actions = noActions, account, onBack
     trailing={<><OfflineMark />{account ? <AccountButton onPress={account} /> : null}</>} />;
 }
 
-/** Says the server cannot be reached, among the app bar's actions: the symbol, with the words for TalkBack. */
-export function OfflineMark() {
+/**
+ * Says the server cannot be reached, among the app bar's actions. The symbol alone does not say
+ * what that means, as iOS's "Offline" badge does in words, so pressed it explains in a dialog,
+ * with the way to the music that still plays.
+ */
+export function OfflineMark({ color, style }: { color?: string; style?: StyleProp<ViewStyle> } = {}) {
   const colors = useM3Colors();
+  const router = useRouter();
   const { offline } = useRealtime();
+  const [open, setOpen] = useState(false);
   if (!offline) return null;
-  return <View accessible accessibilityRole="text" accessibilityLabel="Offline. Only downloaded and cached music plays." style={styles.offline}>
-    <Icon name="wifi.slash" size={24} color={colors.onSurfaceVariant} />
-  </View>;
+  const close = () => setOpen(false);
+  return <>
+    <IconButton icon="wifi.slash" accessibilityLabel="Offline" accessibilityHint="Says what plays without the server"
+      color={color ?? colors.onSurfaceVariant} onPress={() => setOpen(true)} style={style} />
+    <Dialog visible={open} icon="wifi.slash" title="You're offline"
+      text="Squirmy can't reach your server. Music you downloaded and songs this phone kept from recent listening still play. The rest comes back when the server does."
+      actions={[{ label: 'Downloads', onPress: () => { close(); router.push('/downloads'); } }]}
+      confirm={{ label: 'OK', onPress: close }}
+      onDismiss={close} />
+  </>;
 }
 
 /** A section's title in a tab (titleLarge, emphasized), with a text button at its end. */
@@ -231,7 +243,6 @@ const styles = StyleSheet.create({
   searchTitle: { flexDirection: 'row', alignItems: 'flex-end', gap: 12, paddingHorizontal: gutter, paddingTop: appBar.small, paddingBottom: 12 },
   searchBar: { overflow: 'hidden' },
   transparent: { backgroundColor: 'transparent' },
-  offline: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   progress: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   hidden: { opacity: 0 },
   searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
