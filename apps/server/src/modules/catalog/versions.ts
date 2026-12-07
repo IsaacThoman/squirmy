@@ -287,6 +287,41 @@ export async function pickedTierFor(userId: string, recordingId: string, albumId
   return map.get(`${recordingId}:${albumId ?? ''}`) ?? null
 }
 
+export type PickedTierDetail = { tier: AudioTier; pickedAt: Date }
+
+/**
+ * Batch lookup of the user's picked quality tier and pick timestamp for `(recordingId, albumId)`
+ * pairs (ids already redirect-resolved). Keyed by `${recordingId}:${albumId ?? ''}`.
+ */
+export async function pickedTierDetailsFor(
+  userId: string,
+  pairs: readonly { recordingId: string; albumId: string | null }[],
+): Promise<Map<string, PickedTierDetail>> {
+  if (pairs.length === 0) return new Map()
+  const recordingIds = [...new Set(pairs.map((pair) => pair.recordingId))]
+  const albumIds = [...new Set(pairs.flatMap((pair) => (pair.albumId ? [pair.albumId] : [])))]
+  const rows = await db.execute<{ entityType: 'album' | 'recording'; entityId: string; tier: AudioTier; pickedAt: Date }>(sql`
+    select entity_type as "entityType", entity_id as "entityId", tier, picked_at as "pickedAt" from version_picks
+    where user_id = ${userId} and (
+      (entity_type = 'recording' and entity_id = any(${uuidArray(recordingIds)}))
+      ${albumIds.length > 0 ? sql`or (entity_type = 'album' and entity_id = any(${uuidArray(albumIds)}))` : sql``}
+    )`)
+  if (rows.length === 0) return new Map()
+  const songPicks = new Map<string, PickedTierDetail>()
+  const albumPicks = new Map<string, PickedTierDetail>()
+  for (const row of rows) {
+    const detail = { tier: row.tier, pickedAt: new Date(row.pickedAt) }
+    if (row.entityType === 'recording') songPicks.set(row.entityId, detail)
+    else albumPicks.set(row.entityId, detail)
+  }
+  const result = new Map<string, PickedTierDetail>()
+  for (const { recordingId, albumId } of pairs) {
+    const picked = songPicks.get(recordingId) ?? (albumId ? albumPicks.get(albumId) : undefined)
+    if (picked) result.set(`${recordingId}:${albumId ?? ''}`, picked)
+  }
+  return result
+}
+
 /**
  * Batch lookup of the user's picked quality tier for `(recordingId, albumId)` pairs
  * (ids already redirect-resolved). Keyed by `${recordingId}:${albumId ?? ''}`.
@@ -295,28 +330,8 @@ export async function pickedTiersFor(
   userId: string,
   pairs: readonly { recordingId: string; albumId: string | null }[],
 ): Promise<Map<string, AudioTier>> {
-  if (pairs.length === 0) return new Map()
-  const recordingIds = [...new Set(pairs.map((pair) => pair.recordingId))]
-  const albumIds = [...new Set(pairs.flatMap((pair) => (pair.albumId ? [pair.albumId] : [])))]
-  const rows = await db.execute<{ entityType: 'album' | 'recording'; entityId: string; tier: AudioTier }>(sql`
-    select entity_type as "entityType", entity_id as "entityId", tier from version_picks
-    where user_id = ${userId} and (
-      (entity_type = 'recording' and entity_id = any(${uuidArray(recordingIds)}))
-      ${albumIds.length > 0 ? sql`or (entity_type = 'album' and entity_id = any(${uuidArray(albumIds)}))` : sql``}
-    )`)
-  if (rows.length === 0) return new Map()
-  const songPicks = new Map<string, AudioTier>()
-  const albumPicks = new Map<string, AudioTier>()
-  for (const row of rows) {
-    if (row.entityType === 'recording') songPicks.set(row.entityId, row.tier)
-    else albumPicks.set(row.entityId, row.tier)
-  }
-  const result = new Map<string, AudioTier>()
-  for (const { recordingId, albumId } of pairs) {
-    const tier = songPicks.get(recordingId) ?? (albumId ? albumPicks.get(albumId) : undefined)
-    if (tier) result.set(`${recordingId}:${albumId ?? ''}`, tier)
-  }
-  return result
+  const details = await pickedTierDetailsFor(userId, pairs)
+  return new Map([...details].map(([key, { tier }]) => [key, tier]))
 }
 
 async function userCanAcquire(userId: string): Promise<boolean> {
@@ -380,23 +395,27 @@ export async function setVersionPick(userId: string, type: VersionPickType, id: 
   }
 }
 
-export type FilePreference = { songPick: boolean; albumPick: boolean; versionId: string | null }
+export type FilePreference = { songPick: boolean; albumPick: boolean; albumTierPick: boolean; versionId: string | null }
 
 /**
  * For each of a recording's files: whether it is in the user's pick for the song or for
- * the file's album, and its version id. One query; none for a single file without a user.
+ * the file's album (exact edition+tier, or matching tier on that album), and its version id.
+ * One query; none for a single file without a user.
  */
 export async function filePreferences(userId: string | undefined, recordingId: string, fileIds: readonly string[]): Promise<Map<string, FilePreference>> {
   if (fileIds.length === 0 || (!userId && fileIds.length === 1)) return new Map()
   const picks = userId
-    ? sql`${pickedBy(userId, 'recording', 'f', sql`${recordingId}::uuid`)} as "songPick", ${pickedBy(userId, 'album', 'f')} as "albumPick"`
-    : sql`false as "songPick", false as "albumPick"`
-  const rows = await db.execute<{ id: string; edition: string | null; tier: AudioTier; songPick: boolean; albumPick: boolean }>(sql`
+    ? sql`${pickedBy(userId, 'recording', 'f', sql`${recordingId}::uuid`)} as "songPick",
+      ${pickedBy(userId, 'album', 'f')} as "albumPick",
+      exists (select 1 from version_picks pick where pick.user_id = ${userId} and pick.entity_type = 'album' and pick.entity_id = f.album_id and pick.tier = ${tierOf('f')}) as "albumTierPick"`
+    : sql`false as "songPick", false as "albumPick", false as "albumTierPick"`
+  const rows = await db.execute<{ id: string; edition: string | null; tier: AudioTier; songPick: boolean; albumPick: boolean; albumTierPick: boolean }>(sql`
     select f.id, ${editionOf('f')} as edition, ${tierOf('f')} as tier, ${picks}
     from media_files f where f.id = any(${uuidArray(fileIds)})`)
   return new Map(rows.map((row) => [row.id, {
     songPick: row.songPick,
     albumPick: row.albumPick,
+    albumTierPick: row.albumTierPick,
     versionId: row.edition ? versionId(row.edition, row.tier) : null,
   }]))
 }

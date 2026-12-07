@@ -1,7 +1,7 @@
 import type { AcquirableFormat, AlbumVersion, AudioTier } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  acquirableFormatDetail, acquirableFormatLabel, albumFormat, albumFormatChoices, audioTierLabel, canChooseAlbumFormat,
+  acquirableFormatDetail, acquirableFormatLabel, albumFormat, albumFormatChoices, albumNeedsPreparing, audioTierLabel, canChooseAlbumFormat,
   formatSpec, formatTitle, hasMultipleEditions, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTier, versionTitle,
 } from './versions.js'
 
@@ -154,5 +154,34 @@ describe('albumFormatChoices', () => {
       { id: 'automatic', choices: [{ title: 'Automatic', checked: false }] },
       { id: 'stereo', choices: [{ title: 'Lossless', checked: true }] },
     ])
+  })
+})
+
+describe('albumNeedsPreparing', () => {
+  const release = '00000000-0000-4000-8000-000000000101'
+  const aac: AlbumVersion = {
+    ...lp, id: `${release}:lossy`, trackCount: 11, ownedTrackCount: 11,
+    quality: { tier: 'lossy', codec: 'aac', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
+  }
+  const partialAtmos: AlbumVersion = {
+    ...aac, id: `${release}:dolby_atmos`, ownedTrackCount: 3,
+    quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: 784_000 },
+  }
+  const fullAtmos: AlbumVersion = { ...partialAtmos, ownedTrackCount: 11 }
+  const requester = { role: 'member' as const, canAcquire: true }
+  const viewer = { role: 'member' as const, canAcquire: false }
+
+  it('asks the server to prepare when a picked format is missing or partial for a requester', () => {
+    expect(albumNeedsPreparing({ ownedVersions: [aac, partialAtmos], versionId: partialAtmos.id, canAcquireFormats: true }, requester)).toBe(true)
+    expect(albumNeedsPreparing({ ownedVersions: [aac], versionId: `${release}:lossless`, canAcquireFormats: true }, requester)).toBe(true)
+    expect(albumNeedsPreparing({ ownedVersions: [aac, fullAtmos], versionId: fullAtmos.id, canAcquireFormats: true }, requester)).toBe(false)
+    expect(albumNeedsPreparing({ ownedVersions: [aac, partialAtmos], versionId: aac.id, canAcquireFormats: true }, requester)).toBe(false)
+    expect(albumNeedsPreparing({ ownedVersions: [aac, partialAtmos], versionId: partialAtmos.id, canAcquireFormats: true }, viewer)).toBe(false)
+    expect(albumNeedsPreparing({ ownedVersions: [aac, partialAtmos], versionId: partialAtmos.id, canAcquireFormats: false }, requester)).toBe(false)
+  })
+
+  it('asks the server to prepare on Automatic when only Dolby Atmos is held', () => {
+    expect(albumNeedsPreparing({ ownedVersions: [fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(true)
+    expect(albumNeedsPreparing({ ownedVersions: [aac, fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(false)
   })
 })
