@@ -280,11 +280,18 @@ describe('sessions end to end', () => {
   it('stops a returning device when another one took over while it was gone', async () => {
     const a = await device('device-a-e2e3')
     const b = await device('device-b-e2e3')
+    const session = () => b.client.getSnapshot().session
+    a.engine.holdLoads = true
     a.client.dispatch(playAlbum())
-    await settled()
+    // The loading report stalls the server clock. Wait for the playing report to restart it.
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, playing: true, stalled: true }))
+    a.engine.holdLoads = false
+    a.engine.ready()
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, playing: true, stalled: false }))
     time += 20_000
 
     await offline(a)
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, stalled: true, positionMs: 20_000 }))
     b.client.dispatch({ type: 'transfer', deviceId: 'device-b-e2e3', play: true })
     await settled()
     await eventually(() => expect(engineState(b)).toMatchObject({ state: 'playing', positionMs: 20_000 }))
