@@ -1,16 +1,18 @@
 import { Link, type Href } from 'expo-router';
-import { createContext, useCallback, useContext, useMemo, type ReactElement, type ReactNode } from 'react';
+import { createContext, use, useCallback, useId, useMemo, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { handOff, type PagePreview } from '../data/handoff';
 import { prefetchPage } from '../data/queries';
+import { hrefKey, markZoom, zoomSourceId, ZoomPageContext, zoomTargetId } from './zoomHandoff';
 
-/** What a finger landing on a `ZoomLink`'s cover does: starts loading the page it opens. */
-const TouchStart = createContext<(() => void) | undefined>(undefined);
+/** The link a `ZoomSource` sits in: the key its page finds it by, and what a finger landing on it does. */
+const LinkContext = createContext<{ key: string; touchStart?: () => void } | null>(null);
 
 /**
- * Pushes `href` with the iOS zoom transition. The page grows out of the `ZoomSource` inside
- * `children` and shrinks back into it when it is dismissed. `children` is one button element,
- * and the link hands it `onPress`. Elsewhere this is an ordinary push.
+ * Android: pushes `href`, the page growing out of the `ZoomSource` inside `children` (Material's
+ * container transform, drawn natively: `ScreenStackZoom.kt` in the react-native-screens patch)
+ * and going back into it when it is dismissed, as long as the source still shows. `children` is
+ * one button element, and the link hands it `onPress`. iOS has its own (`ZoomLink.ios.tsx`).
  *
  * With `preview`, the page draws its header from it on its first frame (`handOff`), and its
  * data starts loading as soon as a finger lands on the cover, before the tap ends.
@@ -18,27 +20,34 @@ const TouchStart = createContext<(() => void) | undefined>(undefined);
 export function ZoomLink({ href, preview, children }: { href: Href; preview?: PagePreview; children: ReactElement }) {
   const kind = preview?.kind;
   const id = preview?.summary.id;
+  // The route as well as the instance: a recycled tile showing another collection is another source.
+  const key = `${useId()}${hrefKey(href)}`;
   const touchStart = useMemo(() => kind && id ? () => prefetchPage(kind, id) : undefined, [kind, id]);
   const onPress = useCallback(() => {
     if (preview) handOff(preview);
-  }, [preview]);
-  return <TouchStart.Provider value={touchStart}>
+    markZoom(key, href);
+  }, [href, key, preview]);
+  const link = useMemo(() => ({ key, touchStart }), [key, touchStart]);
+  return <LinkContext value={link}>
     <Link href={href} push asChild onPress={onPress}>{children}</Link>
-  </TouchStart.Provider>;
-}
-
-/** The view a `ZoomLink`'s page grows out of. It must sit inside that `ZoomLink`. */
-export function ZoomSource({ style, children }: { style?: StyleProp<ViewStyle>; children: ReactNode }) {
-  const touchStart = useContext(TouchStart);
-  // The zoom source hands its child to a Slot, which drops style arrays. The cover is a React
-  // Native view inside the native button, so React Native sees the touch begin too.
-  return <Link.AppleZoom><View collapsable={false} style={StyleSheet.flatten(style)} onTouchStart={touchStart}>{children}</View></Link.AppleZoom>;
+  </LinkContext>;
 }
 
 /**
- * Where the zoom source lands on the opened page. The transition lines the source up with this
- * view, so the artwork carries straight from the tile into the header and back.
+ * The view a `ZoomLink`'s page grows out of: the tile's cover, whose corner `radius` the page's
+ * clip starts from. It must sit inside that `ZoomLink`.
+ */
+export function ZoomSource({ style, radius = 0, children }: { style?: StyleProp<ViewStyle>; radius?: number; children: ReactNode }) {
+  const link = use(LinkContext);
+  return <View nativeID={link ? zoomSourceId(link.key, radius) : undefined} collapsable={false} style={StyleSheet.flatten(style)}
+    onTouchStart={link?.touchStart}>{children}</View>;
+}
+
+/**
+ * Where the zoom source lands on the opened page: the page grows from this view laid over the
+ * tile's cover, so the artwork carries straight from the tile into the header and back.
  */
 export function ZoomTarget({ style, children }: { style?: StyleProp<ViewStyle>; children: ReactNode }) {
-  return <Link.AppleZoomTarget><View collapsable={false} style={style}>{children}</View></Link.AppleZoomTarget>;
+  const key = use(ZoomPageContext);
+  return <View nativeID={key ? zoomTargetId(key) : undefined} collapsable={false} style={style}>{children}</View>;
 }
