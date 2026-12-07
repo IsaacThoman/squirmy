@@ -186,6 +186,11 @@ final class PlayerSystemTourUITests: XCTestCase {
       _ = lost.buttons["lostPlayHere"].waitForExistence(timeout: 30)
       pause(2.5)
       shot("player-lost")
+      // The same device while the server still waits for it.
+      let reconnecting = launch("now-playing", intent: "play:album:\(library)", extra: ["SQUIRMY_LOST_OUTPUT": "Kitchen|speaker|reconnecting"])
+      _ = reconnecting.descendants(matching: .any)["playerTrouble"].firstMatch.waitForExistence(timeout: 30)
+      pause(2.5)
+      shot("player-reconnecting")
       for (name, hook) in [("player-always-on", "SQUIRMY_ALWAYS_ON"), ("player-volume", "SQUIRMY_SHOW_VOLUME")] {
         let app = launch("now-playing", extra: [hook: "1"])
         _ = app.buttons["playPause"].waitForExistence(timeout: 30)

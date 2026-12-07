@@ -13,6 +13,9 @@ struct DisconnectedOutput: Equatable {
   let name: String
   let kind: DeviceKind
   let entryId: String
+  /// The server still waits for it (its grace period, `DEVICE_GRACE_MS`): "Reconnecting…" rather
+  /// than the choices, which come once the server lets it go.
+  var reconnecting = true
 }
 
 extension AppModel {

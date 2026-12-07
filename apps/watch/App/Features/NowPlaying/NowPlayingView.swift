@@ -438,7 +438,16 @@ struct NowPlayingView: View {
   }
 
   /// A lost device: play here, or ask it again.
-  private func lostActions(_ lost: LostOutput) -> some View {
+  @ViewBuilder private func lostActions(_ lost: LostOutput) -> some View {
+    if lost.reconnecting {
+      // The server waits for it a little: the choices come if it does not return.
+      ProgressView().accessibilityHidden(true)
+    } else {
+      lostChoices
+    }
+  }
+
+  private var lostChoices: some View {
     HStack(spacing: 6) {
       Button {
         Task { await app.retryLostOutput() }
@@ -558,6 +567,7 @@ struct NowPlayingView: View {
   /// What takes the artist's line while it lasts: a lost device, trouble, or waiting for the song.
   private func troubleStatus(_ current: QueueEntry?, lost: LostOutput?) -> PlayerStatus? {
     guard let current else { return nil }
+    if let lost, lost.reconnecting { return PlayerStatus(symbol: "dot.radiowaves.left.and.right", text: "Reconnecting…", tone: .quiet, spoken: "Reconnecting to \(lost.name)") }
     if let lost { return PlayerStatus(symbol: "exclamationmark.triangle.fill", text: "\(lost.name) disconnected", tone: .error) }
     if app.snapshot.outage != nil || current.state == .failed {
       return PlayerStatus(symbol: "exclamationmark.triangle.fill", text: "Couldn’t play this song", tone: .error)

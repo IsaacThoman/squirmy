@@ -33,7 +33,15 @@ struct DevicesView: View {
             .id("devices-progress")
           }
           VStack(alignment: .leading, spacing: 0) {
-            if let lost = app.disconnectedOutput {
+            if let lost = app.disconnectedOutput, lost.reconnecting {
+              // The server waits for it a little (its grace period): the choices come if it does not return.
+              let track = app.snapshot.session.current.flatMap { app.summary(of: $0) }
+              DeviceCard(name: lost.name, kind: lost.kind, detail: "Reconnecting…", artwork: track?.album?.artwork, selected: true, busy: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Reconnecting to \(lost.name)")
+                .accessibilityValue(track?.title ?? "")
+                .accessibilityIdentifier("devices-reconnecting")
+            } else if let lost = app.disconnectedOutput {
               VStack(alignment: .leading, spacing: 4) {
                 Text("\(lost.name) disconnected")
                   .font(.footnote.weight(.semibold))
@@ -197,26 +205,8 @@ struct DevicesView: View {
         break
       case .failed(let reason):
         Haptics.failure()
-        failure = (target, failureMessage(reason, target: target), resume)
+        failure = (target, handoffFailureMessage(reason, device: target.name), resume)
       }
-    }
-  }
-
-  private func failureMessage(_ reason: String, target: DeviceTarget) -> String {
-    switch reason {
-    case "phone_unreachable": "Open Squirmy on your iPhone and try again."
-    case "device_unavailable", "receiver_disconnected": "\(target.name) is unavailable. Open Squirmy there and try again."
-    case "receiver_unsupported": "Update Squirmy on \(target.name) and try again."
-    case "receiver_failed": "\(target.name) couldn’t start playback."
-    case "receiver_timeout": "\(target.name) took too long to get ready."
-    case "offline", "disconnected": "Connect to your server and try again."
-    case "track_not_ready": "Wait for the song to finish loading and try again."
-    case "handoff_busy": "Another transfer is in progress."
-    case "already_selected": "\(target.name) is the current output."
-    case "output_changed": "Playback changed while connecting to \(target.name). Try again."
-    case "timeout": "\(target.name) took too long to answer."
-    case "server_stopped": "Your server restarted. Try again."
-    default: "Couldn’t confirm a move to \(target.name)."
     }
   }
 }
@@ -257,17 +247,28 @@ private struct DeviceCard: View {
   let detail: String
   let artwork: Artwork?
   var selected = false
+  /// Waiting on the device (reconnecting): a spinner in the checkmark's place.
+  var busy = false
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let palette = artwork.map { ArtworkPalette.of($0) }
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .top) {
-        CoverView(artwork: artwork, points: 31, cornerRadius: 5)
-          .frame(width: 31, height: 31)
+        // What it plays; an idle device shows what it is instead, on its kind's colour.
+        if let artwork {
+          CoverView(artwork: artwork, points: 31, cornerRadius: 5)
+            .frame(width: 31, height: 31)
+        } else {
+          DeviceKindTile(kind: kind, side: 31)
+        }
         Spacer(minLength: 4)
-        Image(systemName: deviceKindSymbol(kind)).foregroundStyle(palette?.tint ?? Theme.accent)
-        if selected {
+        if artwork != nil {
+          Image(systemName: deviceKindSymbol(kind)).foregroundStyle(palette?.tint ?? Theme.accent)
+        }
+        if busy {
+          ProgressView().controlSize(.mini)
+        } else if selected {
           Image(systemName: "checkmark").foregroundStyle(Theme.accent)
         }
       }
@@ -285,8 +286,41 @@ private struct DeviceCard: View {
     .foregroundStyle(Theme.text)
     .padding(8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .glassEffect(.regular.tint((palette?.glass ?? .white).opacity(selected ? 0.2 : 0.08)), in: RoundedRectangle(cornerRadius: Theme.rowRadius))
+    .glassEffect(.regular.tint((palette?.glass ?? DeviceKindTile.color(kind)).opacity(selected ? 0.2 : 0.1)), in: RoundedRectangle(cornerRadius: Theme.rowRadius))
     .contentShape(.rect(cornerRadius: Theme.rowRadius))
+  }
+}
+
+/**
+ * A device's kind where it has no cover to show: its glyph in white on a tile of its kind's
+ * colour (a TV blue, a speaker amber, a browser teal, a phone violet, a watch lavender), so a
+ * list of idle devices reads at a glance rather than as identical grey tiles.
+ */
+struct DeviceKindTile: View {
+  let kind: DeviceKind
+  var side: CGFloat = 31
+
+  static func color(_ kind: DeviceKind) -> Color {
+    switch kind {
+    case .tv: Color(hex: 0x4F_7B_E8)
+    case .speaker, .other: Color(hex: 0xE0_8A_4C)
+    case .web, .desktop: Color(hex: 0x2F_A8_A0)
+    case .ios, .ipad, .android: Theme.violet
+    case .watch: Color(hex: 0xB0_7C_E8)
+    }
+  }
+
+  var body: some View {
+    let color = Self.color(kind)
+    RoundedRectangle(cornerRadius: side * 0.17, style: .continuous)
+      .fill(LinearGradient(colors: [color, color.mix(with: .black, by: 0.28)], startPoint: .top, endPoint: .bottom))
+      .overlay {
+        Image(systemName: deviceKindSymbol(kind))
+          .font(.system(size: side * 0.46, weight: .semibold))
+          .foregroundStyle(.white)
+      }
+      .frame(width: side, height: side)
+      .accessibilityHidden(true)
   }
 }
 

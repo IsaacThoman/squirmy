@@ -81,6 +81,7 @@ final class AppModel {
   private(set) var serverLost = false
   @ObservationIgnored private var serverLostTask: Task<Void, Never>?
   @ObservationIgnored private var accountGeneration: UUID?
+  @ObservationIgnored private var graceTask: Task<Void, Never>?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -524,18 +525,40 @@ final class AppModel {
     if snapshot.session.current != nil, snapshot.session.playing, snapshot.away == nil { route = .nowPlaying }
   }
 
+  /**
+   * The playing device went away. While the server waits for it (`away`, for its grace period)
+   * it is reconnecting; once the server lets it go (the session pauses with no device) or the
+   * grace has surely passed, the wearer chooses: Play here or Try again. It is forgotten when it
+   * comes back or the song changes.
+   */
   private func noteDisconnectedOutput(_ snapshot: SessionClientSnapshot) {
     guard snapshot.connection == .online else { return }
     let entry = snapshot.session.current
     let active = snapshot.session.activeDeviceId
     if let entry, let away = snapshot.away, snapshot.session.playing {
+      if let lost = disconnectedOutput, lost.id == away.id, lost.entryId == entry.id { return }
       let lost = DisconnectedOutput(id: away.id, name: away.device?.name ?? "Playback device", kind: away.device?.kind ?? .web, entryId: entry.id)
-      if disconnectedOutput != lost { disconnectedOutput = lost }
-    } else if let lost = disconnectedOutput,
-              entry?.id != lost.entryId || (active != nil && snapshot.away == nil) {
-      disconnectedOutput = nil
+      disconnectedOutput = lost
+      graceTask?.cancel()
+      graceTask = Task { [weak self] in
+        // The server's grace and a few seconds for its word to arrive.
+        try? await Task.sleep(for: .seconds(Self.deviceGrace + 5))
+        guard !Task.isCancelled, let self, self.disconnectedOutput?.id == lost.id, self.disconnectedOutput?.entryId == lost.entryId else { return }
+        self.disconnectedOutput?.reconnecting = false
+      }
+    } else if let lost = disconnectedOutput {
+      if entry?.id != lost.entryId || (active != nil && snapshot.away == nil) {
+        graceTask?.cancel()
+        disconnectedOutput = nil
+      } else if lost.reconnecting, snapshot.away == nil {
+        // The server gave up on it: the session paused with no device.
+        disconnectedOutput?.reconnecting = false
+      }
     }
   }
+
+  /// How long the server waits for a playing device that went away (`DEVICE_GRACE_MS`).
+  static let deviceGrace: Double = 20
 
   private func tearDown(wipe: Bool) {
     accountGeneration = nil
@@ -563,6 +586,7 @@ final class AppModel {
     pinBook = nil
     likeChanges = [:]
     sessionConfirmed = false
+    graceTask?.cancel()
     disconnectedOutput = nil
     mayOpenPlayerAtLaunch = false
     serverLostTask?.cancel()

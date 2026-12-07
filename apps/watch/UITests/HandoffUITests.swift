@@ -106,6 +106,8 @@ final class HandoffUITests: XCTestCase {
     let (app, _, _) = try launchPicker()
     let volume = app.descendants(matching: .any)["devices-volume"].firstMatch
     reveal(volume)
+    // Tap only once the scroll has stopped: a moving row takes the tap on its minus button.
+    settle(volume)
     // A tap on the bar (clear of the minus button, which would not give the row the crown) sets a
     // level low enough to measure a half turn without hitting the upper limit.
     volume.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
@@ -146,18 +148,17 @@ final class HandoffUITests: XCTestCase {
     let token = try server.token()
     let before = try confirmedPlayback(server, token: token)
     try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
-    let notice = app.staticTexts["devices-disconnected"]
-    XCTAssertTrue(notice.waitForExistence(timeout: 8))
-    XCTAssertEqual(notice.label, "\(source) disconnected")
-    let retry = app.buttons["devices-reconnect"]
-    XCTAssertTrue(retry.waitForExistence(timeout: 5))
-    let play = app.buttons["devices-play-here"]
-    XCTAssertTrue(play.exists)
+    // While the server waits for it (its grace period), the source is reconnecting: no choices yet.
+    let reconnecting = app.descendants(matching: .any)["devices-reconnecting"].firstMatch
+    XCTAssertTrue(reconnecting.waitForExistence(timeout: 8), "no Reconnecting while the server waits for the source")
+    XCTAssertEqual(reconnecting.label, "Reconnecting to \(source)")
+    XCTAssertFalse(app.buttons["devices-reconnect"].exists, "the choices came before the server let the source go")
+    shot("source-reconnecting")
     let state = try XCTUnwrap(server.send("/me/session", nil, token: token)["state"] as? [String: Any])
     XCTAssertEqual(state["activeDeviceId"] as? String, before.output)
     XCTAssertEqual(state["stalled"] as? Bool, true)
-    // The server pauses when the source's grace expires. The watch keeps the notice
-    // and waits for an explicit output choice across that update.
+    // The server pauses when the source's grace expires: then the watch says it is gone and
+    // waits for an explicit output choice.
     let deadline = Date().addingTimeInterval(25)
     var stillActive = true
     while stillActive && Date() < deadline {
@@ -166,7 +167,12 @@ final class HandoffUITests: XCTestCase {
       stillActive = (snapshot["state"] as? [String: Any])?["activeDeviceId"] as? String != nil
     }
     XCTAssertFalse(stillActive)
+    let notice = app.staticTexts["devices-disconnected"]
+    XCTAssertTrue(notice.waitForExistence(timeout: 10))
     XCTAssertEqual(notice.label, "\(source) disconnected")
+    XCTAssertTrue(app.buttons["devices-reconnect"].waitForExistence(timeout: 5))
+    let play = app.buttons["devices-play-here"]
+    XCTAssertTrue(play.exists)
     shot("source-disconnected")
     reveal(play)
     play.tap()
@@ -191,8 +197,10 @@ final class HandoffUITests: XCTestCase {
     let token = try server.token()
     let before = try confirmedPlayback(server, token: token)
     try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
+    XCTAssertTrue(app.descendants(matching: .any)["devices-reconnecting"].firstMatch.waitForExistence(timeout: 8), "no Reconnecting")
+    // The choices come once the server lets the source go.
     let notice = app.staticTexts["devices-disconnected"]
-    XCTAssertTrue(notice.waitForExistence(timeout: 8))
+    XCTAssertTrue(notice.waitForExistence(timeout: 35))
     XCTAssertEqual(notice.label, "\(source) disconnected")
     let reconnect = app.buttons["devices-reconnect"]
     XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
@@ -266,7 +274,13 @@ final class HandoffUITests: XCTestCase {
     let here = app.buttons["lostPlayHere"]
 
     try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
-    XCTAssertTrue(retry.waitForExistence(timeout: 10))
+    // Reconnecting while the server waits for it; the choices once it lets go.
+    let trouble = app.descendants(matching: .any)["playerTrouble"].firstMatch
+    let reconnecting = NSPredicate(format: "label == %@", "Reconnecting to \(source)")
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: reconnecting, object: trouble)], timeout: 10), .completed, "no Reconnecting")
+    XCTAssertFalse(retry.exists, "the choices came before the server let the source go")
+    shot("np-reconnecting")
+    XCTAssertTrue(retry.waitForExistence(timeout: 35))
     XCTAssertTrue(here.exists)
     shot("np-lost")
     retry.tap()
@@ -289,7 +303,7 @@ final class HandoffUITests: XCTestCase {
 
     // Harness deleted the drop file when it revived the source: lose it again.
     try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
-    XCTAssertTrue(here.waitForExistence(timeout: 10))
+    XCTAssertTrue(here.waitForExistence(timeout: 40))
     shot("np-lost-again")
     here.tap()
     XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: here)], timeout: 20), .completed)
