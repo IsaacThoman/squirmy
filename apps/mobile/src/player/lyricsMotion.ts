@@ -34,12 +34,18 @@ export function wordLightsUp(before: number, count: number, playing: boolean): b
  */
 export type LookTable = { reach: number; opacity: number[]; blur: number[]; browsedOpacity: number[] };
 
+/**
+ * The line after the sung one, on Android: sharp and half-bright, so a reader sees what comes
+ * next, quieter than the sung line but readable (iOS blurs it like the rest).
+ */
+export const upcoming: LineLook = { opacity: 0.55, blur: 0 };
+
 export function lookTable(reach: number, { blur, timed }: { blur: boolean; timed: boolean }): LookTable {
   const opacity: number[] = [];
   const blurs: number[] = [];
   const browsedOpacity: number[] = [];
   for (let distance = -reach - 1; distance <= reach + 1; distance += 1) {
-    const look: LineLook = lineLook(timed ? distance : null, { browsing: false, blur, reach });
+    const look: LineLook = timed && distance === 1 ? upcoming : lineLook(timed ? distance : null, { browsing: false, blur, reach });
     opacity.push(look.opacity);
     blurs.push(look.blur);
     browsedOpacity.push(lineLook(timed ? distance : null, { browsing: true, blur, reach }).opacity);

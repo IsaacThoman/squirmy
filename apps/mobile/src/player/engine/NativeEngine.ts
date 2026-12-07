@@ -1,6 +1,6 @@
 import type { EngineEvent, EngineLoad, EnginePreload, EngineStatus, PlayerEngine } from '@squirmy/client-core';
 import type { PlaybackTiming } from '@squirmy/contracts';
-import type { NativeEqualizer, NativeItem, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
+import type { NativeEqualizer, NativeItem, NativeStatus, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
 import type { NowPlayingItem, RemoteCommand } from '../../../modules/now-playing';
 import { playbackErrorMessage } from './state';
 
@@ -44,6 +44,8 @@ export class NativeEngine implements PlayerEngine {
   private readonly subscriptions: { remove(): void }[];
   /** Whether the sound goes to AirPlay, as the engine last said: `load` reports it without asking. */
   private airPlay: boolean | undefined;
+  /** What the engine last said, read or reported: the answer while it cannot be asked (`read`). */
+  private last: NativeStatus = { entryId: null, state: 'idle', positionMs: 0, playing: false };
   readonly androidNowPlaying?: AndroidNowPlaying;
 
   constructor(private readonly options: NativeEngineOptions) {
@@ -58,7 +60,7 @@ export class NativeEngine implements PlayerEngine {
       // no longer loaded: it crossed a newer `load` on its way here.
       this.native.addListener('status', ({ entryId, state, positionMs, airPlay }) => {
         this.airPlay = airPlay;
-        if (entryId === this.native.getStatus().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
+        if (entryId === this.read().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
@@ -71,6 +73,7 @@ export class NativeEngine implements PlayerEngine {
   load(request: EngineLoad): void {
     const startMs = Math.max(0, request.startMs);
     this.native.load({ ...item(request), startMs, autoplay: request.autoplay });
+    this.last = { entryId: request.entryId, state: 'loading', positionMs: startMs, playing: request.autoplay, ...(this.airPlay === undefined ? {} : { airPlay: this.airPlay }) };
     // At once, as the contract has it: the client follows `loading` to know when to look again.
     // It is what the engine reports once it has the load, said without asking: asked now, the
     // engine would hold JavaScript until its feed queue has done the load (up to 60 ms a skip).
@@ -115,7 +118,7 @@ export class NativeEngine implements PlayerEngine {
   }
 
   getStatus(): EngineStatus {
-    const { entryId, state, positionMs, airPlay } = this.native.getStatus();
+    const { entryId, state, positionMs, airPlay } = this.read();
     this.airPlay = airPlay;
     return { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) };
   }
@@ -136,7 +139,7 @@ export class NativeEngine implements PlayerEngine {
 
   /** It was told to play an entry that makes no sound yet: loading, or buffering mid-song. */
   isTryingToPlay(): boolean {
-    const { playing, state } = this.native.getStatus();
+    const { playing, state } = this.read();
     return playing && (state === 'loading' || state === 'buffering');
   }
 
@@ -159,6 +162,22 @@ export class NativeEngine implements PlayerEngine {
   dispose(): void {
     for (const subscription of this.subscriptions) subscription.remove();
     this.listeners.clear();
+  }
+
+  /**
+   * The engine's status, asked synchronously. Android answers from its main thread and gives
+   * up after 4 seconds when that thread is busy (a cold start, a long frame), throwing a timeout
+   * into whichever caller asked: an event listener, the lock screen's commands, the session's
+   * background hold, none of which can do anything about it. They get what the engine last said
+   * instead, and the next read asks again.
+   */
+  private read(): NativeStatus {
+    try {
+      this.last = this.native.getStatus();
+    } catch (error) {
+      this.options.log?.(`getStatus failed, using the last status: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return this.last;
   }
 
   private emit(event: EngineEvent): void {
