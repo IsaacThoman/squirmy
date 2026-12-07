@@ -180,8 +180,9 @@ describe('albumNeedsPreparing', () => {
     expect(albumNeedsPreparing({ ownedVersions: [aac, partialAtmos], versionId: partialAtmos.id, canAcquireFormats: false }, requester)).toBe(false)
   })
 
-  it('asks the server to prepare on Automatic when only Dolby Atmos is held', () => {
+  it('asks the server to prepare on Automatic when only Dolby Atmos is held unless Atmos is preferred', () => {
     expect(albumNeedsPreparing({ ownedVersions: [fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(true)
+    expect(albumNeedsPreparing({ ownedVersions: [fullAtmos], versionId: null, canAcquireFormats: true }, requester, { preferAtmos: true })).toBe(false)
     expect(albumNeedsPreparing({ ownedVersions: [aac, fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(false)
   })
 })
