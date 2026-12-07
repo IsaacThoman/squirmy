@@ -4,8 +4,8 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewProps } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, {
   Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue,
 } from 'react-native-reanimated';
@@ -70,6 +70,8 @@ import { shortListSeparatorEnd, SongListPage, songListDrawsEdge, type SongPageRa
 import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
 import { usePlayAll } from './usePlayAll';
 import { ZoomTarget } from './ZoomLink';
+import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
+import type { Rect } from './artworkZoom';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { useTransitionSettled, useTransitionStarted } from './useSettled';
 
@@ -221,16 +223,33 @@ function DetailPageContent({
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
   const nativeEdge = Boolean(songs) && songListDrawsEdge;
-  // The shadow needs the cover's shape and an opaque fill to be drawn efficiently.
-  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }])}>
-    <CollectionCover item={item} size={artSize} radius={artRadius} />
+  // A tap on the cover, or on an artist's banner, shows the artwork on its own, larger.
+  const coverRef = useRef<HostInstance>(null);
+  const [viewing, setViewing] = useState<{ origin: Rect; hidden: boolean } | null>(null);
+  const viewable = !Platform.isTV && viewableArtwork(item).artwork !== null;
+  const openViewer = () => {
+    tapFeedback();
+    coverRef.current?.measureInWindow((x, y, width, height) => setViewing({ origin: { x, y, width, height }, hidden: false }));
+  };
+  const viewerButton = viewable
+    ? { accessibilityRole: 'imagebutton', accessibilityLabel: `Artwork for ${title}`, accessibilityHint: 'Shows the artwork larger', onPress: openViewer } as const
+    : { accessible: false, disabled: true } as const;
+  // The shadow needs the cover's shape and an opaque fill to be drawn efficiently. While the
+  // viewer shows the artwork, the cover is hidden: the viewer's copy grew out of it.
+  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }, viewing?.hidden && styles.hidden])}>
+    <Pressable ref={coverRef} {...viewerButton}>
+      <CollectionCover item={item} size={artSize} radius={artRadius} />
+    </Pressable>
   </ZoomTarget>;
+  const viewer = viewing && <ArtworkViewer item={item} title={title} subtitle={artist} origin={viewing.origin}
+    originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
+    onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      scrim={backdropColors.top} scrollOffset={scrollOffset} />
+      scrim={backdropColors.top} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
@@ -286,6 +305,7 @@ function DetailPageContent({
         {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
       </View>}
     </View>
+    {viewer}
   </View>;
 }
 
@@ -305,8 +325,10 @@ const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)
  * through under the name. Pulled down past the top, the picture grows to fill the gap, its foot
  * staying under the name. `dim`: faded as a blocked artist's tiles are.
  */
-function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset }: {
+function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, pictureRef, hidden, onPress }: {
   artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; scrim: string; scrollOffset: SharedValue<number>;
+  /** The picture's frame, which the artwork viewer grows out of. `hidden` while the viewer shows it; `onPress` opens it. */
+  pictureRef: RefObject<HostInstance | null>; hidden: boolean; onPress?: () => void;
 }) {
   const styles = useStyles();
   const image = useArtworkImage(artwork, Math.max(width, height));
@@ -315,7 +337,10 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
   return <View style={{ width, height }}>
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch]}>
+    {/* Under the name, which stays the page's header for VoiceOver. */}
+    <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
+      accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch, hidden && styles.hidden]}>
       <MaskedView style={StyleSheet.absoluteFill}
         maskElement={<LinearGradient colors={bannerFade.colors} locations={bannerFade.locations} style={StyleSheet.absoluteFill} />}>
         {/* The tile's picture zooms into the banner and back. */}
@@ -1218,6 +1243,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   status: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   header: { alignItems: 'center', paddingHorizontal: gutter },
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
+  hidden: { opacity: 0 },
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
   besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
