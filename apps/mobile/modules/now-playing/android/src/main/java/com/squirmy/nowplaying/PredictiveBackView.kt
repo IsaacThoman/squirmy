@@ -23,7 +23,11 @@ class PredictiveBackView(context: Context, appContext: AppContext) : ExpoView(co
 
   var takesBack = false
     set(next) {
+      val was = field
       field = next
+      // Registered again as it turns on, so it is asked before every other handler: a stack screen
+      // beneath (react-native-screens takes back for pushed pages) never sees this gesture.
+      if (next && !was && added) moveToFront()
       callback.isEnabled = next && isAttachedToWindow
     }
 
@@ -49,6 +53,12 @@ class PredictiveBackView(context: Context, appContext: AppContext) : ExpoView(co
 
   init {
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+  }
+
+  private fun moveToFront() {
+    val activity = appContext.currentActivity as? ComponentActivity ?: return
+    callback.remove()
+    activity.onBackPressedDispatcher.addCallback(callback)
   }
 
   override fun onAttachedToWindow() {
