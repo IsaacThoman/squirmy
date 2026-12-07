@@ -215,10 +215,7 @@ final class FlowUITests: XCTestCase {
     XCTAssertTrue(home.waitForExistence(timeout: 30))
     // With something playing, Now Playing opens over the root at launch: close it to browse.
     pause(4.5)
-    if app.staticTexts["nowPlayingTitle"].exists {
-      tapClose(app)
-      pause(1.5)
-    }
+    closePlayer(app)
     home.tap()
     pause(3)
     shot("home")
@@ -429,7 +426,16 @@ final class FlowUITests: XCTestCase {
   @MainActor private func tapClose(_ app: XCUIApplication) {
     let close = app.buttons["Close"].firstMatch
     if !close.waitForExistence(timeout: 2) || !close.isHittable { app.tap(); pause(0.6) }
-    if close.waitForExistence(timeout: 5) { close.tap() }
+    // A coordinate tap: the player may come to rest (its X leaves) between finding the X and tapping it.
+    if close.waitForExistence(timeout: 5) { close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+  }
+
+  /// Closes Now Playing where launch opened it, waking it first if it came to rest meanwhile.
+  @MainActor private func closePlayer(_ app: XCUIApplication) {
+    for _ in 0..<3 where app.staticTexts["nowPlayingTitle"].exists {
+      tapClose(app)
+      pause(1.5)
+    }
   }
 
   @MainActor private func back(_ app: XCUIApplication) {
