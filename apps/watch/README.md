@@ -360,7 +360,12 @@ Actions:
 The manual sign-in lists the servers to pick instead of typing (`ServerChoices`): the paired iPhone's, those found on the local
 network, then the last three used (`OnboardingMemory`). `ServerDiscovery` browses `_squirmy._tcp` with Network.framework (`NetService`
 is not on watchOS); a server advertises it when `SQUIRMY_LAN_DISCOVERY` is on, and the instance name `Name (machine:port)` says
-where it is. `Info.plist` lists the Bonjour service and says why the local network is used.
+where it is. `Info.plist` lists the Bonjour service and says why the local network is used. On a watch, Network.framework is
+for apps in an active audio session only (Apple's TN3135; the SDK headers mark `NWBrowser` available and say nothing of it,
+and the Simulator does not enforce it), so at sign-in browsing may find nothing on hardware. Nothing waits on it: there is
+no "searching" row or spinner, the list shows only what is known, and a browser that fails or is refused is cancelled.
+Signing in with the iPhone (`PhoneLink`) waits up to 10 s for the phone to become reachable, as it may not be yet just
+after the watch app opens, and sends a request again once when WatchConnectivity says it never left.
 
 ### A screen's data
 
