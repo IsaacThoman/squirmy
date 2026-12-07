@@ -2,7 +2,7 @@ import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, Play
 import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useWindowDimensions } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import { useAccount, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
@@ -483,9 +483,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     }),
     ...mine ? [
       // A smart playlist's rules, with its name and visibility, are edited in one sheet.
-      ...smart ? [{ title: 'Edit Rules', icon: 'slider.horizontal.3', onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],
+      // Android's menus are sentence case; iOS's title case.
+      ...smart ? [{ title: Platform.OS === 'android' ? 'Edit rules' : 'Edit Rules', icon: 'slider.horizontal.3', onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],
       { title: 'Rename', icon: 'pencil', onPress: rename },
-      { title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove },
+      { title: Platform.OS === 'android' ? 'Delete playlist' : 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove },
     ] : [],
   ];
 
