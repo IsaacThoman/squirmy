@@ -169,9 +169,24 @@ final class HandoffUITests: XCTestCase {
       app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
     }
     app.launch()
+    // The output button always names the device; the chip says so too where it fits (it gives
+    // way on 40 mm, and at accessibility sizes).
+    let more = app.buttons["nowPlayingMore"].firstMatch
     let status = app.descendants(matching: .any)["playerStatus"].firstMatch
-    let onSource = NSPredicate(format: "label == %@", "Playing on \(source)")
-    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: onSource, object: status)], timeout: 30), .completed)
+    func assertOnSource(_ timeout: TimeInterval) {
+      let deadline = Date().addingTimeInterval(timeout)
+      while Date() < deadline, !(more.exists && more.value as? String == source) {
+        // At rest the toolbar is gone: a tap in the clock's band wakes the player (the X is hidden then).
+        if !more.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.08)).tap() }
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+      }
+      XCTAssertTrue(more.exists && more.value as? String == source, "the output button never named \(source)")
+      if status.exists {
+        let chip = NSPredicate(format: "label == %@", "Playing on \(source)")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chip, object: status)], timeout: 10), .completed)
+      }
+    }
+    assertOnSource(30)
     let before = try confirmedPlayback(server, token: token)
     let retry = app.buttons["lostRetry"]
     let here = app.buttons["lostPlayHere"]
@@ -192,8 +207,8 @@ final class HandoffUITests: XCTestCase {
     try Data().write(to: URL(fileURLWithPath: revive), options: .atomic)
     try waitForDevice(before.output, server: server, token: token)
     retry.tap()
-    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: onSource, object: status)], timeout: 20), .completed)
-    XCTAssertFalse(retry.exists)
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: retry)], timeout: 20), .completed)
+    assertOnSource(10)
     shot("np-lost-try-again-back")
     RunLoop.current.run(until: Date().addingTimeInterval(2))
     XCTAssertEqual(try confirmedPlayback(server, token: token).output, before.output)
