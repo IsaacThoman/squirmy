@@ -1,6 +1,6 @@
 import { getMaterialColors, isDynamicColorAvailable } from '@expo/ui/jetpack-compose';
 import type { Artwork } from '@squirmy/contracts';
-import { createContext, use, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, use, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { PaletteOverride, useAppearance, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
@@ -48,6 +48,7 @@ function palettes(pair: SchemePair): Palettes {
  */
 export function MaterialThemeProvider({ children }: { children: ReactNode }) {
   const [pair, setPair] = useState(systemSchemes);
+  const [pages] = useState(createPageSchemes);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {
       if (next !== 'active') return;
@@ -56,9 +57,107 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
     });
     return () => subscription.remove();
   }, []);
+  return <SchemeContext value={pair}><PageSchemesContext value={pages}>
+    <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
+  </PageSchemesContext></SchemeContext>;
+}
+
+/**
+ * The cover-coloured page on screen, for what sits around it rather than inside it: the
+ * navigation bar and the mini-player, and the sheets opened from it. Pages say when they are
+ * shown (`show`); the latest one shown that has not gone wins, so a page pushed over another
+ * takes over and hands back as it is popped.
+ */
+type Shown = { owner: object; seed: string; chrome: boolean };
+type PageSchemes = {
+  shown: readonly Shown[];
+  readonly listeners: Set<() => void>;
+};
+
+function createPageSchemes(): PageSchemes {
+  return { shown: [], listeners: new Set() };
+}
+
+const PageSchemesContext = createContext<PageSchemes | null>(null);
+
+function setShown(pages: PageSchemes, owner: object, seed: string | null, chrome = true) {
+  const rest = pages.shown.filter(entry => entry.owner !== owner);
+  const next = seed ? [...rest, { owner, seed, chrome }] : rest;
+  if (next.length === pages.shown.length && next.every((entry, index) => entry === pages.shown[index])) return;
+  pages.shown = next;
+  for (const listener of [...pages.listeners]) listener();
+}
+
+/**
+ * Makes the page around `artwork`'s cover the one the chrome follows while `shown()` says it is
+ * on screen; `follow` subscribes to changes of that (a page going behind another, a tab switch).
+ */
+export function useShowPageScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, shown: () => boolean, follow?: (listener: () => void) => () => void) {
+  const pages = use(PageSchemesContext);
+  const seed = artworkSeed(artwork);
+  useEffect(() => {
+    if (!pages || !seed) return;
+    const owner = {};
+    const update = () => setShown(pages, owner, shown() ? seed : null);
+    update();
+    const stop = follow?.(update);
+    return () => {
+      stop?.();
+      setShown(pages, owner, null);
+    };
+  }, [follow, pages, seed, shown]);
+}
+
+/**
+ * Now Playing, while it is open, for the sheets opened from it (a song's details, its
+ * credits): they take its cover's scheme. The navigation bar and mini-player it covers do not.
+ */
+export function useShowPlayerScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, open: boolean) {
+  const pages = use(PageSchemesContext);
+  const seed = artworkSeed(artwork);
+  const [owner] = useState(() => ({}));
+  useEffect(() => {
+    if (!pages) return;
+    setShown(pages, owner, open ? seed : null, false);
+  }, [open, owner, pages, seed]);
+  useEffect(() => () => { if (pages) setShown(pages, owner, null); }, [owner, pages]);
+}
+
+const noPages = () => () => undefined;
+
+/**
+ * The seed of the cover-coloured page on screen, or null when the page on screen has no cover
+ * colours. `sheets`: for a sheet, which also follows Now Playing while it is open.
+ */
+export function useShownPageSeed(sheets = false): string | null {
+  const pages = use(PageSchemesContext);
+  return useSyncExternalStore(
+    pages ? listener => { pages.listeners.add(listener); return () => { pages.listeners.delete(listener); }; } : noPages,
+    () => (sheets ? pages?.shown : pages?.shown.filter(entry => entry.chrome))?.at(-1)?.seed ?? null,
+  );
+}
+
+/**
+ * What it wraps takes the scheme of the cover-coloured page on screen (`useShownPageSeed`), or
+ * keeps its own when there is none, or when it already sits in a cover's scheme. `sheet`: it is
+ * a sheet, which takes the scheme of what it was opened from, Now Playing included.
+ */
+export function ShownPageScheme({ sheet = false, children }: { sheet?: boolean; children: ReactNode }) {
+  const seed = useShownPageSeed(sheet);
+  const parent = use(SchemeContext);
+  if (!seed || parent?.source === 'artwork') return children;
+  const pair = contentPair(seed);
   return <SchemeContext value={pair}>
     <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
   </SchemeContext>;
+}
+
+/** The colours `ShownPageScheme` gives what it wraps here: for what must match the tab chrome from outside it (Now Playing's bubble). */
+export function useShownPageColors(): M3Colors {
+  const seed = useShownPageSeed();
+  const parent = use(SchemeContext) ?? fallback;
+  const pair = seed && parent.source !== 'artwork' ? contentPair(seed) : parent;
+  return useAppearance() === 'dark' ? pair.dark : pair.light;
 }
 
 const contentPairs = new Map<string, SchemePair>();

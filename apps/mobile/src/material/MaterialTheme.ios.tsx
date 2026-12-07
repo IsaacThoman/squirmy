@@ -30,3 +30,23 @@ export function useM3Colors(): M3Colors {
 export function useArtworkScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): M3Colors | null {
   throw androidOnly();
 }
+
+export function ShownPageScheme({ children }: { sheet?: boolean; children: ReactNode }) {
+  return children;
+}
+
+export function useShowPageScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, _shown: () => boolean, _follow?: (listener: () => void) => () => void): void {
+  throw androidOnly();
+}
+
+export function useShowPlayerScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, _open: boolean): void {
+  throw androidOnly();
+}
+
+export function useShownPageSeed(_sheets?: boolean): string | null {
+  throw androidOnly();
+}
+
+export function useShownPageColors(): M3Colors {
+  throw androidOnly();
+}

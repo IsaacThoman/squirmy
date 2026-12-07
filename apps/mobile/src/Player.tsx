@@ -49,7 +49,7 @@ import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Text, Touchable, motion as m3, shape, typeStyle,
-  useArtworkScheme, useM3Colors, useM3Scheme, withAlpha,
+  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, useShownPageColors, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, type Backdrop as BackdropColors } from './player/backdrop';
 import { VolumeSlider } from './player/VolumeSlider';
@@ -118,6 +118,7 @@ export default function Player() {
 
 function NowPlaying() {
   const appColors = useM3Colors();
+  const chromeColors = useShownPageColors();
   const router = useRouter();
   const { motion, variants, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
@@ -144,6 +145,8 @@ function NowPlaying() {
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, 440);
   const pageColors = useArtworkScheme(artwork) ?? appColors;
+  // Sheets opened from Now Playing (a song's details, its credits) take its colours.
+  useShowPlayerScheme(artwork, usePlayerShown());
   const { dark } = useM3Scheme();
   const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
   const detail = useSharedValue(0);
@@ -250,7 +253,8 @@ function NowPlaying() {
   };
 
   const pageColor = pageColors.surfaceContainer;
-  const bubbleColor = appColors.surfaceContainerHighest;
+  // The mini-player's card, in the colours of the page it sits under (`MaterialTabs`).
+  const bubbleColor = chromeColors.secondaryContainer;
   const panelStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const { lead, follow } = progress(motion);

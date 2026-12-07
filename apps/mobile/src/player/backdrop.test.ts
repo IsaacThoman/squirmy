@@ -43,6 +43,21 @@ describe('coverBackdrop', () => {
     });
   }
 
+  it('takes each band’s own colour, not an average of two', () => {
+    // Mint, with a peach band across the middle: averaged, the middle would be a grey-olive.
+    const w = 32, h = 32;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(y > 12 && y < 20 && x > 8 ? [245, 170, 150, 255] : [176, 214, 196, 255], (y * w + x) * 4);
+    const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(w, h, rgba)));
+    const light = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', false, 'content'), false);
+    const tone = (hex: string) => parseInt(hex.slice(1), 16);
+    const warm = (hex: string) => (tone(hex) >> 16 & 255) > (tone(hex) >> 8 & 255);
+    expect(light.colors.some(warm)).toBe(true);
+    // A dark page keeps the mint rather than turn the peach to brown.
+    const dark = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', true, 'content'), true);
+    expect(dark.colors.some(warm)).toBe(false);
+  });
+
   it('reads the colour at a height as the gradient draws it', () => {
     const backdrop = { colors: ['#000000', '#646464', '#C8C8C8', '#FFFFFF'] as [string, string, string, string], locations: [0, 0.5, 0.75, 1] as [number, number, number, number] };
     expect(backdropColorAt(backdrop, 0)).toBe('#000000');
