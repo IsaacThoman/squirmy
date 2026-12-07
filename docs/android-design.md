@@ -20,11 +20,22 @@ Import from `src/material`:
 | --- | --- |
 | Actions | `Button` (filled, tonal, outlined, text, elevated; XS–XL; toggle), `IconButton`, `ButtonGroup`, `ConnectedButtonGroup`, `SegmentedButtons`, `Fab` |
 | Rows and blocks | `ListItem` (1–3 lines, leading icon, cover or avatar), `ListGroup`, `SectionHeader`, `Card`, `Chip` |
-| Page chrome | `TopAppBar` with `AppBarTitle` and `useAppBarScroll` (small, medium and large flexible bars that collapse on the UI thread), `SearchBar`, `NavigationBar` |
+| Input | `TextField` (outlined, with a floating label, supporting text, error and a counter) |
+| Page chrome | `TopAppBar` with `AppBarTitle` and `useAppBarScroll` (small, medium and large flexible bars that collapse on the UI thread; `collapseAt` hands a page's own title over to a small bar as it scrolls away), `SearchBar`, `NavigationBar` |
 | Overlays | `MenuSheet`, `DropdownMenu` with `MenuAnchor`, `Dialog`, `BottomSheet` |
 | Controls and progress | `Switch`, `Slider`, `LoadingIndicator`, `LinearProgress`, `CircularProgress` (wavy or flat) |
 
 There are no snackbars or toasts (`noToasts.test.mjs`).
+
+## Collection pages
+
+Albums, artists, playlists, Liked Songs and the other song pages share one Android chrome (`src/library/PageChrome.tsx`; iOS keeps `PageChrome.ios.tsx`):
+
+- A small top app bar over the page, transparent at the top and filled with the page's own title once the header's title scrolls under it. The page is recoloured from its cover with `ContentScheme`, once.
+- A header with the cover, an emphasized title, the credit in `primary`, the details, and the actions as a row of tonal icon buttons (`HeaderParts.tsx`). There is no Play or Shuffle button: a collection plays and shuffles from its ⋯ menu, which is a bottom sheet with a header and grouped list items.
+- One song row everywhere (`songListRows.tsx`): React Native only, 64 dp (56 dp numbered without a credit), a filled heart when liked, `PlayingBars` on the playing row, a ripple, long-press for the menu, and Android swipes: towards the end plays next, towards the start adds to the queue, or removes the song from a playlist you can edit.
+- A playlist being reordered draws every row with a remove button and a drag handle (`ReorderRows.tsx`); a held row follows the finger on the UI thread and scrolls the list near its edges.
+- Track options, credits, track info, add to playlist and name playlist are Compose bottom sheets (`TrackSheets.tsx`), routed as transparent modals so they open above Now Playing too.
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through. Predictive back is on (`android.predictiveBackGestureEnabled`).
 
