@@ -95,6 +95,7 @@ For transfer failures, run the demo stack's `second-device.mjs` with `--serve` o
 | `reject` | A Receiver Rejects |
 | `stall` | B Receiver Stalls |
 | `disconnect` | C Receiver Quits |
+| `slow` | D Receiver Slow (ready after `SQUIRMY_HANDOFF_SLOW_MS`, 6000 by default; the song-end test waits for a song's last seconds) |
 
 Run `HandoffUITests` with `TEST_RUNNER_SQUIRMY_HANDOFF=1` and `TEST_RUNNER_SQUIRMY_DEVICE` set to the playing TV.
 To check the source engine in addition to the confirmed session clock, run the TV with

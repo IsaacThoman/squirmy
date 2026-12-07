@@ -16,7 +16,9 @@ struct DevicesView: View {
     let devices = targets(excluding: activeId ?? app.deviceId)
     ScrollViewReader { scroll in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: ScreenSize.isCompact ? 4 : 6) {
+        // Not lazy: a handful of rows, and "Connecting…" with its Cancel, inserted at the top while
+        // the page is scrolled down to the receiver, is laid out at once rather than as it scrolls in.
+        VStack(alignment: .leading, spacing: ScreenSize.isCompact ? 4 : 6) {
           if let moving {
             VStack(alignment: .leading, spacing: 4) {
               Label(moving.needsWaking ? "Opening \(moving.name)…" : "Connecting to \(moving.name)…", systemImage: "arrow.trianglehead.swap")

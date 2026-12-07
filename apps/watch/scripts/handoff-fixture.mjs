@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const mode = process.env.SQUIRMY_HANDOFF_FIXTURE;
-if (!['reject', 'stall', 'disconnect', 'source'].includes(mode)) throw new Error('Set SQUIRMY_HANDOFF_FIXTURE to reject, stall, disconnect or source.');
+if (!['reject', 'stall', 'slow', 'disconnect', 'source'].includes(mode)) throw new Error('Set SQUIRMY_HANDOFF_FIXTURE to reject, stall, slow, disconnect or source.');
+/** How long the `slow` receiver takes to get each song ready. */
+const slowMs = Number(process.env.SQUIRMY_HANDOFF_SLOW_MS ?? 6000);
 const trace = process.env.SQUIRMY_HANDOFF_TRACE;
 const drop = process.env.SQUIRMY_HANDOFF_DROP_FILE;
 if (mode === 'source' && !trace) throw new Error('Set SQUIRMY_HANDOFF_TRACE to a file for the source engine sample.');
@@ -36,4 +38,6 @@ FakeEngine.prototype.load = function (request) {
   this.holdLoads = true;
   load.call(this, request);
   if (mode === 'reject') this.fail('Test receiver refused playback');
+  // Ready after a while, unless something else was loaded meanwhile (a handoff that followed the song).
+  if (mode === 'slow') setTimeout(() => { if (this.loaded?.entryId === request.entryId) this.ready(); }, slowMs).unref();
 };
