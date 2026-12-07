@@ -8,6 +8,7 @@ import type {
   ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
@@ -39,6 +40,7 @@ import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
+import { libraryStoreOf } from './library-store/registry';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
@@ -50,6 +52,7 @@ export type { QueueEntry };
 type Runtime = {
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
   updateStreamQuality: () => void;
+  markPlayed: (context: PlaybackContext | null | undefined) => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
   /** The engine has the equalizer. */
@@ -98,6 +101,7 @@ const AvailabilityContext = createContext<{ readonly current: Availability | nul
  */
 export function PlaybackProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
+  const queryClient = useQueryClient();
   const account = useAccountKey();
   const serverUrl = useServerUrl();
   const { socket, offline, setPlayingHere } = useRealtime();
@@ -481,8 +485,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       client.start();
       followPlaying();
       holdWhilePlaying();
-      setRuntime({ client, device, loading, seeks, updateStreamQuality, boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
-        crossfade: engine.crossfade === true });
+      setRuntime({
+        client, device, loading, seeks, updateStreamQuality,
+        markPlayed: context => libraryStoreOf(queryClient)?.markPlayed?.(context),
+        boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
+        crossfade: engine.crossfade === true,
+      });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
@@ -526,7 +534,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       teardown?.();
       setRuntime(null);
     };
-  }, [account, serverUrl, setPlayingHere, socket]);
+  }, [account, queryClient, serverUrl, setPlayingHere, socket]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
@@ -568,7 +576,11 @@ function createActions(
   canPlay: (track: TrackSummary) => boolean,
   viewerOf: () => Viewer | null | undefined,
 ) {
-  const send = (command: SessionCommand) => runtime?.client.dispatch(command);
+  const send = (command: SessionCommand) => {
+    const id = runtime?.client.dispatch(command);
+    if (id && (command.type === 'playTracks' || command.type === 'continueFrom')) runtime?.markPlayed(command.context);
+    return id;
+  };
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
   const keepBlocked = (track: TrackSummary) => {
     const viewer = viewerOf();
