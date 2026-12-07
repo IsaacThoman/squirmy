@@ -67,7 +67,7 @@ export function SettingsScreen() {
             {/* Only normalization has a target: with it off, songs play as they are. */}
             {settings.normalization !== 'off' && <SheetPickerRow label="Target Loudness" value={normalizationTarget(settings)} options={targetOptions}
               onChange={target => update({ normalizationTarget: target })} />}
-            <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'auto'} options={dolbyAtmosOptions}
+            <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
               onChange={dolbyAtmos => update({ dolbyAtmos })} />
             {/* The device's own, so it changes at once and needs no account settings. */}
             {equalizerAvailable && <SheetPickerRow label="Equalizer" value={equalizer.preset} options={equalizerOptions}

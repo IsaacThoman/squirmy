@@ -42,11 +42,11 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
 ];
 
 export const dolbyAtmosOptions: readonly { value: DolbyAtmosMode; label: string }[] = [
-  { value: 'auto', label: 'Automatic' },
   { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Automatic' },
 ];
 
-export const dolbyAtmosNote = 'Play Dolby Atmos when available on devices that support it natively.';
+export const dolbyAtmosNote = 'Prefer Dolby Atmos over stereo by default on devices that support it natively. You can still choose Dolby Atmos on any album.';
 
 /**
  * What turning songs up comes to: `boosts` when the engine playing can (the native one, which
