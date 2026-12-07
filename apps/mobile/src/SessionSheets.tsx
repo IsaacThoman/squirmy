@@ -3,6 +3,7 @@ import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type T
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Platform } from 'react-native';
 import { useAccount } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { usePlaylistActions, useTrack } from './data/library';
@@ -88,9 +89,12 @@ export function DeviceSheet() {
     );
   }
 
+  // Android writes this phone in sentence case inside a phrase ("Volume on this phone"), where
+  // its row's name is "This phone"; iOS keeps the name.
+  const outputPhrase = Platform.OS === 'android' && output.isThisDevice ? `this ${deviceNoun()}` : output.name;
   return (
     <Sheet title="Playback device">
-      <TrackSummary track={track} subtitle={session.activeDeviceId ? whereItPlays(output, session.playing ? 'Playing' : 'Paused') : undefined} />
+      <TrackSummary track={track} subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
       <SheetRows>
         {devices.map(device => (
           <SheetRow key={device.id} title={device.name} icon={device.icon} subtitle={device.subtitle}
@@ -106,7 +110,7 @@ export function DeviceSheet() {
       {/* A device that went away has no volume to set until it is back. */}
       {session.activeDeviceId && !output.reconnecting && (output.isThisDevice && SystemVolumeSlider
         ? <SheetSystemVolume label={`Volume on ${output.name}`} />
-        : <SheetSlider label={`Volume on ${output.name}`} value={shownVolume} onChange={setVolume} />)}
+        : <SheetSlider label={`Volume on ${outputPhrase}`} value={shownVolume} onChange={setVolume} />)}
       {output.isThisDevice && !output.reconnecting && <RouteRow />}
       {canJam && <SheetRows>
         <SheetRow title={jam ? 'Listening together' : 'Listen together'} icon="person.2.fill"
