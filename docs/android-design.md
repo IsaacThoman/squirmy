@@ -28,6 +28,8 @@ There are no snackbars or toasts (`noToasts.test.mjs`).
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through. Predictive back is on (`android.predictiveBackGestureEnabled`).
 
+Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips.
+
 ## Now Playing
 
 Android's Now Playing is `src/Player.tsx` (iOS keeps `src/Player.ios.tsx`). It is rendered inside the tab shell rather than at the root, so sheets pushed from it (the song menu, the device picker) present above it. The page takes the cover's scheme through `ContentScheme`; the play button (`player/PlayPauseButton.tsx`) morphs between a circle while paused and a rounded square while playing; Sleep timer and Playback speed are bottom sheets from the top bar (`player/PlaybackSheets.tsx`).
