@@ -52,7 +52,8 @@ export const ListItem = memo(function ListItem({
   disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint, style, segment, testID,
 }: ListItemProps) {
   const colors = useM3Colors();
-  const lines = overline || (supporting && supportingLines !== 1) ? 3 : supporting ? 2 : 1;
+  // Wrapping freely (0), it starts at two lines' height and grows with its text.
+  const lines = overline || (supporting && supportingLines >= 2) ? 3 : supporting ? 2 : 1;
   const minHeight = lines === 3 ? list.height.three : lines === 2 ? list.height.two : list.height.one;
   const faded = disabled ? state.disabledContent : 1;
   const container = selected ? colors.secondaryContainer : segment ? colors.surfaceContainer : undefined;

@@ -33,7 +33,7 @@ const material: Record<string, AndroidSymbol> = {
   'wifi': 'wifi', 'wifi.exclamationmark': 'wifi_off', 'antenna.radiowaves.left.and.right': 'signal_cellular_alt',
   'arrow.down.circle': 'download', 'arrow.down.circle.fill': 'download_done', 'arrow.down.circle.dotted': 'downloading',
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'exclamationmark.circle.fill': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
-  'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download',
+  'internaldrive': 'storage', 'e.square.fill': 'explicit', 'icloud.and.arrow.down': 'cloud_download', 'icloud.and.arrow.up': 'cloud_upload',
   'airplay.audio': 'cast_connected', 'appletv': 'tv', 'appletv.fill': 'tv',
   // Where this phone's own sound goes (player/audioRoute).
   'airpods': 'earbuds', 'airpods.gen3': 'earbuds', 'airpods.gen4': 'earbuds', 'airpods.pro': 'earbuds', 'airpodspro': 'earbuds',
