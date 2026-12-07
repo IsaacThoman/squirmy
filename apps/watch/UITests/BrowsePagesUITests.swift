@@ -37,6 +37,11 @@ final class BrowsePagesUITests: XCTestCase {
     XCTAssertTrue(first.label.contains("Pale"), "the result's label lost its title: \(first.label)")
     XCTAssertTrue(first.label.contains("Album") || first.label.contains("Song"), "the result does not say what it is: \(first.label)")
     let screen = results.frame.height
+    // At accessibility sizes a result is taller than a third of the screen: the first one is whole.
+    if environment["SQUIRMY_SHOTS_TEXT"]?.contains("Accessibility") == true {
+      XCTAssertTrue(first.isHittable && first.frame.maxY <= screen + 1, "the first result is not whole on the first screen (\(first.frame) in \(screen))")
+      return
+    }
     let third = results.buttons["topResult-2"]
     XCTAssertTrue(third.exists, "fewer than three top results")
     if screen >= 240 {
@@ -310,6 +315,13 @@ final class BrowsePagesUITests: XCTestCase {
     let title = app.staticTexts["contentTitle"]
     XCTAssertTrue(title.waitForExistence(timeout: 10), "the title is not shown in the content")
     XCTAssertEqual(title.label, "Widget gallery")
+    // Measured once the push has settled, not as the title slides in.
+    var last = title.frame
+    _ = waitUntil(5) {
+      let now = title.frame
+      defer { last = now }
+      return now == last && now.minX >= 0
+    }
     XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(title.frame), "the title runs off the screen: \(title.frame)")
   }
 

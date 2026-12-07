@@ -23,7 +23,8 @@ final class NowPlayingLayoutUITests: XCTestCase {
     let title = app.staticTexts["nowPlayingTitle"]
     XCTAssertTrue(waitUntil { title.exists && title.label != "Loading…" && seek.exists })
     pause(1)
-    XCTAssertGreaterThanOrEqual(seek.frame.width, app.frame.width * 0.45 - 1, "the cover is \(seek.frame.width) of \(app.frame.width)")
+    // Accessibility sizes give the two lines of text the room first.
+    XCTAssertGreaterThanOrEqual(seek.frame.width, app.frame.width * (largeText ? 0.38 : 0.45) - 1, "the cover is \(seek.frame.width) of \(app.frame.width)")
     XCTAssertFalse(seek.frame.intersects(title.frame), "the title runs over the cover")
     XCTAssertFalse(app.descendants(matching: .any)["playerStatus"].exists, "a device chip while the watch plays")
     let position = seek.value as? String ?? ""
@@ -56,7 +57,7 @@ final class NowPlayingLayoutUITests: XCTestCase {
     XCTAssertTrue(waitUntil(20) { !(more.exists && more.isHittable) }, "never rested")
     pause(1)
     XCTAssertFalse(app.buttons["playPause"].exists && app.buttons["playPause"].isHittable, "the transport stayed at rest")
-    XCTAssertGreaterThanOrEqual(seek.frame.width, app.frame.width * 0.6, "the resting cover is \(seek.frame.width) of \(app.frame.width)")
+    XCTAssertGreaterThanOrEqual(seek.frame.width, app.frame.width * (largeText ? 0.55 : 0.6), "the resting cover is \(seek.frame.width) of \(app.frame.width)")
     // Beside the clock, where the close button was.
     app.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.08)).tap()
     XCTAssertTrue(waitUntil(5) { more.exists && more.isHittable }, "a tap on the clock's band did not wake it")
@@ -149,6 +150,9 @@ final class NowPlayingLayoutUITests: XCTestCase {
   }
 
   // MARK: Helpers
+
+  /// Running at an accessibility text size (`TEST_RUNNER_SQUIRMY_SHOTS_TEXT`).
+  private var largeText: Bool { environment["SQUIRMY_SHOTS_TEXT"]?.contains("Accessibility") == true }
 
   /// Now Playing with Pale Fruit, an album in the demo library, playing on this watch.
   @MainActor private func playing(extra: [String: String] = [:]) throws -> XCUIApplication {
