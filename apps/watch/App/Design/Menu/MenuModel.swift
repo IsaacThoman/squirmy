@@ -58,7 +58,7 @@ struct MenuItem: Identifiable {
   var destructive = false
   /// Starts a new group, with space above it.
   var startsGroup = false
-  /// The title where one line has no room for it, with a line under it ("Remove", "From library").
+  /// The title where one line has no room for it, its rest on a line under it ("Remove", "from library").
   var short: (title: String, subtitle: String)?
   /// What VoiceOver calls it, when not its title.
   var spoken: String?
@@ -276,7 +276,7 @@ struct MenuBuilder {
   /// Save to library / Remove from library: Squirmy's one heart.
   private func heart(_ type: LikeEntityType, _ id: String, liked: Bool) -> MenuItem {
     MenuItem(id: "heart", title: liked ? "Remove from library" : "Save to library", symbol: liked ? "heart.slash" : "heart",
-      short: liked ? ("Remove", "From library") : ("Save", "To library"), action: .run {
+      short: liked ? ("Remove", "from library") : ("Save", "to library"), action: .run {
       if await app.setLiked(type, id, !liked) {
         app.notice = liked
           ? Notice("Removed from library", kind: .success, symbol: "heart.slash", short: "Removed")

@@ -305,7 +305,7 @@ struct MenuHeader: View {
 
 /**
  * One pill of a menu: its label on one line, else its short form with a line under it
- * ("Remove", "From library"), and wrapping only at accessibility sizes; the glyph in a narrow
+ * ("Remove", "from library"), and wrapping only at accessibility sizes; the glyph in a narrow
  * column at the trailing edge, which VoiceOver does not read.
  */
 struct MenuRow: View {
