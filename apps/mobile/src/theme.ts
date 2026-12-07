@@ -60,7 +60,7 @@ const base = {
   },
 } as const;
 
-type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
+export type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
 
 /** Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's `artworkText`). */
 const artwork = {
@@ -71,7 +71,14 @@ const artwork = {
 const palettes: Record<PaletteKey, Palette> = {
   dark: base.dark, light: base.light, darkArtwork: artwork.dark, lightArtwork: artwork.light,
 };
-type PaletteKey = 'dark' | 'light' | 'darkArtwork' | 'lightArtwork';
+export type PaletteKey = 'dark' | 'light' | 'darkArtwork' | 'lightArtwork';
+export type Palettes = Record<PaletteKey, Palette>;
+
+/**
+ * Android's Material palettes (`MaterialThemeProvider`, src/material): the wallpaper's scheme, or the
+ * brand's, or a cover's, in the keys below. iOS never provides one and keeps the palettes above.
+ */
+export const PaletteOverride = createContext<Palettes | null>(null);
 
 
 /**
@@ -97,15 +104,26 @@ function usePaletteKey(): PaletteKey {
 }
 
 export function useColors(): Palette {
-  return palettes[usePaletteKey()];
+  return (useContext(PaletteOverride) ?? palettes)[usePaletteKey()];
 }
 
 export function createThemedStyles<T>(create: (colors: Palette) => T) {
-  const styles: Record<PaletteKey, T> = {
-    light: create(palettes.light), dark: create(palettes.dark), lightArtwork: create(palettes.lightArtwork), darkArtwork: create(palettes.darkArtwork),
-  };
+  const make = (from: Palettes): Record<PaletteKey, T> => ({
+    light: create(from.light), dark: create(from.dark), lightArtwork: create(from.lightArtwork), darkArtwork: create(from.darkArtwork),
+  });
+  const styles = make(palettes);
+  // Android's palettes change with the wallpaper and over a cover; each set is styled once.
+  const overridden = new WeakMap<Palettes, Record<PaletteKey, T>>();
   return function useStyles() {
-    return styles[usePaletteKey()];
+    const override = useContext(PaletteOverride);
+    const key = usePaletteKey();
+    if (!override) return styles[key];
+    let made = overridden.get(override);
+    if (!made) {
+      made = make(override);
+      overridden.set(override, made);
+    }
+    return made[key];
   };
 }
 

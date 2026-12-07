@@ -13,6 +13,8 @@ import { LibraryStoreProvider } from '../src/library-store/LibraryStoreProvider'
 import { RealtimeProvider } from '../src/data/realtime';
 import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
+import { materialGalleryEnabled } from '../src/dev/gallery';
+import { MaterialThemeProvider } from '../src/material/MaterialTheme';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
 import { PlaybackProvider } from '../src/playback';
@@ -37,6 +39,10 @@ const BenchRunner: ComponentType | null = process.env.EXPO_PUBLIC_SQUIRMY_BENCH 
   : null;
 
 export default function RootLayout() {
+  return <MaterialThemeProvider><Root /></MaterialThemeProvider>;
+}
+
+function Root() {
   const appearance = useAppearance();
   const colors = useColors();
   const theme = appearance === 'dark' ? DarkTheme : DefaultTheme;
@@ -121,6 +127,10 @@ function Routes() {
         <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
+        </Stack.Protected>
+        <Stack.Protected guard={materialGalleryEnabled}>
+          <Stack.Screen name="dev/material" />
+          <Stack.Screen name="dev/material-bench" />
         </Stack.Protected>
       </Stack.Protected>
     </Stack>
