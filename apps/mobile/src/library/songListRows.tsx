@@ -38,6 +38,8 @@ import { continueAction, useTrackActionRunner, type TrackAction } from './trackA
 export const rowHeight = 64;
 const numberedHeight = 56;
 const coverSize = 48;
+/** The size a row draws its cover at, which covers are fetched ahead at. */
+export const rowCoverSize = coverSize;
 /** How far a swipe goes before letting go runs its action. */
 const swipeThreshold = 0.28;
 
@@ -114,7 +116,9 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
           : <Text style={[styles.numberText, { color: playable ? colors.onSurfaceVariant : palette.fadedCredit }]}>{number}</Text>}
     </View>
     : <View style={[styles.cover, !playable && styles.faded]}>
-      <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small} />
+      {/* Until the cover decodes, its own colour stands in (no decode at all), so a fast fling shows tonal squares, not blanks. */}
+      <Cover artwork={track.album?.artwork} size={coverSize} radius={shape.small}
+        style={{ backgroundColor: track.album?.artwork?.color ?? colors.surfaceContainerHighest }} />
       {/* The song playing: the bars over its cover, on a scrim of the cover's own surface. */}
       {current && <View style={[styles.coverScrim, { backgroundColor: withAlpha(colors.scrim, 0.45) }]}>
         {loading !== 'none' ? <LoadingIndicator size={32} accessibilityLabel={STILL_LOADING_LABEL} />
@@ -131,7 +135,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       else if (name === 'end') end?.run();
       else if (name === 'menu') onMenu();
     }}
-    style={[styles.row, { minHeight: numbered && !credit ? numberedHeight : rowHeight, backgroundColor: colors.surface }]}>
+    style={[styles.row, { minHeight: numbered && !credit ? numberedHeight : rowHeight }]}>
     {leading}
     <View style={styles.text}>
       <View style={styles.titleLine}>
@@ -207,7 +211,9 @@ function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: 
       x.value = withSpring(0, motion.spatial.default);
     },
   });
-  const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
+  // The row is see-through over its page (a cover's colours); while it moves it is solid, over the track.
+  const surface = colors.surfaceContainerLow;
+  const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }], backgroundColor: x.value === 0 ? 'transparent' : surface }));
   const track = useAnimatedStyle(() => ({ opacity: x.value === 0 ? 0 : 1 }));
   return <View style={styles.swipe}>
     <Animated.View style={[StyleSheet.absoluteFill, track]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
