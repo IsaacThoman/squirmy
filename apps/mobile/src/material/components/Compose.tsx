@@ -1,5 +1,6 @@
 import {
   AlertDialog,
+  Box,
   CircularProgressIndicator,
   CircularWavyProgressIndicator,
   Column,
@@ -20,7 +21,7 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { clip, defaultMinSize, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, type ReactNode, type Ref } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { haptics } from '../haptics';
@@ -37,6 +38,28 @@ export function M3Host({ children, ...props }: Omit<HostProps, 'colorScheme' | '
   const { colors, dark } = useM3Scheme();
   const overrides = useMemo(() => ({ ...colors }) as HostProps['colorOverrides'], [colors]);
   return <Host {...props} colorScheme={dark ? 'dark' : 'light'} colorOverrides={overrides}>{children}</Host>;
+}
+
+export type MaterialShapeName = keyof typeof Shapes.Material;
+
+/**
+ * One of Expressive's `MaterialShapes` (a cookie, a clover, a burst…) filled with `color`, with
+ * React Native children centred on it: a hero's brand mark, an empty state's icon. Decoration,
+ * so a single one on a screen, never per row.
+ */
+export function MaterialShape({ name, size, color, children, style }: {
+  name: MaterialShapeName;
+  size: number;
+  color: string;
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return <View style={[styles.shape, { width: size, height: size }, style]}>
+    <M3Host style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Box modifiers={[sized(size, size), clip(Shapes.Material[name]), background(color)]} />
+    </M3Host>
+    {children}
+  </View>;
 }
 
 /**
@@ -287,6 +310,7 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
 }
 
 const styles = StyleSheet.create({
+  shape: { alignItems: 'center', justifyContent: 'center' },
   fill: { flex: 1 },
   zero: { position: 'absolute', width: 0, height: 0 },
   switch: { width: 52, height: 32 },

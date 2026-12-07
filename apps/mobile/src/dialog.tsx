@@ -1,10 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import { type AlertButtonSpec, type AlertOptionsSpec, dialogButtons, sentenceCase } from './dialogButtons';
 import { Dialog, type DialogAction } from './material';
 
-/** A button of `showAlert`, as `Alert.alert` takes them. */
-export type AlertButtonSpec = { text?: string; style?: 'default' | 'cancel' | 'destructive'; onPress?: () => void };
-/** `cancelable`: back and a tap outside close it even without a Cancel button. `onDismiss` runs when they do. */
-export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void };
+export type { AlertButtonSpec, AlertOptionsSpec } from './dialogButtons';
 
 type Pending = { id: number; title: string; message?: string; buttons: AlertButtonSpec[]; options?: AlertOptionsSpec };
 
@@ -31,7 +29,7 @@ const head = () => queue[0] ?? null;
  * the system alert (dialog.ios.tsx). `DialogHost`, in the root layout, draws it.
  */
 export function showAlert(title: string, message?: string, buttons?: AlertButtonSpec[], options?: AlertOptionsSpec): void {
-  queue = [...queue, { id: nextId++, title, message, buttons: buttons?.length ? buttons : [{ text: 'OK' }], options }];
+  queue = [...queue, { id: nextId++, title, message, buttons: buttons ?? [], options }];
   emit();
 }
 
@@ -47,19 +45,12 @@ function close(id: number, then?: () => void) {
 export function DialogHost() {
   const pending = useSyncExternalStore(subscribe, head, head);
   if (!pending) return null;
-  const { id, title, message, buttons, options } = pending;
+  const { id, title, message } = pending;
+  const layout = dialogButtons(pending.buttons, pending.options);
   const action = (button: AlertButtonSpec): DialogAction => ({
-    label: button.text ?? 'OK', destructive: button.style === 'destructive', onPress: () => close(id, button.onPress),
+    label: sentenceCase(button.text ?? 'OK'), destructive: button.style === 'destructive', onPress: () => close(id, button.onPress),
   });
-  const cancel = buttons.find(button => button.style === 'cancel');
-  const others = buttons.filter(button => button !== cancel);
-  // The last button is the one Android puts at the end: the action the dialog is about.
-  const confirm = others.at(-1) ?? cancel!;
-  const middle = others.slice(0, -1);
-  // Back answers Cancel; a lone button (an OK) is answered by closing too.
-  const dismissible = Boolean(cancel) || buttons.length === 1 || options?.cancelable === true;
-  const dismiss = () => close(id, cancel?.onPress ?? (buttons.length === 1 ? buttons[0].onPress : options?.onDismiss));
-  return <Dialog key={id} visible title={title} text={message} confirm={action(confirm)}
-    dismiss={cancel && cancel !== confirm ? action(cancel) : undefined} actions={middle.map(action)}
-    dismissible={dismissible} onDismiss={dismiss} />;
+  return <Dialog key={id} visible title={title} text={message} confirm={action(layout.confirm)}
+    dismiss={layout.dismiss && action(layout.dismiss)} actions={layout.middle.map(action)}
+    dismissible={layout.dismissible} onDismiss={() => close(id, layout.onDismiss)} />;
 }

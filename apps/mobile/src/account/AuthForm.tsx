@@ -1,10 +1,9 @@
-import { useImperativeHandle, useRef, type ComponentRef, type ReactNode, type Ref } from 'react';
-import {
-  ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps,
-} from 'react-native';
+import { createContext, useContext, type ComponentRef, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { ScrollView, StyleSheet, View, type TextInputProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../BrandMark';
-import { createThemedStyles, radii, useColors } from '../theme';
+import { sentenceCase } from '../dialogButtons';
+import { Button, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
 import { Icon } from '../ui';
 import type { Server } from './server';
 import { displayAddress, serverVersion } from './address';
@@ -13,8 +12,8 @@ export type FieldKind = 'url' | 'username' | 'password' | 'newPassword' | 'code'
 /** `clear` empties the field without rebuilding it: iOS offers to save a password whose filled field disappears. */
 export type FieldHandle = { focus: () => void; clear: () => void };
 
-/** Every page before the app opens under the mascot. */
-export type AuthPageProps = { title: string; message: string; children: ReactNode };
+/** Every page before the app opens under the mascot. `destructive` (deleting the account) shows a warning instead, on Android. */
+export type AuthPageProps = { title: string; message: string; destructive?: boolean; children: ReactNode };
 export type AuthSectionProps = { footer?: string | null; tone?: 'error' | 'note'; children: ReactNode };
 export type AuthFieldProps = {
   kind: FieldKind;
@@ -33,112 +32,119 @@ export type AuthNoteProps = { text: string };
 export type AuthServerProps = { server: Server; onChange: () => void };
 
 const inputProps: Record<FieldKind, TextInputProps> = {
-  url: { keyboardType: 'url', textContentType: 'URL', autoComplete: 'url', returnKeyType: 'go' },
-  username: { textContentType: 'username', autoComplete: 'username', returnKeyType: 'next' },
-  password: { textContentType: 'password', autoComplete: 'current-password', secureTextEntry: true, returnKeyType: 'go' },
-  newPassword: { textContentType: 'newPassword', autoComplete: 'new-password', secureTextEntry: true, returnKeyType: 'go' },
-  code: { textContentType: 'oneTimeCode', autoComplete: 'one-time-code', returnKeyType: 'next' },
+  url: { keyboardType: 'url', autoComplete: 'url', returnKeyType: 'go' },
+  username: { autoComplete: 'username', returnKeyType: 'next' },
+  password: { autoComplete: 'current-password', returnKeyType: 'go' },
+  newPassword: { autoComplete: 'new-password', returnKeyType: 'go' },
+  code: { autoComplete: 'one-time-code', returnKeyType: 'next' },
 };
 
-export function AuthPage({ title, message, children }: AuthPageProps) {
-  const styles = useStyles();
+/** A section's error state, which its fields draw in `error` as its footer explains. */
+const SectionTone = createContext(false);
+
+/**
+ * Material 3 Expressive onboarding: the mascot on a nine-sided cookie in `primaryContainer` (a
+ * warning on `errorContainer` for deleting the account), an emphasized headline, then the section's fields, buttons and links. It scrolls clear of the
+ * keyboard, which a drag puts away.
+ */
+export function AuthPage({ title, message, destructive, children }: AuthPageProps) {
+  const colors = useM3Colors();
   const { top, bottom } = useSafeAreaInsets();
-  return <KeyboardAvoidingView behavior="padding" style={styles.page}>
-    <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-      contentContainerStyle={[styles.content, { paddingTop: top + 48, paddingBottom: bottom + 24 }]}>
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const keyboard = useKeyboardInset(scroll);
+  return <View style={[styles.page, { backgroundColor: colors.surface, paddingBottom: keyboard }]}>
+    <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      contentContainerStyle={[styles.content, { paddingTop: top + 40, paddingBottom: bottom + 24 }]}>
       <View style={styles.header}>
-        <View style={styles.mark}><BrandMark size={84} /></View>
-        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-        <Text style={styles.message}>{message}</Text>
+        <MaterialShape name="Cookie9Sided" size={136} color={destructive ? colors.errorContainer : colors.primaryContainer} style={styles.mark}>
+          {destructive ? <Icon name="exclamationmark.triangle" size={56} color={colors.onErrorContainer} /> : <BrandMark size={84} />}
+        </MaterialShape>
+        <Text variant="headlineLargeEmphasized" color={colors.onSurface} accessibilityRole="header" style={styles.center}>{sentenceCase(title)}</Text>
+        <Text variant="bodyLarge" color={colors.onSurfaceVariant} style={styles.center}>{message}</Text>
       </View>
       {children}
     </ScrollView>
-  </KeyboardAvoidingView>;
-}
-
-export function AuthSection({ footer, tone, children }: AuthSectionProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <View style={styles.section}>
-    <View style={styles.group}>{children}</View>
-    {footer ? <Text style={[styles.footer, tone === 'error' && { color: colors.danger }]}>{footer}</Text> : null}
   </View>;
 }
 
+/** Fields (or links) with the line under them, as a text field's supporting text: a hint, or what is wrong. */
+export function AuthSection({ footer, tone, children }: AuthSectionProps) {
+  const colors = useM3Colors();
+  const error = tone === 'error' && Boolean(footer);
+  return <SectionTone.Provider value={error}>
+    <View style={styles.section}>
+      {children}
+      {footer ? <Text variant="bodySmall" color={error ? colors.error : colors.onSurfaceVariant} style={styles.footer}
+        accessibilityLiveRegion={error ? 'polite' : 'none'}>{footer}</Text> : null}
+    </View>
+  </SectionTone.Provider>;
+}
+
+/** An outlined text field, its label the placeholder. A password has a show/hide button. */
 export function AuthField({ kind, placeholder, value, onChange, onSubmit, autoFocus, ref }: AuthFieldProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
-  useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), clear: () => input.current?.clear() }), []);
-  return <TextInput ref={input} value={value} onChangeText={onChange} onSubmitEditing={onSubmit} placeholder={placeholder}
-    accessibilityLabel={placeholder} placeholderTextColor={colors.quiet} autoFocus={autoFocus} autoCapitalize="none"
-    autoCorrect={false} submitBehavior={kind === 'username' || kind === 'code' ? 'submit' : 'blurAndSubmit'}
-    style={styles.input} {...inputProps[kind]} />;
+  const colors = useM3Colors();
+  const error = useContext(SectionTone);
+  const field = useRef<TextFieldHandle>(null);
+  const secret = kind === 'password' || kind === 'newPassword';
+  const [shown, setShown] = useState(false);
+  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), clear: () => field.current?.clear() }), []);
+  return <TextField ref={field} label={placeholder} value={value} onChangeText={onChange} onSubmitEditing={onSubmit}
+    autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} error={error} background={colors.surface}
+    secureTextEntry={secret && !shown}
+    submitBehavior={kind === 'username' || kind === 'code' ? 'submit' : 'blurAndSubmit'}
+    trailing={secret ? {
+      icon: shown ? 'eye.slash' : 'eye', accessibilityLabel: shown ? 'Hide password' : 'Show password',
+      selected: shown, onPress: () => setShown(now => !now),
+    } : undefined}
+    {...inputProps[kind]} />;
 }
 
+/** The page's one main action: a medium filled button across the page, its spinner showing while it works. */
 export function AuthSubmit({ title, busyTitle, busy, disabled, destructive, onPress }: AuthSubmitProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={disabled || busy}
-    onPress={onPress} style={({ pressed }) => [styles.submit, destructive && { backgroundColor: colors.danger }, disabled && !busy && styles.disabled, pressed && styles.pressed]}>
-    {busy && <ActivityIndicator size="small" color={colors.onAccent} />}
-    <Text style={styles.submitTitle}>{busy ? busyTitle ?? title : title}</Text>
-  </Pressable>;
+  return <Button label={sentenceCase(busy ? busyTitle ?? title : title)} size="m" fill busy={busy} disabled={disabled} destructive={destructive}
+    onPress={onPress} style={styles.submit} />;
 }
 
+/** A way off the page's main path: a text button, centred. */
 export function AuthLink({ title, icon, destructive, onPress }: AuthLinkProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  const color = destructive ? colors.danger : colors.accent;
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
-    {icon && <Icon name={icon} size={17} color={color} />}
-    <Text style={[styles.linkTitle, { color }]}>{title}</Text>
-  </Pressable>;
+  return <Button label={sentenceCase(title)} icon={icon} variant="text" destructive={destructive} onPress={onPress} style={styles.link} />;
 }
 
 export function AuthNote({ text }: AuthNoteProps) {
-  const styles = useStyles();
-  return <Text style={styles.note}>{text}</Text>;
-}
-
-export function AuthServer({ server, onChange }: AuthServerProps) {
-  const colors = useColors();
-  const styles = useStyles();
-  return <View style={styles.server}>
-    <View style={styles.serverIcon}><Icon name="server.rack" size={19} color={colors.accent} /></View>
-    <View style={styles.flex}>
-      <Text numberOfLines={1} style={styles.serverName}>{server.name}</Text>
-      <Text numberOfLines={1} ellipsizeMode="middle" style={styles.serverDetail}>{displayAddress(server.url)}</Text>
-      <Text numberOfLines={1} style={styles.serverDetail}>{serverVersion(server.version)}</Text>
-    </View>
-    <Pressable accessibilityRole="button" accessibilityLabel="Change server" onPress={onChange} hitSlop={8}
-      style={({ pressed }) => pressed && styles.pressed}>
-      <Text style={styles.linkTitle}>Change</Text>
-    </Pressable>
+  const colors = useM3Colors();
+  return <View style={[styles.note, { backgroundColor: colors.surfaceContainer }]}>
+    <Text variant="bodyLarge" color={colors.onSurface}>{text}</Text>
   </View>;
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  page: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: 22, gap: 22 },
-  header: { alignItems: 'center', gap: 8, marginBottom: 6 },
-  mark: { marginBottom: 4 },
-  title: { color: colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -1.1, textAlign: 'center' },
-  message: { color: colors.muted, fontSize: 15, lineHeight: 21, textAlign: 'center' },
-  section: { gap: 7 },
-  group: { borderRadius: radii.card, backgroundColor: colors.surface, overflow: 'hidden' },
-  footer: { color: colors.muted, fontSize: 13, lineHeight: 18, paddingHorizontal: 14 },
-  input: { color: colors.text, fontSize: 16, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.stroke },
-  submit: { height: 50, borderRadius: 25, backgroundColor: colors.accent, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
-  submitTitle: { color: colors.onAccent, fontSize: 16, fontWeight: '700' },
-  disabled: { opacity: 0.45 },
-  pressed: { opacity: 0.72 },
-  link: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  linkTitle: { color: colors.accent, fontSize: 15, fontWeight: '600' },
-  note: { color: colors.text, fontSize: 15, lineHeight: 21, padding: 14 },
-  server: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
-  serverIcon: { width: 36, height: 36, borderRadius: 8, backgroundColor: colors.selection, alignItems: 'center', justifyContent: 'center' },
-  flex: { flex: 1, gap: 2 },
-  serverName: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  serverDetail: { color: colors.muted, fontSize: 13 },
-}));
+/** The server being signed in to, with its address and version, and the way to another one. */
+export function AuthServer({ server, onChange }: AuthServerProps) {
+  const colors = useM3Colors();
+  return <View style={[styles.server, { backgroundColor: colors.surfaceContainerHigh }]}>
+    <View style={[styles.serverIcon, { backgroundColor: colors.secondaryContainer }]}>
+      <Icon name="server.rack" size={24} color={colors.onSecondaryContainer} />
+    </View>
+    <View style={styles.flex} accessible accessibilityLabel={`${server.name}, ${displayAddress(server.url)}, ${serverVersion(server.version)}`}>
+      <Text variant="titleMedium" color={colors.onSurface} numberOfLines={1}>{server.name}</Text>
+      <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1} ellipsizeMode="middle">{displayAddress(server.url)}</Text>
+      <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1}>{serverVersion(server.version)}</Text>
+    </View>
+    <Button label="Change" variant="text" accessibilityLabel="Change server" onPress={onChange} />
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  content: { flexGrow: 1, paddingHorizontal: 24, gap: 20, width: '100%', maxWidth: 560, alignSelf: 'center' },
+  header: { alignItems: 'center', gap: 12, marginBottom: 8 },
+  mark: { marginBottom: 8 },
+  center: { textAlign: 'center' },
+  section: { gap: 12 },
+  footer: { paddingHorizontal: 16, marginTop: -8 },
+  submit: { marginTop: 4 },
+  link: { alignSelf: 'center' },
+  note: { borderRadius: 16, padding: 16 },
+  server: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 12, paddingLeft: 16, paddingRight: 8, borderRadius: 24 },
+  serverIcon: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  flex: { flex: 1 },
+});

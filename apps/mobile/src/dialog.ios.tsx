@@ -1,5 +1,7 @@
 import { Alert } from 'react-native';
-import type { AlertButtonSpec, AlertOptionsSpec } from './dialog';
+import type { AlertButtonSpec, AlertOptionsSpec } from './dialogButtons';
+
+export type { AlertButtonSpec, AlertOptionsSpec } from './dialogButtons';
 
 /** iOS keeps the system alert, as it always has. */
 export function showAlert(title: string, message?: string, buttons?: AlertButtonSpec[], options?: AlertOptionsSpec): void {
