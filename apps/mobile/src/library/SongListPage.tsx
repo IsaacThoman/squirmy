@@ -1,12 +1,14 @@
 import type { Href } from 'expo-router';
 import { useCallback, type ReactElement } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedRef, useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nearListEnd, type SongRowItem } from './rows';
-import { CollectionRail, SectionTitle, type Collection } from './shared';
+import { gutter, SectionHeader } from '../material';
+import { CollectionRail, type Collection } from './shared';
 import { SongList, type SongListProps } from './SongList';
 import { useSongListItems } from './songListRows';
+import { ReorderRows, useListContentHeight } from './ReorderRows';
 
 /** A section of a page's songs: its rows, and what is drawn above them (a disc's heading). */
 export type SongPageSection = {
@@ -70,7 +72,7 @@ export function SongListPage({ sections, header, footer, rails, after, bottomIns
   const tail: ReactElement | false = footer || hasRails || after ? <>
     {footer || null}
     {rails?.map(rail => <View key={rail.id} style={styles.section}>
-      <SectionTitle title={rail.title} onPress={rail.onSeeAll} />
+      <SectionHeader title={rail.title} actionLabel={rail.onSeeAll ? 'See all' : undefined} onAction={rail.onSeeAll} style={styles.heading} />
       <CollectionRail items={rail.items} />
     </View>)}
     {after || null}
@@ -93,6 +95,7 @@ export function SongListPage({ sections, header, footer, rails, after, bottomIns
 
 const styles = StyleSheet.create({
   section: { marginTop: 28 },
+  heading: { paddingHorizontal: gutter },
 });
 
 /** Rows drawn per batch as a long list scrolls, and how many screens of them are kept. */
@@ -107,14 +110,26 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   const items = useSongListItems(songs);
   const renderRow = items.renderItem;
   const renderItem = useCallback((info: { item: SongRowItem }) => <View style={{ marginHorizontal: inset }}>{renderRow(info)}</View>, [inset, renderRow]);
+  const list = useAnimatedRef<Animated.FlatList<SongRowItem>>();
+  const { content, onContentSizeChange } = useListContentHeight();
+  const editing = Boolean(songs.playlist?.editing);
   const onScroll = useAnimatedScrollHandler(event => {
     scrollOffset.value = event.contentOffset.y;
-    if (onEndReached && nearListEnd(event.contentOffset.y, event.layoutMeasurement.height, event.contentSize.height)) scheduleOnRN(onEndReached);
+    if (!editing && onEndReached && nearListEnd(event.contentOffset.y, event.layoutMeasurement.height, event.contentSize.height)) scheduleOnRN(onEndReached);
   });
+  // A playlist being reordered draws every row at once, with a handle to drag and a button to
+  // remove, as the footer of this same list: the header stays put and so does the scroll position.
+  const tail = editing
+    ? <><ReorderRows songs={songs} list={list} scrollOffset={scrollOffset} content={content} bottomInset={bottomInset} />{footer || null}</>
+    : footer || undefined;
   // The native stack finds its content scroll view through the page's first child.
-  return <Animated.FlatList data={items.data} renderItem={renderItem} keyExtractor={items.keyExtractor}
-    ListHeaderComponent={header} ListFooterComponent={footer || undefined}
+  // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
+  // responder would, and that cancels the row's drag).
+  return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noRows : items.data} renderItem={renderItem}
+    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;
 }
+
+const noRows: SongRowItem[] = [];
