@@ -12,6 +12,9 @@ struct DetailPager<Hero: View, Content: View>: View {
   @ViewBuilder var hero: () -> Hero
   @ViewBuilder var content: () -> Content
   @State private var page = DetailPagerHooks.initialPage
+  @State private var id = UUID()
+  @Environment(Navigator.self) private var navigator
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     TabView(selection: $page) {
@@ -24,6 +27,15 @@ struct DetailPager<Hero: View, Content: View>: View {
     }
     .tabViewStyle(.verticalPage)
     .sensoryFeedback(.selection, trigger: page)
+    // The cover page makes room for a toast itself; the songs page takes the layer's scrim.
+    .onAppear { showsCover(page == 0) }
+    .onChange(of: page) { _, page in showsCover(page == 0) }
+    .onDisappear { showsCover(false) }
+  }
+
+  private func showsCover(_ shows: Bool) {
+    // Stacked at the largest text sizes, its title can lie under a tall toast: the scrim stays.
+    if shows && typeSize < .xxxLarge { navigator.coverPages.insert(id) } else { navigator.coverPages.remove(id) }
   }
 }
 
@@ -113,7 +125,8 @@ struct HeroPage<Art: View>: View {
     GeometryReader { outer in
       let top = outer.safeAreaInsets.top
       GeometryReader { proxy in
-        let metrics = Metrics(size: proxy.size, top: top, round: round)
+        // A toast taller than the bottom row (one with a button) moves the art up to make room.
+        let metrics = Metrics(size: proxy.size, top: top, round: round, toast: toastInset)
         ZStack(alignment: .top) {
           art()
             .frame(width: metrics.art, height: metrics.art)
@@ -130,6 +143,7 @@ struct HeroPage<Art: View>: View {
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(width: proxy.size.width, height: proxy.size.height)
+        .animation(Motion.arrive(reduceMotion), value: metrics.art)
       }
       .ignoresSafeArea()
     }
@@ -222,20 +236,21 @@ struct HeroPage<Art: View>: View {
   }
 
   /// Where things go on this watch's screen, from Apple's album and artist pages.
-  private struct Metrics {
+  private struct Metrics: Equatable {
     var art: CGFloat
     var artTop: CGFloat
     var button: CGFloat
     var side: CGFloat
     var bottom: CGFloat
 
-    init(size: CGSize, top: CGFloat, round: Bool) {
+    init(size: CGSize, top: CGFloat, round: Bool, toast: CGFloat = 0) {
       let compact = size.width < 180
       button = compact ? 32 : 36
       // The screen's corners are round: the buttons sit in from them.
       side = compact ? 8 : 10
       bottom = compact ? 5 : 7
-      let rowTop = size.height - bottom - button
+      // A toast takes the bottom row's place; one taller than the row pushes the art up, clear of it.
+      let rowTop = size.height - bottom - max(button, toast > 0 ? toast + 4 : 0)
       if round {
         // The portrait fills the screen; the bottom buttons overlap its lower edge.
         art = min(size.width * 0.9, size.height - top * 0.7 - bottom - button * 0.55)
@@ -300,7 +315,7 @@ private struct HeroSubtitle: View {
         DownloadGlyph(state: DownloadState(progress), color: tint, size: 10)
         Text(DownloadStatusLine.short(progress, pause: app.downloads.pausedReason))
           .font(font.weight(.semibold))
-          .foregroundStyle(progress.state == .failed ? Theme.danger : Theme.accent)
+          .foregroundStyle(progress.state == .failed ? Theme.danger : tint)
           .lineLimit(1)
           .minimumScaleFactor(0.85)
       }

@@ -56,6 +56,8 @@ struct QueueView: View {
     }
     .listStyle(.plain)
     .environment(\.defaultMinListRowHeight, 10)
+    // Scrolled, rows and headings fade away under the clock rather than read beneath the X and History.
+    .modifier(BarFadeMask())
     .animation(Motion.snappy(reduceMotion), value: queue.manual.map(\.id))
     .animation(Motion.snappy(reduceMotion), value: session.current?.id)
     .toolbar {
@@ -331,19 +333,21 @@ private struct QueueToggle: View {
 }
 
 /// A heading over a part of the queue: its name, a line under it, and Clear where it applies.
+/// Its glyph and Clear take the cover's tint, as the rest of the player does, not the app's lavender.
 struct QueueHeader: View {
   let title: String
   var detail: String?
   var symbol: String?
   var quiet = false
   var action: HeaderAction?
+  @Environment(AppModel.self) private var app
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 4) {
           if let symbol {
-            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(quiet ? Theme.quiet : Theme.accent)
+            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(quiet ? Theme.quiet : app.playerPalette.tint)
           }
           Text(title)
             .font(.footnote.weight(.semibold))
@@ -360,7 +364,7 @@ struct QueueHeader: View {
       if let action {
         Button(action.title, action: action.perform)
           .font(.footnote.weight(.semibold))
-          .foregroundStyle(Theme.accent)
+          .foregroundStyle(app.playerPalette.tint)
           .buttonStyle(.plain)
           .accessibilityLabel(action.spoken)
           .accessibilityIdentifier("queue-clear-\(title)")

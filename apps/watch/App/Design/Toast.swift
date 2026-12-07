@@ -8,8 +8,9 @@ import SwiftUI
  *
  * - Now Playing: in the transport's place, which steps aside while it shows (Apple's sits there too);
  * - Up next: at its foot, the list ending above it;
- * - a detail page's first screen: in the place of its bottom row (Play, the title and the "…");
- * - anywhere else: at the foot of the screen.
+ * - a detail page's first screen: in the place of its bottom row (Play, the title and the "…"),
+ *   the cover moving up for a taller one;
+ * - anywhere else: at the foot of the screen, over a soft scrim (`ToastScrim`).
  *
  * It keeps to one line (two for an error or a note), taking the message's short form where one
  * line has no room; a message with a button that fits beside it in neither form goes above the
@@ -52,7 +53,8 @@ struct ToastOverlay: View {
   private func show(_ notice: Notice) {
     // In one transaction with whatever makes room for it (Up next's list ending above it).
     withAnimation(Motion.arrive(reduceMotion)) { shown = notice }
-    let spoken = notice.action.map { "\(notice.message). \($0.title) available." } ?? notice.message
+    let said = notice.spoken ?? notice.message
+    let spoken = notice.action.map { "\(said). \($0.title) available." } ?? said
     AccessibilityNotification.Announcement(spoken).post()
     hide?.cancel()
     hide = Task {
@@ -153,7 +155,13 @@ struct ToastPill: View {
     .glassEffect(.regular.tint(.black.opacity(0.55)), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
     // With a button, VoiceOver reaches it on its own; without, the pill reads as one line.
     .accessibilityElement(children: notice.action == nil ? .combine : .contain)
+    .modifier(SpokenLabel(text: notice.action == nil ? notice.spoken : nil))
     .accessibilityIdentifier("toast")
+  }
+
+  /// The message's few words with what VoiceOver says in full on it, where they differ.
+  private func message(_ text: String) -> some View {
+    Text(text).accessibilityLabel(notice.spoken ?? text)
   }
 
   private var icon: some View {
@@ -178,8 +186,8 @@ struct ToastPill: View {
       // On 40 and 41 mm a button beside the message leaves it no room for the symbol as well.
       if !ScreenSize.isCompact { icon }
       VStack(alignment: .leading, spacing: 0) {
-        Text(message).lineLimit(1)
-        detail
+        self.message(message).lineLimit(1)
+        if notice.spoken == nil { detail } else { detail.accessibilityHidden(true) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       button(action)
@@ -194,8 +202,8 @@ struct ToastPill: View {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         icon
         VStack(alignment: .leading, spacing: 0) {
-          Text(notice.message).fixedSize(horizontal: false, vertical: true)
-          detail
+          message(notice.message).fixedSize(horizontal: false, vertical: true)
+          if notice.spoken == nil { detail } else { detail.accessibilityHidden(true) }
         }
       }
       button(action, fill: true)
@@ -222,5 +230,100 @@ struct ToastPill: View {
     }
     .buttonStyle(PlainRowStyle())
     .accessibilityIdentifier("toastAction")
+  }
+}
+
+/// A label in place of the combined one, when there is one.
+private struct SpokenLabel: ViewModifier {
+  let text: String?
+
+  func body(content: Content) -> some View {
+    if let text { content.accessibilityLabel(text) } else { content }
+  }
+}
+
+/**
+ * Behind a toast at the foot of a screen: the band it keeps, blurred and darkened, rising from a
+ * soft edge rather than a line, so what lies there (a list's last rows) fades away under the pill
+ * while the page's own colours stay. Solid black with Reduce Transparency.
+ */
+struct ToastScrim: View {
+  /// The toast's band, from the screen's foot to a little above the pill.
+  let band: CGFloat
+  /// How far above the band the scrim fades in.
+  var fade: CGFloat = 24
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+  var body: some View {
+    let height = max(0, band) + fade
+    let edge = fade / max(1, height)
+    ZStack {
+      if reduceTransparency {
+        Color.black
+      } else {
+        Rectangle().fill(.ultraThinMaterial)
+        LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+      }
+    }
+    .mask {
+      LinearGradient(stops: [
+        .init(color: .clear, location: 0),
+        .init(color: .black.opacity(0.75), location: edge * 0.7),
+        .init(color: .black, location: edge),
+        .init(color: .black, location: 1),
+      ], startPoint: .top, endPoint: .bottom)
+    }
+    .frame(height: height)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
+/**
+ * Fades a list's foot into what sits below it (Up next's toast, the lyrics' Now button), rather
+ * than cutting a line off or drawing under it: the list ends `band` points above its bottom edge,
+ * fading out over `fade`. Past its other edges it draws as far as it likes (under the clock),
+ * and while not `active` its foot too (under the bezel).
+ */
+struct ToastFadeMask: ViewModifier {
+  var active: Bool
+  var band: CGFloat = 0
+  var fade: CGFloat = 26
+
+  func body(content: Content) -> some View {
+    content.mask {
+      VStack(spacing: 0) {
+        Color.black
+        LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+          .frame(height: active ? fade : 0)
+        Color.clear.frame(height: active ? band : 0)
+      }
+      .padding(EdgeInsets(top: -2000, leading: -2000, bottom: active ? 0 : -2000, trailing: -2000))
+    }
+  }
+}
+
+/**
+ * Fades a list out where its rows rise above their resting place, under the bar at its top (the
+ * clock and the buttons beside it), instead of drawing them under the buttons: for a list over
+ * a cover backdrop (Up next), where the system's own edge has nothing to fade to and a heading
+ * would read under the X. Put it on the `List` itself, which it measures.
+ */
+struct BarFadeMask: ViewModifier {
+  var fade: CGFloat = 12
+  /// Where the list's first row rests: its content's top inset.
+  @State private var rest: CGFloat = 0
+
+  func body(content: Content) -> some View {
+    content
+      .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentInsets.top }) { _, top in rest = top }
+      .mask {
+        VStack(spacing: 0) {
+          Color.clear.frame(height: max(0, rest - fade))
+          LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: rest > 0 ? fade : 0)
+          Color.black
+        }
+        .padding(EdgeInsets(top: 0, leading: -2000, bottom: -2000, trailing: -2000))
+      }
   }
 }

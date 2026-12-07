@@ -94,6 +94,8 @@ private struct SyncedLyricsView: View {
   @State private var following = true
   @State private var resume: Task<Void, Never>?
   @State private var viewport: CGFloat = 200
+  /// The Now button's band at the foot, which the lines end above while it shows.
+  @State private var nowBand: CGFloat = 36
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -119,6 +121,9 @@ private struct SyncedLyricsView: View {
         .padding(.horizontal, 6)
       }
       .scrollIndicators(.hidden)
+      // While the Now button shows, the lines end above it (fading out) rather than under it.
+      .modifier(ToastFadeMask(active: !following, band: nowBand, fade: 18))
+      .animation(.easeOut(duration: 0.2), value: following)
       .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { viewport = $0 }
       .onScrollPhaseChange { _, phase, _ in
         // The wearer took the lines (the crown, a drag): stop following for a while.
@@ -143,6 +148,7 @@ private struct SyncedLyricsView: View {
           }
           .buttonStyle(PlainRowStyle())
           .fixedSize()
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { nowBand = $0 + 6 }
           .padding(.bottom, 4)
           .ignoresSafeArea(.container, edges: .bottom)
           .transition(.opacity.combined(with: .scale(scale: 0.9)))
