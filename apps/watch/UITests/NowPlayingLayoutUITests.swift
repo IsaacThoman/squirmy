@@ -69,16 +69,20 @@ final class NowPlayingLayoutUITests: XCTestCase {
     tapMore(app)
     XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
     var seen: [String: CGFloat] = [:]
-    for _ in 0..<8 {
-      for item in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu-'")).allElementsBoundByIndex where item.exists {
-        let subtitled = !((item.value as? String) ?? "").isEmpty
-        let height = item.frame.height
-        seen[item.identifier] = height
-        XCTAssertLessThanOrEqual(height, subtitled ? 64 : 52, "\(item.identifier) (\(item.label)) wraps: \(height) pt")
+    // The first screen, then the rare entries behind More.
+    for screen in 0..<2 {
+      if screen == 1 { XCTAssertTrue(app.openMenuMore(), "no More in the Now Playing menu") }
+      for _ in 0..<(screen == 0 ? 8 : 4) {
+        for item in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu-'")).allElementsBoundByIndex where item.exists {
+          let subtitled = !((item.value as? String) ?? "").isEmpty
+          let height = item.frame.height
+          seen[item.identifier] = height
+          XCTAssertLessThanOrEqual(height, subtitled ? 64 : 52, "\(item.identifier) (\(item.label)) wraps: \(height) pt")
+        }
+        nudge(app)
       }
-      nudge(app)
     }
-    XCTAssertGreaterThanOrEqual(seen.count, 8, "only reached \(seen.keys.sorted())")
+    XCTAssertGreaterThanOrEqual(seen.count, 9, "only reached \(seen.keys.sorted())")
   }
 
   // MARK: Helpers
