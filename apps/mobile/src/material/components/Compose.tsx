@@ -314,7 +314,7 @@ function StopsDialog<T extends string | number>({ title, options, value, onChang
         <Column modifiers={[verticalScroll()]}>
           {text ? <ComposeText color={colors.onSurfaceVariant} style={dialogText}
             modifiers={[padding(0, 0, 0, 16)]}>{sentenceCase(text)}</ComposeText> : null}
-          <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 32, lineHeight: 40, fontWeight: '600', textAlign: 'center' }}
+          <ComposeText color={colors.onSurface} style={{ fontFamily: fonts.text, fontSize: 32, lineHeight: 40, textAlign: 'center' }}
             modifiers={[fillMaxWidth()]}>{sentenceCase(options[index].label)}</ComposeText>
           <ComposeSlider value={index} min={0} max={last} steps={Math.max(0, last - 1)} modifiers={[fillMaxWidth(), padding(0, 8, 0, 0)]}
             onValueChange={next => {
