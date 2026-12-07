@@ -3,87 +3,86 @@ import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, gutter, IconButton, ListItem, LoadingIndicator, SectionHeader, Text, Touchable, useM3Colors, type ModalBottomSheetRef,
+  BottomSheet, Button, IconButton, ListItem, LoadingIndicator, SectionHeader, Text, Touchable, useM3Colors, type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
 import type { AlbumNavProps, AlbumPlaybackProps, NavChoice } from './AlbumButtons';
 import type { RowAction } from './BrowseControls';
+import { overflowMenu, type HeaderActionPlan } from './headerActions';
 import { CollectionCover, type Collection } from './shared';
 
 /**
  * Android's pieces of a collection page's header (`PageChrome.tsx`): the artist line, the
- * page's actions as an Expressive button group, and the sheets its buttons open. Nothing here
- * is used on iOS.
+ * page's actions in its top app bar, and the sheets they open. Nothing here is used on iOS.
  */
 
-/** Gap between the buttons of a standard button group. */
 const noLinks: readonly { name: string; open: () => void }[] = [];
-const noButtons: AlbumPlaybackProps['actions'] = [];
-const groupGap = 12;
 
 /** The artist under a title, in `primary`: a link to their page, or to a choice of the credited artists. */
 export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; artistLinks?: readonly { name: string; open: () => void }[] }) {
   const colors = useM3Colors();
   const [choosing, setChoosing] = useState(false);
-  const text = <Text variant="titleMedium" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
-    maxFontSizeMultiplier={secondaryFontScale} style={styles.centered} numberOfLines={2}>{artist}</Text>;
+  const text = <Text variant="titleMediumEmphasized" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
+    maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{artist}</Text>;
   if (!artistLinks.length) return text;
   return <>
     <Touchable onPress={() => (artistLinks.length === 1 ? artistLinks[0]!.open() : setChoosing(true))} accessibilityRole="link"
-      contentColor={colors.primary} radius={8} contentStyle={styles.artist}>{text}</Touchable>
+      contentColor={colors.primary} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
     {choosing && <ActionSheet title={artist} actions={artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open }))}
       onClose={() => setChoosing(false)} />}
   </>;
 }
 
 /**
- * The page's actions under its facts, as one button group: the heart, the download, the audio
- * format, reordering and sharing as tonal icon buttons, and the ⋯ menu (play, shuffle, the
- * queue and the rest: collections play from it, as the owner decided on 2026-11-25). A
- * wantlist button (`buttons`) keeps its label. The group narrows its buttons rather than wrap.
+ * A collection's actions in its top app bar, where they stay in reach as the page scrolls: the
+ * heart, the download (a ring fills around it as it goes) and ⋮, as standard icon buttons, the
+ * heart and a finished download filled in `primary`. ⋮ opens the collection's menu (playing
+ * and shuffling it, the queue and the rest: collections play from it, as the owner decided on
+ * 2026-11-25), with reordering, sharing and the audio format moved into it (`headerActions.ts`).
  */
-export function CollectionHeaderActions({ actions, buttons = noButtons, title, menu, item, subtitle }: {
-  actions: readonly AlbumNavProps[];
-  buttons?: AlbumPlaybackProps['actions'];
+export function HeaderBarActions({ plan, title, item, subtitle }: {
+  plan: HeaderActionPlan;
   title: string;
-  menu?: AlbumNavProps;
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
   subtitle?: string;
 }) {
-  const { width } = useWindowDimensions();
-  const count = actions.length + (menu ? 1 : 0);
-  const room = width - gutter * 2 - buttons.length * 160;
-  const narrow = count * 56 + (count - 1) * groupGap > room;
-  return <View style={styles.group}>
-    {buttons.map(button => <Button key={button.label} variant={button.failed ? 'outlined' : 'tonal'} size="m" icon={button.symbol} label={button.label}
-      accessibilityLabel={button.spoken ?? `${button.label} ${title}`} disabled={button.disabled} onPress={button.onPress} />)}
-    {actions.map(action => <HeaderAction key={action.label} action={action} narrow={narrow} item={item} title={title} subtitle={subtitle} />)}
-    {menu && <HeaderAction action={menu} narrow={narrow} item={item} title={title} subtitle={subtitle} />}
+  const [open, setOpen] = useState<'menu' | AlbumNavProps | null>(null);
+  const { bar, menu, moved } = plan;
+  const entries = menu?.menu ? overflowMenu(menu.menu, moved, button => setOpen(button)) : null;
+  return <View style={styles.bar}>
+    {bar.map(action => <BarAction key={action.label} action={action} />)}
+    {menu && <BarAction action={entries ? { ...menu, onPress: () => setOpen('menu') } : menu} />}
+    {open === 'menu' && entries && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
+    {open && open !== 'menu' && open.choices && <ChoiceSheet title={open.label} groups={open.choices} onClose={() => setOpen(null)} />}
   </View>;
 }
 
-/** One button of the group: a toggle, a download with its progress, or a menu or choice it opens. */
-function HeaderAction({ action, narrow, item, title, subtitle }: {
-  action: AlbumNavProps; narrow: boolean;
-  item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; title: string; subtitle?: string;
-}) {
+/** One button of the bar: a toggle, a download with its progress, a press, or a menu it opens. */
+function BarAction({ action }: { action: AlbumNavProps }) {
   const colors = useM3Colors();
   const [open, setOpen] = useState(false);
   const { icon, label, onPress, menu, choices, selected, busy, progress, failed } = action;
-  const press = menu || choices ? () => setOpen(true) : onPress;
-  const size = narrow ? 48 : 56;
-  return <View style={{ width: size, height: size }}>
+  const press = (menu || choices) && !onPress ? () => setOpen(true) : onPress;
+  return <View style={styles.slot}>
     {busy
-      ? <View style={[styles.busy, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.secondaryContainer }]}
-        accessible accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy: true }}>
-        <LoadingIndicator size={36} accessibilityLabel={label} />
+      ? <View style={styles.slot} accessible accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy: true }}>
+        <LoadingIndicator size={32} accessibilityLabel={label} />
       </View>
-      : <IconButton icon={icon === 'ellipsis' ? 'ellipsis.vertical' : icon} accessibilityLabel={label} onPress={press} variant="tonal" size="m"
-        width={narrow ? 'narrow' : 'default'} selected={selected} color={failed ? colors.error : undefined} />}
-    {progress !== undefined && <ProgressRing progress={progress} size={size} thickness={3} color={colors.primary} track="transparent"
-      style={StyleSheet.absoluteFill} />}
-    {open && menu && <ActionSheet title={title} subtitle={subtitle} item={item} actions={menu} onClose={() => setOpen(false)} />}
+      : <IconButton icon={icon === 'ellipsis' ? 'ellipsis.vertical' : icon} accessibilityLabel={label} onPress={press} selected={selected}
+        color={failed ? colors.error : selected || progress !== undefined ? colors.primary : colors.onSurfaceVariant} />}
+    {progress !== undefined && <ProgressRing progress={progress} size={40} thickness={2.5} color={colors.primary} track="transparent"
+      style={styles.ring} />}
+    {open && menu && <ActionSheet title={label} actions={menu} onClose={() => setOpen(false)} />}
     {open && choices && <ChoiceSheet title={label} groups={choices} onClose={() => setOpen(false)} />}
+  </View>;
+}
+
+/** Labelled buttons under the header (adding an album nobody can play to the wantlist). */
+export function HeaderButtons({ buttons, title }: { buttons: AlbumPlaybackProps['actions']; title: string }) {
+  if (!buttons.length) return null;
+  return <View style={styles.buttons}>
+    {buttons.map(button => <Button key={button.label} variant={button.failed ? 'outlined' : 'tonal'} size="s" icon={button.symbol} label={button.label}
+      accessibilityLabel={button.spoken ?? `${button.label} ${title}`} disabled={button.disabled} onPress={button.onPress} />)}
   </View>;
 }
 
@@ -169,10 +168,12 @@ function ChoiceSheet({ title, groups, onClose }: {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  centered: { textAlign: 'center' },
-  artist: { paddingHorizontal: 8, paddingVertical: 2 },
-  group: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: groupGap },
-  busy: { alignItems: 'center', justifyContent: 'center' },
+  artistTouch: { alignSelf: 'flex-start', marginHorizontal: -6 },
+  artist: { paddingHorizontal: 6, paddingVertical: 2 },
+  bar: { flexDirection: 'row', alignItems: 'center' },
+  slot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  ring: { position: 'absolute', left: 4, top: 4 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 24, paddingBottom: 16 },
   sheetTitle: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 24, paddingBottom: 8 },
   divider: { height: StyleSheet.hairlineWidth * 2, marginHorizontal: 0 },

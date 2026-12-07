@@ -57,6 +57,7 @@ export function versionsButton(
   ];
   return {
     icon: failed ? 'exclamationmark.circle' : 'square.stack',
+    role: 'versions',
     busy,
     failed,
     label: failed ? versionFailure(album.title) : `Audio format for ${album.title}, ${pickedTitle}`,
