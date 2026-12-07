@@ -15,6 +15,13 @@ import { db } from '../../database/client.js'
 import { rateLimits } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { userAgent } from '../../lib/http.js'
+import { getInstanceId } from './server-settings.js'
+
+/** Headers propagated between chained Squirmy instances to detect cycles and bound passthrough depth. */
+export const ORIGIN_CHAIN_HEADER = 'x-squirmy-origin-chain'
+export const MAX_HOPS_HEADER = 'x-squirmy-max-hops'
+
+export type ProviderTrace = { origins: string[]; remainingHops?: number }
 
 /**
  * A provider could not be reached or answered something unusable. `busy`: it refused for
@@ -92,15 +99,24 @@ async function readLimited(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+async function traceHeaders(trace?: ProviderTrace): Promise<Record<string, string>> {
+  const origins = trace?.origins?.length ? trace.origins : [await getInstanceId().catch(() => '')].filter(Boolean)
+  return {
+    ...(origins.length ? { [ORIGIN_CHAIN_HEADER]: origins.join(',') } : {}),
+    ...(trace?.remainingHops === undefined ? {} : { [MAX_HOPS_HEADER]: String(trace.remainingHops) }),
+  }
+}
+
 async function call<Schema extends z.ZodType>(
   endpoint: ProviderEndpoint,
   path: string,
   schema: Schema,
-  options: { method: 'GET' | 'POST'; body?: unknown; timeoutMs: number },
+  options: { method: 'GET' | 'POST'; body?: unknown; timeoutMs: number; trace?: ProviderTrace },
 ): Promise<z.infer<Schema>> {
   let url = urlFor(endpoint.baseUrl, path)
   const origin = url.origin
   const signal = AbortSignal.timeout(options.timeoutMs)
+  const extra = await traceHeaders(options.trace)
   try {
     for (let hop = 0; ; hop += 1) {
       const response = await fetch(url, {
@@ -111,6 +127,7 @@ async function call<Schema extends z.ZodType>(
           authorization: `Bearer ${endpoint.secret}`,
           accept: 'application/json',
           'user-agent': userAgent(),
+          ...extra,
           ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -150,12 +167,12 @@ async function call<Schema extends z.ZodType>(
 }
 
 /** `GET /capabilities`. */
-export function fetchCapabilities(endpoint: ProviderEndpoint): Promise<ProviderCapabilities> {
-  return call(endpoint, '/capabilities', ProviderCapabilities, { method: 'GET', timeoutMs: timeouts.capabilities })
+export function fetchCapabilities(endpoint: ProviderEndpoint, trace?: ProviderTrace): Promise<ProviderCapabilities> {
+  return call(endpoint, '/capabilities', ProviderCapabilities, { method: 'GET', timeoutMs: timeouts.capabilities, trace })
 }
 
 /** `POST /resolve` with up to 100 items. */
-export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, request: ProviderResolveRequest, timeoutMs = timeouts.resolve): Promise<ProviderResolveResponse> {
+export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, request: ProviderResolveRequest, timeoutMs = timeouts.resolve, trace?: ProviderTrace): Promise<ProviderResolveResponse> {
   const key = `acquisition:resolve:${endpoint.id}`
   // Another worker may have received Retry-After. Let callers requeue and free their job slot.
   const [cooldown] = await db.select({
@@ -163,7 +180,7 @@ export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, 
   }).from(rateLimits).where(eq(rateLimits.key, key))
   if (cooldown && cooldown.seconds > 0) throw new ProviderCallError('The provider asked to wait before resolving again', true, cooldown.seconds)
   try {
-    return await call(endpoint, '/resolve', ProviderResolveResponse, { method: 'POST', body: request, timeoutMs })
+    return await call(endpoint, '/resolve', ProviderResolveResponse, { method: 'POST', body: request, timeoutMs, trace })
   } catch (error) {
     if (error instanceof ProviderCallError && error.busy) {
       const seconds = busyWaitSeconds(0, error.retryAfterSeconds)
@@ -175,11 +192,11 @@ export async function resolveItems(endpoint: ProviderEndpoint & { id: string }, 
 }
 
 /** `POST /acquire`. */
-export function acquire(endpoint: ProviderEndpoint, request: ProviderAcquireRequest): Promise<ProviderAcquireResponse> {
-  return call(endpoint, '/acquire', ProviderAcquireResponse, { method: 'POST', body: request, timeoutMs: timeouts.acquire })
+export function acquire(endpoint: ProviderEndpoint, request: ProviderAcquireRequest, trace?: ProviderTrace): Promise<ProviderAcquireResponse> {
+  return call(endpoint, '/acquire', ProviderAcquireResponse, { method: 'POST', body: request, timeoutMs: timeouts.acquire, trace })
 }
 
 /** `GET /jobs/{providerJobId}`. */
-export function jobStatus(endpoint: ProviderEndpoint, providerJobId: string): Promise<ProviderJobStatus> {
-  return call(endpoint, `/jobs/${encodeURIComponent(providerJobId)}`, ProviderJobStatus, { method: 'GET', timeoutMs: timeouts.status })
+export function jobStatus(endpoint: ProviderEndpoint, providerJobId: string, trace?: ProviderTrace): Promise<ProviderJobStatus> {
+  return call(endpoint, `/jobs/${encodeURIComponent(providerJobId)}`, ProviderJobStatus, { method: 'GET', timeoutMs: timeouts.status, trace })
 }
