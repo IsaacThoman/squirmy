@@ -53,12 +53,20 @@ type SheetControl = {
    * later must not close the route a second time, which would close the page beneath.
    */
   open: RefObject<boolean>;
+  /**
+   * The sheet has gone from the screen. Its window goes with it at once rather than with the
+   * route: Compose keeps a hidden sheet's window, scrim and all, until it leaves composition,
+   * and until the route closed (a second on a busy phone) that invisible window took the next
+   * tap, such as one on a row's ⋮.
+   */
+  gone: boolean;
 };
 
 function useSheetControl(): SheetControl {
   const router = useRouter();
   const ref = useRef<ModalBottomSheetRef>(null);
   const open = useRef(true);
+  const [gone, setGone] = useState(false);
   useEffect(() => {
     open.current = true;
     return () => {
@@ -68,22 +76,29 @@ function useSheetControl(): SheetControl {
   return {
     ref,
     open,
+    gone,
     dismissed: () => {
       if (!open.current) return;
       open.current = false;
+      setGone(true);
       closeSheet(router);
     },
     leave: (then = () => closeSheet(router)) => {
       if (!open.current) return;
       open.current = false;
+      const done = () => {
+        setGone(true);
+        then();
+      };
       const hiding = ref.current?.hide();
-      if (hiding) hiding.then(then, then);
-      else then();
+      if (hiding) hiding.then(done, done);
+      else done();
     },
   };
 }
 
 function Sheet({ control, children }: { control: SheetControl; children: ReactNode }) {
+  if (control.gone) return null;
   return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed}>{children}</BottomSheet>;
 }
 

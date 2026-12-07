@@ -67,6 +67,11 @@
   },
   "expo": {
     "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-ui"
+        ]
+      },
       "ios": {
         "buildFromSource": [
           "ExpoModulesCore",
