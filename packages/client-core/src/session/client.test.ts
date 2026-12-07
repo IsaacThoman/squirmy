@@ -356,9 +356,10 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading, clock }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
+  clock?: { now: () => number; steadyNow: () => number }
 } = {}) {
   const transport = new FakeTransport(server)
   const engine = fading ? new FadingEngine() : new FakeEngine()
@@ -371,6 +372,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
     player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
+    ...clock,
   })
   client.start()
   const settle = async () => {
@@ -931,6 +933,52 @@ describe('SessionClient engine', () => {
     server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: 9000, stalled: false }, PHONE)
     transport.flush()
     expect(calls('seek')).toEqual([['seek', 9000]])
+  })
+
+  /** A phone whose own clock can be set (`skew`) and whose steady clock can stand still (`asleep`). */
+  async function playingWithClock() {
+    const clock = { skew: 0, asleep: 0, sleptAt: 0 }
+    const context = setup({ clock: {
+      now: () => Date.now() + clock.skew,
+      steadyNow: () => (clock.sleptAt ? clock.sleptAt : Date.now()) - clock.asleep,
+    } })
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    return { ...context, clock }
+  }
+
+  it('asks the server the time again when the phone\'s clock is set, and does not seek on the way', async () => {
+    const { client, server, transport, engine, calls, settle, clock } = await playingWithClock()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(client.serverNow()).toBe(server.now())
+    clock.skew = 10_000
+    // The engine's reports re-anchor the session at the server's time, where it plays: no seek,
+    // neither before the server answers nor after.
+    for (let report = 0; report < 3; report += 1) {
+      server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: engine.getStatus().positionMs, stalled: false }, PHONE)
+      transport.flush()
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(calls('seek')).toEqual([])
+    expect(client.serverNow()).toBe(server.now())
+    clock.skew = -20_000
+    client.serverNow()
+    await settle()
+    expect(client.serverNow()).toBe(server.now())
+  })
+
+  it('keeps the server\'s time through a sleep, which the steady clock only seems to skip', async () => {
+    const { client, server, settle, clock } = await playingWithClock()
+    expect(client.serverNow()).toBe(server.now())
+    // The steady clock stands still for a minute while the local one runs on.
+    clock.sleptAt = Date.now()
+    await vi.advanceTimersByTimeAsync(60_000)
+    clock.asleep = 60_000
+    clock.sleptAt = 0
+    expect(client.serverNow()).toBe(server.now())
+    await settle()
+    expect(client.serverNow()).toBe(server.now())
   })
 
   it('advances by itself at the end of a track, gaplessly and without the server', async () => {
@@ -2264,5 +2312,161 @@ describe('SessionClient playback reliability', () => {
     expect(resolvePlayback).toHaveBeenCalledTimes(2)
     expect(calls('load')).toHaveLength(2)
     expect(calls('load')[1]![1]).toMatchObject({ startMs: 5000, autoplay: true })
+  })
+
+  it('starts a delayed on-demand track at 0 even when resolving playback takes 25 seconds', async () => {
+    const { server, transport, client, resolvePlayback, calls, settle } = setup()
+    let resolveDescriptor!: (value: PlaybackDescriptor) => void
+    resolvePlayback.mockImplementation(() => new Promise(resolve => { resolveDescriptor = resolve }))
+    await settle()
+
+    client.dispatch({ type: 'playTracks', tracks: [{ ...seeds(1)[0]!, state: 'preparing' }], seed: 1 })
+    await settle()
+    const entry = client.getSnapshot().session.current!
+    expect(entry.state).toBe('preparing')
+
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'ready' })
+    transport.flush()
+    await Promise.resolve()
+    expect(resolvePlayback).toHaveBeenCalledTimes(1)
+
+    // Resolving playback stalls the session clock at 0 rather than ticking through silence.
+    await vi.advanceTimersByTimeAsync(500)
+    transport.flush()
+    expect(server.reports.at(-1)).toMatchObject({ entryId: entry.id, status: 'buffering', positionMs: 0 })
+    server.apply({ type: 'syncPosition', entryId: entry.id, positionMs: 0, stalled: true })
+    transport.flush()
+
+    await vi.advanceTimersByTimeAsync(24_500)
+    expect(client.getPositionMs()).toBe(0)
+
+    resolveDescriptor(descriptor(entry))
+    await settle()
+    expect(calls('load').at(-1)![1]).toMatchObject({ entryId: entry.id, startMs: 0, autoplay: true })
+  })
+
+  it('still respects a seek made while playback resolution is taking a long time', async () => {
+    const { client, resolvePlayback, calls, settle } = setup()
+    let resolveDescriptor!: (value: PlaybackDescriptor) => void
+    resolvePlayback.mockImplementation(() => new Promise(resolve => { resolveDescriptor = resolve }))
+    await settle()
+
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    await Promise.resolve()
+    const entry = client.getSnapshot().session.current!
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    client.dispatch({ type: 'seek', positionMs: 42_000 })
+    resolveDescriptor(descriptor(entry))
+    await settle()
+    expect(calls('load').at(-1)![1]).toMatchObject({ entryId: entry.id, startMs: 42_000 })
+  })
+
+  it('does not advance the start position when an online playback resolve times out and retries', async () => {
+    const { server, transport, client, resolvePlayback, calls, settle } = setup()
+    let attempt = 0
+    resolvePlayback.mockImplementation(async entry => {
+      attempt += 1
+      if (attempt === 1) {
+        await new Promise(resolve => setTimeout(resolve, 15_000))
+        throw new ApiError(0, 'network_error', 'Request timed out')
+      }
+      return descriptor(entry)
+    })
+    await settle()
+
+    client.dispatch({ type: 'playTracks', tracks: [{ ...seeds(1)[0]!, state: 'preparing' }], seed: 1 })
+    await settle()
+    const entry = client.getSnapshot().session.current!
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'ready' })
+    transport.flush()
+
+    // First attempt stalls and fails after 15 seconds; the buffering report must hold at 0.
+    await vi.advanceTimersByTimeAsync(15_000)
+    transport.flush()
+    const buffering = server.reports.find(report => report.entryId === entry.id && report.status === 'buffering')
+    expect(buffering).toMatchObject({ entryId: entry.id, status: 'buffering', positionMs: 0 })
+    // Simulate the server applying the buffering report.
+    server.apply({ type: 'syncPosition', entryId: entry.id, positionMs: buffering!.positionMs, stalled: true })
+    transport.flush()
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await settle()
+    expect(calls('load').at(-1)![1]).toMatchObject({ entryId: entry.id, startMs: 0, autoplay: true })
+  })
+
+  it('starts a preparing entry that becomes ready at 0 despite positive client clock skew', async () => {
+    const { server, transport, client, calls, settle } = setup()
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: [{ ...seeds(1)[0]!, state: 'preparing' }], seed: 1 })
+    await settle()
+
+    // Server stamps anchorAt 5 seconds behind what the client thinks serverNow() is.
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'ready' }, undefined, undefined, server, server.now() - 5_000)
+    transport.flush()
+    await settle()
+    expect(calls('load').at(-1)![1]).toMatchObject({ startMs: 0, autoplay: true })
+  })
+
+  it('clamps report timestamps to session.anchorAt so negative clock skew does not drop buffering reports', async () => {
+    const { server, transport, client, engine, settle } = setup()
+    engine.holdLoads = true
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: [{ ...seeds(1)[0]!, state: 'preparing' }], seed: 1 })
+    await settle()
+    const entry = client.getSnapshot().session.current!
+
+    // Server anchorAt is 500ms ahead of the client's estimated serverNow().
+    const aheadAnchor = server.now() + 500
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'ready' }, undefined, undefined, server, aheadAnchor)
+    transport.flush()
+    await settle()
+
+    const report = server.reports.find(item => item.entryId === entry.id && item.status === 'buffering')
+    expect(report).toBeDefined()
+    expect(report!.at).toBeGreaterThanOrEqual(aheadAnchor)
+  })
+
+  it('does not seek a loading or buffering engine to restartClock on reconnect, and reports its real state immediately', async () => {
+    const { server, transport, client, engine, calls, settle } = setup()
+    engine.holdLoads = true
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    await settle()
+    const entry = client.getSnapshot().session.current!
+    expect(engine.getStatus()).toMatchObject({ entryId: entry.id, state: 'loading', positionMs: 0 })
+
+    // Disconnect while still loading at 0; server guesses the clock ran on for 15s (restartClock).
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(15_000)
+    server.apply({ type: 'syncPosition', entryId: entry.id, positionMs: 15_000, stalled: false })
+    const reportsBefore = server.reports.length
+    const seeksBefore = calls('seek').length
+
+    transport.connect()
+    await settle()
+
+    // Engine was not sought to the server's 15s guess, and immediately re-reported buffering at 0.
+    expect(calls('seek')).toHaveLength(seeksBefore)
+    expect(engine.getStatus()).toMatchObject({ entryId: entry.id, state: 'loading', positionMs: 0 })
+    expect(server.reports.slice(reportsBefore)).toContainEqual(expect.objectContaining({ entryId: entry.id, status: 'buffering', positionMs: 0 }))
+
+    // A genuine remote seek during disconnect still seeks the engine.
+    transport.disconnect()
+    server.apply({ type: 'seek', positionMs: 90_000 }, WEB)
+    transport.connect()
+    await settle()
+    expect(calls('seek').at(-1)).toEqual(['seek', 90_000])
+  })
+
+  it('holds getPositionMs at the engine target while loading instead of advancing through silence', async () => {
+    const { client, engine, settle } = setup()
+    engine.holdLoads = true
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    await settle()
+    expect(engine.getStatus()).toMatchObject({ state: 'loading', positionMs: 0 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(client.getPositionMs()).toBe(0)
   })
 })
