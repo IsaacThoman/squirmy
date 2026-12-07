@@ -81,9 +81,10 @@ const TIER_FAILURE_COOLDOWN_MS = 10 * 60_000
 
 /**
  * Of the given `(recordingId, tier)` pairs, the ones that can be attempted on demand: an
- * active provider supports that tier and no job for that recording and tier failed recently.
+ * active provider supports that tier and no job for that recording and tier failed recently
+ * (ignoring failures from before `pickedAt`, so explicitly picking a format always tries it).
  */
-export async function acquirableRecordingTiers(pairs: readonly { recordingId: string; tier: AudioTier }[]): Promise<Set<string>> {
+export async function acquirableRecordingTiers(pairs: readonly { recordingId: string; tier: AudioTier; pickedAt?: Date }[]): Promise<Set<string>> {
   if (pairs.length === 0) return new Set()
   const providers = await activeProviders()
   if (providers.length === 0) return new Set()
@@ -91,11 +92,17 @@ export async function acquirableRecordingTiers(pairs: readonly { recordingId: st
   if (supported.length === 0) return new Set()
   const ids = [...new Set(supported.map((pair) => pair.recordingId))]
   const since = new Date(Date.now() - TIER_FAILURE_COOLDOWN_MS)
-  const failed = await db.execute<{ id: string; tier: AudioTier }>(sql`
-    select distinct unnest(j.recording_ids) as id, ${jobTier('j')} as tier
+  const failed = await db.execute<{ id: string; tier: AudioTier; completedAt: Date }>(sql`
+    select unnest(j.recording_ids) as id, ${jobTier('j')} as tier, max(j.completed_at) as "completedAt"
     from acquisition_jobs j
     where j.status in ('failed', 'rejected') and j.completed_at > ${since.toISOString()}
-      and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}`)
-  const blocked = new Set(failed.map((row) => `${row.id}:${row.tier}`))
-  return new Set(supported.map(({ recordingId, tier }) => `${recordingId}:${tier}`).filter((key) => !blocked.has(key)))
+      and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}
+    group by 1, 2`)
+  const latestFailure = new Map(failed.map((row) => [`${row.id}:${row.tier}`, new Date(row.completedAt).getTime()]))
+  return new Set(supported.flatMap(({ recordingId, tier, pickedAt }) => {
+    const key = `${recordingId}:${tier}`
+    const failedAt = latestFailure.get(key)
+    const cutoff = pickedAt ? Math.max(since.getTime(), pickedAt.getTime()) : since.getTime()
+    return failedAt !== undefined && failedAt > cutoff ? [] : [key]
+  }))
 }

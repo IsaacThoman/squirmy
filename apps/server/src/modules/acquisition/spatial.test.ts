@@ -79,6 +79,7 @@ describe('acquiring audio tiers', () => {
   const atmosOnly = new Set<string>()
   const empty = new Set<string>()
   const noWholeAlbum = new Set<string>()
+  const albumOnlyAtmos = new Set<string>()
   const deliverStereo = new Set<string>()
   const held = new Map<string, Promise<void>>()
   const albumOffers = new Map<string, ProviderOffer[]>()
@@ -96,8 +97,11 @@ describe('acquiring audio tiers', () => {
           albumQueries.set(title, item.album.tracks.map((track) => track.wanted === true))
           if (noWholeAlbum.has(title)) return []
         }
-        const variants = albumOffers.get(title) ?? (stereoOnly.has(title) ? [stereo] : atmosOnly.has(title) ? [atmos] : [stereo, atmos])
-        return variants.map((entry) => {
+        const variants: readonly ProviderOffer[] = albumOffers.get(title) ?? (stereoOnly.has(title) ? [stereo] : atmosOnly.has(title) ? [atmos] : [stereo, atmos])
+        const filtered = item.kind === 'recording' && albumOnlyAtmos.has(item.recording.album?.title ?? '')
+          ? variants.filter((entry) => entry.spatial !== 'dolby_atmos')
+          : variants
+        return filtered.map((entry) => {
           const offerId = String(++serial)
           const offer = { ...entry, offerId }
           offers.set(offerId, { item, offer })
@@ -525,5 +529,67 @@ describe('acquiring audio tiers', () => {
     await settle(second!.recordingId, ['completed', 'completed'])
     const selected = await selectFile(second!.recordingId, { albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: member.id })
     expect(selected).toMatchObject({ file: { codec: 'aac', channels: 2 }, versionId: `${releaseId}:lossy` })
+  })
+
+  it('ignores stale stereo offers and pre-pick failures, falls back to an album Atmos job, and places before ready', async () => {
+    const title = 'PRIMA'
+    const { albumId, releaseId, tracks } = await createAlbum({
+      title, rootId,
+      tracks: [{ title: 'Track One', durationMs: 2000 }, { title: 'Track Two', durationMs: 2000 }],
+    })
+    const [first, second] = tracks
+    albumOffers.set(title, [stereo, atmos])
+
+    // Both tracks are already owned in stereo AAC; only Track One is owned in Dolby Atmos.
+    body(await post(`/albums/${albumId}/acquire?tier=lossy`), AcquireResponse, 202)
+    await settle(second!.recordingId, ['completed'])
+    body(await post(`/tracks/${first!.recordingId}/acquire?albumId=${albumId}&tier=dolby_atmos`), AcquireResponse, 202)
+    await settle(first!.recordingId, ['completed', 'completed'])
+
+    // Simulate a fresh stereo-only resolve cache and an older failed Atmos attempt before the user picks Atmos.
+    await db.insert(acquisitionOffers).values({ providerId, recordingId: second!.recordingId, offers: [stereo], resolvedAt: new Date() })
+      .onConflictDoUpdate({ target: [acquisitionOffers.providerId, acquisitionOffers.recordingId], set: { offers: [stereo], resolvedAt: new Date() } })
+    await db.insert(acquisitionJobs).values({
+      id: newId(),
+      providerId,
+      recordingId: second!.recordingId,
+      albumId,
+      recordingIds: [second!.recordingId],
+      idempotencyKey: `recording:${second!.recordingId}:dolby_atmos:older`,
+      tier: 'dolby_atmos',
+      spatial: 'dolby_atmos',
+      status: 'failed',
+      completedAt: new Date(Date.now() - 5000),
+    })
+
+    // User explicitly picks Dolby Atmos for the album now (after the earlier failure).
+    expect((await app.inject({
+      method: 'PUT', url: `/api/v1/me/versions/album/${albumId}`, headers: member.headers,
+      payload: { versionId: `${releaseId}:dolby_atmos` },
+    })).statusCode).toBe(200)
+
+    // trustSeeds must ignore the pre-pick failure and mark Track Two as preparing.
+    const trusted = await trustSeeds(member.id, [
+      { trackId: first!.recordingId, albumId, durationMs: 2000 },
+      { trackId: second!.recordingId, albumId, durationMs: 2000 },
+    ])
+    expect(trusted.seeds.map((seed) => [seed.trackId, seed.state])).toEqual([
+      [first!.recordingId, 'ready'],
+      [second!.recordingId, 'preparing'],
+    ])
+
+    // Recording resolve only returns stereo, while album resolve offers Dolby Atmos:
+    // requesting Track Two in Dolby Atmos must fall back to an album Atmos job and deliver E-AC-3 on the album.
+    albumOnlyAtmos.add(title)
+    try {
+      await requestRecording({ userId: member.id, recordingId: second!.recordingId, albumId, origin: 'play', tier: 'dolby_atmos' })
+      // Expect: 1) lossy album job (completed), 2) older failed Atmos job, 3) recording Atmos job (failed), 4) fallback album Atmos job (completed).
+      await settle(second!.recordingId, ['completed', 'failed', 'failed', 'completed'])
+    } finally {
+      albumOnlyAtmos.delete(title)
+    }
+
+    const selected = await selectFile(second!.recordingId, { albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: member.id })
+    expect(selected).toMatchObject({ file: { codec: 'eac3', channels: 6, albumId }, profile: 'original', versionId: `${releaseId}:dolby_atmos` })
   })
 })
