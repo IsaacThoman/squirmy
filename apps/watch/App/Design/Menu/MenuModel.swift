@@ -110,7 +110,7 @@ struct MenuBuilder {
   /// Where it plays, Up next and the lyrics; then the song's actions, the frequent ones first.
   private func nowPlayingItems() -> [MenuItem] {
     var items: [MenuItem] = []
-    let output = output ?? (name: "Apple Watch", symbol: "applewatch")
+    let output = output ?? (name: DeviceIdentity.localName, symbol: "applewatch")
     items.append(MenuItem(id: "output", title: app.playingNow ? "Playing on" : "Paused on", subtitle: output.name, symbol: output.symbol, spoken: "Playback device", action: .page(.devices)))
     items.append(MenuItem(id: "queue", title: "Up next", symbol: "list.bullet", action: .page(.queue)))
     let current = app.snapshot.session.current.flatMap { app.summary(of: $0) }
