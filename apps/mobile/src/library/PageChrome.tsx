@@ -30,6 +30,7 @@ import { SongListPage, type SongPageRail, type SongPageSection } from './SongLis
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
+import { withoutRows } from './pageSections';
 import { ZoomTarget } from './ZoomLink';
 
 /**
@@ -46,7 +47,6 @@ import { ZoomTarget } from './ZoomLink';
 const listBatch = 14;
 const listWindow = 7;
 const gridEntryKey = (entry: GridEntry<Collection>) => entry.key;
-const noSections: readonly SongPageSection[] = [];
 /** Room between a page's header and its first song. */
 const songsGap = 8;
 /** Space between Similar songs columns. */
@@ -168,7 +168,7 @@ function DetailPageContent({
 
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
     {songs ? (
-      <SongListPage sections={started ? songs.sections : noSections} header={header} footer={started && songs.footer}
+      <SongListPage sections={started ? songs.sections : withoutRows(songs.sections)} header={header} footer={started && songs.footer}
         rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
         scrollOffset={scrollOffset} bottomInset={bottomInset} inset={0} />
     ) : (
