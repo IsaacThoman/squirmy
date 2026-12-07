@@ -98,6 +98,8 @@ For transfer failures, run the demo stack's `second-device.mjs` with `--serve` o
 | `slow` | D Receiver Slow (ready after `SQUIRMY_HANDOFF_SLOW_MS`, 6000 by default; the song-end test waits for a song's last seconds) |
 
 Run `HandoffUITests` with `TEST_RUNNER_SQUIRMY_HANDOFF=1` and `TEST_RUNNER_SQUIRMY_DEVICE` set to the playing TV.
+A stalled handoff ends at the server's 12 s window, or later when the TV's song ends meanwhile (the handoff follows
+the new song with a fresh window, never past the watch's 26 s deadline), so the tests wait 32 s for its failure.
 To check the source engine in addition to the confirmed session clock, run the TV with
 `SQUIRMY_HANDOFF_FIXTURE=source SQUIRMY_HANDOFF_TRACE=<file>` using the same preload and pass that file to the
 runner as `TEST_RUNNER_SQUIRMY_HANDOFF_TRACE`. Start the TV playing before the run. To test losing the established
@@ -305,7 +307,9 @@ needs above a full-width button, at any size. A toast at the bottom has its own 
 (blurred and darkened, rising from a soft edge, never a straight cut), a detail page's cover moves up to clear a tall
 toast (`toastInset`), and Up next's list fades out above its `ToastSlot` (`ToastFadeMask`, which the lyrics' Now button
 uses too), so a toast never sits over a row; at accessibility sizes its rows also fade out just above the list's frame,
-under the X and History (`BarFadeMask`). Give a message with figures a `spoken` form when its few words leave
+under the X and History (`BarFadeMask`). A message with no button keeps to one line, else its `short` form on one
+line, else either whole on two lines (an error or a note); a message whose whole sentence needs more gives a `short`
+form, and VoiceOver hears `spoken`. Give a message with figures a `spoken` form when its few words leave
 something out ("Needs 14 MB" says the rest to VoiceOver); SquirmyKit's `formatBytes`, `formatTotalDuration` and
 `plural` join a figure to its unit with a no-break space.
 
@@ -548,7 +552,7 @@ Every action reports its own success or failure through `notice` and haptics.
 - `await app.transfer(to: device.id)` moves playback there (`app.deviceId` brings it back), keeping play or pause. The server replies after the receiving engine is ready. It restores the source on a refusal, receiver disconnect or timeout when the source is still available.
 - When the iPhone is not in the list but `app.phone.isReachable`, offer it anyway: `await app.playOnPhone()`
   wakes its session over WatchConnectivity, then transfers to it once it connects.
-- The output page (`Features/Devices`) shows the current output and named Squirmy Connect devices first, then remote volume and Bluetooth headphones. The device row identifiers are `device-<name>` (`device-This Apple Watch` for the watch).
+- The output page (`Features/Devices`) shows the current output and named Squirmy Connect devices first, then remote volume and Bluetooth headphones. A tap on the volume's bar or either of its buttons gives it the crown for a moment. A move that works says "Playing on …" in a toast, except back on Now Playing, which names the device itself (VoiceOver hears it). What a failed move says, and the words for a device that dropped out ("Living Room TV disconnected", "Disconnected" where a line has no room), are in `HandoffFailure.swift`, for the output page and Now Playing alike. The device row identifiers are `device-<name>` (`device-This Apple Watch` for the watch).
 - Headphones for the watch itself: playing on the watch activates the `.longFormAudio` session, and watchOS shows
   its own headphone picker when no route is ready. If the user dismisses it, `notice` says so and the session
   stays paused.
@@ -648,13 +652,15 @@ The extension (`Widgets/`, views in `Shared/NowPlayingWidgetViews.swift`) has th
 
 | Kind | Families | Shows |
 |---|---|---|
-| `SquirmyNowPlaying` | rectangular, circular, corner, inline | the cover, song and artist, a progress bar or ring that runs by itself, the device it plays on, and a play/pause button (rectangular); Smart Stack relevance is high while it plays |
-| `SquirmyNowPlayingSuggestion` | rectangular (Smart Stack only) | the same card, offered by a `RelevanceConfiguration` when headphones connect, during a workout, and until the song ends (15 minutes when paused) |
+| `SquirmyNowPlaying` | rectangular, circular, corner, inline | the cover, song and artist, a progress bar or ring that runs by itself, the device it plays on, and a play/pause button (rectangular); the Smart Stack offers it by itself (its provider's `relevance()`) when headphones connect, during a workout, and until the song ends (15 minutes when paused), once something has played |
 | `SquirmyLauncher` | circular, corner | the worm, opening the app |
 | `SquirmyPlayPause` | control (Control Center, the Action button) | a `ControlWidgetToggle` that plays or pauses through `PlayPauseControlIntent` |
 
-- `NowPlayingPublisher` invalidates both now-playing kinds' relevance and reloads the control as the song or play
-  state changes. Settings › Widget gallery (DEBUG) draws the suggestion and a mock of the control.
+- It is the only widget that declares relevance: a second one (a `RelevanceConfiguration` of the same view, say)
+  makes the Smart Stack show Squirmy twice.
+- `NowPlayingPublisher` invalidates its relevance and reloads the control as the song or play state changes.
+  Settings › Widget gallery (DEBUG) draws the suggestion and a mock of the control, every row within a 40 mm screen
+  (`BrowsePagesUITests/testWidgetGalleryFitsTheScreen`).
 
 - The play/pause button is `Button(intent: PlayPauseIntent(play:))` (`Shared/PlayPauseIntent.swift`, in both
   targets). The system runs it in the app's process, where `AppModel.serveIntents()` sets its handler.
