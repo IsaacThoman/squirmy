@@ -19,7 +19,7 @@ import { usePlaybackState } from './playback';
 import { whereItPlays } from './player/session';
 import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
-import NowPlaying, { SystemVolumeSlider } from '../modules/now-playing';
+import NowPlaying, { OutputSwitcher, SystemVolumeSlider } from '../modules/now-playing';
 import {
   SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
@@ -125,11 +125,18 @@ export function DeviceSheet() {
 }
 
 /**
- * Where this phone's own sound goes: AirPlay, Bluetooth or the speaker, in the system's picker.
- * Only while this phone plays; another device's sound is its own business. iOS only.
+ * Where this phone's own sound goes: AirPlay, Bluetooth or the speaker, in the system's picker
+ * (on Android 14 and later, the system's output switcher). Only while this phone plays; another
+ * device's sound is its own business.
  */
 function RouteRow() {
   const route = useAudioRoute();
+  if (OutputSwitcher?.isAvailable()) {
+    return <SheetRows>
+      <SheetRow title="Bluetooth and other outputs" icon="airplay.audio" subtitle={`Choose where this ${deviceNoun()}’s sound plays`}
+        onPress={() => { void OutputSwitcher?.show(); }} />
+    </SheetRows>;
+  }
   if (!NowPlaying) return null;
   return <SheetRows>
     <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : `Choose where this ${deviceNoun()}’s sound plays`}

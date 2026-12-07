@@ -1,12 +1,20 @@
 {
   "platforms": [
-    "apple"
+    "apple",
+    "android"
   ],
   "apple": {
     "modules": [
       "NowPlayingModule",
       "SystemVolumeModule",
       "ScrubberTimesModule"
+    ]
+  },
+  "android": {
+    "modules": [
+      "com.squirmy.nowplaying.WavyBarModule",
+      "com.squirmy.nowplaying.PredictiveBackModule",
+      "com.squirmy.nowplaying.OutputSwitcherModule"
     ]
   }
 }

@@ -1,39 +1,37 @@
 import type { TrackSummary } from '@squirmy/contracts';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import type { useLyrics } from '../data/queries';
-import { createThemedStyles, useColors } from '../theme';
+import { Button, LoadingIndicator, Text, useM3Colors } from '../material';
 import { Icon } from '../ui';
-import { selectionFeedback } from './design';
 import { lyricsEmptyState } from './lyricsEmptyState';
 
-/** The page with no lines to show (`lyricsEmptyState`): loading, none and failed look different. */
+/**
+ * The page with no lines to show (`lyricsEmptyState`), in Material (Android; iOS has its own):
+ * the expressive loading indicator while they load, and otherwise the state's icon in a tonal
+ * circle over a title and its detail, with Try again as a tonal button when a retry may help.
+ */
 export default function LyricsEmpty({ lyrics, track }: { lyrics: ReturnType<typeof useLyrics>; track: TrackSummary | undefined }) {
-  const colors = useColors();
-  const styles = useStyles();
+  const colors = useM3Colors();
   const empty = lyricsEmptyState(lyrics, track?.hasLyrics);
 
-  return empty ? (
-    <View style={styles.noLyrics}>
-      <Icon name={empty.icon} size={29} color={colors.quiet} />
-      <Text style={styles.noLyricsTitle}>{empty.title}</Text>
-      {empty.detail && <Text style={styles.noLyricsDetail}>{empty.detail}</Text>}
-      {empty.retry && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => { selectionFeedback(); void lyrics.refetch(); }}
-        style={({ pressed }) => [styles.retry, pressed && styles.pressed]}>
-        <Text style={styles.retryText}>Try again</Text>
-      </Pressable>}
-    </View>
-  ) : (
-    <View style={styles.noLyrics} accessible accessibilityLabel="Loading lyrics">
-      <ActivityIndicator color={colors.muted} />
+  if (!empty) return <View style={styles.page}><LoadingIndicator accessibilityLabel="Loading lyrics" /></View>;
+  return (
+    <View style={styles.page}>
+      <View style={[styles.badge, { backgroundColor: colors.secondaryContainer }]}>
+        <Icon name={empty.icon} size={32} color={colors.onSecondaryContainer} />
+      </View>
+      <View style={styles.words}>
+        <Text variant="titleMedium" color={colors.onSurfaceVariant} style={styles.centred}>{empty.title}</Text>
+        {empty.detail && <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.centred}>{empty.detail}</Text>}
+      </View>
+      {empty.retry && <Button variant="tonal" icon="arrow.clockwise" label="Try again" onPress={() => { void lyrics.refetch(); }} />}
     </View>
   );
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  noLyrics: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  noLyricsTitle: { color: colors.muted, fontSize: 16, fontWeight: '600', textAlign: 'center' },
-  noLyricsDetail: { color: colors.quiet, fontSize: 14, textAlign: 'center', marginTop: -6 },
-  retry: { minHeight: 44, paddingHorizontal: 16, justifyContent: 'center' },
-  retryText: { color: colors.accent, fontSize: 16, fontWeight: '700' },
-  pressed: { opacity: 0.65 },
-}));
+const styles = StyleSheet.create({
+  page: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingHorizontal: 24 },
+  badge: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
+  words: { alignItems: 'center', gap: 4 },
+  centred: { textAlign: 'center' },
+});
