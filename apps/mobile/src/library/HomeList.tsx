@@ -14,7 +14,7 @@ import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from
 import { homeSongLimit } from './homeSeeAll';
 import { CollectionCover, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
-import { ZoomLink } from './ZoomLink';
+import { ZoomLink, ZoomSource } from './ZoomLink';
 
 /** Jump back in shows at most this many cards, two to a row (one at accessibility text sizes). */
 const quickLimit = 8;
@@ -42,9 +42,9 @@ function QuickCardButton({ item, width, actions, onPress }: { item: Collection; 
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.quick, { width, backgroundColor: colors.surfaceContainerHigh }, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-    <View style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
+    <ZoomSource radius={item.round ? 20 : 0} style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
       <CollectionCover item={item} size={item.round ? 40 : quickHeight} radius={0} />
-    </View>
+    </ZoomSource>
     <Text variant="titleSmall" numberOfLines={2} color={item.dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} style={styles.quickTitle}>{item.title}</Text>
     {menu.sheet}
   </AnimatedPressable>;
