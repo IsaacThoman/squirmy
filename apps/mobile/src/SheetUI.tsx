@@ -26,7 +26,11 @@ export type SheetInfoProps = { icon: string; title: string; subtitle: string; ad
  */
 export type SheetNoteProps = { mark?: boolean; error?: boolean; children: string };
 /** `collection`: an album shown in the track's place, for a sheet about all its songs. */
-export type TrackSummaryProps = { track: Track | undefined; subtitle?: string; collection?: { title: string; artwork: Artwork | null | undefined } };
+export type TrackSummaryProps = {
+  track: Track | undefined; subtitle?: string; collection?: { title: string; artwork: Artwork | null | undefined };
+  /** Whether the song plays: Android's playing glyph shows only while it does. */
+  playing?: boolean;
+};
 export type SheetSliderProps = { label: string; value: number; onChange: (value: number) => void };
 export type SheetFieldProps = {
   label: string; value: string; onChange: (value: string) => void; onSubmit: () => void; autoFocus?: boolean;
@@ -149,7 +153,7 @@ export function SheetPickerRow<T extends string | number>({ label, value, option
   </>;
 }
 
-export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps) {
+export function TrackSummary({ track, subtitle, collection, playing = true }: TrackSummaryProps) {
   const colors = useM3Colors();
   return (
     <View style={styles.summary}>
@@ -158,7 +162,7 @@ export function TrackSummary({ track, subtitle, collection }: TrackSummaryProps)
         <Text variant="titleMedium" numberOfLines={1}>{collection?.title ?? track?.title ?? 'Not Playing'}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle ?? track?.artistCredit ?? ''}</Text>
       </View>
-      <Icon name="waveform" size={24} color={colors.primary} />
+      {playing && <Icon name="waveform" size={24} color={colors.primary} />}
     </View>
   );
 }
