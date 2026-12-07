@@ -57,6 +57,9 @@ Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`:
 - Library has no FAB. New playlist is an icon button at the start of the sort row on the Library and Playlists filters, as on iOS.
 - Search's search view grows from the search bar to the full width with a back arrow, recent searches and the scope chips; All is a chip like the others. Once rows scroll under the pinned search bar, it takes the scrolled colour and a hairline edge.
 - Search never blanks while it waits. The rows on screen (recents and genres, or the last answer) stay, faded to half on an effects spring, under a linear progress bar, and cross-fade back when the answer comes (`heldSearch`). Skeleton rows show only when there is nothing to hold. A scope with no results offers Search everything.
+- Offline, a wifi-off icon button sits in each tab's app bar and page bar (`OfflineMark`); it opens a dialog that says what still plays, with the way to Downloads.
+
+The queue in Now Playing (`src/player/QueuePage.tsx`) reorders by dragging a row's handle or holding the row. The held row lifts onto a `surfaceContainerHigh` card at elevation level 4, grows 3 % on the spatial spring and settles back to its new place on the same spring.
 
 ## Back
 
@@ -68,7 +71,7 @@ Predictive back is on (`android.predictiveBackGestureEnabled`), and back closes 
 4. Library and Search go back to Home.
 5. At Home's root `AppBackPolicy` turns React Native's own back callback off, so Android shows its back-to-home preview and leaves the app.
 
-The account sheet replaces itself with Settings, Downloads or Your uploads rather than pushing them, so back from those pages reveals the app, not the sheet. A form sheet's scroll area (`SheetFrame` in `src/SheetUI.tsx`) stops short of the gap the system keeps above a full-height sheet, so its last line is never cut off at the bottom.
+The account sheet replaces itself with Settings, Downloads, Your uploads or the Sign in a TV sheet rather than pushing them, so back from those reveals the app, not the account sheet. A form sheet's scroll area (`SheetFrame` in `src/SheetUI.tsx`) stops short of the gap the system keeps above a full-height sheet, so its last line is never cut off at the bottom.
 
 ## Now Playing
 

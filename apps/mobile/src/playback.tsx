@@ -819,6 +819,11 @@ export function useCurrentEntryId(): string | null {
   return useSessionValue(({ session }) => session.current?.id ?? null);
 }
 
+/** Whether the song playing is one of Autoplay's suggestions rather than the context's. */
+export function useCurrentFromAutoplay(): boolean {
+  return useSessionValue(({ session }) => session.current?.autoplay === true);
+}
+
 /** The current entry's track, once its summary has loaded; re-renders only when that changes. */
 export function useCurrentTrack(): TrackSummary | undefined {
   const trackId = useSessionValue(({ session }) => session.current?.trackId);

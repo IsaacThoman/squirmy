@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityAct
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
   FadeIn, FadeOut, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
-  useScrollOffset, useSharedValue, withSpring, type SharedValue,
+  useScrollOffset, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -189,7 +189,9 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   latest.current = { queue, onTrackMenu, autoScroll };
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const reset = useCallback(() => {
+  // The moves end on the UI thread at once; the lifted cell's place above its neighbours goes with
+  // the next render.
+  const endMotion = useCallback(() => {
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = null;
     latest.current.autoScroll.setActive(false);
@@ -202,8 +204,11 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     gap.part.set('');
     gap.index.set(-1);
     gap.shift.set(0);
-    setLifted(null);
   }, [drag, gap, swipe]);
+  const reset = useCallback(() => {
+    endMotion();
+    setLifted(null);
+  }, [endMotion]);
 
   // A change waits for the queue to take it; if the queue never does (refused), the rows go back.
   const settleLater = useCallback(() => {
@@ -211,11 +216,16 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     settleTimer.current = setTimeout(reset, 1500);
   }, [reset]);
 
-  // The rows are redrawn where the queue now has them: the moves and gaps that led there end.
-  // A queue change under a drag that is still held (a song ended) ends the drag where it was.
+  // The rows are redrawn where the queue now has them: the moves and gaps that led there end in
+  // the same commit, so no frame shows a row moved twice. A queue change under a drag that is
+  // still held (a song ended) ends the drag where it was. The state goes a frame later: an update
+  // made here is a nested one, and with the list's own (VirtualizedList re-renders itself from
+  // componentDidUpdate) such updates crashed the app with "Maximum update depth exceeded".
   useLayoutEffect(() => {
-    if (drag.key.get() !== '' || gap.part.get() !== '' || swipe.key.get() !== '') reset();
-  }, [drag, gap, items, reset, swipe]);
+    if (drag.key.get() === '' && gap.part.get() === '' && swipe.key.get() === '') return;
+    endMotion();
+    requestAnimationFrame(() => setLifted(null));
+  }, [drag, endMotion, gap, items, swipe]);
 
   useEffect(() => () => {
     if (settleTimer.current) clearTimeout(settleTimer.current);
@@ -364,6 +374,8 @@ const itemKey = (item: QueuePageItem) => item.key;
 const tick = haptics.segmentTick;
 const confirmed = haptics.confirm;
 const visiblePosition = { minIndexForVisible: 0 };
+/** How much a held row grows as it lifts. */
+const liftScale = 1.03;
 
 /** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
 const QueueToggles = memo(function QueueToggles({ height }: { height: number }) {
@@ -488,7 +500,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const id = entry.id;
   const reorderable = total > 1;
   const title = song.track?.title ?? '';
-  const lifted = colors.surfaceContainerHighest;
+  const lifted = colors.surfaceContainerHigh;
   const reduceMotion = m.reduceMotion;
 
   const begin = (absoluteY: number) => {
@@ -602,14 +614,12 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const placeStyle = useAnimatedStyle(() => {
     const key = drag.key.value;
     if (key === id) {
+      const scale = drag.dropping.value ? 1 : liftScale;
       return {
         transform: [
           { translateY: drag.y.value + scroll.value - drag.scrollStart.value },
-          { scale: withSpring(drag.dropping.value ? 1 : 1.02, motion.spatial.fast) },
+          { scale: reduceMotion ? scale : withSpring(scale, motion.spatial.default) },
         ],
-        backgroundColor: lifted,
-        borderRadius: shape.large,
-        elevation: drag.dropping.value ? elevation.level1 : elevation.level3,
         opacity: 1,
       };
     }
@@ -628,11 +638,14 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     const settled = gap.part.value === part || key === '' || reduceMotion;
     return {
       transform: [{ translateY: settled ? shift : withSpring(shift, motion.spatial.default) }, { scale: 1 }],
-      backgroundColor: 'transparent',
-      borderRadius: 0,
-      elevation: 0,
       opacity,
     };
+  });
+  // The raised surface under a held row: it rises as the row lifts and sinks back as it settles.
+  const surfaceStyle = useAnimatedStyle(() => {
+    const held = drag.key.value === id && !drag.dropping.value;
+    if (reduceMotion) return { opacity: held ? 1 : 0 };
+    return { opacity: withTiming(held ? 1 : 0, { duration: held ? motion.duration.short4 : motion.duration.medium2 }) };
   });
   const slideStyle = useAnimatedStyle(() => ({ transform: [{ translateX: swipe.key.value === id ? swipe.x.value : 0 }] }));
 
@@ -646,6 +659,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   };
 
   return <Animated.View style={placeStyle}>
+    <Animated.View pointerEvents="none" style={[styles.liftedSurface, { backgroundColor: lifted }, surfaceStyle]} />
     {swiping ? <SwipeBackdrop id={id} /> : null}
     <GestureDetector gesture={rowGesture} touchAction="pan-y">
       <Animated.View style={slideStyle}>
@@ -724,6 +738,8 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
 const styles = StyleSheet.create({
   page: { flex: 1 },
   liftedCell: { zIndex: 1 },
+  // A held row is a card at level 4, as Material draws a dragged list item.
+  liftedSurface: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: shape.large, elevation: elevation.level4 },
   toggles: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter },
   toggle: { flex: 1 },
   toggleContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12 },
