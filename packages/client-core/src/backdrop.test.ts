@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { artworkText, backdropBand, backdropColor, backdropPixel, backdropPixels, formatPillAlpha, gradientPixels, type BackdropAppearance } from './backdrop.js'
+import { artworkText, backdropBand, backdropColor, backdropDim, backdropPixel, backdropPixels, formatPillAlpha, gradientPixels, type BackdropAppearance } from './backdrop.js'
 
 const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
 const luminance = (hex: string) => {
@@ -58,10 +58,17 @@ describe('backdropPixel', () => {
   })
 
   it('doubles the saturation of a colour already in the band', () => {
-    // A dark, muted red: its channels move twice as far from its luma, and it is dark enough to keep.
+    // A dark, muted red: its channels move twice as far from its luma, then dim together.
     const [r, g, b] = backdropPixel(60, 30, 30, 'dark')
-    expect(r - g).toBeGreaterThan(55)
+    expect(r / g).toBeGreaterThan(3)
     expect(g).toBe(b)
+  })
+
+  it('dims a dark colour already under the band, not only the brightest', () => {
+    // A dark gray: saturation leaves it alone, so only the dimming moves it.
+    const held = luminance(toHex(backdropPixel(50, 50, 50, 'dark')))
+    expect(held).toBeCloseTo(luminance('#323232') * backdropDim, 3)
+    expect(held).toBeLessThan(backdropBand.dark)
   })
 
   it('keeps the hue while darkening a bright colour', () => {

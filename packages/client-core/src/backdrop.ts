@@ -15,7 +15,14 @@ export const backdropSaturation = 2
  * White text keeps 8:1 or more over every pixel of a dark backdrop, and `artworkText`'s
  * secondary text 4.5:1 (`backdrop.test.ts`). The light band holds the same for black text.
  */
-export const backdropBand: Readonly<Record<BackdropAppearance, number>> = { dark: 0.085, light: 0.62 }
+export const backdropBand: Readonly<Record<BackdropAppearance, number>> = { dark: 0.035, light: 0.62 }
+
+/**
+ * How much of its luminance a pixel of a dark backdrop keeps before the band holds it, so the
+ * whole backdrop is dimmer, its darker parts too, and not only its brightest flattened to the
+ * band's edge: about as dim as Apple Music's pages over the same cover.
+ */
+export const backdropDim = 0.4
 
 const toLinear = (value: number) => {
   const c = value / 255
@@ -29,7 +36,7 @@ const toByte = (linear: number) => {
 /**
  * One pixel of the backdrop from one of the cover: saturated as SwiftUI's `saturation` and CSS's
  * `saturate()` do (away from its luma, in the encoded values), then darkened (or lightened)
- * toward the band, keeping its hue.
+ * toward the band, keeping its hue. A dark one is dimmed by `backdropDim` first.
  */
 export function backdropPixel(r: number, g: number, b: number, appearance: BackdropAppearance): [number, number, number] {
   const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -38,8 +45,7 @@ export function backdropPixel(r: number, g: number, b: number, appearance: Backd
   const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
   const band = backdropBand[appearance]
   if (appearance === 'dark') {
-    if (luminance <= band) return saturated.map(Math.round) as [number, number, number]
-    const scale = band / luminance
+    const scale = luminance * backdropDim <= band ? backdropDim : band / luminance
     return linear.map(c => toByte(c * scale)) as [number, number, number]
   }
   if (luminance >= band) return saturated.map(Math.round) as [number, number, number]
