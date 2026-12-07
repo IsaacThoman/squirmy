@@ -49,8 +49,9 @@ export const Chip = memo(function Chip({
     disabled={disabled}
     contentColor={content}
     containerColor={container}
-    borderColor={border}
-    borderWidth={border ? 1 : 0}
+    // Always a 1 dp border (transparent when there is none), so selecting a chip does not change its height.
+    borderColor={border ?? 'transparent'}
+    borderWidth={1}
     radius={shape.small}
     selected={selected}
     selectedRadius={morphs ? 16 : shape.small}
