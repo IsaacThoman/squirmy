@@ -28,6 +28,8 @@ There are no snackbars or toasts (`noToasts.test.mjs`).
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through. Predictive back is on (`android.predictiveBackGestureEnabled`).
 
+Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips.
+
 ## React Native or Compose
 
 `@expo/ui`'s Jetpack Compose components are real Material 3 Expressive, but each `Host` is a native view with its own composition. The switch, slider, loading indicator, progress indicators, dialog and bottom sheets are Compose; everything that can appear in a scrolling list is React Native, with Android's native ripple as its state layer. Never put a Compose `Host` in the rows of a long list (a settings group with a few switches is fine): measured in a release build, pushing a page of 100 rows with a Compose switch in each made its worst UI-thread frame about 158 ms against about 20 ms with a React Native control, and flinging a long list of them dropped more frames.

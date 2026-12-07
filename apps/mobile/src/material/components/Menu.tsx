@@ -12,8 +12,12 @@ import { BottomSheet, type ModalBottomSheetRef } from './Compose';
 import { ListItem } from './ListItem';
 import { Text } from './Text';
 
-/** One entry of a menu: `icon` an SF Symbol name; `destructive` draws it in `error`. */
-export type MenuEntry = { title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; onPress: () => void };
+/**
+ * One entry of a menu: `icon` an SF Symbol name; `destructive` draws it in `error`. `heading`
+ * starts a group: an anchored menu draws a divider and the heading (labelLarge,
+ * `onSurfaceVariant`) above the entry, as Material's grouped menus do.
+ */
+export type MenuEntry = { title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string; onPress: () => void };
 
 /**
  * A menu of any length as a modal bottom sheet (Compose's, with the drag handle and predictive
@@ -96,7 +100,7 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
   if (!visible || !frame) return null;
   const width = 224;
   const below = frame.y + frame.height + 4;
-  const estimated = entries.length * 44 + 8;
+  const estimated = entries.length * 44 + 8 + entries.filter(entry => entry.heading).length * 49;
   const opensUp = below + estimated > window.height - insets.bottom - 48;
   // Start-aligned with the anchor; end-aligned when that would run off the screen.
   const fitsStart = frame.x + width <= window.width - gutter / 2;
@@ -107,7 +111,7 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
     <Animated.View style={[styles.menu, { left, width, backgroundColor: colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
       {entries.map((entry, index) => {
         const tone = entry.destructive ? colors.error : entry.selected ? colors.onTertiaryContainer : colors.onSurface;
-        return <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
+        const item = <Pressable key={`${entry.title}${index}`} onPress={() => close(entry.onPress)} accessibilityRole="menuitem"
           accessibilityState={{ selected: entry.selected }}
           android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
           style={[styles.item, entry.selected && { backgroundColor: colors.tertiaryContainer, borderRadius: shape.medium }]}>
@@ -115,6 +119,12 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries }: {
           <Text variant="bodyLarge" color={tone} numberOfLines={1} style={styles.itemText}>{entry.title}</Text>
           {entry.selected ? <Icon name="checkmark" size={20} color={colors.onTertiaryContainer} /> : null}
         </Pressable>;
+        if (!entry.heading) return item;
+        return <View key={`${entry.heading}${index}`}>
+          <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
+          <Text variant="labelLarge" color={colors.onSurfaceVariant} accessibilityRole="header" numberOfLines={1} style={styles.heading}>{entry.heading}</Text>
+          {item}
+        </View>;
       })}
     </Animated.View>
   </Modal>;
@@ -131,4 +141,6 @@ const styles = StyleSheet.create({
   menu: { position: 'absolute', borderRadius: shape.large, paddingVertical: 4, paddingHorizontal: 4, elevation: elevation.level2, overflow: 'hidden' },
   item: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, overflow: 'hidden', borderRadius: shape.extraSmall },
   itemText: { flex: 1 },
+  divider: { height: 1, marginVertical: 4, marginHorizontal: -4 },
+  heading: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12, minHeight: 40, textAlignVertical: 'center' },
 });
