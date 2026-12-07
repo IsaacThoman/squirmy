@@ -21,8 +21,11 @@ const style = (fontSize: number, lineHeight: number, letterSpacing: number, font
   ({ fontFamily: fonts.text, fontSize, lineHeight, letterSpacing, fontWeight });
 
 /**
- * The type scale. `…Emphasized` keeps the size and line height and steps the weight up
- * (regular to medium, medium to bold), as Expressive's emphasized styles do. React Native
+ * The type scale. `…Emphasized` keeps the size and line height and steps the weight up, as
+ * Expressive's emphasized styles do: display, headline and titleLarge to semibold (600), the
+ * medium-weight titles and labels to bold, body to medium. Compose's tokens say medium (500)
+ * for the large roles, but Google Sans Flex at 500 reads as regular beside its 400 at these
+ * sizes, so page titles, entity names and section headers had no emphasis at all. React Native
  * scales size and line height with the system font size, as `sp` does.
  */
 export const type = {
@@ -42,13 +45,13 @@ export const type = {
   labelMedium: style(12, 16, 0.5, '500'),
   labelSmall: style(11, 16, 0.5, '500'),
 
-  displayLargeEmphasized: style(57, 64, -0.25, '500'),
-  displayMediumEmphasized: style(45, 52, 0, '500'),
-  displaySmallEmphasized: style(36, 44, 0, '500'),
-  headlineLargeEmphasized: style(32, 40, 0, '500'),
-  headlineMediumEmphasized: style(28, 36, 0, '500'),
-  headlineSmallEmphasized: style(24, 32, 0, '500'),
-  titleLargeEmphasized: style(22, 28, 0, '500'),
+  displayLargeEmphasized: style(57, 64, -0.25, '600'),
+  displayMediumEmphasized: style(45, 52, 0, '600'),
+  displaySmallEmphasized: style(36, 44, 0, '600'),
+  headlineLargeEmphasized: style(32, 40, 0, '600'),
+  headlineMediumEmphasized: style(28, 36, 0, '600'),
+  headlineSmallEmphasized: style(24, 32, 0, '600'),
+  titleLargeEmphasized: style(22, 28, 0, '600'),
   titleMediumEmphasized: style(16, 24, 0.15, '700'),
   titleSmallEmphasized: style(14, 20, 0.1, '700'),
   bodyLargeEmphasized: style(16, 24, 0.5, '500'),
