@@ -1,0 +1,42 @@
+name: squirmy
+arch: __ARCH__
+platform: linux
+version: __VERSION__
+section: sound
+priority: optional
+maintainer: Squirmy <https://github.com/IsaacThoman/squirmy>
+description: |
+  Squirmy personal music server
+  Self-hosted music server with an embedded PostgreSQL database,
+  media tools, web interface, and system tray controller.
+homepage: https://github.com/IsaacThoman/squirmy
+license: GPL-3.0-or-later
+
+contents:
+  - src: __BINARY__
+    dst: /usr/bin/squirmy-tray
+    file_info:
+      mode: 0755
+
+  - src: __RUNTIME_DIR__
+    dst: /usr/lib/squirmy/runtime
+    type: tree
+
+  - src: /usr/lib/squirmy/runtime
+    dst: /usr/share/squirmy/runtime
+    type: symlink
+
+  - src: __DESKTOP_FILE__
+    dst: /usr/share/applications/squirmy.desktop
+    file_info:
+      mode: 0644
+
+  - src: __ICON_FILE__
+    dst: /usr/share/icons/hicolor/512x512/apps/squirmy.png
+    file_info:
+      mode: 0644
+
+  - src: __SERVICE_FILE__
+    dst: /usr/lib/systemd/user/squirmy.service
+    file_info:
+      mode: 0644
