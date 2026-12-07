@@ -35,7 +35,7 @@ export type TouchableProps = {
   accessibilityHint?: string;
   accessibilityState?: AccessibilityState;
   testID?: string;
-} & Pick<PressableProps, 'onPressIn' | 'onPressOut' | 'delayLongPress' | 'accessibilityActions' | 'onAccessibilityAction'>;
+} & Pick<PressableProps, 'onPressIn' | 'onPressOut' | 'delayLongPress' | 'accessibilityActions' | 'onAccessibilityAction' | 'focusable'>;
 
 /**
  * The surface under every Material control here: a container that clips Android's native

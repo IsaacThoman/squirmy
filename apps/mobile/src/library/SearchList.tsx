@@ -67,7 +67,7 @@ const SearchResult = memo(function SearchResult({ stale, ...content }: { row: Re
 /** Recently viewed, over what was opened or played from Search lately, with Clear all at its end (under it at accessibility sizes). */
 function RecentHeading({ stacked, onClear }: { stacked: boolean; onClear: () => void }) {
   return <View style={[styles.recentHeading, stacked && styles.recentHeadingStacked]}>
-    <Text variant="titleLargeEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={!stacked && styles.flex}>Recently viewed</Text>
+    <Text variant="titleLargeEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={!stacked && styles.recentTitle}>Recently viewed</Text>
     <Button variant="text" label="Clear all" accessibilityLabel="Clear all recently viewed" onPress={() => { tapFeedback(); onClear(); }} />
   </View>;
 }
@@ -118,7 +118,9 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   belowSearchField: { paddingTop: 8 },
-  recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingStart: gutter, paddingEnd: 4, marginTop: 4 },
+  // As SectionHeader: the title sits on the row's foot and Clear all's label shares its baseline.
+  recentHeading: { flexDirection: 'row', alignItems: 'flex-end', minHeight: 48, paddingStart: gutter, paddingEnd: 4, marginTop: 4 },
+  recentTitle: { flex: 1, paddingBottom: 8 },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   // Under the title, in the text column: past the row's padding, its cover and the gap after it,
   // tucked up into the row's own bottom padding.

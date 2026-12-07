@@ -22,11 +22,13 @@ const style = (fontSize: number, lineHeight: number, letterSpacing: number, font
 
 /**
  * The type scale. `…Emphasized` keeps the size and line height and steps the weight up, as
- * Expressive's emphasized styles do: display, headline and titleLarge to semibold (600), the
- * medium-weight titles and labels to bold, body to medium. Compose's tokens say medium (500)
- * for the large roles, but Google Sans Flex at 500 reads as regular beside its 400 at these
- * sizes, so page titles, entity names and section headers had no emphasis at all. React Native
- * scales size and line height with the system font size, as `sp` does.
+ * Expressive's emphasized styles do: display, headline, titleLarge and the medium-weight titles
+ * and labels to bold (700), body to medium. Compose's tokens say medium (500) for the large
+ * roles, but Google Sans Flex at 500 reads as regular beside its 400 at these sizes, and at 600
+ * (measured on a Pixel 7 screenshot: the expo-font plugin instances the variable font's `wght`
+ * at each declared weight, so 600 really draws 600) page titles still read as regular next to
+ * iOS's bold large titles. React Native scales size and line height with the system font size,
+ * as `sp` does.
  */
 export const type = {
   displayLarge: style(57, 64, -0.25, '400'),
@@ -45,13 +47,13 @@ export const type = {
   labelMedium: style(12, 16, 0.5, '500'),
   labelSmall: style(11, 16, 0.5, '500'),
 
-  displayLargeEmphasized: style(57, 64, -0.25, '600'),
-  displayMediumEmphasized: style(45, 52, 0, '600'),
-  displaySmallEmphasized: style(36, 44, 0, '600'),
-  headlineLargeEmphasized: style(32, 40, 0, '600'),
-  headlineMediumEmphasized: style(28, 36, 0, '600'),
-  headlineSmallEmphasized: style(24, 32, 0, '600'),
-  titleLargeEmphasized: style(22, 28, 0, '600'),
+  displayLargeEmphasized: style(57, 64, -0.25, '700'),
+  displayMediumEmphasized: style(45, 52, 0, '700'),
+  displaySmallEmphasized: style(36, 44, 0, '700'),
+  headlineLargeEmphasized: style(32, 40, 0, '700'),
+  headlineMediumEmphasized: style(28, 36, 0, '700'),
+  headlineSmallEmphasized: style(24, 32, 0, '700'),
+  titleLargeEmphasized: style(22, 28, 0, '700'),
   titleMediumEmphasized: style(16, 24, 0.15, '700'),
   titleSmallEmphasized: style(14, 20, 0.1, '700'),
   bodyLargeEmphasized: style(16, 24, 0.5, '500'),
