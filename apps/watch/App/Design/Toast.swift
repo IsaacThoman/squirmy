@@ -307,23 +307,27 @@ struct ToastFadeMask: ViewModifier {
  * Fades a list out where its rows rise above their resting place, under the bar at its top (the
  * clock and the buttons beside it), instead of drawing them under the buttons: for a list over
  * a cover backdrop (Up next), where the system's own edge has nothing to fade to and a heading
- * would read under the X. Put it on the `List` itself, which it measures.
+ * would read under the X. Only at accessibility text sizes, where the buttons and the rows are
+ * large; at the others the system's soft edge under the clock is enough. Put it on the `List`
+ * itself, which it measures.
  */
 struct BarFadeMask: ViewModifier {
   var fade: CGFloat = 12
   /// Where the list's first row rests: its content's top inset.
   @State private var rest: CGFloat = 0
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   func body(content: Content) -> some View {
     content
       .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentInsets.top }) { _, top in rest = top }
       .mask {
         VStack(spacing: 0) {
-          Color.clear.frame(height: max(0, rest - fade))
-          LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: rest > 0 ? fade : 0)
+          let active = typeSize.isAccessibilitySize && rest > 0
+          Color.clear.frame(height: active ? max(0, rest - fade) : 0)
+          LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: active ? fade : 0)
           Color.black
         }
-        .padding(EdgeInsets(top: 0, leading: -2000, bottom: -2000, trailing: -2000))
+        .padding(EdgeInsets(top: typeSize.isAccessibilitySize ? 0 : -2000, leading: -2000, bottom: -2000, trailing: -2000))
       }
   }
 }

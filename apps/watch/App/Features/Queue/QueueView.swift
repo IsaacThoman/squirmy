@@ -56,7 +56,7 @@ struct QueueView: View {
     }
     .listStyle(.plain)
     .environment(\.defaultMinListRowHeight, 10)
-    // Scrolled, rows and headings fade away under the clock rather than read beneath the X and History.
+    // Scrolled at large text sizes, rows and headings fade away under the clock rather than read beneath the X and History.
     .modifier(BarFadeMask())
     .animation(Motion.snappy(reduceMotion), value: queue.manual.map(\.id))
     .animation(Motion.snappy(reduceMotion), value: session.current?.id)
