@@ -28,7 +28,7 @@ import { ApiError, streamUrl } from '../api/client.js'
 import type { EngineEvent, EngineMedia, EngineState, EngineStatus, PlayerEngine, ResolvedPlayback } from '../engine.js'
 import { appliedGain, REFERENCE_LUFS, type GainContext } from '../normalization.js'
 import { signalReport } from '../signal.js'
-import { clearRepeating, setRepeating, setTimer } from '../timers.js'
+import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { followsJam, memberCommandRoute } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
 import { createInitialSession, joinSession, positionAt, reduceParsedSession, type Session, splitSession } from './reducer.js'
@@ -226,6 +226,8 @@ const FADE_TICK_MS = 200
 const SLEEP_OFFLINE_GRACE_MS = 2000
 const CLOCK_SAMPLES = 5
 const RETRY_MS = 3000
+/** How long playback resolution may wait before stalling the session clock so other devices do not tick through silence. */
+const DESCRIBE_STALL_MS = 500
 /** Signed URLs are refreshed this long before they expire. */
 const DESCRIPTOR_MARGIN_MS = 5 * 60_000
 const DESCRIPTOR_CACHE_SIZE = 50
@@ -372,7 +374,8 @@ export class SessionClient {
   private normalizationTarget: number
   private systemVolume: boolean
   private loadToken = 0
-  private loadingTarget: { entryId: string; trackId: string } | null = null
+  private describeStallTimer: unknown = null
+  private loadingTarget: { entryId: string; trackId: string; startMs: number; anchorMs: number; anchorAt: number } | null = null
   private loadedTrack: { entryId: string; trackId: string } | null = null
   /** An optimistic entry whose `resolvePlayback` got a 4xx before the server acked its command. */
   private deferredRefusalEntryId: string | null = null
@@ -560,8 +563,18 @@ export class SessionClient {
    */
   getPositionMs(): number {
     const status = this.isActive() ? this.player?.engine.getStatus() : undefined
-    if (status && status.entryId === this.local.current?.id && status.state !== 'loading' && status.state !== 'error') {
+    if (status && status.entryId === this.local.current?.id && status.state !== 'error') {
       return status.positionMs
+    }
+    const loading = this.loadingTarget
+    if (
+      this.isActive()
+      && loading
+      && loading.entryId === this.local.current?.id
+      && !followsJam(this.local)
+      && (this.local.positionMs === loading.anchorMs || (this.local.stalled && this.local.positionMs === loading.startMs))
+    ) {
+      return loading.startMs
     }
     return positionAt(this.local, this.serverNow())
   }
@@ -757,12 +770,17 @@ export class SessionClient {
     this.prune()
     // After a change of session there is nothing to take back: what played here while
     // offline belonged to the session this device is no longer in.
+    const hasPendingPlayback = this.pending.some(pending => PLAYBACK_COMMANDS.has(pending.command.type))
     if (!moved && active === null) this.reclaim(wasPlayingHere)
-    else if (!moved && active === this.device.id && wasPlayingHere && this.pending.some(pending => PLAYBACK_COMMANDS.has(pending.command.type))) {
+    else if (!moved && active === this.device.id && wasPlayingHere && hasPendingPlayback) {
       this.sendEnginePosition()
     }
     this.recompute()
     this.flush()
+    if (!moved && active === this.device.id && !hasPendingPlayback && this.isActive() && !followsJam(this.local)) {
+      const status = this.player?.engine.getStatus()
+      if (status && status.entryId === this.local.current?.id) this.report(status, false)
+    }
     this.syncClock(attempt, CLOCK_SAMPLES - 1)
     if (moved && wasDetached && !asked) this.onDetachedEnded?.(reply.detachedEnded ?? 'missing')
   }
@@ -781,6 +799,7 @@ export class SessionClient {
     this.remoteSignal = reply.signal ?? null
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
+    this.lastReport = null
   }
 
   /** A member may send this to the jam they follow; see `memberCommandRoute`, and the jam's queue policy. */
@@ -1241,7 +1260,9 @@ export class SessionClient {
       if (this.deferredRefusalEntryId === current.id) this.deferredRefusalEntryId = null
       // As for an engine error below: only play or a seek tries a refused entry again.
       const retry = this.refusedEntryId !== current.id || trackChanged || forceSeek || (session.playing && !previous.playing)
-      if (retry && !alreadyLoading) void this.load(current)
+      const fromStart = previous.current?.id === current.id && previous.current.state === 'preparing'
+        && current.state === 'ready' && session.positionMs === 0 && !followsJam(session)
+      if (retry && !alreadyLoading) void this.load(current, { fromStart })
       return
     }
     if (status.state === 'error') {
@@ -1253,8 +1274,17 @@ export class SessionClient {
     }
     const moved = previous.current?.id !== current.id || previous.positionMs !== session.positionMs || previous.anchorAt !== session.anchorAt
     if (forceSeek || moved) {
-      const expected = positionAt(session, this.serverNow())
-      if (forceSeek || Math.abs(expected - status.positionMs) > this.driftThresholdMs) engine.seek(expected)
+      const now = this.serverNow()
+      const expected = positionAt(session, now)
+      // Re-anchoring the same running clock (such as `restartClock` after a brief disconnect)
+      // is not a seek: keep a loading or buffering engine where it is and let its report correct it.
+      const sameClock = !forceSeek && !followsJam(session)
+        && previous.current?.id === current.id
+        && previous.activeDeviceId === this.device.id
+        && previous.playing && session.playing
+        && !previous.stalled && !session.stalled
+        && Math.abs(expected - positionAt(previous, now)) <= this.driftThresholdMs
+      if (forceSeek || (!sameClock && Math.abs(expected - status.positionMs) > this.driftThresholdMs)) engine.seek(expected)
     }
     const running = status.state === 'playing' || status.state === 'buffering' || status.state === 'loading'
     if (session.playing && (!running || (status.state === 'loading' && !previous.playing))) engine.play()
@@ -1278,6 +1308,7 @@ export class SessionClient {
       this.player.engine.preload(null)
     }
     this.loadToken += 1
+    this.clearDescribeStallTimer()
     this.loadingTarget = null
     this.loadedTrack = null
     this.deferredRefusalEntryId = null
@@ -1285,8 +1316,15 @@ export class SessionClient {
     this.preloadTrackId = null
     this.gain = null
     this.fade = null
+    this.lastReport = null
     this.inEngine.clear()
     if (this.player.engine.getStatus().state !== 'idle') this.player.engine.stop()
+  }
+
+  private clearDescribeStallTimer(): void {
+    if (this.describeStallTimer === null) return
+    clearTimer(this.describeStallTimer)
+    this.describeStallTimer = null
   }
 
   /** Whether `entryId` was synthesized optimistically by a command the server has not acked yet. */
@@ -1294,18 +1332,32 @@ export class SessionClient {
     return this.pending.some(item => item.ackVersion === null && entryId.startsWith(`${item.commandId}.`))
   }
 
-  private async load(entry: QueueEntry): Promise<void> {
+  private async load(entry: QueueEntry, options?: { fromStart?: boolean }): Promise<void> {
     const { engine, baseUrl } = this.player!
     const token = ++this.loadToken
-    this.loadingTarget = { entryId: entry.id, trackId: entry.trackId }
+    this.clearDescribeStallTimer()
     this.refusedEntryId = null
     this.deferredRefusalEntryId = null
     const asked = this.local
-    const startMs = this.startPosition(asked)
+    const prior = this.unloaded?.entryId === entry.id
+      && this.unloaded.anchorAt === asked.anchorAt && this.unloaded.anchorMs === asked.positionMs
+      ? this.unloaded
+      : null
+    const startMs = options?.fromStart ? 0 : (prior ? prior.startMs : this.startPosition(asked))
+    this.loadingTarget = { entryId: entry.id, trackId: entry.trackId, startMs, anchorMs: asked.positionMs, anchorAt: asked.anchorAt }
+    if (!followsJam(asked)) {
+      this.describeStallTimer = setTimer(() => {
+        this.describeStallTimer = null
+        if (token === this.loadToken && this.loadingTarget?.entryId === entry.id) {
+          this.reportLoadFailure(entry, 'buffering', startMs)
+        }
+      }, DESCRIBE_STALL_MS)
+    }
     let descriptor: PlaybackDescriptor
     try {
       descriptor = await this.describe(entry)
     } catch (error) {
+      if (token === this.loadToken) this.clearDescribeStallTimer()
       if (token !== this.loadToken) return
       this.loadingTarget = null
       const refused = isRefusal(error)
@@ -1315,11 +1367,11 @@ export class SessionClient {
         // Optimistic `playTracks` from stale availability cache can race the server's transition to
         // `preparing` (on-demand acquisition). Wait for the server's ack/state instead of aborting.
         this.deferredRefusalEntryId = entry.id
-        this.reportLoadFailure(entry, 'buffering')
+        this.reportLoadFailure(entry, 'buffering', startMs)
         return
       }
       const willRetry = !refused
-      this.reportLoadFailure(entry, willRetry ? 'buffering' : 'error')
+      this.reportLoadFailure(entry, willRetry ? 'buffering' : 'error', startMs)
       if (willRetry && this.unloaded?.entryId !== entry.id) {
         this.unloaded = { entryId: entry.id, anchorAt: asked.anchorAt, anchorMs: asked.positionMs, startMs }
       }
@@ -1333,24 +1385,32 @@ export class SessionClient {
       this.player!.onLoadError?.(entry, error, willRetry)
       return
     }
+    if (token === this.loadToken) this.clearDescribeStallTimer()
     if (token !== this.loadToken) return
     this.loadingTarget = null
     const session = this.local
     if (session.current?.id !== entry.id || session.current.trackId !== entry.trackId) return
     this.hold(entry.id, descriptor)
     this.gain = this.gainOf(entry, descriptor, session)
-    // Time spent unable to load (offline) is not time played: a retry starts where the first
-    // try would have, unless the session was moved meanwhile (a seek, or another device's clock).
+    // Time spent resolving playback or waiting to retry is not time played: start where the
+    // load began unless this device follows a jam or the session was moved elsewhere meanwhile.
     const unloaded = this.unloaded
     this.unloaded = null
     const waited = unloaded?.entryId === entry.id && unloaded.anchorAt === session.anchorAt && unloaded.anchorMs === session.positionMs
+    const keepStart = !followsJam(session) && (
+      waited
+      || (session.anchorAt === asked.anchorAt && session.positionMs === asked.positionMs)
+      || (session.stalled && session.positionMs === startMs)
+      || (asked.positionMs === 0 && session.positionMs === 0 && !session.stalled && startMs === 0)
+    )
+    const loadStartMs = keepStart ? (waited ? unloaded.startMs : startMs) : this.startPosition(session)
     // What the engine fades by carries over from whatever played before; this entry starts at today's.
     this.applyFade()
     try {
       engine.load({
         entryId: entry.id,
         url: streamUrl(baseUrl, descriptor),
-        startMs: waited ? unloaded.startMs : this.startPosition(session),
+        startMs: loadStartMs,
         autoplay: session.playing,
         gain: this.gain,
         media: mediaOf(descriptor),
@@ -1358,7 +1418,7 @@ export class SessionClient {
     } catch (error) {
       this.loadedTrack = null
       this.refusedEntryId = entry.id
-      this.reportLoadFailure(entry, 'error')
+      this.reportLoadFailure(entry, 'error', loadStartMs)
       this.player!.onLoadError?.(entry, error, false)
       return
     }
@@ -1578,17 +1638,23 @@ export class SessionClient {
     this.enqueue({ type: 'seek', positionMs: Math.round(status.positionMs) }, this.newCommandId())
   }
 
+  private reportAt(session: Session): number {
+    return Math.max(this.serverNow(), session.anchorAt)
+  }
+
   /**
    * Nothing is loaded for `entry`, so the engine has nothing to report: say it here, which
    * stops the clock on the user's other devices instead of letting it run through a silent track.
    */
-  private reportLoadFailure(entry: QueueEntry, status: 'buffering' | 'error'): void {
+  private reportLoadFailure(entry: QueueEntry, status: 'buffering' | 'error', positionMs?: number): void {
     const session = this.local
     if (!this.isActive() || this.connection !== 'online' || session.current?.id !== entry.id || !session.playing) return
     const key = `${entry.id}:${status}`
     if (key === this.lastReport) return
     this.lastReport = key
-    this.transport.report({ entryId: entry.id, status, positionMs: positionAt(session, this.serverNow()), at: this.serverNow() })
+    const at = this.reportAt(session)
+    const reportedPositionMs = positionMs !== undefined && !followsJam(session) ? positionMs : positionAt(session, at)
+    this.transport.report({ entryId: entry.id, status, positionMs: reportedPositionMs, at })
   }
 
   private report(status: EngineStatus, periodic: boolean): void {
@@ -1597,7 +1663,7 @@ export class SessionClient {
     const key = `${status.entryId}:${reported}`
     if (!periodic && key === this.lastReport) return
     this.lastReport = key
-    this.transport.report({ entryId: status.entryId, status: reported, positionMs: status.positionMs, at: this.serverNow() })
+    this.transport.report({ entryId: status.entryId, status: reported, positionMs: status.positionMs, at: this.reportAt(this.local) })
   }
 }
 
