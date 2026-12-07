@@ -358,6 +358,8 @@ final class SearchPages {
     offset = 0
     do {
       for try await cached in app.load(scope.endpoint(query, limit: Self.pageSize, kind: kind), maxAge: 120) {
+        // A fresh first page after "more" loaded the next ones would drop them; keep what is shown.
+        if offset > 0 { continue }
         items = []
         tracks = []
         take(cached.value, kind: kind)

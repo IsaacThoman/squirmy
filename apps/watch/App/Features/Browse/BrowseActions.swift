@@ -65,7 +65,7 @@ struct DownloadButton: View {
     .confirmationDialog("Remove “\(title)” from this watch?", isPresented: $confirmRemove, titleVisibility: .visible) {
       Button("Remove download", role: .destructive) {
         app.removeDownload(kind, id)
-        app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
+        app.notice = Notice("Download removed", kind: .success, symbol: "trash")
       }
     }
   }
