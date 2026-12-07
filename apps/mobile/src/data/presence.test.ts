@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundPresence, PARK_DELAY_MS } from './presence';
+import { offlineAt, offlineTiming, type SocketLink } from './reachability';
 
 function setup(foreground = true) {
   const socket = { connected: true, connect: vi.fn(() => { socket.connected = true; }), disconnect: vi.fn(() => { socket.connected = false; }) };
@@ -120,5 +121,46 @@ describe('BackgroundPresence', () => {
     vi.advanceTimersByTime(PARK_DELAY_MS);
     expect(socket.disconnect).toHaveBeenCalledTimes(1);
     presence.dispose();
+  });
+
+  it('lets the caller mark the link down on unpark so a failed reconnect still reaches offline', () => {
+    let link: SocketLink = { connected: true, downSince: 0, everConnected: true };
+    const reach = { answeredAt: undefined, failedAt: undefined };
+    let offline = false;
+    let goingOffline: ReturnType<typeof setTimeout> | undefined;
+    const updateOffline = () => {
+      clearTimeout(goingOffline);
+      if (presence.parked) return;
+      const at = offlineAt(link, reach);
+      const wait = at === null ? null : at - Date.now();
+      offline = wait !== null && wait <= 0;
+      if (wait !== null && wait > 0) goingOffline = setTimeout(updateOffline, wait);
+    };
+    const presence = new BackgroundPresence({
+      connect: () => {
+        link = { ...link, connected: false, downSince: Date.now() };
+        updateOffline();
+      },
+      disconnect: () => {
+        clearTimeout(goingOffline);
+      },
+    }, true);
+
+    presence.setForeground(false);
+    vi.advanceTimersByTime(PARK_DELAY_MS);
+    expect(presence.parked).toBe(true);
+    expect(offline).toBe(false);
+
+    const release = presence.hold();
+    expect(presence.parked).toBe(false);
+    expect(offline).toBe(false);
+    vi.advanceTimersByTime(offlineTiming.afterMs - 1);
+    expect(offline).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(offline).toBe(true);
+
+    release();
+    presence.dispose();
+    clearTimeout(goingOffline);
   });
 });
