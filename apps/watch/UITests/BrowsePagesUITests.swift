@@ -95,9 +95,17 @@ final class BrowsePagesUITests: XCTestCase {
     let album = try server.albumId(titled: "Pale Fruit")
     let query = environment["SQUIRMY_SEARCH"] ?? "Pale"
 
-    // Pale Fruit's album plays; the same song in Search's results is another list. The album starts on
-    // Soft Season (58 s), so the song "Pale Fruit" (its second) plays only after up to a minute.
-    let app = try signedIn(route: "search/\(query)", extra: ["SQUIRMY_INTENT": "play:album:\(album)"])
+    // Pale Fruit's album plays; the same song in Search's results is another list. A freshly seeded
+    // server holds songs in Next in queue, which play before the album: clear them first.
+    let queue = try signedIn(route: "queue", extra: ["SQUIRMY_INTENT": "play:album:\(album)"])
+    XCTAssertTrue(queue.buttons["queue-current"].waitForExistence(timeout: 30), "the album did not start")
+    let clear = queue.buttons["queue-clear-Next in queue"]
+    if clear.waitForExistence(timeout: 3) {
+      clear.tap()
+      XCTAssertTrue(waitUntil(10) { !queue.buttons["queue-manual-0"].exists }, "Clear left Next in queue")
+    }
+    // The album starts on Soft Season (58 s), so the song "Pale Fruit" (its second) plays after up to a minute.
+    let app = try signedIn(route: "search/\(query)")
     let song = app.buttons["topResult-1"]
     XCTAssertTrue(song.waitForExistence(timeout: 30), "no second result")
     XCTAssertTrue(waitUntil(150) { self.holdOpensMenu(app, song, item: "menu-continue") }, "no Continue from here for the song playing from another list")

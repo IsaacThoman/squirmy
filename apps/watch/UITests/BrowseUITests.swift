@@ -59,14 +59,19 @@ final class BrowseUITests: XCTestCase {
     // prompt, and opens the system's text input with a Search button.
     let field = app.textFields["Search"]
     XCTAssertTrue(field.waitForExistence(timeout: 30), "no search field")
-    field.tap()
-    // Type once the system's text input is up: before, nothing has the keyboard's focus.
-    let submit = app.buttons.matching(NSPredicate(format: "label IN {'Search', 'Done'}")).firstMatch
-    if !submit.waitForExistence(timeout: 8) { field.tap() }
-    XCTAssertTrue(submit.waitForExistence(timeout: 8), "no Search button on the keyboard")
-    app.typeText(query)
-    submit.tap()
-    XCTAssertTrue(app.buttons["topResult-0"].waitForExistence(timeout: 30), "no Top Results")
+    // The system's text input sometimes drops the first keys or the submit: try again, as a person would.
+    let results = app.buttons["topResult-0"]
+    for _ in 0..<3 where !results.exists {
+      if field.exists && field.isHittable { field.tap() }
+      // Type once the system's text input is up: before, nothing has the keyboard's focus.
+      let submit = app.buttons.matching(NSPredicate(format: "label IN {'Search', 'Done'}")).firstMatch
+      if !submit.waitForExistence(timeout: 8) && field.exists { field.tap() }
+      guard submit.waitForExistence(timeout: 8) else { continue }
+      app.typeText(query)
+      submit.tap()
+      _ = results.waitForExistence(timeout: 20)
+    }
+    XCTAssertTrue(results.waitForExistence(timeout: 10), "no Top Results")
     let song = app.buttons["songs-0"]
     XCTAssertTrue(find(app, song), "no songs")
     let seeAll = app.buttons["seeAll-songs"]
