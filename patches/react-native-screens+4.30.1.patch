@@ -12,7 +12,7 @@ index 6f935c1..b535fb9 100644
  
      open fun onUpdate() {
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
-index 2372cac..e6c7c74 100644
+index 2372cac..572f415 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
 @@ -11,6 +11,8 @@ import com.swmansion.rnscreens.bottomsheet.requiresEnterTransitionPostponing
@@ -76,7 +76,7 @@ index 2372cac..e6c7c74 100644
          // When going back from a nested stack with a single screen on it, we may hit an edge case
          // when all screens are dismissed and no screen is to be displayed on top. We need to gracefully
          // handle the case of newTop being NULL, which happens in several places below
-@@ -217,6 +257,18 @@ class ScreenStack(
+@@ -217,6 +257,17 @@ class ScreenStack(
  
          goingForward = shouldUseOpenAnimation
  
@@ -87,15 +87,14 @@ index 2372cac..e6c7c74 100644
 +            if (shouldUseOpenAnimation && !newTopAlreadyInStack && screenWrappers.contains(previousTop)) {
 +                ScreenStackZoom.planPush(newTop, previousTop)
 +            } else if (!shouldUseOpenAnimation && newTopAlreadyInStack) {
-+                val gesture = predictiveBack.zoomReturn
-+                ScreenStackZoom.planPop(previousTop, newTop, gesture?.second ?: 1f, gesture?.first)
++                ScreenStackZoom.planPop(previousTop, newTop)
 +            }
 +        }
 +
          if (shouldUseOpenAnimation &&
              newTop != null &&
              needsDrawReordering(newTop, stackAnimation) &&
-@@ -275,6 +327,8 @@ class ScreenStack(
+@@ -275,6 +326,8 @@ class ScreenStack(
                  .asSequence()
                  .takeWhile { it !== visibleBottom }
                  .filter { (it !== newTop && !dismissedWrappers.contains(it)) || it.screen.activityState === Screen.ActivityState.INACTIVE }
@@ -119,10 +118,10 @@ index 10b64cf..74bc8e3 100644
      }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..482e6aa
+index 0000000..a20bb38
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,461 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.Animator
@@ -198,10 +197,6 @@ index 0000000..482e6aa
 +        /** The zoom's pose (1 open, 0 in the tile) where the gesture has it. */
 +        var zoomProgress = 1f
 +    }
-+
-+    /** While a committed gesture pops a zoomed page: its geometry and where it was let go (read by ScreenStack). */
-+    internal var zoomReturn: Pair<ScreenStackZoom.Geometry, Float>? = null
-+        private set
 +
 +    private val callback =
 +        object : OnBackPressedCallback(false) {
@@ -444,16 +439,17 @@ index 0000000..482e6aa
 +        val zoom = current.zoom
 +        if (zoom != null) {
 +            // The pop goes on into the tile from where the finger let go, as the view's own animation.
-+            zoomReturn = zoom to current.zoomProgress
++            // The stack pops on its next update, so the page keeps the gesture's pose until then.
++            ScreenStackZoom.letGo(top.fragment, zoom, current.zoomProgress)
 +            top.dismissFromContainer()
-+            zoomReturn = null
-+            top.fragment.view?.let { ScreenStackZoom.clearPose(it) }
 +        } else {
 +            top.dismissFromContainer()
 +        }
 +        if (belowView != null) {
 +            val startX = belowView.translationX
-+            val startScrim = (belowView.foreground as? ColorDrawable)?.alpha ?: 0
++            // A page going back into its tile leaves the scrim beneath it to its own animation (ScreenStackZoom).
++            val ownScrim = zoom == null
++            val startScrim = if (ownScrim) (belowView.foreground as? ColorDrawable)?.alpha ?: 0 else 0
 +            settle =
 +                ValueAnimator.ofFloat(1f, 0f).apply {
 +                    duration = COMMIT_MS
@@ -461,14 +457,14 @@ index 0000000..482e6aa
 +                    addUpdateListener {
 +                        val rest = it.animatedValue as Float
 +                        belowView.translationX = startX * rest
-+                        (belowView.foreground as? ColorDrawable)?.alpha = (startScrim * rest).toInt()
++                        if (ownScrim) (belowView.foreground as? ColorDrawable)?.alpha = (startScrim * rest).toInt()
 +                    }
 +                    addListener(
 +                        object : AnimatorListenerAdapter() {
 +                            override fun onAnimationEnd(animation: Animator) {
 +                                settle = null
 +                                belowView.translationX = 0f
-+                                belowView.foreground = null
++                                if (ownScrim) belowView.foreground = null
 +                                (below.fragment as? ScreenFragment)?.let {
 +                                    it.dispatchLifecycleEvent(ScreenFragment.ScreenLifecycleEvent.DID_APPEAR, it)
 +                                }
@@ -589,10 +585,10 @@ index 0000000..482e6aa
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..f92232f
+index 0000000..f2ddb74
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,407 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -726,6 +722,18 @@ index 0000000..f92232f
 +
 +    private val plans = WeakHashMap<Fragment, Plan>()
 +
++    /** Pages a committed back gesture let go of, with their geometry and how open they were. */
++    private val released = WeakHashMap<Fragment, Pair<Geometry, Float>>()
++
++    /** A back gesture let go of `page` at `at` (1 open): its pop goes on into the tile from there. */
++    fun letGo(
++        page: Fragment,
++        geometry: Geometry,
++        at: Float,
++    ) {
++        released[page] = geometry to at
++    }
++
 +    fun animationsEnabled() = ValueAnimator.areAnimatorsEnabled()
 +
 +    /**
@@ -744,12 +752,23 @@ index 0000000..f92232f
 +        return true
 +    }
 +
-+    /** Plans a pop of `top` back into its tile on `below`, from `from` (below 1 when a back gesture has carried it). */
++    /** Plans a pop of `top` back into its tile on `below`, from where a back gesture let go of it if one did. */
 +    fun planPop(
 +        top: ScreenStackFragmentWrapper,
 +        below: ScreenStackFragmentWrapper,
-+        from: Float = 1f,
-+        geometry: Geometry? = null,
++    ): Boolean {
++        val gesture = released.remove(top.fragment)
++        val planned = planPop(top, below, gesture?.second ?: 1f, gesture?.first)
++        // Not going back into the tile after all: the page drops the gesture's pose for the stack's own pop.
++        if (!planned && gesture != null) top.fragment.view?.let { clearPose(it) }
++        return planned
++    }
++
++    private fun planPop(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++        from: Float,
++        geometry: Geometry?,
 +    ): Boolean {
 +        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
@@ -773,6 +792,8 @@ index 0000000..f92232f
 +        val plan = plans[fragment]?.takeIf { it.enter == enter } ?: return null
 +        plans.remove(fragment)
 +        val view = fragment.view ?: return null
++        // The animation takes over from a back gesture's pose (set through the view's properties) in the same frame.
++        if (plan.role == Role.PAGE) clearPose(view)
 +        return ZoomAnimation(view, plan)
 +    }
 +
