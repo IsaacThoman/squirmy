@@ -25,6 +25,25 @@
     /// Now Playing draws as in Always On.
     static var alwaysOn: Bool { ProcessInfo.processInfo.environment["SQUIRMY_ALWAYS_ON"] == "1" }
 
+    /**
+     * Whether the saved account may start as the app is made (`AppModel.restoreAtOnce`): not
+     * when the hooks wipe it, pair, or sign in as someone else first.
+     */
+    @MainActor
+    static var allowsInstantRestore: Bool {
+      let environment = ProcessInfo.processInfo.environment
+      if environment["SQUIRMY_RESET"] == "1" || environment["SQUIRMY_PAIR"] == "1" { return false }
+      guard let server = environment["SQUIRMY_SERVER"], let username = environment["SQUIRMY_USERNAME"], environment["SQUIRMY_PASSWORD"] != nil else { return true }
+      guard let saved = AccountStore().load() else { return true }
+      return serverRoot(saved.account.serverURL) == AppModel.serverURL(server).map(serverRoot) && saved.account.username == username
+    }
+
+    /// The hooks sign in (with a password, a code or the iPhone) when nothing is saved.
+    static var signsIn: Bool {
+      let environment = ProcessInfo.processInfo.environment
+      return environment["SQUIRMY_SERVER"] != nil || environment["SQUIRMY_PHONE"] != nil
+    }
+
     /// Applies the hooks; true when they took care of launching.
     @MainActor
     static func apply(to app: AppModel) async -> Bool {

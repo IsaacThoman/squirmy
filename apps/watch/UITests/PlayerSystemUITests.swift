@@ -369,6 +369,11 @@ final class PlayerSystemUITests: XCTestCase {
     let failure = app.staticTexts["signInError"]
     XCTAssertTrue(waitUntil(60) { home.exists || failure.exists }, "neither signed in nor refused")
     XCTAssertFalse(failure.exists, failure.exists ? failure.label : "")
+    // The root opens at its top, its large title shown: Home sits below it, not under the clock.
+    let row = app.buttons["root-home"]
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    RunLoop.current.run(until: Date().addingTimeInterval(1))
+    XCTAssertGreaterThan(row.frame.minY, app.frame.height * 0.3, "the root opened scrolled, its large title collapsed")
   }
 
   // MARK: Helpers

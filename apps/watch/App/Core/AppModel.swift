@@ -98,6 +98,35 @@ final class AppModel {
     phone.onCommand = { [weak self] command in self?.receive(command) }
     phone.start()
     serveIntents()
+    restoreAtOnce()
+  }
+
+  /**
+   * A saved account starts before the first frame: the root and its cached pages show at once
+   * (no launch screen) and the session connects behind them. Reading the account, the token and
+   * the saved session is a few small reads, quick enough for the main thread at launch.
+   */
+  private func restoreAtOnce() {
+    #if DEBUG
+      guard TestHooks.allowsInstantRestore else { return }
+    #endif
+    guard let saved = accounts.load() else {
+      #if DEBUG
+        // The hooks may sign in first: the launch screen stays until they have.
+        if TestHooks.signsIn { return }
+      #endif
+      phase = .signedOut
+      return
+    }
+    let generation = UUID()
+    account = saved.account
+    accountGeneration = generation
+    let folder = Self.stateFolder(of: saved.account)
+    let restored = (
+      Self.read(SavedSession.self, from: folder.appendingPathComponent("session.json")),
+      Self.read([TrackSummary].self, from: folder.appendingPathComponent("tracks.json")) ?? []
+    )
+    begin(saved.account, token: saved.token, generation: generation, restored: restored)
   }
 
   /// Restores the saved account, or applies the DEBUG launch hooks. The window calls it as it
@@ -112,6 +141,8 @@ final class AppModel {
     #if DEBUG
       if await TestHooks.apply(to: self) { return }
     #endif
+    // Already started as the app was made (`restoreAtOnce`).
+    guard account == nil else { return }
     if let saved = accounts.load() {
       await start(saved.account, token: saved.token)
     } else {
@@ -387,6 +418,11 @@ final class AppModel {
       }
     }
     guard accountGeneration == generation else { return }
+    begin(account, token: token, generation: generation, restored: restored)
+  }
+
+  /// Makes the account's clients from what was saved, and connects.
+  private func begin(_ account: Account, token: String, generation: UUID, restored: (SavedSession?, [TrackSummary])) {
     let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
       Task { @MainActor in
         guard let self, self.accountGeneration == generation else { return }
@@ -603,9 +639,10 @@ final class AppModel {
     }
   }
 
-  private var stateFolder: URL? {
-    guard let account else { return nil }
-    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  private var stateFolder: URL? { account.map(Self.stateFolder(of:)) }
+
+  private static func stateFolder(of account: Account) -> URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("State", isDirectory: true).appendingPathComponent(account.folderName, isDirectory: true)
   }
 
