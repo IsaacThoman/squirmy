@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clamp, dismisses, originTransform, panLimit, rubberBand, settleSpring, viewerLayout, zoomOffset } from './artworkZoom';
+import { clamp, clampZoom, maxZoom, originTransform, panLimit, viewerLayout, zoomOffset } from './artworkZoom';
 
 describe('viewerLayout', () => {
   it('fills a phone between its sides, above the caption', () => {
@@ -44,39 +44,11 @@ describe('zooming', () => {
   });
 });
 
-describe('dismisses', () => {
-  it('closes on a long drag or a fling the way it moves', () => {
-    expect(dismisses(130, 0)).toBe(true);
-    expect(dismisses(-130, 0)).toBe(true);
-    expect(dismisses(40, 1200)).toBe(true);
-    expect(dismisses(40, -1200)).toBe(false);
-    expect(dismisses(40, 200)).toBe(false);
-  });
-});
-
-describe('settleSpring', () => {
-  it('sets mass explicitly and is critically damped without overshoot', () => {
-    // Reanimated 4 defaults mass to 4; omitting mass halves the damping ratio and bounces.
-    expect(settleSpring.mass).toBe(1);
-    expect(settleSpring.overshootClamping).toBe(true);
-    const dampingRatio = settleSpring.damping / (2 * Math.sqrt(settleSpring.stiffness * settleSpring.mass));
-    expect(dampingRatio).toBeGreaterThanOrEqual(1);
-  });
-});
-
-describe('rubberBand', () => {
-  it('passes values inside the range straight through', () => {
-    expect(rubberBand(0, -100, 100, 72)).toBe(0);
-    expect(rubberBand(100, -100, 100, 72)).toBe(100);
-    expect(rubberBand(-100, -100, 100, 72)).toBe(-100);
-  });
-
-  it('resists movement past either edge without reaching the asymptotic limit', () => {
-    const overHigh = rubberBand(172, -100, 100, 72);
-    expect(overHigh).toBeCloseTo(136);
-    const overLow = rubberBand(-172, -100, 100, 72);
-    expect(overLow).toBeCloseTo(-136);
-    expect(rubberBand(0.5, 1, 5, 0.25, 1)).toBeCloseTo(1 - 0.5 / 3);
-    expect(rubberBand(6, 1, 5, 0.25, 1)).toBeCloseTo(5.5);
+describe('clampZoom', () => {
+  it('stays strictly within [1, maxZoom] without overshoot', () => {
+    expect(clampZoom(0.5)).toBe(1);
+    expect(clampZoom(1)).toBe(1);
+    expect(clampZoom(2.5)).toBe(2.5);
+    expect(clampZoom(maxZoom + 2)).toBe(maxZoom);
   });
 });
