@@ -19,7 +19,7 @@ const fullChroma = 28;
 const sameHue = 24;
 const sameTone = 36;
 
-function hueDistance(a: number, b: number): number {
+export function hueDistance(a: number, b: number): number {
   const d = Math.abs(a - b) % 360;
   return d > 180 ? 360 - d : d;
 }
@@ -144,20 +144,12 @@ export function hctHex(hue: number, chroma: number, tone: number): string {
 }
 
 /**
- * The tone bands a page's colour sits in. Light pages stay pale enough for dark text; dark
- * pages deep enough for light text, but not so deep that a cover's colour turns to brown or
- * slate: a dark tone holds little chroma, so dark pages use the top of their band and take as
- * much of the cover's chroma as that tone can show (jewel tones rather than murk).
+ * A cover colour for a page in light or dark: its hue, its chroma lifted by `lift` (a ThumbHash
+ * is a blur, which greys colours a little) up to `cap` and what the tone can show, at `tone`,
+ * moved towards the surface's end of the scale until `readable` passes.
  */
-export const pageTones = { light: { top: 88, middle: 86, bottom: 91 }, dark: { top: 26, middle: 24, bottom: 18 } } as const;
-
-/**
- * A cover colour for a page in light or dark: its hue, its chroma lifted (a ThumbHash is a
- * blur, which greys colours a little) up to what the tone can show, at `tone`, moved towards
- * the surface's end of the scale until `readable` passes.
- */
-export function pageColor(swatch: Pick<Swatch, 'hue' | 'chroma'>, tone: number, dark: boolean, readable: (color: string) => boolean, lift = 1.5): string {
-  const chroma = Math.min(swatch.chroma * lift, dark ? 64 : 34);
+export function pageColor(swatch: Pick<Swatch, 'hue' | 'chroma'>, tone: number, dark: boolean, readable: (color: string) => boolean, lift = 1.5, cap = dark ? 64 : 34): string {
+  const chroma = Math.min(swatch.chroma * lift, cap);
   for (let step = 0; step <= 14; step++) {
     const color = hctHex(swatch.hue, chroma, dark ? tone - step * 1.5 : Math.min(99, tone + step));
     if (readable(color)) return color;
@@ -190,13 +182,15 @@ export function tileColor(thumbhash: string | null | undefined, fallback: string
 /**
  * The seed a cover's scheme grows from: its dominant colour, kept away from the ends of the
  * tone scale and from greyness, so the scheme's accent (`primary`: hearts, links, the play
- * button) is a colour, never near-black, near-white or brown. Warm hues (orange to yellow) turn
- * brown at the tones an accent sits at unless they are colourful, so they keep more chroma.
- * A nearly grey cover keeps its greyness: its scheme stays quiet.
+ * button) is a colour, never near-black, near-white, brown or a grey that reads as disabled.
+ * Warm hues (orange to yellow) turn brown at the tones an accent sits at unless they are
+ * colourful, so they keep more chroma. A cover with any colour at all (a sepia map, a beige
+ * sleeve) gets the same floor: its page stays quiet (`pageMesh` follows the cover's own chroma)
+ * while its accent is its hue at a chroma that reads as a control. A grey cover has no seed.
  */
 export function seedColor(swatch: Pick<Swatch, 'hue' | 'chroma' | 'tone'>): string {
   const warm = swatch.hue >= 15 && swatch.hue <= 105;
-  const chroma = swatch.chroma < 12 ? swatch.chroma : Math.max(swatch.chroma, warm ? 52 : 36);
+  const chroma = Math.max(swatch.chroma, warm ? 52 : 36);
   return hctHex(swatch.hue, chroma, Math.min(Math.max(swatch.tone, 42), 68));
 }
 
@@ -219,42 +213,80 @@ const smoothstep = (from: number, to: number, x: number) => {
 };
 
 /**
- * A page's backdrop from its cover, iOS's artwork mesh in Material's tones: the cover's dominant
- * colour across the top (where the app bar fills with it), a glow of its second colour to the
- * start and its third to the end lower down, deepening (or paling) to the bottom. Every colour
- * keeps the cover's hue and as much of its chroma as the tone holds, at a tone `readable` passes
- * (the page's text and controls). Small pixels, scaled up: drawn once, never shaded per frame.
+ * Colours that sit near opposite on the hue wheel turn to mud where they meet (lime over lilac
+ * blends to grey-olive), so a mesh takes a cover's other colours only within this distance of
+ * its dominant one, and otherwise a neighbour of the dominant hue.
+ */
+const meshHueReach = 150;
+
+/** A colour that covers less of the cover than this (by `dominance`) is a speck: it never glows on a page. */
+const glowDominance = 0.03;
+
+/**
+ * A cover's colours for a mesh: its dominant colour, then up to two more that cover enough of
+ * it to count and sit within `meshHueReach` of the dominant one.
+ */
+export function meshAccents(swatches: readonly Swatch[]): Swatch[] {
+  const accents = accentSwatches(swatches);
+  return accents.filter((swatch, index) => index === 0 || (dominance(swatch) >= glowDominance && hueDistance(swatch.hue, accents[0]!.hue) <= meshHueReach));
+}
+
+/**
+ * Where a page's colours sit. The page itself (`base`, along the top and the bottom) is a
+ * surface: the cover's hue, quiet, as Material keeps surfaces near-neutral. The glows are
+ * where the colour is: the cover's colours at a chroma a surface never takes, lighter than
+ * the page in light (they glow) and a step up from it in dark.
+ */
+const meshTones = {
+  light: { top: 93, bottom: 95, glow: 83, crown: 86, baseChroma: 14, glowChroma: 54, glowFloor: 32 },
+  dark: { top: 22, bottom: 14, glow: 27, crown: 25, baseChroma: 20, glowChroma: 46, glowFloor: 26 },
+} as const;
+
+/**
+ * A page's backdrop from its cover, iOS's artwork mesh in Material's roles: a quiet surface in
+ * the cover's hue across the top (where the app bar fills with it) and the bottom, and the
+ * cover's colours glowing on it: its dominant colour to the end beside the header, its second
+ * to the start lower down and its third to the end further down. The glows' colours are the
+ * cover's own, analogous to the dominant one (`meshHueReach`). Every colour keeps the cover's
+ * hue at a tone `readable` passes (the page's text and controls). Small pixels, scaled up: drawn
+ * once, never shaded per frame.
  */
 export function pageMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hue' | 'chroma'>, dark: boolean, readable: (color: string) => boolean): PageMesh {
-  const accents = accentSwatches(swatches);
+  const accents = meshAccents(swatches);
   const first = accents[0] ?? fallback;
-  const tones = dark ? pageTones.dark : pageTones.light;
-  // One colour: its glows are the same hue, a little apart, so the page still has depth.
-  const second = accents[1] ?? { hue: first.hue, chroma: first.chroma * 1.3 };
-  const third = accents[2] ?? (accents[1] ? first : { hue: (first.hue + 18) % 360, chroma: first.chroma });
-  const top = pageColor(first, tones.top, dark, readable, dark ? 1.5 : 1.3);
-  // The glows are where the cover's other colours show: they keep more of their chroma.
-  const start = pageColor(second, tones.middle + (dark ? 4 : -2), dark, readable, 2.2);
-  const end = pageColor(third, tones.middle, dark, readable, 2.2);
-  const bottom = pageColor(first, tones.bottom, dark, readable, 1.2);
+  const tones = dark ? meshTones.dark : meshTones.light;
+  // One colour: its glows are its neighbours on the hue wheel, so the page still has depth.
+  const second = accents[1] ?? { hue: (first.hue + 330) % 360, chroma: first.chroma };
+  const third = accents[2] ?? (accents[1] ? first : { hue: (first.hue + 24) % 360, chroma: first.chroma });
+  const top = pageColor(first, tones.top, dark, readable, 1, tones.baseChroma);
+  const bottom = pageColor(first, tones.bottom, dark, readable, 1, tones.baseChroma * 0.75);
+  // A ThumbHash greys a cover's smaller colours most (Pale Fruit's peach comes out at chroma 8):
+  // a glow is at least `glowFloor`, so it shows as the colour it is on the cover.
+  const vivid = (swatch: Pick<Swatch, 'hue' | 'chroma'>) => ({ hue: swatch.hue, chroma: Math.max(swatch.chroma * 2.2, tones.glowFloor) });
+  const crown = pageColor(vivid(first), tones.crown, dark, readable, 1, tones.glowChroma * 0.85);
+  const start = pageColor(vivid(second), tones.glow, dark, readable, 1, tones.glowChroma);
+  const end = pageColor(vivid(third), tones.glow + (dark ? -2 : 2), dark, readable, 1, tones.glowChroma);
   const { w, h } = meshSize;
   const rgba = new Uint8Array(w * h * 4);
-  const [cTop, cStart, cEnd, cBottom] = [top, start, end, bottom].map(channels) as [number, number, number][];
+  const [cTop, cCrown, cStart, cEnd, cBottom] = [top, crown, start, end, bottom].map(channels) as [number, number, number][];
   const aspect = h / w / 2.1;
+  // A glow at (u, v) of the page, `radius` across, as strong as `weight` at its heart.
+  const glow = (u: number, v: number, cu: number, cv: number, radius: number, weight: number) =>
+    Math.exp(-((u - cu) ** 2 + ((v - cv) * aspect * 2.1) ** 2) / (2 * radius ** 2)) * weight;
   for (let y = 0; y < h; y++) {
     const v = y / (h - 1);
     const base = smoothstep(0.1, 1, v);
-    // The glows stay clear of the top, so the bar's fill meets the page without an edge.
-    const below = smoothstep(0.1, 0.32, v);
+    // The glows stay clear of the very top, so the bar's fill meets the page without an edge.
+    const below = smoothstep(0.04, 0.16, v);
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
-      const dStart = (u + 0.05) ** 2 + ((v - 0.46) * aspect * 2.1) ** 2;
-      const dEnd = (u - 1.05) ** 2 + ((v - 0.74) * aspect * 2.1) ** 2;
-      const wStart = Math.exp(-dStart / (2 * 0.4 ** 2)) * below * 0.85;
-      const wEnd = Math.exp(-dEnd / (2 * 0.44 ** 2)) * below * 0.75;
+      const wCrown = glow(u, v, 1.0, 0.2, 0.42, 0.8) * below;
+      const wStart = glow(u, v, -0.05, 0.5, 0.42, 0.9) * below;
+      const wEnd = glow(u, v, 1.05, 0.8, 0.46, 0.8) * below;
       const at = (y * w + x) * 4;
       for (let c = 0; c < 3; c++) {
         let value = cTop[c]! + (cBottom[c]! - cTop[c]!) * base;
+        value += (cCrown[c]! - value) * wCrown;
         value += (cStart[c]! - value) * wStart;
         value += (cEnd[c]! - value) * wEnd;
         rgba[at + c] = Math.round(value);

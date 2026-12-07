@@ -644,7 +644,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
           const artwork = genreCovers[index]?.artwork;
           return {
             id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork,
-            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)),
+            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)), href: link('genre', name),
           };
         })} />
       </View>
