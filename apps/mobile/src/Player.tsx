@@ -288,9 +288,16 @@ function NowPlaying() {
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
     bottom: withTiming(controlsHidden ? -(transportHeight + bottom) : 0, chromeMotion),
   }));
+  // How far the transport has come back. It takes touches only once it has (a tap that brings it
+  // back must not land on a button the reader cannot see yet), and none from the moment it starts to go.
+  const transportShown = useSharedValue(1);
+  useEffect(() => {
+    transportShown.set(withTiming(controlsHidden ? 0 : 1, chromeMotion));
+  }, [controlsHidden, transportShown]);
   const transportStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(controlsHidden ? 0 : 1, chromeMotion),
-    transform: [{ translateY: withTiming(controlsHidden ? 24 : 0, chromeMotion) }],
+    opacity: transportShown.value,
+    transform: [{ translateY: (1 - transportShown.value) * 24 }],
+    pointerEvents: !controlsHidden && transportShown.value > 0.95 ? 'auto' : 'none',
   }));
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
 
@@ -355,7 +362,7 @@ function NowPlaying() {
                   </Animated.View>
                 </View>
                 <GestureDetector gesture={transportDismiss}>
-                  <Animated.View style={transportStyle} pointerEvents={controlsHidden ? 'none' : 'auto'}
+                  <Animated.View style={transportStyle}
                     accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
