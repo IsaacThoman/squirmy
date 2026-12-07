@@ -103,6 +103,134 @@ final class HandoffUITests: XCTestCase {
     XCTAssertNotEqual(after.output, before.output)
   }
 
+  /// The lost device's other choice. Try again while it is still gone says so and keeps the
+  /// choice open; once it is back, Try again hands playback to it and it plays. The source
+  /// fixture drops on `SQUIRMY_HANDOFF_DROP_FILE`; the harness restarts it (same name, so the
+  /// same device) when the test writes `SQUIRMY_HANDOFF_REVIVE_FILE`.
+  @MainActor func testDisconnectedOutputCanBeTriedAgain() throws {
+    guard let drop = environment["SQUIRMY_HANDOFF_DROP_FILE"],
+          let revive = environment["SQUIRMY_HANDOFF_REVIVE_FILE"] else {
+      throw XCTSkip("Set TEST_RUNNER_SQUIRMY_HANDOFF_DROP_FILE and _REVIVE_FILE with a harness that restarts the source.")
+    }
+    let (app, _, source) = try launchPicker()
+    let server = try XCTUnwrap(TestServer.configured)
+    let token = try server.token()
+    let before = try confirmedPlayback(server, token: token)
+    try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
+    let notice = app.staticTexts["devices-disconnected"]
+    XCTAssertTrue(notice.waitForExistence(timeout: 8))
+    XCTAssertEqual(notice.label, "\(source) disconnected")
+    let reconnect = app.buttons["devices-reconnect"]
+    XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+    shot("lost-disconnected")
+    reveal(reconnect)
+    reconnect.tap()
+    let failure = app.staticTexts["devices-failure"]
+    XCTAssertTrue(failure.waitForExistence(timeout: 20))
+    XCTAssertTrue(failure.label.contains("\(source) is unavailable"), failure.label)
+    XCTAssertEqual(notice.label, "\(source) disconnected")
+    shot("lost-try-again-still-gone")
+    // Back within the server's grace, the device would take playback again by itself: wait it out,
+    // as when a TV stays off for a while, so Try again is what brings it back.
+    try waitForGraceToExpire(server: server, token: token)
+    try Data().write(to: URL(fileURLWithPath: revive), options: .atomic)
+    try waitForDevice(before.output, server: server, token: token)
+    let retry = app.buttons["devices-retry"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 5))
+    reveal(retry)
+    retry.tap()
+    let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                           object: app.descendants(matching: .any)["devices"].firstMatch)
+    XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 20), .completed)
+    shot("lost-try-again-back")
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    let after = try confirmedPlayback(server, token: token)
+    XCTAssertEqual(after.output, before.output)
+  }
+
+  /// The same on Now Playing, where the lost device's choices take the transport's place:
+  /// Try again while it is gone, Try again once it is back, then (lost again) Play here.
+  @MainActor func testLostDeviceOnNowPlayingOffersBothChoices() throws {
+    guard environment["SQUIRMY_HANDOFF"] == "1", let drop = environment["SQUIRMY_HANDOFF_DROP_FILE"],
+          let revive = environment["SQUIRMY_HANDOFF_REVIVE_FILE"] else {
+      throw XCTSkip("Set TEST_RUNNER_SQUIRMY_HANDOFF=1, _HANDOFF_DROP_FILE and _REVIVE_FILE with a harness that restarts the source.")
+    }
+    let source = try XCTUnwrap(environment["SQUIRMY_DEVICE"])
+    let server = try XCTUnwrap(TestServer.configured)
+    let token = try server.token()
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "SQUIRMY_SERVER": try XCTUnwrap(environment["SQUIRMY_SERVER"]),
+      "SQUIRMY_USERNAME": try XCTUnwrap(environment["SQUIRMY_USERNAME"]),
+      "SQUIRMY_PASSWORD": try XCTUnwrap(environment["SQUIRMY_PASSWORD"]),
+      "SQUIRMY_ROUTE": "now-playing",
+    ]
+    if let text = environment["SQUIRMY_SHOTS_TEXT"] {
+      app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]
+    }
+    app.launch()
+    let status = app.descendants(matching: .any)["playerStatus"].firstMatch
+    let onSource = NSPredicate(format: "label == %@", "Playing on \(source)")
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: onSource, object: status)], timeout: 30), .completed)
+    let before = try confirmedPlayback(server, token: token)
+    let retry = app.buttons["lostRetry"]
+    let here = app.buttons["lostPlayHere"]
+
+    try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
+    XCTAssertTrue(retry.waitForExistence(timeout: 10))
+    XCTAssertTrue(here.exists)
+    shot("np-lost")
+    retry.tap()
+    let toast = app.descendants(matching: .any)["toast"].firstMatch
+    XCTAssertTrue(toast.waitForExistence(timeout: 15))
+    shot("np-lost-try-again-still-gone")
+    XCTAssertTrue(retry.waitForExistence(timeout: 15), "the choice went away after a failed Try again")
+
+    // Back within the server's grace, the device would take playback again by itself: wait it out,
+    // as when a TV stays off for a while, so Try again is what brings it back.
+    try waitForGraceToExpire(server: server, token: token)
+    try Data().write(to: URL(fileURLWithPath: revive), options: .atomic)
+    try waitForDevice(before.output, server: server, token: token)
+    retry.tap()
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: onSource, object: status)], timeout: 20), .completed)
+    XCTAssertFalse(retry.exists)
+    shot("np-lost-try-again-back")
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    XCTAssertEqual(try confirmedPlayback(server, token: token).output, before.output)
+
+    // Harness deleted the drop file when it revived the source: lose it again.
+    try Data().write(to: URL(fileURLWithPath: drop), options: .atomic)
+    XCTAssertTrue(here.waitForExistence(timeout: 10))
+    shot("np-lost-again")
+    here.tap()
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: here)], timeout: 20), .completed)
+    RunLoop.current.run(until: Date().addingTimeInterval(3))
+    shot("np-lost-play-here")
+    let local = try confirmedPlayback(server, token: token)
+    XCTAssertNotEqual(local.output, before.output)
+    try Data().write(to: URL(fileURLWithPath: revive), options: .atomic)
+  }
+
+  private func waitForGraceToExpire(server: TestServer, token: String) throws {
+    let deadline = Date().addingTimeInterval(40)
+    while Date() < deadline {
+      let state = try server.send("/me/session", nil, token: token)["state"] as? [String: Any]
+      if state?["activeDeviceId"] as? String == nil { return }
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+    XCTFail("the server never let go of the lost device")
+  }
+
+  private func waitForDevice(_ id: String, server: TestServer, token: String) throws {
+    let deadline = Date().addingTimeInterval(30)
+    while Date() < deadline {
+      let devices = try server.send("/me/devices", nil, token: token)["items"] as? [[String: Any]] ?? []
+      if devices.contains(where: { $0["id"] as? String == id && $0["canPlay"] as? Bool == true }) { return }
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+    XCTFail("the device never came back")
+  }
+
   @MainActor private func verifyFailure(_ target: String, message: String, captureProgress: Bool = false) throws {
     let (app, output, source) = try launchPicker()
     let server = try XCTUnwrap(TestServer.configured)

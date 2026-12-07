@@ -71,11 +71,12 @@ final class BrowsePagesUITests: XCTestCase {
     let album = try server.albumId(titled: "Pale Fruit")
     let query = environment["SQUIRMY_SEARCH"] ?? "Pale"
 
-    // Pale Fruit's album plays; the same song in Search's results is another list.
+    // Pale Fruit's album plays; the same song in Search's results is another list. The album starts on
+    // Soft Season (58 s), so the song "Pale Fruit" (its second) plays only after up to a minute.
     let app = try signedIn(route: "search/\(query)", extra: ["SQUIRMY_INTENT": "play:album:\(album)"])
     let song = app.buttons["topResult-1"]
     XCTAssertTrue(song.waitForExistence(timeout: 30), "no second result")
-    XCTAssertTrue(waitUntil(60) { self.holdOpensMenu(app, song, item: "menu-continue") }, "no Continue from here for the song playing from another list")
+    XCTAssertTrue(waitUntil(150) { self.holdOpensMenu(app, song, item: "menu-continue") }, "no Continue from here for the song playing from another list")
     app.buttons["menu-continue"].tap()
     let toast = app.descendants(matching: .any)["toast"].firstMatch
     XCTAssertTrue(toast.waitForExistence(timeout: 10), "no toast after Continue from here")
