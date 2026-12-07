@@ -15,6 +15,7 @@ import { enqueue } from '../../jobs/index.js'
 import { requestAlbum, requestTrack } from '../acquisition/jobs.js'
 import { getAcquisitionPolicy } from '../acquisition/policy.js'
 import { activeProviders } from '../acquisition/providers.js'
+import { albumPickedTier, pickedTierFor } from '../catalog/versions.js'
 import { albumDetailRun } from '../enrichment/detail.js'
 import { storedType } from './entities.js'
 
@@ -70,9 +71,9 @@ async function fetchMissingEntity({ userId, type, id }: FetchSavedJob, label: st
     // `library` jobs start after anything being played or fetched ahead.
     if (type === 'album') {
       await albumDetailRun(id).catch((error: unknown) => warn(`Could not complete album ${id} before fetching it`, error))
-      await requestAlbum(userId, id, 'library')
+      await requestAlbum(userId, id, 'library', await albumPickedTier(userId, id))
     } else {
-      await requestTrack(userId, id, null, 'library')
+      await requestTrack(userId, id, null, 'library', undefined, await pickedTierFor(userId, id, null))
     }
   } catch (error) {
     if (!(error instanceof AppError)) throw error

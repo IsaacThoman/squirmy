@@ -156,9 +156,10 @@ export async function recentOutcomes(now = Date.now()): Promise<Outcome[]> {
   const rows = await db.execute<{ id: string; working: boolean }>(sql`
     with recent as (
       select distinct unnest(recording_ids) as id from acquisition_jobs
-      where ${jobTier('acquisition_jobs')} is null and completed_at > ${new Date(now - timing.windowMs).toISOString()}
+      where (${jobTier('acquisition_jobs')} is null or origin in ('play', 'prefetch'))
+        and completed_at > ${new Date(now - timing.windowMs).toISOString()}
     )
-    select recent.id, exists (select 1 from acquisition_jobs j where j.completed_at is null and ${jobTier('j')} is null and j.recording_ids @> array[recent.id]) as working
+    select recent.id, exists (select 1 from acquisition_jobs j where j.completed_at is null and (${jobTier('j')} is null or j.origin in ('play', 'prefetch')) and j.recording_ids @> array[recent.id]) as working
     from recent`)
   const owned = await ownedRecordings(rows.map((row) => row.id))
   const failed = rows.filter((row) => !owned.has(row.id) && !row.working).map((row) => row.id)

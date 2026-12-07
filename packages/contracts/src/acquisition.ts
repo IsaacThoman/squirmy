@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AudioTier, SpatialAudio, VersionQuality } from './catalog.js'
+import { AudioTier, SpatialAudio, VersionId, VersionQuality } from './catalog.js'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
 import { ImportFileResult } from './imports.js'
 
@@ -324,6 +324,8 @@ export type AcquireQuery = z.infer<typeof AcquireQuery>
 /** One format an enabled provider can supply for an album (`GET /albums/:id/acquire/formats`). */
 export const AcquirableFormat = z.object({
   tier: AudioTier,
+  /** The album's version id for this tier (`<displayReleaseId>:<tier>`), when the album has a display release. */
+  versionId: VersionId.optional(),
   /** Provider-supplied label when present; clients otherwise format `quality`. */
   label: z.string().nullable().optional(),
   quality: VersionQuality,

@@ -1,5 +1,5 @@
 import { createInitialSession, joinSession, type Session, splitSession } from '@squirmy/client-core'
-import { SessionQueue, type SessionSnapshot, SessionState, type SignalPath } from '@squirmy/contracts'
+import { type AudioTier, SessionQueue, type SessionSnapshot, SessionState, type SignalPath } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
@@ -30,6 +30,8 @@ const COMMAND_MEMORY = 1000
  */
 const STORED_COMMANDS = 100
 
+export type FormatHint = { tier?: AudioTier; requireStereo?: boolean }
+
 export type SessionRecord = {
   /** `sessionKey(userId, deviceId)`. */
   key: string
@@ -48,6 +50,8 @@ export type SessionRecord = {
    * origin of the latest request: `play` once the entry was current, else `prefetch`.
    */
   requested: Map<string, 'play' | 'prefetch'>
+  /** Target acquisition format for preparing entries, keyed by `${trackId}:${albumId ?? ''}`. */
+  formatHints: Map<string, FormatHint>
   /**
    * Current entries skipped because their fetch failed since a current entry was last
    * ready (or the user started something new). Enough in a row pause the session.
@@ -151,6 +155,7 @@ function newRecord(userId: string, deviceId: string | null, fields: Pick<Session
     commandIds: new Set(),
     play: null,
     requested: new Map(),
+    formatHints: new Map(),
     failedInARow: 0,
     skippedTracks: new Set(),
     deferred: new Map(),
