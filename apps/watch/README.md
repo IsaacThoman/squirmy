@@ -298,7 +298,8 @@ message fits there (or its `short` form, which must still say what matters); oth
 needs above a full-width button, at any size. A toast at the bottom has its own band: the layer draws a `ToastScrim` there
 (blurred and darkened, rising from a soft edge, never a straight cut), a detail page's cover moves up to clear a tall
 toast (`toastInset`), and Up next's list fades out above its `ToastSlot` (`ToastFadeMask`, which the lyrics' Now button
-uses too), so a toast never sits over a row. Give a message with figures a `spoken` form when its few words leave
+uses too), so a toast never sits over a row; at accessibility sizes its rows also fade out just above the list's frame,
+under the X and History (`BarFadeMask`). Give a message with figures a `spoken` form when its few words leave
 something out ("Needs 14 MB" says the rest to VoiceOver); SquirmyKit's `formatBytes`, `formatTotalDuration` and
 `plural` join a figure to its unit with a no-break space.
 
