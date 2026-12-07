@@ -11,7 +11,7 @@ import { decrypt, encrypt } from '../../lib/crypto.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { dropCachedReads } from '../../lib/read-cache.js'
-import { codecFamily } from '../streaming/profiles.js'
+import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
 import { fetchCapabilities, ProviderCallError, type ProviderEndpoint } from './client.js'
 import { forgetMisses, unavailableCounts } from './misses.js'
 import { announceAvailability, forgetAsked } from './resolve.js'
@@ -28,8 +28,10 @@ export type ActiveProvider = ProviderEndpoint & {
   capabilities: ProviderCapabilities
 }
 
+const atmosFormats = new Set([...dolbyDigitalPlusCodecs, 'dolby_atmos', 'atmos'])
+
 export function supportsDolbyAtmos(provider: ActiveProvider): boolean {
-  return provider.capabilities.formats.some((format) => ['eac3', 'dolby_atmos'].includes(format.toLowerCase()))
+  return provider.capabilities.formats.some((format) => atmosFormats.has(format.toLowerCase()))
 }
 
 const losslessFormats = new Set(['flac', 'alac', 'wav', 'aiff', 'aif', 'aifc', 'wv', 'ape', 'dsf', 'dff'])
