@@ -4,12 +4,12 @@ import {
   hexFromArgb,
   Hct,
   MaterialDynamicColors,
-  QuantizerCelebi,
   SchemeContent,
   SchemeTonalSpot,
-  Score,
 } from '@material/material-color-utilities';
-import { thumbHashToRGBA } from 'thumbhash';
+import { coverSwatches, seedColor } from './coverPalette';
+
+export { contrast } from './contrast';
 
 /**
  * The Material 3 colour roles, as `#RRGGBB` (or `#RRGGBBAA` when they come from the system's
@@ -86,41 +86,21 @@ export function schemeFromSeed(seed: string, dark: boolean, variant: SchemeVaria
   return colors;
 }
 
-function base64Bytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
-
 const seeds = new Map<string, string | null>();
 
 /**
- * The colour a cover's scheme grows from, picked the way Material You picks one from a
- * wallpaper (quantize, then score for a colourful, common colour), over the cover's ThumbHash:
- * a few hundred pixels, decoded in well under a millisecond. Falls back to the server's
- * dominant colour, then null (the caller keeps the app's scheme).
+ * The colour a cover's scheme grows from: its most dominant colour (`coverSwatches`: by how much
+ * of the cover it covers and how colourful it is), over the cover's ThumbHash. A cover with no
+ * colour to speak of (greys, black) falls back to the server's dominant colour if that has some,
+ * then null (the caller keeps the app's scheme).
  */
 export function artworkSeed(artwork: { thumbhash: string | null; color: string | null } | null | undefined): string | null {
   if (!artwork) return null;
   const key = `${artwork.thumbhash ?? ''}|${artwork.color ?? ''}`;
   if (seeds.has(key)) return seeds.get(key)!;
-  let seed: string | null = null;
-  if (artwork.thumbhash) {
-    try {
-      const { rgba } = thumbHashToRGBA(base64Bytes(artwork.thumbhash));
-      const pixels: number[] = [];
-      for (let at = 0; at < rgba.length; at += 4) {
-        if (rgba[at + 3]! < 255) continue;
-        pixels.push((0xFF << 24 | rgba[at]! << 16 | rgba[at + 1]! << 8 | rgba[at + 2]!) >>> 0);
-      }
-      const ranked = Score.score(QuantizerCelebi.quantize(pixels, 128), { desired: 1, filter: true, fallbackColorARGB: 0 });
-      if (ranked[0]) seed = hexFromArgb(ranked[0]).toUpperCase();
-    } catch {
-      seed = null;
-    }
-  }
-  if (!seed && artwork.color && /^#[0-9a-f]{6}$/i.test(artwork.color)) seed = artwork.color.toUpperCase();
+  const swatch = coverSwatches(artwork.thumbhash)[0];
+  let seed = swatch && swatch.chroma >= 6 ? seedColor(swatch) : null;
+  if (!seed && !artwork.thumbhash && artwork.color && /^#[0-9a-f]{6}$/i.test(artwork.color)) seed = artwork.color.toUpperCase();
   if (seeds.size >= 256) seeds.delete(seeds.keys().next().value!);
   seeds.set(key, seed);
   return seed;
@@ -130,20 +110,6 @@ export function artworkSeed(artwork: { thumbhash: string | null; color: string |
 export function withAlpha(color: string, alpha: number): string {
   const hex = color.slice(1, 7);
   return `#${hex}${Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, '0').toUpperCase()}`;
-}
-
-/** WCAG relative luminance contrast between two opaque colours. */
-export function contrast(a: string, b: string): number {
-  const luminance = (color: string) => {
-    const value = parseInt(color.slice(1, 7), 16);
-    const channel = (shift: number) => {
-      const c = ((value >> shift) & 255) / 255;
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    };
-    return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
-  };
-  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
-  return (light + 0.05) / (dark + 0.05);
 }
 
 /** The system's palette as `getMaterialColors()` returns it (`#RRGGBBAA`), with the two roles it leaves out. */
