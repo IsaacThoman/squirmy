@@ -4,13 +4,13 @@ import type { Href } from 'expo-router';
 import { useCallback, useEffect, useRef, type ReactElement } from 'react';
 import { PixelRatio, StyleSheet, View } from 'react-native';
 import { useArtworkSources } from '../data/artwork';
-import Animated, { useAnimatedRef, useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedRef, useAnimatedScrollHandler, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nearListEnd, type SongRowItem } from './rows';
 import { gutter, SectionHeader } from '../material';
 import { CollectionRail, type Collection } from './shared';
 import { SongList, type SongListProps } from './SongList';
-import { rowCoverSize, useSongListItems } from './songListRows';
+import { rowCoverSize, rowHeight, useSongListItems } from './songListRows';
 import { ReorderRows, useListContentHeight } from './ReorderRows';
 
 /** A section of a page's songs: its rows, and what is drawn above them (a disc's heading). */
@@ -112,10 +112,10 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
 }) {
   const items = useSongListItems(songs);
   const prefetch = useCoverPrefetch(songs.numbered ? noTracks : songs.tracks);
-  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: readonly { index?: number | null }[] }) => {
-    const last = viewableItems[viewableItems.length - 1]?.index;
-    if (typeof last === 'number') prefetch.current(last + 1);
-  }).current;
+  // Which stretch of rows the screen has reached, from the scroll offset on the UI thread: JavaScript
+  // hears of it once per `prefetchStep` rows, not per scroll event.
+  const reached = useSharedValue(0);
+  const prefetchFrom = useCallback((stretch: number) => prefetch.current(stretch * prefetchStep), [prefetch]);
   const renderRow = items.renderItem;
   const renderItem = useCallback((info: { item: SongRowItem }) => <View style={{ marginHorizontal: inset }}>{renderRow(info)}</View>, [inset, renderRow]);
   const list = useAnimatedRef<Animated.FlatList<SongRowItem>>();
@@ -124,6 +124,11 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   const onScroll = useAnimatedScrollHandler(event => {
     scrollOffset.value = event.contentOffset.y;
     if (!editing && onEndReached && nearListEnd(event.contentOffset.y, event.layoutMeasurement.height, event.contentSize.height)) scheduleOnRN(onEndReached);
+    const stretch = Math.floor((event.contentOffset.y + event.layoutMeasurement.height) / (rowHeight * prefetchStep));
+    if (stretch > reached.value) {
+      reached.value = stretch;
+      scheduleOnRN(prefetchFrom, stretch);
+    }
   });
   // A playlist being reordered draws every row at once, with a handle to drag and a button to
   // remove, as the footer of this same list: the header stays put and so does the scroll position.
@@ -134,7 +139,7 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
   // responder would, and that cancels the row's drag).
   return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noRows : items.data} renderItem={renderItem}
-    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail} onViewableItemsChanged={onViewableItemsChanged}
+    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;
@@ -143,8 +148,9 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
 const noRows: SongRowItem[] = [];
 const noTracks: readonly TrackSummary[] = [];
 
-/** Rows past the last one on screen whose covers are fetched and decoded ahead of a fling. */
+/** Rows below the screen whose covers are fetched ahead of a fling, and how many rows the screen moves before the next batch. */
 const prefetchAhead = 40;
+const prefetchStep = 20;
 
 /**
  * Fetches the covers of the rows below the screen before they scroll into view, at the rows'
