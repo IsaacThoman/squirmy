@@ -2,7 +2,7 @@ import type { StreamQuality } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles } from '../../database/schema.js'
+import { albums, mediaFiles, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
@@ -158,17 +158,28 @@ describe('file selection', () => {
     expect(descriptor.albumId).toBe(compilation.albumId)
   })
 
-  it('keeps the requested album ahead of the automatic Atmos preference', async () => {
+  it('prefers stereo over multichannel and Dolby Atmos by default, and keeps the requested album ahead of automatic Atmos', async () => {
     const root = await createLibraryRoot()
     const stereo = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Nightfall' }] })
     const other = await createAlbum({ tracks: [{ title: 'Nightfall' }] })
     const { recordingId, fileId } = stereo.tracks[0]!
     const atmosId = newId()
-    await db.insert(mediaFiles).values({
-      ...atmos, id: atmosId, rootId: root.id, size: 1, mtime: new Date(), recordingId, albumId: other.albumId, channels: 6,
-    })
+    const surroundFlacId = newId()
+    await db.insert(mediaFiles).values([
+      { ...atmos, id: atmosId, rootId: root.id, size: 1, mtime: new Date(), recordingId, albumId: other.albumId, channels: 6 },
+      {
+        id: surroundFlacId, rootId: root.id, relPath: 'c/5.1.flac', size: 1, mtime: new Date(), container: 'flac', codec: 'FLAC',
+        lossless: true, sampleRate: 96_000, bitDepth: 24, bitrate: 4_600_000, channels: 6, recordingId, albumId: stereo.albumId,
+      },
+    ])
     const options = { quality: 'original', codecs: 'eac3,flac' } as const
-    expect(await selectFile(recordingId, options)).toMatchObject({ file: { id: atmosId }, profile: 'original' })
+    // By default (no user or dolbyAtmos: 'off'), stereo beats both Dolby Atmos and higher-res 5.1 FLAC.
+    expect(await selectFile(recordingId, options)).toMatchObject({ file: { id: fileId }, profile: 'original' })
     expect(await selectFile(recordingId, { ...options, albumId: stereo.albumId })).toMatchObject({ file: { id: fileId } })
+
+    // When a user explicitly enables automatic Dolby Atmos, Atmos wins unless the requested album holds stereo.
+    const [user] = await db.insert(users).values({ id: newId(), username: 'atmos-user', usernameKey: 'atmos-user', passwordHash: 'x', settings: { dolbyAtmos: 'auto' } }).returning()
+    expect(await selectFile(recordingId, { ...options, userId: user!.id })).toMatchObject({ file: { id: atmosId }, profile: 'original' })
+    expect(await selectFile(recordingId, { ...options, userId: user!.id, albumId: stereo.albumId })).toMatchObject({ file: { id: fileId } })
   })
 })

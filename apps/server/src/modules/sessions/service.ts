@@ -18,12 +18,14 @@ import { newId } from '../../lib/ids.js'
 import { publish, type RealtimeServer } from '../../realtime/index.js'
 import { requestRecording } from '../acquisition/coverage.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
+import { pickedTierFor } from '../catalog/versions.js'
 import { emitPlaybackWebhook } from '../integrations/playback.js'
 import { rememberDevice } from '../auth/service.js'
 import { suggestAutoplay } from '../radio/suggest.js'
+import { getUserSettings } from '../userdata/settings.js'
 import { AUTOPLAY_BATCH, autoplayRequest } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
-import { entryUpdates, lookupTracks, trustSeeds } from './entries.js'
+import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
 import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
@@ -126,11 +128,20 @@ async function recheck(record: SessionRecord): Promise<void> {
   if (following(record)) return refollow(record)
   await refreshEntries(record, entriesOf(record.session))
   await syncRecordBlocked(record)
-  const preparing = [...new Set(entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked).map(entry => entry.trackId))]
+  const preparingEntries = entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked)
+  const preparing = [...new Set(preparingEntries.map(entry => entry.trackId))]
   const tracks = await lookupTracks(preparing)
+  const fetchable = preparing.length ? await isRequester(record.userId) : false
+  const needingFormat = await entriesNeedingFormat(
+    record.userId,
+    preparingEntries.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+    tracks,
+    fetchable,
+  )
   for (const trackId of preparing) {
     const availability = tracks.get(trackId)?.availability ?? 'none'
-    if (availability === 'server') applyServer(record, { type: 'setEntryState', trackId, state: 'ready' })
+    const stillNeedsFormat = preparingEntries.some(entry => entry.trackId === trackId && needingFormat.has(`${entry.trackId}:${entry.albumId ?? ''}`))
+    if (availability === 'server' && !stillNeedsFormat) applyServer(record, { type: 'setEntryState', trackId, state: 'ready' })
     // `none` now: a provider missed it, or none is left that could fetch it.
     else if (availability === 'none') applyFailure(record, trackId, { failure: 'unavailable' })
   }
@@ -453,7 +464,16 @@ function requestUpcoming(record: SessionRecord): void {
         if (record.requested.get(recordingId) === origin) record.requested.delete(recordingId)
         return
       }
-      await requestRecording(request).catch((error: unknown) => {
+      const tier = await pickedTierFor(userId, recordingId, entry.albumId).catch(() => null)
+      let requireStereo = false
+      if (!tier) {
+        const info = (await lookupTracks([recordingId]).catch(() => new Map())).get(recordingId)
+        if (info?.availability === 'server' && !info.hasStereo && info.tiers.has('dolby_atmos')) {
+          const userSettings = await getUserSettings(userId).catch(() => null)
+          requireStereo = userSettings?.dolbyAtmos !== 'auto'
+        }
+      }
+      await requestRecording({ ...request, ...(tier ? { tier } : {}), ...(requireStereo ? { requireStereo: true } : {}) }).catch((error: unknown) => {
         report(error)
         // A request that threw was never made, so no outcome will come: fail the entries
         // rather than leave them preparing. A job that did start still marks them ready.
@@ -1659,6 +1679,52 @@ export async function syncBlocks(userId: string): Promise<void> {
     for (const key of keys) {
       const record = recordOf(key)
       if (record) await syncRecordBlocked(record)
+    }
+  })
+}
+
+/**
+ * Re-evaluates queued entries of `entityId` on every loaded session of `userId` after their
+ * album or track version pick changes: upcoming tracks missing the newly selected format move
+ * to `preparing` so they prefetch in it, while preparing tracks already satisfied become ready.
+ * Never interrupts a track that is currently playing.
+ */
+export async function syncVersionPick(userId: string, type: 'album' | 'track', entityId: string): Promise<void> {
+  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  if (!keys.length) return
+  const fetchable = await isRequester(userId)
+  await serial(userId, async () => {
+    for (const key of keys) {
+      const record = recordOf(key)
+      if (!record || following(record)) continue
+      const { current, manual, queue, autoplayQueue, playing } = record.session
+      const activeTrackId = playing ? current?.trackId ?? null : null
+      const matching = [...(current && !playing ? [current] : []), ...manual, ...queue, ...autoplayQueue]
+        .filter(entry => !entry.blocked && entry.trackId !== activeTrackId
+          && (type === 'album' ? entry.albumId === entityId : entry.trackId === entityId))
+      if (!matching.length) continue
+      const tracks = await lookupTracks([...new Set(matching.map(entry => entry.trackId))])
+      const needing = await entriesNeedingFormat(
+        userId,
+        matching.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+        tracks,
+        fetchable,
+      )
+      const seen = new Set<string>()
+      for (const entry of matching) {
+        if (seen.has(entry.trackId)) continue
+        seen.add(entry.trackId)
+        const track = tracks.get(entry.trackId)
+        if (!track) continue
+        const wantsPreparing = track.availability === 'on_demand' || needing.has(`${entry.trackId}:${entry.albumId ?? ''}`)
+        if (wantsPreparing && entry.state === 'ready') {
+          record.requested.delete(entry.trackId)
+          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'preparing' })
+        } else if (!wantsPreparing && entry.state === 'preparing' && track.availability === 'server') {
+          record.requested.delete(entry.trackId)
+          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'ready' })
+        }
+      }
     }
   })
 }
