@@ -4,9 +4,14 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionEvery } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
-import { Cover, Icon } from '../ui';
-import { miniCoverSize, usePlayerTransition } from './transition';
-import { createThemedStyles, radii, useColors } from '../theme';
+import { Cover } from '../ui';
+import { usePlayerTransition } from './transition';
+import { useColors } from '../theme';
+import { IconButton } from '../material/components/IconButton';
+import { typeStyle } from '../material/components/Text';
+import { useM3Colors } from '../material/MaterialTheme';
+import { withAlpha } from '../material/scheme';
+import { dockedMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
@@ -27,9 +32,14 @@ export type MiniPlayerContentProps = Appearance & {
   swipe?: SkipSwipe;
 };
 
-export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
-  const colors = useColors();
-  const styles = useStyles();
+/**
+ * Android's mini-player: the docked card on the navigation bar (`dockedMiniPlayer`), cover,
+ * two lines that swipe to change the song, then the playback device, the heart and play/pause
+ * as Material icon buttons, over a thin progress line. `compact` and `native` are iOS's.
+ */
+export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
+  const palette = useColors();
+  const colors = useM3Colors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
   const current = useCurrentEntryId();
   const track = useCurrentTrack();
@@ -45,7 +55,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
   const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   const deviceLabel = detached ? `${DETACHED_LABEL}. Playback devices` : `Playback device, ${output.name}`;
-  const size = miniCoverSize(compact, native);
+  const size = dockedMiniPlayer.coverSize;
   const { motion } = usePlayerTransition();
   // While Now Playing grows out of this bubble it draws the bubble's content itself. Stay barely
   // visible rather than hidden so the controls still take touches as the player settles back in.
@@ -58,31 +68,33 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
       pointerEvents={preview ? 'none' : 'auto'} accessibilityElementsHidden={preview}
       importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}
       style={styles.flex}>
-      <Animated.View style={[styles.container, compact && styles.compact, visibility]}>
+      <Animated.View style={[styles.container, visibility]}>
         <Pressable accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
-          {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen} style={styles.info}>
+          {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen}
+          android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
+          style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={radii.rowCover} />
+            <Cover artwork={track?.album?.artwork} size={size} radius={dockedMiniPlayer.coverRadius} />
           )}
           <View style={styles.copy}>
             <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
-              twoLines={!compact} statusShown={status !== null || loading === 'slow'}
-              titleStyle={styles.title} subtitleStyle={[styles.subtitle, status && { color: colors.accent }]} />
+              twoLines statusShown={status !== null || loading === 'slow'} maxFontSizeMultiplier={1.3}
+              titleStyle={[styles.title, { color: colors.onSurface }]}
+              subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />
           </View>
         </Pressable>
-        {!compact && <Pressable accessibilityRole="button" accessibilityLabel={deviceLabel}
-          style={styles.control} onPress={onDevices}>
-          <Icon name={detached ? DETACHED_SYMBOL : output.icon} size={21} color={remote || detached ? colors.accent : colors.muted} />
-        </Pressable>}
-        {!compact && track && <Pressable accessibilityRole="button" accessibilityLabel={heart.label} accessibilityState={{ selected: heart.selected }}
-          style={styles.control} onPress={preview ? undefined : toggleLiked}>
-          <Icon name={heart.icon} size={21} color={heartColor(heart, colors, colors.muted)} />
-        </Pressable>}
-        <Pressable accessibilityRole="button" accessibilityLabel={playPauseLabel(playing, loading)}
-          accessibilityState={{ busy: loading !== 'none' }} onPress={preview ? undefined : actions.playPause} style={styles.control}>
-          {loading !== 'none' ? <ActivityIndicator color={colors.text} /> : <Icon name={playing ? 'pause.fill' : 'play.fill'} size={23} />}
-        </Pressable>
-        {!compact && <Progress preview={preview} />}
+        <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
+          color={remote || detached ? colors.primary : colors.onSurfaceVariant} />
+        {track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+          onPress={preview ? undefined : toggleLiked} color={heartColor(heart, palette, colors.onSurfaceVariant)} />}
+        {loading !== 'none'
+          ? <View accessible accessibilityRole="button" accessibilityLabel={playPauseLabel(playing, loading)} accessibilityState={{ busy: true }}
+            style={styles.busy}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
+          : <IconButton icon={playing ? 'pause.fill' : 'play.fill'} accessibilityLabel={playPauseLabel(playing, loading)}
+            onPress={preview ? undefined : actions.playPause} color={colors.onSurface} />}
+        <Progress preview={preview} />
       </Animated.View>
     </View>
   );
@@ -94,26 +106,28 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
  * while it can be seen: the bubble's own while Now Playing is away, the preview's while it is up.
  */
 function Progress({ preview }: { preview: boolean }) {
-  const styles = useStyles();
+  const colors = useM3Colors();
   const durationMs = useCurrentDurationMs();
   const position = usePositionEvery(progressIntervalMs, usePlayerShown() === preview);
   const fraction = durationMs > 0 ? Math.min(1, position / durationMs) : 0;
   return (
-    <View style={styles.progress} pointerEvents="none">
-      <View style={[styles.progressFill, { width: `${fraction * 100}%` }]} />
+    <View style={[styles.progress, { backgroundColor: colors.secondaryContainer }]} pointerEvents="none">
+      <View style={[styles.progressFill, { width: `${fraction * 100}%`, backgroundColor: colors.primary }]} />
     </View>
   );
 }
 
-const useStyles = createThemedStyles(colors => StyleSheet.create({
+const styles = StyleSheet.create({
   flex: { flex: 1 },
-  container: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 2 },
-  compact: { paddingHorizontal: 10 },
-  info: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 10 },
-  copy: { flex: 1, alignSelf: 'stretch', paddingRight: 8 },
-  title: { color: colors.text, fontSize: 14, fontWeight: '700' },
-  subtitle: { color: colors.muted, fontSize: 12, fontWeight: '500' },
-  control: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  progress: { position: 'absolute', left: 26, right: 26, bottom: 1, height: 2, borderRadius: 2, backgroundColor: colors.stroke, overflow: 'hidden' },
-  progressFill: { height: 2, backgroundColor: colors.accent, borderRadius: 2 },
-}));
+  container: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 4 },
+  info: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: dockedMiniPlayer.coverInset },
+  copy: { flex: 1, alignSelf: 'stretch', paddingRight: 4 },
+  title: typeStyle('titleSmall'),
+  subtitle: typeStyle('bodyMedium'),
+  busy: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  progress: {
+    position: 'absolute', left: dockedMiniPlayer.radius, right: dockedMiniPlayer.radius, bottom: 0,
+    height: 2, borderRadius: 1, overflow: 'hidden',
+  },
+  progressFill: { height: 2, borderRadius: 1 },
+});
