@@ -60,6 +60,8 @@ export type MenuItem = {
   checked?: boolean
   /** Lines under the label, smaller, for a choice that needs telling apart (an album's versions). They wrap. */
   detail?: string[]
+  /** Keep the menu open after an async action resolves (for inline retry items). */
+  keepOpen?: boolean
 }
 
 /** How long an item says it worked before its menu closes. */
@@ -98,6 +100,7 @@ function useMenuState(given: { open?: boolean; onOpenChange?: (open: boolean) =>
     const at = round.current
     const done = () => {
       if (round.current !== at) return
+      if (entry.keepOpen) return setFeedback(null)
       if (!entry.done) return onOpenChange(false)
       setFeedback({ key, state: 'done', text: entry.done })
       timer.current = setTimeout(() => { if (round.current === at) onOpenChange(false) }, MENU_DONE_MS)
