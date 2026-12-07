@@ -1,13 +1,16 @@
+import type { TrackSummary } from '@squirmy/contracts';
+import { Image } from 'expo-image';
 import type { Href } from 'expo-router';
-import { useCallback, type ReactElement } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, type ReactElement } from 'react';
+import { PixelRatio, StyleSheet, View } from 'react-native';
+import { useArtworkSources } from '../data/artwork';
 import Animated, { useAnimatedRef, useAnimatedScrollHandler, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { nearListEnd, type SongRowItem } from './rows';
 import { gutter, SectionHeader } from '../material';
 import { CollectionRail, type Collection } from './shared';
 import { SongList, type SongListProps } from './SongList';
-import { useSongListItems } from './songListRows';
+import { rowCoverSize, useSongListItems } from './songListRows';
 import { ReorderRows, useListContentHeight } from './ReorderRows';
 
 /** A section of a page's songs: its rows, and what is drawn above them (a disc's heading). */
@@ -108,6 +111,11 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   scrollOffset: SharedValue<number>; bottomInset: number; inset: number;
 }) {
   const items = useSongListItems(songs);
+  const prefetch = useCoverPrefetch(songs.numbered ? noTracks : songs.tracks);
+  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: readonly { index?: number | null }[] }) => {
+    const last = viewableItems[viewableItems.length - 1]?.index;
+    if (typeof last === 'number') prefetch.current(last + 1);
+  }).current;
   const renderRow = items.renderItem;
   const renderItem = useCallback((info: { item: SongRowItem }) => <View style={{ marginHorizontal: inset }}>{renderRow(info)}</View>, [inset, renderRow]);
   const list = useAnimatedRef<Animated.FlatList<SongRowItem>>();
@@ -126,10 +134,43 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
   // responder would, and that cancels the row's drag).
   return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noRows : items.data} renderItem={renderItem}
-    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail}
+    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail} onViewableItemsChanged={onViewableItemsChanged}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;
 }
 
 const noRows: SongRowItem[] = [];
+const noTracks: readonly TrackSummary[] = [];
+
+/** Rows past the last one on screen whose covers are fetched and decoded ahead of a fling. */
+const prefetchAhead = 40;
+
+/**
+ * Fetches the covers of the rows below the screen before they scroll into view, at the rows'
+ * size and under the same cache key as `Cover`, so a first fling finds them on the device
+ * rather than starting a download per row as each one mounts. Each cover once per list.
+ * Returns a ref to call with the first row not yet on screen.
+ */
+function useCoverPrefetch(tracks: readonly TrackSummary[]) {
+  const source = useArtworkSources();
+  const done = useRef(new Set<string>());
+  const run = useRef((_from: number) => {});
+  run.current = (from: number) => {
+    const pixels = Math.round(rowCoverSize * PixelRatio.get());
+    for (let index = from; index < Math.min(tracks.length, from + prefetchAhead); index++) {
+      const artwork = tracks[index]?.album?.artwork;
+      if (!artwork || done.current.has(artwork.id)) continue;
+      const cover = source(artwork, rowCoverSize);
+      if (!cover) continue;
+      done.current.add(artwork.id);
+      Image.loadAsync({ uri: cover.uri, cacheKey: cover.key }, { maxWidth: pixels, maxHeight: pixels })
+        .then(image => image.release(), () => done.current.delete(artwork.id));
+    }
+  };
+  // The first screens' worth as the list opens.
+  useEffect(() => {
+    run.current(0);
+  }, [tracks]);
+  return run;
+}
