@@ -6,9 +6,9 @@ import { Button, Text, gutter, motion, shape, typeStyle, useM3Colors } from '../
 import { displayFontScale } from '../fontScale';
 import { CollectionRow } from './BrowseControls';
 import { sameRow, type SongListItems, type SongRowItem } from './rows';
-import { resultCollection, resultCover, type CollectionResult, type SearchListProps } from './searchResults';
+import { resultCollection, type CollectionResult, type SearchListProps } from './searchResults';
 import { CollectionCover, songRowLead, tapFeedback } from './shared';
-import { useSongListItems } from './songListRows';
+import { rowCoverSize, useSongListItems } from './songListRows';
 
 export type { SearchListProps } from './searchResults';
 
@@ -24,8 +24,8 @@ type ResultContext = Pick<SearchListProps, 'link' | 'collectionDim' | 'menuFor' 
   renderSong: SongListItems['renderItem'];
   /** The snippet's colour under a song: what in it matched. */
   muted: string;
-  /** Between rows, as song rows draw theirs. */
-  separator: string;
+  /** Behind a cover until it decodes, when it has no colour of its own. */
+  placeholder: string;
 };
 
 /** A result's own row: a song, with what in it matched, or an artist, album or playlist. */
@@ -37,10 +37,10 @@ const ResultContent = memo(function ResultContent({ row, context }: { row: Resul
     </View>;
   }
   const item = context.collectionDim(resultCollection(row.item, context.link));
-  // The size of a song row's cover, so titles line up down the mixed list.
-  return <View style={[styles.row, { borderColor: context.separator }]}>
-    <CollectionRow title={item.title} subtitle={item.subtitle} size={resultCover} dim={item.dim} href={item.href} preview={item.preview}
-      cover={<CollectionCover item={item} size={resultCover} radius={item.round ? resultCover / 2 : shape.small} />}
+  // Placed and sized as a song row (its cover, its gaps, its menu column), so titles and buttons line up down the mixed list.
+  return <View style={styles.songs}>
+    <CollectionRow title={item.title} subtitle={item.subtitle} size={rowCoverSize} dim={item.dim} href={item.href} preview={item.preview}
+      cover={<CollectionCover item={item} size={rowCoverSize} radius={item.round ? rowCoverSize / 2 : shape.small} background={context.placeholder} />}
       onSelect={() => context.onSelect(row.item)} actions={context.menuFor(row.item)} />
   </View>;
 }, (a, b) => a.context === b.context && sameResult(a.row, b.row));
@@ -99,8 +99,8 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
     return [{ kind: 'heading', key: 'h:viewed' }, ...results];
   }, [active, shown, songs.data]);
   const renderSong = songs.renderItem;
-  const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, muted: colors.onSurfaceVariant, separator: colors.outlineVariant }),
-    [collectionDim, colors.onSurfaceVariant, colors.outlineVariant, link, menuFor, onSelect, renderSong]);
+  const context = useMemo((): ResultContext => ({ link, collectionDim, renderSong, menuFor, onSelect, muted: colors.onSurfaceVariant, placeholder: colors.surfaceContainerHighest }),
+    [collectionDim, colors.onSurfaceVariant, colors.surfaceContainerHighest, link, menuFor, onSelect, renderSong]);
   const renderRow = useCallback(({ item: row }: { item: SearchRow }) => row.kind === 'heading'
     ? <RecentHeading stacked={stackHeading} onClear={onClearRecents} />
     : <SearchResult row={row} stale={stale} context={context} />,
@@ -118,12 +118,11 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   belowSearchField: { paddingTop: 8 },
-  // Placed as a song row is (below), its separator reaching as far.
-  row: { marginHorizontal: gutter - songRowLead, paddingStart: songRowLead, borderBottomWidth: StyleSheet.hairlineWidth },
   recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingStart: gutter, paddingEnd: 4, marginTop: 4 },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
-  // Under the title: past the row's lead, its cover and the space after it.
-  searchMatchDetail: { ...typeStyle('bodySmall'), marginStart: songRowLead + resultCover + 12, marginBottom: 8 },
+  // Under the title, in the text column: past the row's padding, its cover and the gap after it,
+  // tucked up into the row's own bottom padding.
+  searchMatchDetail: { ...typeStyle('bodySmall'), marginStart: 16 + rowCoverSize + 16, marginEnd: 16, marginTop: -6, marginBottom: 10 },
   // A song row pads its cover in by `songRowLead`: it starts that far before the gutter, so covers
   // and titles line up with the other results; its menu ends on the gutter, as their buttons do.
   songs: { marginStart: gutter - songRowLead, marginEnd: gutter - songRowLead },
