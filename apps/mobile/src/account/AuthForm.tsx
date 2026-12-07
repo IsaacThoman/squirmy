@@ -124,12 +124,12 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
     <View style={[styles.serverIcon, { backgroundColor: colors.secondaryContainer }]}>
       <Icon name="server.rack" size={24} color={colors.onSecondaryContainer} />
     </View>
-    <View style={styles.flex} accessible accessibilityLabel={`${server.name}, ${displayAddress(server.url)}, ${serverVersion(server.version)}`}>
+    <View style={styles.serverText} accessible accessibilityLabel={`${server.name}, ${displayAddress(server.url)}, ${serverVersion(server.version)}`}>
       <Text variant="titleMedium" color={colors.onSurface} numberOfLines={1}>{server.name}</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1} ellipsizeMode="middle">{displayAddress(server.url)}</Text>
       <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1}>{serverVersion(server.version)}</Text>
     </View>
-    <Button label="Change" variant="text" accessibilityLabel="Change server" onPress={onChange} />
+    <Button label="Change" variant="text" accessibilityLabel="Change server" onPress={onChange} style={styles.change} />
   </View>;
 }
 
@@ -144,7 +144,9 @@ const styles = StyleSheet.create({
   submit: { marginTop: 4 },
   link: { alignSelf: 'center' },
   note: { borderRadius: 16, padding: 16 },
-  server: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 12, paddingLeft: 16, paddingRight: 8, borderRadius: 24 },
+  // Too narrow for the details and Change side by side (a small phone, large text), Change wraps under them.
+  server: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 4, columnGap: 16, paddingVertical: 12, paddingLeft: 16, paddingRight: 8, borderRadius: 24 },
   serverIcon: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  flex: { flex: 1 },
+  serverText: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 170 },
+  change: { marginLeft: 'auto' },
 });

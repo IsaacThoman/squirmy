@@ -18,13 +18,20 @@ Import from `src/material`:
 
 | Need | Component |
 | --- | --- |
-| Actions | `Button` (filled, tonal, outlined, text, elevated; XS–XL; toggle), `IconButton`, `ButtonGroup`, `ConnectedButtonGroup`, `SegmentedButtons`, `Fab` |
-| Rows and blocks | `ListItem` (1–3 lines, leading icon, cover or avatar), `ListGroup`, `SectionHeader`, `Card`, `Chip` |
+| Actions | `Button` (filled, tonal, outlined, text, elevated; XS–XL; toggle; `busy`, `destructive`), `IconButton`, `ButtonGroup`, `ConnectedButtonGroup`, `SegmentedButtons`, `Fab` |
+| Rows and blocks | `ListItem` (1–3 lines, or wrapping freely with `supportingLines={0}`; leading icon, cover or avatar), `ListGroup`, `SectionHeader`, `Card`, `Chip`, `MaterialShape` (a cookie, clover or burst behind a hero's mark) |
 | Page chrome | `TopAppBar` with `AppBarTitle` and `useAppBarScroll` (small, medium and large flexible bars that collapse on the UI thread), `SearchBar`, `NavigationBar` |
-| Overlays | `MenuSheet`, `DropdownMenu` with `MenuAnchor`, `Dialog`, `BottomSheet` |
+| Overlays | `MenuSheet`, `DropdownMenu` with `MenuAnchor`, `Dialog` (destructive buttons in `error`), `ChoiceDialog` (a radio list), `BottomSheet` |
+| Forms | `TextField` (outlined or filled, floating label, supporting and error text, a trailing button such as a password's show/hide), `useKeyboardInset` |
 | Controls and progress | `Switch`, `Slider`, `LoadingIndicator`, `LinearProgress`, `CircularProgress` (wavy or flat) |
 
 There are no snackbars or toasts (`noToasts.test.mjs`).
+
+**Confirmations.** Shared code asks with `showAlert(title, message, buttons, options)` from `src/dialog`, which takes `Alert.alert`'s arguments. iOS shows the system alert; Android shows the Material dialog from `DialogHost` in the root layout: the Cancel-style button dismisses, the last other button is the confirm button at the end, a `destructive` one is drawn in `error`, Title Case labels become sentence case (`sentenceCase` in `src/dialogButtons.ts`), and back answers Cancel. Never call `Alert.alert` in Android code.
+
+**Settings pages.** `src/account/SettingsList.tsx` is the vocabulary of Settings, Downloads, Your uploads and Storage: `SettingsPage` (a large top app bar), `SettingsSection` (a heading, one segmented group and small print), `SwitchItem`, `ChoiceItem` (the value as supporting text, a `ChoiceDialog` to change it), `ValueItem` and `ActionItem`.
+
+**Forms and the keyboard.** Edge to edge, the window no longer resizes for the keyboard and `KeyboardAvoidingView` measures the wrong frame. Pad a form's page by `useKeyboardInset(scrollRef)`, which also scrolls the focused field and the room under it above the keyboard. Sheets (`presentation: 'formSheet'`) move above the keyboard themselves.
 
 The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through. Predictive back is on (`android.predictiveBackGestureEnabled`).
 
