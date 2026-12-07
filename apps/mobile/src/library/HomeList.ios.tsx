@@ -53,7 +53,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   // Each songs section's first few, played with the rest of the section.
   const songSections = useMemo(() => sections.flatMap(section => {
     if (section.kind !== 'tracks') return [];
-    const context = { type: 'other' as const, id: section.id, title: section.title };
+    const context = section.mix
+      ? { type: 'mix' as const, id: section.mix.id, title: section.mix.name }
+      : { type: 'other' as const, id: section.id, title: section.title };
     const songs: SongListProps = {
       tracks: section.tracks.slice(0, homeSongLimit), onTrackMenu: track => onTrackMenu(track), context,
       onPlay: start => actions.playTracks(section.tracks, { start, context }),

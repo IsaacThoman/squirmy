@@ -421,6 +421,13 @@
       "when": 1796587191229,
       "tag": "0059_acquisition_tier",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796602138493,
+      "tag": "0060_dangling_catalog_references",
+      "breakpoints": true
     }
   ]
 }

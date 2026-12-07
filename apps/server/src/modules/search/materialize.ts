@@ -93,13 +93,28 @@ function albumRef(album: ProviderAlbum): string {
 const unique = (ids: (string | null | undefined)[]) => [...new Set(ids.filter((id): id is string => Boolean(id)))]
 const compatible = (existing: string | null, wanted: string | null) => !existing || !wanted || existing === wanted
 
-/** Rows already known under the provider's ids, keyed by external id, after merges. */
+const entityTable: Record<CatalogEntityType, 'artists' | 'albums' | 'releases' | 'recordings'> = {
+  artist: 'artists',
+  album: 'albums',
+  release: 'releases',
+  recording: 'recordings',
+}
+
+/** Rows already known under the provider's ids, keyed by external id; drops dangling rows. */
 async function byExternalId(tx: Transaction, source: IdSource, type: CatalogEntityType, ids: string[]): Promise<Map<string, string>> {
   if (ids.length === 0) return new Map()
-  const rows = await tx.execute<{ externalId: string; entityId: string }>(sql`
-    select external_id as "externalId", entity_id as "entityId" from external_ids
-    where provider = ${source} and entity_type = ${type} and external_id = any(${textArray(ids)})`)
-  return new Map(rows.map((row) => [row.externalId, row.entityId]))
+  const rows = await tx.execute<{ externalId: string; entityId: string; exists: boolean }>(sql`
+    select e.external_id as "externalId", e.entity_id as "entityId", (t.id is not null) as exists
+    from external_ids e
+    left join ${sql.identifier(entityTable[type])} t on t.id = e.entity_id
+    where e.provider = ${source} and e.entity_type = ${type} and e.external_id = any(${textArray(ids)})`)
+  const dangling = rows.filter((row) => !row.exists).map((row) => row.externalId)
+  if (dangling.length > 0) {
+    await tx.execute(sql`
+      delete from external_ids
+      where provider = ${source} and entity_type = ${type} and external_id = any(${textArray(dangling)})`)
+  }
+  return new Map(rows.filter((row) => row.exists).map((row) => [row.externalId, row.entityId]))
 }
 
 /** Rows with these MBIDs, keyed by MBID. */
@@ -246,6 +261,8 @@ async function resolveArtists(tx: Transaction, source: IdSource, inputs: ArtistI
   const list = [...refs.values()]
   const external = await byExternalId(tx, source, 'artist', unique(list.map((ref) => ref.id)))
   const mbids = await byMbid(tx, 'artists', unique(list.map((ref) => ref.mbid)))
+  await followMerges(tx, 'artists', external)
+  await followMerges(tx, 'artists', mbids)
   const named = await tx.execute<{ id: string; nameKey: string; mbid: string | null; owned: boolean; hasSourceId: boolean }>(sql`
     select a.id, a.name_key as "nameKey", a.mbid,
       ${artistOwned('a')} as owned,
@@ -276,8 +293,6 @@ async function resolveArtists(tx: Transaction, source: IdSource, inputs: ArtistI
       stubs.push({ id: stubId, mbid: ref.mbid, name: ref.name, sortName: ref.name, nameKey: matchKey(ref.name), detailLevel: 0 })
     }
   }
-  await followMerges(tx, 'artists', resolved)
-
   for (const stub of stubs) stub.imageAssetId = assets.get(planned.get(stub.id)!.imageUrl ?? '') ?? null
   for (const [planId, id] of await insertStubs(tx, artists, stubs)) {
     const ref = planned.get(planId)!
@@ -298,11 +313,15 @@ async function resolveArtists(tx: Transaction, source: IdSource, inputs: ArtistI
   return resolved
 }
 
-/** Replaces the ids in `found` with the rows they were merged into. */
+/** Replaces the ids in `found` with the rows they were merged into, dropping broken redirects. */
 async function followMerges(tx: Transaction, table: 'artists' | 'albums' | 'recordings', found: Map<string, string>) {
   if (found.size === 0) return
   const targets = await resolveMerged(table, [...found.values()], tx)
-  for (const [key, id] of found) found.set(key, targets.get(id) ?? id)
+  for (const [key, id] of found) {
+    const target = targets.get(id)
+    if (target) found.set(key, target)
+    else found.delete(key)
+  }
 }
 
 type KeyCandidate = {

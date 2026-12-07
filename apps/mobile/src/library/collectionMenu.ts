@@ -61,5 +61,8 @@ function ownActions(item: Collection, { offline, viewer }: { offline: boolean; v
     });
     return entries.length ? entries : [open];
   }
+  if (item.kind === 'artist' && !offline && !item.dim && item.similarSongsHref) {
+    return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
+  }
   return [open];
 }

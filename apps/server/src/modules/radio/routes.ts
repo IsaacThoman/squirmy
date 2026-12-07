@@ -14,6 +14,8 @@ export async function radioRoutes(app: FastifyInstance) {
     openSimilarMix(requireUser(request).id, 'track', IdParams.parse(request.params).id))
   app.get('/mixes/album/:id', async (request): Promise<MixDetail> =>
     openSimilarMix(requireUser(request).id, 'album', IdParams.parse(request.params).id))
+  app.get('/mixes/artist/:id', async (request): Promise<MixDetail> =>
+    openSimilarMix(requireUser(request).id, 'artist', IdParams.parse(request.params).id))
   app.get('/mixes/:id', async (request): Promise<MixDetail> =>
     mixDetail(requireUser(request).id, IdParams.parse(request.params).id))
 }

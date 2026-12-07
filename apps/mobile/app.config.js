@@ -1,10 +1,61 @@
-const { withPodfileProperties } = require('expo/config-plugins');
+const { withMod, withPodfileProperties } = require('expo/config-plugins');
 
 // The TV app's system context menus and menu buttons need tvOS 17, which every Apple TV that ran 16 can run.
 const tvosDeploymentTarget = '17.0';
 const withTvPods = config => withPodfileProperties(config, mod => {
   mod.modResults['ios.deploymentTarget'] = tvosDeploymentTarget;
   return mod;
+});
+
+// expo-splash-screen's image-less path drops the image view from SplashScreen.storyboard but leaves
+// behind its template constraints (whose IDs do not match the hashed IDs it looks up), the index-0
+// image resource, and the bare template's systemBackgroundColor instead of SplashScreenBackground.
+// Registered before expo-splash-screen so it runs after its storyboard mod.
+const withCleanPlainIosSplash = config => withMod(config, {
+  platform: 'ios',
+  mod: 'splashScreenStoryboard',
+  action: mod => {
+    const view = mod.modResults.document?.scenes?.[0]?.scene?.[0]?.objects?.[0]?.viewController?.[0]?.view?.[0];
+    if (view?.constraints?.[0]?.constraint) {
+      view.constraints[0].constraint = view.constraints[0].constraint.filter(
+        c => c.$?.firstItem !== 'EXPO-SplashScreen' && c.$?.secondItem !== 'EXPO-SplashScreen',
+      );
+      if (view.constraints[0].constraint.length === 0) delete view.constraints;
+    }
+    if (view?.subviews?.[0]?.imageView?.length === 0) {
+      delete view.subviews[0].imageView;
+      if (Object.keys(view.subviews[0]).length === 0) delete view.subviews;
+    }
+    if (view) {
+      view.color = [{ $: { key: 'backgroundColor', name: 'SplashScreenBackground' } }];
+    }
+    const resources = mod.modResults.document?.resources?.[0];
+    if (resources?.image) {
+      resources.image = resources.image.filter(
+        img => img.$?.name !== 'SplashScreenLogo' && img.$?.name !== 'SplashScreenLegacy',
+      );
+      if (resources.image.length === 0) delete resources.image;
+    }
+    if (resources) {
+      resources.namedColor ??= [];
+      if (!resources.namedColor.some(color => color.$?.name === 'SplashScreenBackground')) {
+        resources.namedColor.push({
+          $: { name: 'SplashScreenBackground' },
+          color: [{
+            $: {
+              alpha: '1.000',
+              red: '1.00000000000000',
+              green: '1.00000000000000',
+              blue: '1.00000000000000',
+              customColorSpace: 'sRGB',
+              colorSpace: 'custom',
+            },
+          }],
+        });
+      }
+    }
+    return mod;
+  },
 });
 
 module.exports = ({ config }) => {
@@ -44,6 +95,7 @@ module.exports = ({ config }) => {
 
   // Siri, Shortcuts and Spotlight, the widgets and the Live Activity, on the phone only.
   // SQUIRMY_IOS_WIDGETS=0 leaves out the widget extension and its App Group.
+  plugins.unshift(withCleanPlainIosSplash);
   plugins.push(['./modules/app-intents/app.plugin.js', { widgets: process.env.SQUIRMY_IOS_WIDGETS !== '0' }]);
   plugins.push(['./modules/carplay/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_CARPLAY === '1' }]);
 

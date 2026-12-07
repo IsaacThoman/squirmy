@@ -1,14 +1,14 @@
 import type { SearchItem } from '@squirmy/client-core'
 import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { Ban, ListMusic, MicVocal, Play, Share2 } from 'lucide-react'
+import { AudioWaveform, Ban, ListMusic, MicVocal, Play, Share2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import type { MenuEntry } from '@/components/ui/menu'
 import { albumMenuEntries } from './album-menu'
 import { cachePinEntry, librarySaveEntry } from './library-save-entry'
-import { albumPresentation, artistBlocked, isArtistBlocked, isPlayable } from '@/lib/catalog'
+import { albumPresentation, artistBlocked, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -44,8 +44,10 @@ export function useResultMenus() {
     if (item.type === 'artist') {
       const { artist } = item
       const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
+      const playable = !blocked && (artist.inLibrary || canFetch(viewer))
       const save = artist.liked === undefined ? [] : [librarySaveEntry({ liked: artist.liked }, () => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked))]
       return [
+        { label: 'Similar songs', icon: <AudioWaveform />, disabled: !playable, onSelect: () => navigate(`/similar/artist/${artist.id}`) },
         ...save,
         ...(save.length ? [{ kind: 'separator' as const }] : []),
         { label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) },
