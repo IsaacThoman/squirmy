@@ -408,7 +408,8 @@ final class Engine {
       let length = max(0, seconds)
       guard self.crossfadeSeconds != length else { return }
       self.crossfadeSeconds = length
-      self.flushAheadForEdit()
+      if self.airPlay, self.queuedTransitionAffected() { self.flushAheadForEdit() }
+      self.tick()
     }
   }
   /// Fits crossfades to the items' outro and intro.
@@ -416,7 +417,8 @@ final class Engine {
     perform {
       guard self.smartTransitions != on else { return }
       self.smartTransitions = on
-      self.flushAheadForEdit()
+      if self.airPlay, self.queuedTransitionAffected() { self.flushAheadForEdit() }
+      self.tick()
     }
   }
   /// The sleep timer's fade, applied to PCM as it queues and to Dolby at the renderer.
@@ -534,7 +536,7 @@ final class Engine {
       if next.albumRun != item.albumRun {
         next.albumRun = item.albumRun
         if airPlay {
-          flushAheadForEdit()
+          if queuedTransitionAffected() { flushAheadForEdit() }
         } else if segments.contains(where: { $0.slot === next }) {
           flushAndRender(from: Int64(output.currentFrame()))
         }
@@ -544,15 +546,17 @@ final class Engine {
     guard next != nil || item != nil else { return }
     let old = next
     next = item.map(makeSlot)
+    var flushed = false
     if let old {
       if crossfade?.to === old { crossfade = nil }
       old.pipeline.release()
       if (!airPlay || old.pipeline.compressedFormat != nil), segments.contains(where: { $0.slot === old }) {
         // Its start is queued already: what follows the loaded entry has to be rendered again.
         flushAndRender(from: Int64(output.currentFrame()))
+        flushed = true
       }
     }
-    if airPlay { flushAheadForEdit() }
+    if airPlay, !flushed, queuedTransitionAffected(replacing: old) { flushAheadForEdit() }
     tick()
   }
 
@@ -809,14 +813,16 @@ final class Engine {
       } else {
         feeding = current.nextFrame >= end(of: current) && current.pipeline.decoded.ended ? next : current
       }
-      let ahead = feeding.map { $0.pipeline.decoded.end - $0.nextFrame } ?? 0
+      let queued = max(0, (replayFrame ?? enqueued) - playhead)
+      let decoded = feeding.map { $0.pipeline.decoded.end - $0.nextFrame } ?? 0
+      let ahead = queued + decoded
       let done = feeding == nil || feeding!.pipeline.decoded.ended || feeding!.pipeline.error != nil
       if ahead >= withLatency(config.resumeAfter) || done {
         buffering = false
         let waited = bufferingSince.map { " after \(Int((now() - $0) * 1000)) ms" } ?? ""
         bufferingSince = nil
         log("\(current.entryId) buffered\(waited), playing on at \(Int(makeStatus().positionMs)) ms")
-        setState(.playing)
+        setState(airPlay && output.rate == 0 && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing)
       }
       return
     }
@@ -1265,7 +1271,7 @@ final class Engine {
     let shouldRun = !systemInterrupted && (sounding || fading || (current == nil && holding))
     let rate = sounding || fading ? Float(effectiveRate) : 1
     if shouldRun, output.rate == 0, (replayFrame ?? enqueued) > playhead {
-      if let current, sounding, state == .playing, !seeking, starving(current, playhead: playhead) {
+      if let current, sounding, state != .loading, !seeking, starving(current, playhead: playhead) {
         // Started now, it would run dry within the route's latency (AirPlay's renderer gives up
         // waiting for its preroll after `airPlayStartTimeout`): wait for more instead.
         return startBuffering(current, playhead: playhead)
@@ -1446,14 +1452,54 @@ final class Engine {
     output.flush()
   }
 
+  /// Whether what is already queued in the output depends on the upcoming transition: frames of
+  /// the replaced or current preload, an active crossfade out of `current`, or frames of `current`
+  /// past where a crossfade into `next` would start.
+  private func queuedTransitionAffected(replacing old: Slot? = nil) -> Bool {
+    if let old, segments.contains(where: { $0.slot === old }) { return true }
+    if let next, segments.contains(where: { $0.slot === next }) { return true }
+    if let fade = crossfade, fade.from === current { return true }
+    if let current, let start = earliestCrossfadeStart(current), current.nextFrame > start { return true }
+    return false
+  }
+
+  /// The earliest frame of `current` where a crossfade into `next` could begin once `current` is
+  /// decoded to its end, or nil when no crossfade into `next` is possible.
+  private func earliestCrossfadeStart(_ current: Slot) -> Int64? {
+    guard crossfadeSeconds > 0, let next, !next.albumRun, next.pipeline.error == nil,
+          current.pipeline.compressedFormat == nil, next.pipeline.compressedFormat == nil else { return nil }
+    let decoded = current.pipeline.decoded
+    guard decoded.ended else { return nil }
+    let outgoingMs = ms(decoded.end)
+    let outgoingEndMs = TransitionPlan.make(
+      outgoingMs: outgoingMs, outgoing: current.pipeline.item.timing,
+      incomingMs: nil, incoming: nil,
+      seconds: crossfadeSeconds * effectiveRate, smart: false).outgoingEndMs
+    let end = min(decoded.end, frames(ms: outgoingEndMs))
+    let beatSlackMs: Double
+    if smartTransitions, let bpm = current.pipeline.item.timing?.bpm, bpm.isFinite, bpm > 0 {
+      beatSlackMs = 30_000 / bpm
+    } else {
+      beatSlackMs = 0
+    }
+    let maxFadeMs = min(outgoingMs / 2, crossfadeSeconds * effectiveRate * 1000 + beatSlackMs)
+    return max(0, end - frames(ms: maxFadeMs))
+  }
+
   /// Replace the AirPlay lead using the latest edits. While flushing, the clock can still
   /// play the prefix, but nothing new is enqueued until the renderer confirms the cut.
   private func flushAheadForEdit() {
     let playhead = Int64(output.currentFrame())
     guard airPlay, current != nil, enqueued > playhead, editFlush == nil else { return }
     if case .compressed = renderFormat { return }
-    let source = playhead + frames(seconds: config.airPlayEditLead)
+    if output.rate == 0 {
+      flushAndRender(from: playhead)
+      tick()
+      return
+    }
+    let source = playhead + withLatency(config.airPlayEditLead)
     let boundary = min(enqueued, pcmHistory.boundary(at: source))
+    guard boundary < enqueued else { return }
     let id = UUID()
     editFlush = id
     output.flush(from: source) { [weak self] succeeded in
