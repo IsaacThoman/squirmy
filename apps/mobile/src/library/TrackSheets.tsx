@@ -14,8 +14,8 @@ import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
-  BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, SearchBar, SectionHeader, shape, Text,
-  TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
+  BottomSheet, Button, CircularProgress, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
+  splitQuick, Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
@@ -130,6 +130,13 @@ const actionGroup: Record<TrackActionId, number> = {
   credits: 5, info: 5,
 };
 
+/**
+ * The song's playing actions, as the button row atop its sheet (`QuickActions`), named as a
+ * collection's are (Play, Play next, Add to queue): "Play now" and the paused song's "Play"
+ * are both Play here.
+ */
+const quickTitles: Partial<Record<TrackActionId, string>> = { play: 'Play', resume: 'Play', next: 'Play next', last: 'Add to queue' };
+
 function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
   const groups: TrackAction[][] = [];
   for (const action of actions) (groups[actionGroup[action.id]] ??= []).push(action);
@@ -157,16 +164,20 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
     action.run?.();
     control.leave(() => open(action));
   };
+  const { quick, rest } = splitQuick(actions.map(action => ({ action, quick: action.id in quickTitles })));
   return <Sheet control={control}>
     {track
       ? <SheetHeader artwork={track.album?.artwork} title={track.title}
         subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
       : <SheetHeader title="Track options" />}
+    {track && quick.length > 0 && <QuickActions actions={quick.map(({ action }) => ({
+      key: trackActionKey(action), title: quickTitles[action.id]!, icon: action.icon, onPress: () => choose(action),
+    }))} />}
     <Divider />
     {!track ? <View style={styles.loading}><LoadingIndicator /></View>
       // Every row stays reachable on a small phone at a large font size: the list scrolls under the header.
       : <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
-        {groupActions(actions).map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
+        {groupActions(rest.map(entry => entry.action)).map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
           {index > 0 && <Divider />}
           {group.map(action => {
             if (action.children) {

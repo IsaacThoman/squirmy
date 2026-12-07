@@ -41,8 +41,9 @@ export type TitleMenuProps<T extends string> = {
   title: string; hint: string; sections: readonly TitleMenuSection<T>[]; value: T; onChange: (option: T) => void; label?: (option: T) => string;
 };
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
+/** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
 export type RowAction = {
-  title: string; icon: string; onPress: () => void; destructive?: boolean;
+  title: string; icon: string; onPress: () => void; destructive?: boolean; quick?: boolean;
   /** What a collection page offers beside its menu too, as a button under its header (Android: a smart playlist's Edit Rules). */
   featured?: boolean;
 };

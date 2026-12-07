@@ -1,19 +1,17 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
-  interpolate, interpolateColor, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSpring, type SharedValue,
+  interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring, type SharedValue,
 } from 'react-native-reanimated';
-import { useIsFocused } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { scheduleOnRN } from 'react-native-worklets';
 import { useAccount } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { displayFontScale } from '../fontScale';
 import {
-  AppBarTitle, Chip, Fab, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, motion, state, useM3Colors, withAlpha,
+  AppBarTitle, Chip, Dialog, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, minTouchTarget, motion, state, useM3Colors, withAlpha,
 } from '../material';
 import { SystemBack } from '../systemBack';
-import { Icon } from '../ui';
 import type { SearchHandle } from './BrowseControls';
 
 /*
@@ -39,8 +37,20 @@ export type TabAction = { icon: string; label: string; onPress: () => void; sele
  * A tab's pinned top app bar: transparent over the page at the top, `surfaceContainer` once
  * content scrolls under it, with the small title fading in as the large one (`TabTitle`, the
  * first thing in the list) scrolls away. `onBack` gives a pushed page its back arrow.
+ *
+ * A tab's own page (no `onBack`) has its large title on the bar's row, beside the actions
+ * (`TabTitle inline`), so the page starts with its content rather than an empty band: the bar
+ * fills as soon as the list moves and its small title takes over in place.
  */
 const noActions: readonly TabAction[] = [];
+
+/** How far a tab's list scrolls before the bar over an inline title has filled. */
+const inlineCollapse = 16;
+
+/** The room the bar's end takes over an inline title: its actions, the offline mark, the avatar. */
+export function tabBarEnd(actions: number, account: boolean): number {
+  return appBar.padding + (actions + (account ? 1 : 0)) * minTouchTarget + (account ? 4 : 0);
+}
 
 export function TabAppBar({ title, scrollY, actions = noActions, account, onBack }: {
   title: string;
@@ -50,20 +60,33 @@ export function TabAppBar({ title, scrollY, actions = noActions, account, onBack
   account?: () => void;
   onBack?: () => void;
 }) {
-  return <TopAppBar title={title} variant="large" scrollY={scrollY}
+  return <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack ? undefined : inlineCollapse}
     navigation={onBack ? { accessibilityLabel: 'Back', onPress: onBack } : undefined}
     actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
     trailing={<><OfflineMark />{account ? <AccountButton onPress={account} /> : null}</>} />;
 }
 
-/** Says the server cannot be reached, among the app bar's actions: the symbol, with the words for TalkBack. */
-export function OfflineMark() {
+/**
+ * Says the server cannot be reached, among the app bar's actions. The symbol alone does not say
+ * what that means, as iOS's "Offline" badge does in words, so pressed it explains in a dialog,
+ * with the way to the music that still plays.
+ */
+export function OfflineMark({ color, style }: { color?: string; style?: StyleProp<ViewStyle> } = {}) {
   const colors = useM3Colors();
+  const router = useRouter();
   const { offline } = useRealtime();
+  const [open, setOpen] = useState(false);
   if (!offline) return null;
-  return <View accessible accessibilityRole="text" accessibilityLabel="Offline. Only downloaded and cached music plays." style={styles.offline}>
-    <Icon name="wifi.slash" size={24} color={colors.onSurfaceVariant} />
-  </View>;
+  const close = () => setOpen(false);
+  return <>
+    <IconButton icon="wifi.slash" accessibilityLabel="Offline" accessibilityHint="Says what plays without the server"
+      color={color ?? colors.onSurfaceVariant} onPress={() => setOpen(true)} style={style} />
+    <Dialog visible={open} icon="wifi.slash" title="You're offline"
+      text="Squirmy can't reach your server. Music you downloaded and songs this phone kept from recent listening still play. The rest comes back when the server does."
+      actions={[{ label: 'Downloads', onPress: () => { close(); router.push('/downloads'); } }]}
+      confirm={{ label: 'OK', onPress: close }}
+      onDismiss={close} />
+  </>;
 }
 
 /** A section's title in a tab (titleLarge, emphasized), with a text button at its end. */
@@ -71,9 +94,19 @@ export function TabSection({ title, actionLabel, onAction }: { title: string; ac
   return <SectionHeader title={title} actionLabel={actionLabel} onAction={onAction} />;
 }
 
-/** The large title a tab's list starts with, under the room its app bar takes. */
-export function TabTitle({ title }: { title: string }) {
-  return <AppBarTitle title={title} variant="large" style={styles.title} />;
+/**
+ * The large title a tab's list starts with. Under a pushed page's bar (with its back arrow) it
+ * is the large flexible bar's expanded title; on a tab's own page (`inline`) it sits on the bar's
+ * row, clear of the bar's buttons at its end (`endRoom`, from `tabBarEnd`).
+ */
+export function TabTitle({ title, inline = false, endRoom = 0 }: { title: string; inline?: boolean; endRoom?: number }) {
+  const { top } = useSafeAreaInsets();
+  const { offline } = useRealtime();
+  if (!inline) return <AppBarTitle title={title} variant="large" style={styles.title} />;
+  // The offline mark joins the bar's end while the server is away.
+  return <View style={[styles.inlineTitle, { paddingTop: top, minHeight: top + appBar.small, paddingEnd: endRoom + (offline ? minTouchTarget : 0) }]}>
+    <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2}>{title}</Text>
+  </View>;
 }
 
 /** The signed-in user's initial in a `primaryContainer` circle, as Google's apps put the account at the top end. */
@@ -95,7 +128,9 @@ export type ChipGroup<T extends string> = { title?: string; options: readonly T[
 
 /**
  * One row of filter chips that scrolls sideways: at most one selected, and pressing the
- * selected one again clears it (`onChange(null)`), as YouTube Music's library filters do.
+ * selected one again clears it (`onChange(null)`), as YouTube Music's library filters do. The
+ * selected chip is scrolled fully into view whenever it changes or the row appears, so the
+ * row never hides what is in force behind its edge.
  */
 export function FilterChips<T extends string>({ groups, value, onChange, label = String, style }: {
   groups: readonly ChipGroup<T>[];
@@ -105,40 +140,51 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   style?: object;
 }): ReactNode {
   const colors = useM3Colors();
-  return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  // Where each group and chip sits (a chip's x is within its group), and the row's own width and scroll.
+  const groupX = useRef(new Map<number, number>());
+  const chips = useRef(new Map<T, { group: number; x: number; width: number }>());
+  const row = useRef({ width: 0, x: 0 });
+  const reveal = (animated: boolean) => {
+    const chip = value === null ? undefined : chips.current.get(value);
+    const start = chip && groupX.current.get(chip.group);
+    if (!chip || start === undefined || !row.current.width) return;
+    const left = start + chip.x - gutter;
+    const right = start + chip.x + chip.width + gutter;
+    const { x, width } = row.current;
+    if (left < x) scroller.current?.scrollTo({ x: Math.max(0, left), animated });
+    else if (right > x + width) scroller.current?.scrollTo({ x: right - width, animated });
+  };
+  const revealOnLayout = useRef(true);
+  // Only when the choice changes, with what is known of the layout then.
+  const latestReveal = useRef(reveal);
+  latestReveal.current = reveal;
+  useEffect(() => latestReveal.current(true), [value]);
+  const laidOut = () => {
+    if (!revealOnLayout.current || value === null || !chips.current.has(value)) return;
+    revealOnLayout.current = false;
+    reveal(false);
+  };
+  return <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+    onLayout={event => { row.current.width = event.nativeEvent.layout.width; laidOut(); }}
+    onScroll={event => { row.current.x = event.nativeEvent.contentOffset.x; }} scrollEventThrottle={32}
     style={style} contentContainerStyle={styles.chips}>
-    {groups.map((group, index) => <View key={group.title ?? index} style={styles.chipGroup}>
+    {groups.map((group, index) => <View key={group.title ?? index} style={styles.chipGroup}
+      onLayout={event => { groupX.current.set(index, event.nativeEvent.layout.x); laidOut(); }}>
       {group.title ? <>
         <View style={[styles.chipDivider, { backgroundColor: colors.outlineVariant }]} />
         <Text variant="labelMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header">{group.title}</Text>
       </> : null}
-      {group.options.map(option => <Chip key={option} kind="filter" label={label(option)} selected={option === value}
-        onPress={() => onChange(option === value ? null : option)} />)}
+      {group.options.map(option => <View key={option} onLayout={event => {
+        const { x, width } = event.nativeEvent.layout;
+        chips.current.set(option, { group: index, x, width });
+        laidOut();
+      }}>
+        <Chip kind="filter" label={label(option)} selected={option === value} onPress={() => onChange(option === value ? null : option)} />
+      </View>)}
     </View>)}
   </ScrollView>;
 }
-
-/**
- * The page's extended FAB, folding to its icon while the list scrolls down and unfolding as it
- * scrolls back up. The direction is read on the UI thread; React hears only when it flips.
- */
-export function TabFab({ icon, label, onPress, scrollY }: { icon: string; label: string; onPress: () => void; scrollY: SharedValue<number> | undefined }) {
-  const [expanded, setExpanded] = useState(true);
-  const shown = useSharedValue(1);
-  useAnimatedReaction(() => scrollY?.value ?? 0, (y, previous) => {
-    if (previous === null) return;
-    const next = y <= 24 || y < previous - 4 ? 1 : y > previous + 4 ? 0 : shown.value;
-    if (next === shown.value) return;
-    shown.value = next;
-    scheduleOnRN(setExpanded, next === 1);
-  });
-  return <View pointerEvents="box-none" style={styles.fab}>
-    <Fab icon={icon} label={label} accessibilityLabel={label} expanded={expanded} onPress={onPress} />
-  </View>;
-}
-
-/** The room a list keeps under its last row for `TabFab`. */
-export const fabClearance = 56 + 16;
 
 /**
  * Search's top: the large title over Material's search bar. Focusing the bar (or typing) opens
@@ -191,18 +237,24 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
         : interpolateColor(scrolled, [0, 1], [surface, scrolledColor]),
     };
   });
+  // The bar rises over the title rather than the title's box shrinking: text laid out in a box
+  // shorter than itself measures as nothing, and the title then came back blank.
   const titleBox = useAnimatedStyle(() => {
     const open = Math.min(1, Math.max(0, progress.value));
-    if (!titleHeight.value) return { opacity: 1 - open };
-    return { height: titleHeight.value * (1 - open), opacity: interpolate(open, [0, 0.5], [1, 0], 'clamp') };
+    return { marginBottom: -titleHeight.value * open, opacity: interpolate(open, [0, 0.5], [1, 0], 'clamp') };
   });
   const bar = useAnimatedStyle(() => {
     const open = Math.min(1, Math.max(0, progress.value));
     return { marginHorizontal: gutter * (1 - open), borderRadius: 28 * (1 - open), marginBottom: 8 * (1 - open) };
   });
-  return <Animated.View style={[{ paddingTop: top }, header]}>
+  // Rows scrolled under the pinned header end at a divider, not a cut the tint alone hardly marks.
+  const edge = useAnimatedStyle(() => {
+    const open = Math.min(1, Math.max(0, progress.value));
+    return { opacity: interpolate(scrollY?.value ?? 0, [0, 12], [0, 1], 'clamp') * (1 - open) };
+  });
+  return <Animated.View style={[styles.searchHeader, { paddingTop: top }, header]}>
     <SystemBack enabled={active && focused} onBack={close} />
-    <Animated.View style={[styles.searchTitleBox, titleBox]}>
+    <Animated.View pointerEvents={active ? 'none' : 'auto'} importantForAccessibility={active ? 'no-hide-descendants' : 'auto'} style={titleBox}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
         <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>
         <OfflineMark />
@@ -214,6 +266,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
         style={styles.transparent} />
     </Animated.View>
     {active ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
+    <Animated.View pointerEvents="none" style={[styles.edge, { backgroundColor: colors.outlineVariant }, edge]} />
     {active ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
   </Animated.View>;
 }
@@ -221,18 +274,19 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   title: { paddingBottom: 12 },
+  inlineTitle: { paddingStart: gutter, paddingBottom: 8, justifyContent: 'center' },
   account: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: 4 },
   avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   chips: { paddingHorizontal: gutter, gap: 8, alignItems: 'center' },
   chipGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   chipDivider: { width: 1, height: 24, marginHorizontal: 4 },
-  fab: { position: 'absolute', right: 16, bottom: 16 },
-  searchTitleBox: { overflow: 'hidden' },
-  searchTitle: { flexDirection: 'row', alignItems: 'flex-end', gap: 12, paddingHorizontal: gutter, paddingTop: appBar.small, paddingBottom: 12 },
+  searchHeader: { overflow: 'hidden' },
+  // On the row a top app bar would take, as the other tabs' titles are.
+  searchTitle: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingStart: gutter, paddingEnd: appBar.padding, minHeight: appBar.small, paddingBottom: 8 },
   searchBar: { overflow: 'hidden' },
   transparent: { backgroundColor: 'transparent' },
-  offline: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   progress: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  edge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
   hidden: { opacity: 0 },
   searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
 });

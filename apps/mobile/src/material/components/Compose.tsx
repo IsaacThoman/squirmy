@@ -25,6 +25,7 @@ import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding,
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
+import { materialSymbol } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
 import { fonts } from '../tokens';
@@ -196,7 +197,7 @@ export function Dialog({ visible, title, text, icon, confirm, dismiss, actions, 
   visible: boolean;
   title: string;
   text?: string;
-  /** A Material Symbol name (not an SF one), drawn in `secondary` above the title. */
+  /** An SF Symbol name, drawn as its Material Symbol in `secondary` above the title. */
   icon?: string;
   confirm: DialogAction;
   dismiss?: DialogAction;
@@ -212,7 +213,7 @@ export function Dialog({ visible, title, text, icon, confirm, dismiss, actions, 
       properties={{ dismissOnBackPress: dismissible, dismissOnClickOutside: dismissible }}
       colors={{ containerColor: colors.surfaceContainerHigh, titleContentColor: colors.onSurface, textContentColor: colors.onSurfaceVariant, iconContentColor: colors.secondary }}>
       {icon ? <AlertDialog.Icon>
-        <ComposeText style={{ fontFamily: 'MaterialSymbolsRounded', fontSize: 24, lineHeight: 24 }}>{icon}</ComposeText>
+        <ComposeText style={{ fontFamily: 'MaterialSymbolsRounded', fontSize: 24, lineHeight: 24 }}>{materialSymbol(icon)}</ComposeText>
       </AlertDialog.Icon> : null}
       <AlertDialog.Title>
         <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>

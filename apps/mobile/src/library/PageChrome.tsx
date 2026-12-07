@@ -30,7 +30,8 @@ import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
 import { albumFooter, blockedArtistBody, blockedArtistTitle } from './pageText';
 import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
-import { CollectionCover, EmptyState, nearEnd, OfflineBadge, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
+import { OfflineMark } from './MaterialTab';
+import { CollectionCover, EmptyState, nearEnd, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
@@ -218,7 +219,7 @@ function DetailPageContent({
       ? <ReorderBar reorder={plan.reorder} />
       : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={barFill(colors)} fillAt={banner || hero ? undefined : 8}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-        trailing={<><OfflineBadge iconOnly style={styles.offline} />{barActions}</>} />}
+        trailing={<><OfflineMark />{barActions}</>} />}
     {viewer}
   </View>;
 }
@@ -376,7 +377,7 @@ export function PageFallback({ query, what, onBack }: { query: Parameters<typeof
     {query.isPending ? <View style={styles.loading}><LoadingIndicator accessibilityLabel={`Loading ${what}`} /></View>
       : query.isError ? <QueryState query={query} what={what} />
         : <EmptyState icon="music.note" title="Not available" description="Go back to browse your library." />}
-    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineBadge iconOnly style={styles.offline} />} />
+    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark />} />
   </View>;
 }
 
@@ -510,7 +511,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
       </>}
       ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <View style={styles.more}><LoadingIndicator size={40} /></View>}</> : undefined} />
     <TopAppBar title={title} variant="medium" scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-      trailing={<OfflineBadge iconOnly style={styles.offline} />} />
+      trailing={<OfflineMark />} />
   </View>;
 }
 
@@ -553,7 +554,6 @@ const styles = StyleSheet.create({
   page: { flex: 1, overflow: 'hidden' },
   flex: { flex: 1 },
   hidden: { opacity: 0 },
-  offline: { marginRight: 12 },
   header: { paddingHorizontal: gutter, gap: 12 },
   identity: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   identityText: { flex: 1, gap: 4, paddingTop: 2 },

@@ -1,12 +1,14 @@
 import { useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { StyleSheet, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, useWindowDimensions, View, type ScrollView, type StyleProp, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  AppBarTitle, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, SectionHeader, Switch, Text, TopAppBar, gutter, useAppBarScroll,
-  useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
+  AppBarTitle, Button, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, MaterialShape, SectionHeader, Switch, Text, TopAppBar, gutter,
+  useAppBarScroll, useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
 } from '../material';
 import { sentenceCase } from '../dialogButtons';
+import { displayFontScale } from '../fontScale';
+import { Icon } from '../ui';
 
 /**
  * Android's settings vocabulary, shared by Settings, Downloads, Your Uploads and Storage: a
@@ -127,6 +129,27 @@ export function ActionItem({ headline, supporting, icon, destructive = false, di
     leading={icon ? { icon, color: destructive ? colors.error : colors.onSurfaceVariant } : undefined} onPress={onPress} />;
 }
 
+/**
+ * A page or section with nothing in it yet (Your uploads, Downloads): its icon on an Expressive
+ * cookie in `secondaryContainer`, a headline, what would fill it and how, and an optional way
+ * there as an outlined button. `fill` centres it in the room under the page's title, for a page
+ * that is only this.
+ */
+export function SettingsEmpty({ icon, title, description, action, fill = false }: {
+  icon: string; title: string; description: string; action?: { label: string; icon?: string; onPress: () => void }; fill?: boolean;
+}) {
+  const colors = useM3Colors();
+  const { height } = useWindowDimensions();
+  return <View style={[styles.empty, fill && { minHeight: height * 0.55 }]}>
+    <MaterialShape name="Cookie9Sided" size={112} color={colors.secondaryContainer} style={styles.emptyMark}>
+      <Icon name={icon} size={44} color={colors.onSecondaryContainer} />
+    </MaterialShape>
+    <Text variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.center}>{title}</Text>
+    <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.center}>{description}</Text>
+    {action && <Button variant="outlined" label={action.label} icon={action.icon} onPress={action.onPress} style={styles.emptyAction} />}
+  </View>;
+}
+
 /** A section that is still loading: Expressive's loading indicator in its place. */
 export function SectionLoading({ label }: { label: string }) {
   return <View style={styles.loading}><LoadingIndicator accessibilityLabel={label} /></View>;
@@ -140,4 +163,8 @@ const styles = StyleSheet.create({
   note: { paddingHorizontal: gutter + 16, paddingTop: 8 },
   value: { maxWidth: '55%', textAlign: 'right' },
   loading: { alignItems: 'center', paddingVertical: 24 },
+  empty: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: gutter * 2, paddingVertical: 24 },
+  emptyMark: { marginBottom: 12 },
+  center: { textAlign: 'center' },
+  emptyAction: { marginTop: 16, alignSelf: 'center' },
 });

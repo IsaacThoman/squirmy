@@ -1,8 +1,8 @@
 import { searchItemKey } from '@squirmy/client-core';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
-import { Button, Text, gutter, shape, typeStyle, useM3Colors } from '../material';
+import Animated, { useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { Button, Text, gutter, motion, shape, typeStyle, useM3Colors } from '../material';
 import { displayFontScale } from '../fontScale';
 import { CollectionRow } from './BrowseControls';
 import { sameRow, type SongListItems, type SongRowItem } from './rows';
@@ -83,6 +83,13 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
     if (scrollY) scrollY.value = event.contentOffset.y;
   });
   const songs = useSongListItems(songProps);
+  // Earlier results fade back while the next ones load, and the answer fades up over them: a
+  // Material effects spring on the UI thread rather than a jump.
+  const shade = useSharedValue(stale ? staleOpacity : 1);
+  useEffect(() => {
+    shade.value = withSpring(stale ? staleOpacity : 1, stale ? motion.effects.fast : motion.effects.default);
+  }, [shade, stale]);
+  const fade = useAnimatedStyle(() => ({ opacity: shade.value }));
   const rows = useMemo((): SearchRow[] => {
     const byTrack = new Map(songs.data.map(song => [song.track.id, song]));
     const results = shown.map((item): SearchRow => (item.type === 'track'
@@ -103,7 +110,7 @@ export function SearchList({ shown, active, songs: songProps, link, collectionDi
     onScroll={onScroll} scrollEventThrottle={16}
     keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
     onEndReached={onEndReached} onEndReachedThreshold={1.5}
-    extraData={stale} style={[styles.flex, stale && styles.stale]}
+    extraData={stale} style={[styles.flex, fade]}
     contentContainerStyle={[styles.belowSearchField, { paddingBottom: bottomInset }]}
     showsVerticalScrollIndicator={false} ListHeaderComponent={header} ListFooterComponent={footer} />;
 }
@@ -120,5 +127,7 @@ const styles = StyleSheet.create({
   // A song row pads its cover in by `songRowLead`: it starts that far before the gutter, so covers
   // and titles line up with the other results; its menu ends on the gutter, as their buttons do.
   songs: { marginStart: gutter - songRowLead, marginEnd: gutter - songRowLead },
-  stale: { opacity: 0.6 },
 });
+
+/** How far results that answer an earlier search fade while the next ones load. */
+const staleOpacity = 0.5;
