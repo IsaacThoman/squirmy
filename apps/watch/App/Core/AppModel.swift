@@ -71,6 +71,8 @@ final class AppModel {
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   private static let stateDisk = DispatchQueue(label: "Squirmy.SessionFiles", qos: .utility)
   @ObservationIgnored private var statusTask: Task<Void, Never>?
+  /// The account the phone was last told of ("" signed out), nil before the first status.
+  @ObservationIgnored private var toldPhoneSignIn: String?
   @ObservationIgnored private var launchTask: Task<Void, Never>?
   /// The phone's commands being carried out, one after another.
   @ObservationIgnored private var commandTask: Task<Void, Never>?
@@ -679,12 +681,22 @@ final class AppModel {
 
   // MARK: Phone status
 
-  /// Tells the phone what the watch holds (debounced).
+  /**
+   * Tells the phone what the watch holds. A change of sign-in goes at once; anything else waits a
+   * second, and calls meanwhile join that send (which reads the state as it is then) instead of
+   * restarting the wait: download progress right after a sign-in kept pushing it back until the
+   * app was closed, so the phone never heard of the sign-in.
+   */
   func sendPhoneStatus() {
+    let signIn = account?.key ?? ""
+    let changed = toldPhoneSignIn != signIn
+    if !changed, statusTask != nil { return }
     statusTask?.cancel()
     statusTask = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(1))
+      if !changed { try? await Task.sleep(for: .seconds(1)) }
       guard !Task.isCancelled, let self else { return }
+      self.statusTask = nil
+      self.toldPhoneSignIn = self.account?.key ?? ""
       let downloads = self.downloads.index.orderedCollections.compactMap { collection -> [String: Any]? in
         guard let progress = self.downloads.index.progress(of: collection.id) else { return nil }
         return ["kind": collection.kind.rawValue, "id": collection.entityId, "title": collection.title, "done": progress.done, "total": progress.total, "bytes": progress.bytes, "state": progress.state.rawValue]
