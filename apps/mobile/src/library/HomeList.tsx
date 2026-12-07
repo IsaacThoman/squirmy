@@ -3,7 +3,7 @@ import type { HomeSection } from '@squirmy/contracts';
 import { memo, useCallback, useImperativeHandle, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedRef, useAnimatedScrollHandler } from 'react-native-reanimated';
-import { SectionHeader, Text, gutter, shape, state, useM3Colors, withAlpha } from '../material';
+import { SectionHeader, Text, gutter, listPressDelay, shape, state, useM3Colors, withAlpha } from '../material';
 import { useMenuSheet } from '../MenuSheet';
 import { usePlaybackActions } from '../playback';
 import { unavailableOpacity } from '../theme';
@@ -12,6 +12,7 @@ import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
 import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
+import { MixCarousel } from './MixCarousel';
 import { CollectionCover, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { ZoomLink } from './ZoomLink';
@@ -39,7 +40,7 @@ function QuickCardButton({ item, width, actions, onPress }: { item: Collection; 
   const [pressed, setPressed] = useState(false);
   return <AnimatedPressable accessibilityRole="button" accessibilityLabel={collectionLabel(item)} onPress={onPress}
     onLongPress={actions.length ? () => menu.open(item.title, actions) : undefined}
-    onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
+    onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.quick, { width, backgroundColor: colors.surfaceContainerHigh }, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
     <View style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
@@ -71,6 +72,8 @@ const QuickGrid = memo(function QuickGrid({ section, link }: { section: HomeSect
 });
 
 const railKey = (item: Collection) => item.key;
+/** The section whose mixes Home shows in a carousel (`MixCarousel`) rather than a rail. */
+const madeForYou = 'made-for-you';
 const RailGap = () => <View style={styles.railGap} />;
 
 /**
@@ -96,7 +99,7 @@ const Rail = memo(function Rail({ items, size: baseSize }: { items: readonly Col
 
 /**
  * One section of Home: its title (titleLarge, emphasized, with See all where it leads
- * somewhere), then a rail of tiles or a few songs. Drawn again only when its section changes.
+ * somewhere), then a rail of tiles (Made for you's a carousel) or a few songs. Drawn again only when its section changes.
  */
 const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: { section: HomeSection } & Pick<HomeListProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const actions = usePlaybackActions();
@@ -108,7 +111,9 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
   const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback);
   return <View style={styles.homeSection}>
     <SectionHeader title={section.title} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
-    {section.kind !== 'tracks' && <Rail items={items} size={homeRailSize(section)} />}
+    {section.kind !== 'tracks' && (section.id === madeForYou
+      ? <MixCarousel items={items} />
+      : <Rail items={items} size={homeRailSize(section)} />)}
     {section.kind === 'tracks' && <View style={styles.trackList}>
       <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={context}
         onPlay={start => actions.playTracks(section.tracks, { start, context })}
