@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AppBarTitle, BottomSheet, Button, ButtonGroup, Card, ChoiceDialog, Chip, CircularProgress, ConnectedButtonGroup, ContentScheme, Dialog,
   DropdownMenu, elevation, Fab, IconButton, LinearProgress, ListGroup, ListItem, LoadingIndicator, MaterialShape, MenuAnchor, MenuSheet,
-  motion, NavigationBar, SearchBar, SectionHeader, SegmentedButtons, shape, Slider, Switch, Symbol, Text, TextField, TopAppBar, type,
+  motion, NavigationBar, QuickActions, SearchBar, SectionHeader, SegmentedButtons, shape, Slider, Switch, Symbol, Text, TextField, TopAppBar, type,
   useAppBarScroll, useM3Colors, useM3Scheme, type M3Role, type TypeRole,
 } from '../material';
 import { Icon } from '../ui';
@@ -273,6 +273,11 @@ export function MaterialGallery() {
           <Button label="Sheet" variant="tonal" onPress={() => setSheet(true)} />
           <Button label="Menu sheet" variant="tonal" onPress={() => setMenu(true)} />
         </Row>
+        <View style={styles.bleed}><QuickActions actions={[
+          { key: 'play', title: 'Play', icon: 'play.fill', onPress: () => undefined },
+          { key: 'shuffle', title: 'Shuffle', icon: 'shuffle', onPress: () => undefined },
+          { key: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', onPress: () => undefined },
+        ]} /></View>
         <Row>
           <MenuAnchor anchorRef={anchor}>
             <Button label={sort} variant="outlined" icon="arrow.up.arrow.down" onPress={() => setDropdown(true)} />
@@ -319,8 +324,10 @@ export function MaterialGallery() {
       </View>
     </BottomSheet>}
     {menu && <MenuSheet title="Pale Fruit" message="Glass Orchard · 2024" onClose={() => setMenu(false)} entries={[
-      { title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', onPress: () => undefined },
-      { title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', onPress: () => undefined },
+      { title: 'Play', icon: 'play.fill', quick: true, onPress: () => undefined },
+      { title: 'Shuffle', icon: 'shuffle', quick: true, onPress: () => undefined },
+      { title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', quick: true, onPress: () => undefined },
+      { title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', quick: true, onPress: () => undefined },
       { title: 'Add to playlist…', icon: 'text.badge.plus', onPress: () => undefined },
       { title: 'Download', subtitle: 'FLAC · 24-bit', icon: 'arrow.down.circle', onPress: () => undefined },
       { title: 'Go to artist', icon: 'music.mic', onPress: () => undefined },
@@ -353,6 +360,8 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   section: { paddingTop: 16 },
   sectionBody: { paddingHorizontal: 16, gap: 12 },
+  // A sample sized from the window (QuickActions) spans the page, as in a sheet.
+  bleed: { marginHorizontal: -16 },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   swatches: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },

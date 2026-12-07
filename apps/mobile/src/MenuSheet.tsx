@@ -4,8 +4,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
 import { Icon } from './ui';
 
-/** One entry of a menu. `icon` is an SF Symbol name; `destructive` draws it in red; `subtitle` goes under the title. */
-export type MenuChoice = { title: string; subtitle?: string; icon?: string; destructive?: boolean; onPress: () => void };
+/**
+ * One entry of a menu. `icon` is an SF Symbol name; `destructive` draws it in red; `subtitle` goes under the title.
+ * `quick`: Android draws it in the button row atop the sheet (`QuickActions`).
+ */
+export type MenuChoice = { title: string; subtitle?: string; icon?: string; destructive?: boolean; quick?: boolean; onPress: () => void };
 
 type Menu = { title: string; message?: string; choices: readonly MenuChoice[] };
 

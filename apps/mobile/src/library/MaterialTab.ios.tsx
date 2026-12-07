@@ -35,17 +35,15 @@ export function TabSection(_props: { title: string; actionLabel?: string; onActi
   return null;
 }
 
-export function TabTitle(_props: { title: string }) {
+export function TabTitle(_props: { title: string; inline?: boolean; endRoom?: number }) {
   return null;
+}
+
+export function tabBarEnd(_actions: number, _account: boolean): number {
+  return 0;
 }
 
 export const FilterChips: typeof Material.FilterChips = () => null;
-
-export function TabFab(_props: { icon: string; label: string; onPress: () => void; scrollY: SharedValue<number> | undefined }) {
-  return null;
-}
-
-export const fabClearance = 0;
 
 export function SearchViewHeader(_props: {
   title: string; value: string; onChangeText: (text: string) => void; placeholder: string; active: boolean;
