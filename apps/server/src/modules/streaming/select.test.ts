@@ -2,7 +2,7 @@ import type { StreamQuality } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles, users } from '../../database/schema.js'
+import { albums, mediaFiles, releases, users, versionPicks } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
@@ -181,5 +181,25 @@ describe('file selection', () => {
     const [user] = await db.insert(users).values({ id: newId(), username: 'atmos-user', usernameKey: 'atmos-user', passwordHash: 'x', settings: { dolbyAtmos: 'auto' } }).returning()
     expect(await selectFile(recordingId, { ...options, userId: user!.id })).toMatchObject({ file: { id: atmosId }, profile: 'original' })
     expect(await selectFile(recordingId, { ...options, userId: user!.id, albumId: stereo.albumId })).toMatchObject({ file: { id: fileId } })
+  })
+
+  it('honors an album tier pick even when the matching tier file sits on another release of that album', async () => {
+    const root = await createLibraryRoot()
+    const album = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Nicole Kidman' }] })
+    const { recordingId } = album.tracks[0]!
+    const otherReleaseId = newId()
+    await db.insert(releases).values({ id: otherReleaseId, albumId: album.albumId, title: 'Digital Edition' })
+    const atmosId = newId()
+    await db.insert(mediaFiles).values({
+      ...atmos, id: atmosId, rootId: root.id, size: 1, mtime: new Date(),
+      recordingId, albumId: album.albumId, releaseId: otherReleaseId, channels: 6,
+    })
+    const [user] = await db.insert(users).values({ id: newId(), username: 'tier-pick-user', usernameKey: 'tier-pick-user', passwordHash: 'x' }).returning()
+    await db.insert(versionPicks).values({
+      userId: user!.id, entityType: 'album', entityId: album.albumId, releaseId: album.releaseId, tier: 'dolby_atmos',
+    })
+
+    const selected = await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'eac3,flac,aac', userId: user!.id })
+    expect(selected).toMatchObject({ file: { id: atmosId, codec: 'ec-3' }, profile: 'original' })
   })
 })
