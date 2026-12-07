@@ -80,6 +80,11 @@ export function deliveryDetail(item: WatchDelivery): { message: string; canRetry
   }
 }
 
+/** The note under Watch Delivery: only while a request still waits to reach the watch. */
+export function deliveriesFooter(deliveries: readonly WatchDelivery[]): string | null {
+  return deliveries.some(item => deliveryDetail(item).canRetry) ? 'Open Squirmy on your watch to help pending requests reach it.' : null;
+}
+
 export function downloadMessage(target: WatchTarget, accountKey: string, add: boolean): PhoneMessage {
   return add
     ? { t: 'download.add', kind: target.kind, id: target.id, title: target.title, accountKey }

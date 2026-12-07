@@ -3,7 +3,7 @@ import { accessibilityLabel, font, foregroundStyle, lineLimit, tint } from '@exp
 import { Alert } from 'react-native';
 import { useAccountKey } from '../account/AccountProvider';
 import { useColors } from '../theme';
-import { deliveryDetail, downloadMessage, downloadRows, formatBytes, statusFor, watchDeliveries, watchSummary, type WatchDownloadRow } from './model';
+import { deliveriesFooter, deliveryDetail, downloadMessage, downloadRows, formatBytes, statusFor, watchDeliveries, watchSummary, type WatchDownloadRow } from './model';
 import { useWatchSnapshot, watchStore } from './store';
 
 /**
@@ -21,6 +21,7 @@ export function WatchSection() {
   const status = statusFor(watch, accountKey);
   const rows = downloadRows(status);
   const deliveries = watchDeliveries(watch, accountKey);
+  const deliveryNote = deliveriesFooter(deliveries);
   const unavailable = () => Alert.alert('Couldn’t send to your Apple Watch', 'Open Squirmy on your watch and try again.');
   const remove = (row: WatchDownloadRow) => {
     if (accountKey) void watchStore.request(downloadMessage(row.target, accountKey, false)).catch(unavailable);
@@ -33,7 +34,7 @@ export function WatchSection() {
       {status && <LabeledContent label="Downloaded"><Text modifiers={[muted]}>{status.storageBytes ? formatBytes(status.storageBytes) : 'Nothing yet'}</Text></LabeledContent>}
     </Section>
     {deliveries.length > 0 && <Section title="Watch Delivery"
-      footer={<Text modifiers={[muted]}>Open Squirmy on your watch to help pending requests reach it.</Text>}>
+      footer={deliveryNote ? <Text modifiers={[muted]}>{deliveryNote}</Text> : undefined}>
       {deliveries.map(item => {
         const detail = deliveryDetail(item);
         const title = item.t === 'signOut' ? 'Sign Out' : item.t === 'download.add' ? `Download ${item.title}` : `Remove ${item.title}`;

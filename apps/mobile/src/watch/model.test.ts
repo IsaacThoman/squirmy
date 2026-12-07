@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WatchDelivery, WatchState, WatchStatus } from '../../modules/watch';
 import {
-  deliveryDetail, downloadMessage, downloadRows, offersWatch, onWatch, pendingDownloadActions, phoneContext, signedOut, statusFor, watchAction, watchDeliveries, watchKey, watchSummary,
+  deliveriesFooter, deliveryDetail, downloadMessage, downloadRows, offersWatch, onWatch, pendingDownloadActions, phoneContext, signedOut, statusFor, watchAction, watchDeliveries, watchKey, watchSummary,
 } from './model';
 
 const key = 'https://music.example.com|user-1';
@@ -92,6 +92,13 @@ describe('watch delivery', () => {
     expect(deliveryDetail({ ...queued, state: 'failed' }).canRetry).toBe(true);
     expect(deliveryDetail({ ...queued, state: 'held' }).canRetry).toBe(false);
     expect(deliveryDetail({ ...queued, state: 'accepted' }).canRetry).toBe(false);
+  });
+
+  it('asks to open Squirmy on the watch only while a request still waits for it', () => {
+    expect(deliveriesFooter([queued])).toBe('Open Squirmy on your watch to help pending requests reach it.');
+    expect(deliveriesFooter([{ ...queued, state: 'accepted' }, { ...queued, state: 'held' }])).toBeNull();
+    expect(deliveriesFooter([{ ...queued, state: 'accepted' }, { ...queued, state: 'failed' }])).not.toBeNull();
+    expect(deliveriesFooter([])).toBeNull();
   });
 
   it('shows pending sign-out when the phone changes accounts, and limits downloads to the current account', () => {
