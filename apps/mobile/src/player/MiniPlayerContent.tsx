@@ -29,6 +29,8 @@ export type MiniPlayerContentProps = Appearance & {
   onOpen?: () => void;
   onDevices?: () => void;
   preview?: boolean;
+  /** False leaves the title and artist out (Now Playing's preview: its own fly between the two). */
+  titles?: boolean;
   /** Swiping sideways changes the song; the preview Now Playing draws has none. */
   swipe?: SkipSwipe;
 };
@@ -39,7 +41,7 @@ export type MiniPlayerContentProps = Appearance & {
  * that morphs between round and square, over a thin progress line that keeps time natively.
  * `compact` and `native` are iOS's.
  */
-export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
+export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
   const palette = useColors();
   const colors = useM3Colors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
@@ -79,10 +81,10 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
             <Cover artwork={track?.album?.artwork} size={size} radius={dockedMiniPlayer.coverRadius} />
           )}
           <View style={styles.copy}>
-            <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
+            {titles && <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
               twoLines statusShown={status !== null || loading === 'slow'} maxFontSizeMultiplier={1.3}
               titleStyle={[styles.title, { color: colors.onSurface }]}
-              subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />
+              subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />}
           </View>
         </Pressable>
         <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}

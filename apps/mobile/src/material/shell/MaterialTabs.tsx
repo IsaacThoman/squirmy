@@ -14,10 +14,11 @@ export type MaterialTab = { route: string; label: string; icon: string };
 const [x1, y1, x2, y2] = motion.easing.emphasized;
 
 /**
- * Material's fade through between destinations: the page being left fades out over the first
- * half of the eased progress (quickly, on the emphasized curve), and the new one fades and grows
- * in over the second. The navigator runs it on the native driver, so a busy JS thread does not
- * stall it.
+ * Material's fade through between destinations, on the emphasized curve: the page being left
+ * fades out, and the new one fades and grows in from 92 %. The two overlap in the middle (each
+ * is opaque for its nearer quarter of the way and gone for its farther one), so no frame shows
+ * neither page, only the colour behind them, as a strict fade out and then in did. The navigator
+ * runs it on the native driver, so a busy JS thread does not stall it.
  */
 const fadeThrough = {
   animation: 'fade' as const,
@@ -27,7 +28,7 @@ const fadeThrough = {
   },
   sceneStyleInterpolator: ({ current }: { current: { progress: Animated.Value } }) => ({
     sceneStyle: {
-      opacity: current.progress.interpolate({ inputRange: [-1, -0.5, 0, 0.5, 1], outputRange: [0, 0, 1, 0, 0] }),
+      opacity: current.progress.interpolate({ inputRange: [-1, -0.75, -0.25, 0.25, 0.75, 1], outputRange: [0, 0, 1, 1, 0, 0] }),
       transform: [{ scale: current.progress.interpolate({ inputRange: [-1, 0, 1], outputRange: [0.92, 1, 0.92] }) }],
     },
   }),

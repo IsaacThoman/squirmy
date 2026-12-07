@@ -36,8 +36,6 @@ import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
-import { useTransitionStarted } from './useSettled';
-import { withoutRows } from './pageSections';
 import { ZoomTarget } from './ZoomLink';
 import { useHideBottomChrome } from '../material/shell/bottomChrome';
 
@@ -107,7 +105,6 @@ function DetailPageContent({
   const colors = useM3Colors();
   const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const started = useTransitionStarted();
   const scrollOffset = useSharedValue(0);
   // Where the header has gone under the bar: measured, since covers and titles vary.
   const [collapseAt, setCollapseAt] = useState(0);
@@ -170,7 +167,7 @@ function DetailPageContent({
       <DetailLines lines={lines} />
       {extras}
     </View>
-    {started && children}
+    {children}
   </> : hero ? <>
     {/* An artist without a picture: the name large, under the bar. */}
     <View style={[styles.header, { paddingTop: coveredTop + 24 }]}>
@@ -180,7 +177,7 @@ function DetailPageContent({
       <DetailLines lines={lines} />
       {extras}
     </View>
-    {started && children}
+    {children}
   </> : <>
     <View style={[styles.header, { paddingTop: coveredTop + 4 }]}>
       <Animated.View style={[styles.identity, recede]} renderToHardwareTextureAndroid
@@ -205,7 +202,7 @@ function DetailPageContent({
       {description ? <ExpandableText text={description} lines={2} style={styles.inHeader} /> : null}
       {extras}
     </View>
-    {started && children}
+    {children}
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
   </>;
 
@@ -214,8 +211,10 @@ function DetailPageContent({
   return <View style={[styles.page, hero && { backgroundColor: heroTint(colors) }]}>
     {hero ? null : <PageBackdrop />}
     {songs ? (
-      <SongListPage sections={started ? songs.sections : withoutRows(songs.sections)} header={header} footer={started && songs.footer}
-        rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
+      // The rows come with the header, in the push's first frame: the page grows out of its tile whole
+      // (the container transform), never as a header over an empty list that fills a moment later.
+      <SongListPage sections={songs.sections} header={header} footer={songs.footer}
+        rails={songs.rails} after={songs.after} onOpen={onOpen} onEndReached={onEndReached}
         scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
       <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
