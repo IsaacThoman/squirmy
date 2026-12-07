@@ -357,4 +357,26 @@ describe('LibraryStore', () => {
     expect(pulled.at(-1)).toEqual([saved.id]);
     store.stop();
   });
+
+  it('optimistically reorders Recently played on markPlayed and reconciles on the next pull', async () => {
+    const { api } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      changes({ seq: '11', library: { hash: 'h-played', order: { played: [id('pl1'), id('al1'), LIKED_SONGS_ID] } } }),
+    ]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    let emits = 0;
+    store.subscribe(() => { emits += 1; });
+
+    store.markPlayed({ type: 'playlist', id: id('pl1'), title: 'pl1' });
+    expect(emits).toBe(1);
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
+
+    // Server hash was preserved, so the next pull sends it and reconciles to the server's order.
+    await store.pull();
+    expect(store.index.library!.hash).toBe('h-played');
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
+    store.stop();
+  });
 });
