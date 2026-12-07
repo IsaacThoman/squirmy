@@ -1,6 +1,6 @@
 import { formatBytes, GIGABYTE, plural, reduceSession, type Session } from '@squirmy/client-core';
 import type { PlaybackDescriptor, QueueEntry, StreamQuality, TrackSummary } from '@squirmy/contracts';
-import { checkIntervalMs, type NetworkKind } from '../downloads/model';
+import { checkIntervalMs, isCodecStale, type NetworkKind } from '../downloads/model';
 import type { DeviceNoun } from '../thisDevice';
 
 /**
@@ -48,17 +48,34 @@ export const minFreeBytes = 500 * 1024 ** 2;
 export const maxAttempts = 3;
 
 const order: readonly StreamQuality[] = ['data_saver', 'high', 'original'];
-const rank = (quality: StreamQuality) => order.indexOf(quality);
+export const qualityRank = (quality: StreamQuality) => order.indexOf(quality);
+const rank = qualityRank;
+
+/**
+ * Whether a cached row is fresh for online playback: not explicitly marked for re-check
+ * (`checkedAt === 0`) and not transcoded for a codec this device now decodes natively.
+ */
+export function isFreshRow(row: Pick<CacheRow, 'descriptor' | 'checkedAt'>, codecs?: ReadonlySet<string>): boolean {
+  return row.checkedAt > 0 && !isCodecStale(row.descriptor, codecs);
+}
 
 /**
  * The copy to play when `wanted` would stream: that quality or, failing that, the nearest
- * better one, which costs nothing to play. With `any`, a lesser one rather than none, for
- * when the server cannot be reached.
+ * better one, which costs nothing to play. With `any`, a lesser or stale copy rather than
+ * none, for when the server cannot be reached.
  */
-export function pick(copies: readonly CacheRow[], wanted: StreamQuality, any = false): CacheRow | undefined {
-  const enough = copies.filter(row => rank(row.quality) >= rank(wanted)).sort((a, b) => rank(a.quality) - rank(b.quality));
+export function pick(
+  copies: readonly CacheRow[],
+  wanted: StreamQuality,
+  any = false,
+  codecs?: ReadonlySet<string>,
+): CacheRow | undefined {
+  const fresh = (row: CacheRow) => isFreshRow(row, codecs);
+  const enough = copies
+    .filter(row => rank(row.quality) >= rank(wanted) && (any || fresh(row)))
+    .sort((a, b) => Number(fresh(b)) - Number(fresh(a)) || rank(a.quality) - rank(b.quality));
   if (enough.length || !any) return enough[0];
-  return [...copies].sort((a, b) => rank(b.quality) - rank(a.quality))[0];
+  return [...copies].sort((a, b) => Number(fresh(b)) - Number(fresh(a)) || rank(b.quality) - rank(a.quality))[0];
 }
 
 const kbps: Record<StreamQuality, number> = { original: 1000, high: 256, data_saver: 192 };
@@ -212,6 +229,8 @@ export type PlanInput = {
    * fetch of it already running is left to finish, since it is the download being played.
    */
   shared?: boolean;
+  /** The codecs this device currently decodes natively, to re-check codec-transcoded copies. */
+  codecs?: ReadonlySet<string>;
 };
 
 export type Plan = {
@@ -252,7 +271,10 @@ export function plan(input: PlanInput): Plan {
     seen.add(trackId);
     const streaming = role === 'active' && entry === current;
     const allowed = policy.ahead > 0 && (!streaming || policy.current);
-    const copy = pick(input.copies(trackId), quality);
+    const fresh = (row: CacheRow) => isFreshRow(row, input.codecs);
+    const copy = input.copies(trackId)
+      .filter(row => rank(row.quality) >= rank(quality))
+      .sort((a, b) => Number(fresh(b)) - Number(fresh(a)) || rank(a.quality) - rank(b.quality))[0];
     if (copy) {
       if (!keep.has(trackId)) {
         if (bytesOf(trackId) > room) continue;
@@ -260,7 +282,9 @@ export function plan(input: PlanInput): Plan {
         keep.add(trackId);
       }
       // Asked about the album it was fetched for: the same recording on another album may be another file.
-      if (allowed && now - copy.checkedAt >= checkIntervalMs) targets.push({ trackId, albumId: copy.albumId, quality: copy.quality, check: true });
+      if (allowed && (!fresh(copy) || now - copy.checkedAt >= checkIntervalMs)) {
+        targets.push({ trackId, albumId: copy.albumId, quality: copy.quality, check: true });
+      }
       continue;
     }
     if (!allowed) continue;
