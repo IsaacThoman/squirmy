@@ -13,7 +13,7 @@ import { handedOff } from './handoff';
 import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
 import type { LibraryStore } from '../library-store/store';
-import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredMix, useStoredPlaylist } from '../library-store/hooks';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredMix, useStoredMixes, useStoredPlaylist, useStoredPlaylists } from '../library-store/hooks';
 import { useTrackStore } from './library';
 import { useScreenQueries } from '../screenVisibility';
 
@@ -242,10 +242,12 @@ export function useLikedTracks(enabled = true) {
   return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
-/** Saved mixes, newest first: mixes the user hearted to keep in their library. */
+/** Saved mixes, newest first: from the library store once it has synced, else a page at a time. */
 export function useLikedMixes(enabled = true) {
-  return usePagedQuery([...queryKeys.likes(), 'mix'],
-    (api, cursor) => api.userdata.likes('mix', { cursor, limit: pageSize }), enabled);
+  const stored = useStoredMixes();
+  const query = usePagedQuery([...queryKeys.likes(), 'mix'],
+    (api, cursor) => api.userdata.likes('mix', { cursor, limit: pageSize }), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /** Every saved mix, for filtering and finding one by name in the Library. */
@@ -264,8 +266,12 @@ export function useHistory() {
     async (api, cursor) => prime(await api.userdata.history({ cursor, limit: pageSize }), page => page.items.map(item => item.track)));
 }
 
+/** Visible playlists, newest updated first: from the library store once it has synced, else a page at a time. */
 export function usePlaylists(enabled = true) {
-  return usePagedQuery([...queryKeys.playlists(), 'list'], (api, cursor) => api.userdata.playlists({ cursor, limit: pageSize }), enabled);
+  const stored = useStoredPlaylists();
+  const query = usePagedQuery([...queryKeys.playlists(), 'list'],
+    (api, cursor) => api.userdata.playlists({ cursor, limit: pageSize }), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /**
