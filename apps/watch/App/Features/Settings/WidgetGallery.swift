@@ -36,6 +36,8 @@
     var body: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 10) {
+          // At accessibility sizes the bar has no room for the title: it is the first row.
+          ContentTitle("Widget gallery")
           family("Inline") { entry in
             NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline).frame(height: 22)
           }
@@ -56,7 +58,7 @@
         }
         .padding(.horizontal, 4)
       }
-      .navigationTitle("Widget gallery")
+      .pageTitle("Widget gallery")
       .accessibilityIdentifier("widgetGallery")
     }
 

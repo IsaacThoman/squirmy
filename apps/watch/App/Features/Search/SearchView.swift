@@ -53,6 +53,7 @@ struct SearchView: View {
       .navigationTitle(searched.isEmpty ? "Search" : "“\(searched)”")
       .toolbarTitleDisplayMode(searched.isEmpty ? .large : .inline)
       .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+      .largeTextScrollEdge()
       .onChange(of: searched) { _, text in
         guard !text.isEmpty else { return }
         Task { @MainActor in

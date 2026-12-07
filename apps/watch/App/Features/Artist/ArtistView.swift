@@ -199,9 +199,11 @@ private struct LatestReleaseCard: View {
           .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
           .opacity(album.isFaded(app) ? Theme.fadedOpacity : 1)
         VStack(alignment: .leading, spacing: 2) {
+          // Unplayable, it fades as far as still reads over its own colours (4.5:1), not to the
+          // list's gray, which is lost on a light cover's card.
           Text(album.title)
             .font(.headline)
-            .foregroundStyle(album.isFaded(app) ? Theme.quiet : .white)
+            .foregroundStyle(album.isFaded(app) ? palette.secondary : .white)
             .lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
           HStack(spacing: 4) {

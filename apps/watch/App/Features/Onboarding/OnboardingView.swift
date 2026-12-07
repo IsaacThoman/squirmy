@@ -23,18 +23,34 @@ struct OnboardingView: View {
         }
       }
       .padding(.horizontal, 4)
+      .labelStyle(WelcomeLabelStyle(tight: tight))
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
     .scrollBounceBehavior(.basedOnSize)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
   }
 
+  /// Accessibility text on 40 and 41 mm: the worm beside the name and no tagline, so the first
+  /// way in shows whole without scrolling.
+  private var tight: Bool { typeSize.isAccessibilitySize && ScreenSize.isCompact }
+
   private var welcome: some View {
     VStack(spacing: ScreenSize.isCompact ? 3 : 6) {
-      WormMark(size: ScreenSize.isCompact ? 38 : 50, bobbing: true)
-      Text("Squirmy")
-        .font(.system(.title3, weight: .bold))
-        .accessibilityAddTraits(.isHeader)
+      if tight {
+        HStack(spacing: 6) {
+          WormMark(size: 26, bobbing: true)
+          Text("Squirmy")
+            .font(.system(.title3, weight: .bold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .accessibilityAddTraits(.isHeader)
+        }
+      } else {
+        WormMark(size: ScreenSize.isCompact ? 38 : 50, bobbing: true)
+        Text("Squirmy")
+          .font(.system(.title3, weight: .bold))
+          .accessibilityAddTraits(.isHeader)
+      }
       switch app.signIn {
       case .working(let text):
         SignInProgress(text: text) { app.cancelSignIn() }
@@ -44,22 +60,24 @@ struct OnboardingView: View {
         SignInProgress(text: "Approving on your iPhone…", symbol: "iphone") { app.cancelSignIn() }
           .padding(.top, 6)
       default:
-        Text("Your music, on your wrist.")
-          .font(.footnote)
-          .foregroundStyle(Theme.secondary)
-          .multilineTextAlignment(.center)
-          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-          .minimumScaleFactor(0.8)
+        if !tight {
+          Text("Your music, on your wrist.")
+            .font(.footnote)
+            .foregroundStyle(Theme.secondary)
+            .multilineTextAlignment(.center)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(0.8)
+        }
         if case .failed(let message) = app.signIn {
           SignInError(message: message).padding(.top, 6)
         }
-        choices.padding(.top, ScreenSize.isCompact ? 6 : 10)
+        choices.padding(.top, tight ? 2 : ScreenSize.isCompact ? 6 : 10)
       }
     }
   }
 
   private var choices: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: tight ? 6 : 8) {
       if phoneAvailable {
         Button {
           Task { await app.signInWithPhone() }
@@ -87,7 +105,7 @@ struct OnboardingView: View {
       }
       .buttonStyle(OnboardingButtonStyle())
       .accessibilityIdentifier("signInManually")
-      if !phoneAvailable {
+      if !phoneAvailable && !tight {
         Text("Or open Squirmy on your iPhone to sign in from there.")
           .font(.caption2)
           .foregroundStyle(Theme.quiet)
@@ -99,6 +117,20 @@ struct OnboardingView: View {
 
   /// The paired iPhone has Squirmy and can be asked.
   private var phoneAvailable: Bool { app.phone.isCompanionInstalled || app.phone.isReachable }
+}
+
+/// The ways in at accessibility sizes on the smallest watches: the words alone, wrapping, so a
+/// button's label stays whole.
+private struct WelcomeLabelStyle: LabelStyle {
+  let tight: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    if tight {
+      configuration.title.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    } else {
+      Label(configuration)
+    }
+  }
 }
 
 // MARK: With a code
@@ -123,6 +155,8 @@ struct CodeSignInView: View {
         case .working(let text):
           SignInProgress(text: text) { app.cancelSignIn() }
         default:
+          // At accessibility sizes the bar has no room for the title: it heads the page instead.
+          ContentTitle("Use a code")
           Image(systemName: "qrcode")
             .font(.system(size: 26, weight: .medium))
             .foregroundStyle(Theme.accent)
@@ -149,7 +183,7 @@ struct CodeSignInView: View {
       .padding(.horizontal, 4)
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
-    .navigationTitle("Use a code")
+    .pageTitle("Use a code")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onChange(of: app.phone.context, initial: true) { _, context in
@@ -557,6 +591,7 @@ private struct OnboardingButtonStyle: ButtonStyle {
       .font(.body.weight(.semibold))
       .foregroundStyle(prominent ? Theme.onAccent : .white)
       .padding(.horizontal, 12)
+      .padding(.vertical, 4)
       .frame(minHeight: 44)
       .glassEffect(prominent ? .regular.tint(Theme.accent).interactive() : .regular.interactive(), in: Capsule())
       .opacity(enabled ? 1 : 0.45)
