@@ -13,6 +13,7 @@ import { unsavedSignIn, useAccount, useSignedInApi } from './AccountProvider';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 import { deviceNoun } from '../thisDevice';
+import { materialGalleryEnabled } from '../dev/gallery';
 
 /**
  * About as long as a sheet takes to slide away. The closed sheet's route is already gone,
@@ -80,6 +81,8 @@ export function AccountSheet() {
           onPress={() => router.push('/your-uploads')} />}
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
+        {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"
+          onPress={() => router.push('/dev/material')} />}
         <SheetRow title="Sign Out" icon="rectangle.portrait.and.arrow.right" destructive onPress={() => confirm(
           `Sign out of ${server.name}?`, signOutMessage, 'Sign Out', leave(signOut),
         )} />

@@ -313,7 +313,7 @@ function NowPlaying() {
       width: width - left - right,
       // Never shorter than the artwork it carries: collapsing, the glass closes around the cover last.
       height: Math.max(bubble.height, floor - edge, art.y + art.size + art.margin),
-      borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.height / 2, cardRadius, screenCorner]),
+      borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
       opacity: 1,
     };
   });
