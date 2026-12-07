@@ -44,7 +44,7 @@ import { uuidArray } from '../catalog/sql.js'
 import { commitImport, createImport, failImport, getImport, importCopies, refileImport } from '../imports/index.js'
 import { resolveImportRoot } from '../imports/service.js'
 import { albumWithTracks, ownedRecordings, providerAlbumQuery } from './catalog.js'
-import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy } from './client.js'
+import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy, type ProviderTrace } from './client.js'
 import { announceOutcome, stillWorking } from './outcomes.js'
 import { discardUnrequested, evictWhenOver } from './evict.js'
 import { placeDelivery } from './place.js'
@@ -55,6 +55,7 @@ import { activeProviders, noteProviderError, providerEndpoint, providerSupportsT
 import { repairDeliveries } from './repair.js'
 import { announceAvailability, expireCaches, recordingOffers, recordMisses, usableOffers, type RecordingTarget } from './resolve.js'
 import { isMultichannelOffer, jobTier, offerMatchesTier, offerQuality, requestedTier } from './tiers.js'
+import { sweepProviderServer } from './server-jobs.js'
 import { verifyDelivery } from './verify.js'
 
 export type JobRow = typeof acquisitionJobs.$inferSelect
@@ -288,7 +289,17 @@ async function candidates(providers: readonly ActiveProvider[], recordingIds: re
   return providers.filter((provider) => recordingIds.some((id) => !misses.some((miss) => miss.providerId === provider.id && miss.id === id)))
 }
 
-type NewJob = { userId: string; providerId: string; recordingId: string | null; albumId: string | null; recordingIds: string[]; origin: AcquisitionOrigin; tier: AudioTier | null }
+type NewJob = {
+  userId: string | null
+  peerKeyId?: string | null
+  peerChain?: { origins: string[]; remainingHops: number } | null
+  providerId: string
+  recordingId: string | null
+  albumId: string | null
+  recordingIds: string[]
+  origin: AcquisitionOrigin
+  tier: AudioTier | null
+}
 
 const jobMatchesTier = (tier: AudioTier | null) => sql`${jobTier('acquisition_jobs')} is not distinct from ${tier}`
 const tierSuffix = (tier: AudioTier | null) => tier ? `:${tier}` : ''
@@ -304,7 +315,8 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
     const created = await db.transaction(async (tx) => {
       const id = newId()
       const [row] = await tx.insert(acquisitionJobs).values({
-        id, providerId: input.providerId, requestedBy: input.userId, recordingId: input.recordingId, albumId: input.albumId,
+        id, providerId: input.providerId, requestedBy: input.userId, peerKeyId: input.peerKeyId ?? null, peerChain: input.peerChain ?? null,
+        recordingId: input.recordingId, albumId: input.albumId,
         recordingIds: input.recordingIds, status: 'resolving', idempotencyKey: key, origin: input.origin,
         tier: input.tier, spatial: input.tier === 'dolby_atmos' ? 'dolby_atmos' : null,
       }).onConflictDoNothing({ target: acquisitionJobs.idempotencyKey }).returning()
@@ -388,6 +400,43 @@ export async function requestTrack(
   if (providers.length === 0) throw notFound('No provider can supply this track right now', 'not_available')
   const album = albumId ? await resolveOne('albums', albumId) : null
   return createJob({ userId, providerId: providers[0]!.id, recordingId: target, albumId: album, recordingIds: [target], origin, tier: targetTier }, upcoming)
+}
+
+/**
+ * Starts or joins a recording fetch on behalf of a downstream peer Squirmy instance
+ * (passthrough). Runs without a user account, requires an active provider and managed root,
+ * and propagates `chain` headers to upstream providers for loop prevention.
+ */
+export async function requestTrackForPeer(input: {
+  peerKeyId: string
+  recordingId: string
+  albumId?: string | null
+  preferredProviderId?: string | null
+  chain: { origins: string[]; remainingHops: number }
+}): Promise<JobRow> {
+  const target = await resolveOne('recordings', input.recordingId)
+  if (!target) throw notFound('No such track', 'track_not_found')
+  if ((await ownedRecordings([target])).size > 0) throw conflict('The server already has this track', 'already_available')
+  const providers = await activeProviders()
+  if (providers.length === 0) throw notFound('No acquisition provider is set up', 'not_available')
+  await resolveImportRoot((await getAcquisitionPolicy()).targetRootId)
+  const existing = await activeJobFor(target, null)
+  if (existing) return promote(existing, 'play')
+  const available = await candidates(providers, [target], null)
+  if (available.length === 0) throw notFound('No provider can supply this track right now', 'not_available')
+  const chosen = available.find((provider) => provider.id === input.preferredProviderId) ?? available[0]!
+  const album = input.albumId ? await resolveOne('albums', input.albumId) : null
+  return createJob({
+    userId: null,
+    peerKeyId: input.peerKeyId,
+    peerChain: input.chain,
+    providerId: chosen.id,
+    recordingId: target,
+    albumId: album,
+    recordingIds: [target],
+    origin: 'play',
+    tier: null,
+  })
 }
 
 /**
@@ -504,6 +553,7 @@ async function chooseProvider(job: JobRow, upcoming?: readonly RecordingTarget[]
   const { preferLossless } = await getAcquisitionPolicy()
   const isAlbum = job.recordingId === null
   const targetTier = requestedTier(job)
+  const trace: ProviderTrace | undefined = job.peerChain ?? undefined
   const providers = (await candidates(await activeProviders(), job.recordingIds, targetTier))
     .filter((provider) => isAlbum ? provider.capabilities.kinds.includes('album') : !targetTier || provider.capabilities.kinds.includes('recording'))
   let reason = 'No provider has a free offer for it'
@@ -516,10 +566,10 @@ async function chooseProvider(job: JobRow, upcoming?: readonly RecordingTarget[]
       if (isAlbum) {
         const album = await albumQuery(job.albumId!, job.recordingIds, targetTier)
         if (!album) return { reason: 'The album no longer exists' }
-        const response = await resolveItems(provider, { items: [{ ref: 'album', kind: 'album', album }] })
+        const response = await resolveItems(provider, { items: [{ ref: 'album', kind: 'album', album }] }, undefined, trace)
         offers = usableOffers(response.items.find((item) => item.ref === 'album')?.offers ?? [])
       } else {
-        offers = await recordingOffers(provider, job.recordingId!, job.albumId, upcoming, targetTier)
+        offers = await recordingOffers(provider, job.recordingId!, job.albumId, upcoming, targetTier, trace)
       }
     } catch (error) {
       if (!(error instanceof ProviderCallError)) throw error
@@ -602,7 +652,7 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
 
   let response
   try {
-    response = await acquire(provider, { jobId, offerId: offer.offerId, delivery: { ...await deliveryUrls(jobId), token } })
+    response = await acquire(provider, { jobId, offerId: offer.offerId, delivery: { ...await deliveryUrls(jobId), token } }, job.peerChain ?? undefined)
   } catch (error) {
     if (!(error instanceof ProviderCallError)) throw error
     if (error.busy) {
@@ -972,6 +1022,7 @@ async function pollProvider(job: JobRow) {
  */
 export async function sweepJobs(now = Date.now()) {
   await expireCaches(now)
+  await sweepProviderServer(now).catch(report)
   const { timeoutSeconds } = await getAcquisitionPolicy()
   const open = await db.select().from(acquisitionJobs).where(isNull(acquisitionJobs.completedAt))
   for (const job of open) {

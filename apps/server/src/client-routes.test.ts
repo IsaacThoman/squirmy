@@ -40,6 +40,11 @@ const notForClients = new Set([
   // Acquisition providers deliver here with their job's token (docs/provider-protocol.md).
   'POST /acquisition/deliveries/:/files',
   'POST /acquisition/deliveries/:/complete',
+  // Peer Squirmy instances call the built-in acquisition provider endpoints with a peer key.
+  'GET /acquisition/provider/capabilities',
+  'POST /acquisition/provider/resolve',
+  'POST /acquisition/provider/acquire',
+  'GET /acquisition/provider/jobs/:',
 ])
 
 /**
