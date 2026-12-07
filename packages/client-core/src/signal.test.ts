@@ -1,6 +1,6 @@
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { audioFormat, audioQualityOf, bitrateStep, codecLabel, formatBitrate, formatGain, formatLoudness, formatSampleRate, signalReport, signalSections, streamFormat } from './signal.js'
+import { audioFormat, audioQualityOf, bitrateStep, codecLabel, formatBitrate, formatGain, formatLoudness, fileSection, formatSampleRate, signalReport, signalSections, streamFormat } from './signal.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -134,6 +134,14 @@ describe('signalSections', () => {
   it('leaves out what normalization does not do', () => {
     const [, , normalization] = signalSections(signalReport('e1', descriptor(), off, false))
     expect(normalization!.rows).toEqual([{ label: 'Setting', value: 'Off' }])
+  })
+})
+
+describe('fileSection', () => {
+  it('describes a file before it plays as a playback report would', () => {
+    const { source } = descriptor()
+    expect(fileSection(source)).toEqual(signalSections(signalReport('e1', descriptor(), off, false))[0])
+    expect(fileSection(source).rows.map(row => row.label)).toEqual(['Format', 'Sample rate', 'Bit depth', 'Bitrate', 'Channels', 'File size'])
   })
 })
 

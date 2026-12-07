@@ -9,7 +9,12 @@ import {
 } from './material';
 import { Cover, Icon } from './ui';
 
-export type SheetFrameProps = { title: string; onClose: () => void; children?: ReactNode };
+/**
+ * `onClose` is how the sheet's own actions close it; Android's sheets have no close button (the
+ * handle, the scrim and back close them). `onBack`: the sheet replaced another in place (Listen
+ * together, opened from the device picker), which a back arrow before the title returns to.
+ */
+export type SheetFrameProps = { title: string; onClose: () => void; onBack?: () => void; children?: ReactNode };
 /**
  * `destructive` colors the row for an action that ends something, such as signing out.
  * `busy`: what it started waits on the server; a spinner stands in for its checkmark's place.
@@ -48,27 +53,27 @@ export type SheetPickerRowProps<T extends string | number> = {
 };
 
 /*
- * Android's sheets in Material 3 Expressive: the drag handle, a headlineSmall title with a close
- * button, rows as a segmented list (16 dp outer corners, 4 dp inner, 2 dp apart) on
+ * Android's sheets in Material 3 Expressive: the drag handle, a headlineSmall title (no close
+ * button: a bottom sheet goes by its handle, its scrim and back), rows as a segmented list (16 dp outer corners, 4 dp inner, 2 dp apart) on
  * `surfaceContainer` over the sheet's `surfaceContainerLow`, the error colour for an action that
  * ends something, and a filled button for the sheet's one action. The API is the iOS sheets'
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
 
 /**
- * The handle, title and close button; content taller than the screen scrolls under them. The
+ * The handle and title; content taller than the screen scrolls under them. The
  * scroll area stops where the whole sheet (handle, header, the scroll area and the room over the
  * gesture bar) still fits under the gap the system keeps above a full-height sheet, so its last
  * line, such as the account sheet's version, is never cut off by the sheet's edge.
  */
-export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
+export function SheetFrame({ title, onClose, onBack, children }: SheetFrameProps) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const bottom = Math.max(16, insets.bottom + 8);
   return (
     <View style={[styles.sheet, { paddingBottom: bottom }]}>
       <DragHandle />
-      <SheetFormHeader title={title} onClose={onClose} />
+      <SheetFormHeader title={title} onClose={onClose} onBack={onBack} />
       <ScrollView style={{ maxHeight: height - insets.top - sheetTopGap - sheetChrome - bottom }} contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled" bounces={false}>
         {children}
@@ -89,11 +94,15 @@ function DragHandle() {
   </View>;
 }
 
-/** A sheet's title and close button, fixed above content that scrolls beneath them. */
-export function SheetFormHeader({ title, onClose }: SheetFrameProps) {
-  return <View style={styles.header}>
+/**
+ * A sheet's title, fixed above content that scrolls beneath it, after a back arrow when the
+ * sheet took another's place. No close button: that is iOS's sheet; Material's bottom sheet
+ * closes by its handle, its scrim and back.
+ */
+export function SheetFormHeader({ title, onBack }: SheetFrameProps) {
+  return <View style={[styles.header, onBack ? styles.headerWithBack : null]}>
+    {onBack ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} /> : null}
     <Text variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.flex}>{title}</Text>
-    <IconButton icon="xmark" accessibilityLabel="Close" onPress={onClose} />
   </View>;
 }
 
@@ -234,7 +243,9 @@ const styles = StyleSheet.create({
   sheet: { paddingHorizontal: gutter },
   handleSlot: { alignItems: 'center', paddingTop: 16, paddingBottom: 8 },
   handle: { width: 32, height: 4, borderRadius: 2 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 56, paddingLeft: 8, marginRight: -8 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 56, paddingHorizontal: 8 },
+  // The arrow's 48 dp target starts at the sheet's edge, its glyph on the content's keyline.
+  headerWithBack: { paddingLeft: 0, marginLeft: -4 },
   body: { gap: 16, paddingTop: 8, paddingBottom: 8 },
   flex: { flex: 1, gap: 2 },
   rows: { gap: 2, borderRadius: shape.large, overflow: 'hidden' },
