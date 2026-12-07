@@ -5,7 +5,7 @@ import { Modal, StyleSheet, Text, useWindowDimensions, View } from 'react-native
 import {
   GestureDetector, GestureHandlerRootView, useExclusiveGestures, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture,
 } from 'react-native-gesture-handler';
-import Animated, { Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { cancelAnimation, Easing, interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { ArtworkBackdrop } from '../ArtworkBackdrop';
@@ -13,7 +13,7 @@ import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { ArtworkSurface, createThemedStyles, radii } from '../theme';
 import { AlbumNavButton } from './AlbumButtons';
-import { clamp, dismisses, doubleTapZoom, maxZoom, originTransform, panLimit, viewerLayout, zoomOffset, type Rect } from './artworkZoom';
+import { clamp, dismisses, doubleTapZoom, maxZoom, originTransform, panLimit, rubberBand, settleSpring, viewerLayout, zoomOffset, type Rect } from './artworkZoom';
 import { mosaicCovers } from './mosaic';
 import { CollectionCover, gutter, type Collection } from './shared';
 
@@ -21,7 +21,6 @@ import { CollectionCover, gutter, type Collection } from './shared';
 const captionHeight = 64;
 const openMotion = { duration: 340, easing: Easing.bezier(0.2, 0.9, 0.25, 1) };
 const closeMotion = { duration: 260, easing: Easing.bezier(0.3, 0, 0.2, 1) };
-const settle = { damping: 32, stiffness: 260 };
 
 export type ArtworkViewerProps = {
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
@@ -70,9 +69,15 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   const offsetY = useSharedValue(0);
   const dragX = useSharedValue(0);
   const dragY = useSharedValue(0);
-  const startZoom = useSharedValue(1);
-  const startX = useSharedValue(0);
-  const startY = useSharedValue(0);
+  const pinching = useSharedValue(false);
+  const dragging = useSharedValue(false);
+  // Locked on pan activation so a gesture never switches mid-drag: 0 idle, 1 zoomed pan, 2 unzoomed dismiss drag.
+  const panMode = useSharedValue(0);
+  const pinchStartZoom = useSharedValue(1);
+  const pinchStartX = useSharedValue(0);
+  const pinchStartY = useSharedValue(0);
+  const panStartX = useSharedValue(0);
+  const panStartY = useSharedValue(0);
   const focalX = useSharedValue(0);
   const focalY = useSharedValue(0);
   const [shown, setShown] = useState(false);
@@ -81,6 +86,9 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
     'worklet';
     if (closing.value) return;
     closing.value = true;
+    dragging.value = false;
+    pinching.value = false;
+    panMode.value = 0;
     zoom.set(withTiming(1, closeMotion));
     offsetX.set(withTiming(0, closeMotion));
     offsetY.set(withTiming(0, closeMotion));
@@ -97,39 +105,52 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   const settleInside = () => {
     'worklet';
     if (zoom.value <= 1) {
-      zoom.set(withSpring(1, settle));
-      offsetX.set(withSpring(0, settle));
-      offsetY.set(withSpring(0, settle));
+      if (zoom.value !== 1) zoom.set(withSpring(1, settleSpring));
+      if (offsetX.value !== 0) offsetX.set(withSpring(0, settleSpring));
+      if (offsetY.value !== 0) offsetY.set(withSpring(0, settleSpring));
       return;
     }
     const target = Math.min(zoom.value, maxZoom);
-    if (target !== zoom.value) zoom.set(withSpring(target, settle));
-    offsetX.set(withSpring(clamp(offsetX.value, panLimit(size, target, screen.width)), settle));
-    offsetY.set(withSpring(clamp(offsetY.value, panLimit(size, target, screen.height)), settle));
+    if (target !== zoom.value) zoom.set(withSpring(target, settleSpring));
+    const targetX = clamp(offsetX.value, panLimit(size, target, screen.width));
+    const targetY = clamp(offsetY.value, panLimit(size, target, screen.height));
+    if (targetX !== offsetX.value) offsetX.set(withSpring(targetX, settleSpring));
+    if (targetY !== offsetY.value) offsetY.set(withSpring(targetY, settleSpring));
   };
 
   const pinch = usePinchGesture({
     onActivate: event => {
       'worklet';
-      startZoom.value = zoom.value;
-      startX.value = offsetX.value;
-      startY.value = offsetY.value;
+      if (closing.value) return;
+      pinching.value = true;
+      dragging.value = false;
+      panMode.value = 0;
+      cancelAnimation(zoom);
+      cancelAnimation(offsetX);
+      cancelAnimation(offsetY);
+      if (dragX.value !== 0) dragX.set(withSpring(0, settleSpring));
+      if (dragY.value !== 0) dragY.set(withSpring(0, settleSpring));
+      pinchStartZoom.value = zoom.value;
+      pinchStartX.value = offsetX.value;
+      pinchStartY.value = offsetY.value;
       focalX.value = event.focalX - centerX;
       focalY.value = event.focalY - centerY;
     },
     onUpdate: event => {
       'worklet';
-      if (closing.value) return;
-      // A little past either end, with resistance, then it springs back on release.
-      const next = Math.min(maxZoom * 1.3, Math.max(0.6, startZoom.value * event.scale));
+      if (closing.value || !pinching.value) return;
+      // Soft resistance past either end, then it settles back without bouncing on release.
+      const next = rubberBand(pinchStartZoom.value * event.scale, 1, maxZoom, 0.25, 1);
       zoom.value = next;
       // The fingers moving together pan as well.
-      offsetX.value = zoomOffset(focalX.value, startX.value, startZoom.value, next) + event.focalX - centerX - focalX.value;
-      offsetY.value = zoomOffset(focalY.value, startY.value, startZoom.value, next) + event.focalY - centerY - focalY.value;
+      offsetX.value = zoomOffset(focalX.value, pinchStartX.value, pinchStartZoom.value, next) + event.focalX - centerX - focalX.value;
+      offsetY.value = zoomOffset(focalY.value, pinchStartY.value, pinchStartZoom.value, next) + event.focalY - centerY - focalY.value;
     },
     onDeactivate: () => {
       'worklet';
-      settleInside();
+      if (!pinching.value) return;
+      pinching.value = false;
+      if (!closing.value) settleInside();
     },
   });
 
@@ -137,30 +158,48 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
     maxPointers: 1,
     onActivate: () => {
       'worklet';
-      startX.value = offsetX.value;
-      startY.value = offsetY.value;
+      if (closing.value || pinching.value) return;
+      if (zoom.value > 1.01) {
+        cancelAnimation(offsetX);
+        cancelAnimation(offsetY);
+        panMode.value = 1;
+        panStartX.value = offsetX.value;
+        panStartY.value = offsetY.value;
+      } else {
+        cancelAnimation(dragX);
+        cancelAnimation(dragY);
+        panMode.value = 2;
+        dragging.value = true;
+        panStartX.value = dragX.value;
+        panStartY.value = dragY.value;
+      }
     },
     onUpdate: event => {
       'worklet';
-      if (closing.value) return;
-      if (zoom.value > 1.01) {
-        offsetX.value = startX.value + event.translationX;
-        offsetY.value = startY.value + event.translationY;
-      } else {
-        dragX.value = event.translationX;
-        dragY.value = event.translationY;
+      if (closing.value || pinching.value) return;
+      if (panMode.value === 1) {
+        const limitX = panLimit(size, zoom.value, screen.width);
+        const limitY = panLimit(size, zoom.value, screen.height);
+        offsetX.value = rubberBand(panStartX.value + event.translationX, -limitX, limitX, 72);
+        offsetY.value = rubberBand(panStartY.value + event.translationY, -limitY, limitY, 72);
+      } else if (panMode.value === 2) {
+        dragX.value = panStartX.value + event.translationX;
+        dragY.value = panStartY.value + event.translationY;
       }
     },
     onDeactivate: event => {
       'worklet';
-      if (closing.value) return;
-      if (zoom.value > 1.01) {
-        settleInside();
-      } else if (dismisses(event.translationY, event.velocityY)) {
+      const mode = panMode.value;
+      panMode.value = 0;
+      dragging.value = false;
+      if (closing.value || mode === 0) return;
+      if (mode === 1) {
+        if (!pinching.value) settleInside();
+      } else if (!event.canceled && !pinching.value && dismisses(dragY.value, event.velocityY)) {
         close();
       } else {
-        dragX.set(withSpring(0, settle));
-        dragY.set(withSpring(0, settle));
+        if (dragX.value !== 0) dragX.set(withSpring(0, settleSpring));
+        if (dragY.value !== 0) dragY.set(withSpring(0, settleSpring));
       }
     },
   });
@@ -169,16 +208,20 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
     numberOfTaps: 2,
     onActivate: event => {
       'worklet';
+      if (closing.value || pinching.value) return;
+      dragging.value = false;
+      if (dragX.value !== 0) dragX.set(withSpring(0, settleSpring));
+      if (dragY.value !== 0) dragY.set(withSpring(0, settleSpring));
       if (zoom.value > 1.01) {
-        zoom.set(withSpring(1, settle));
-        offsetX.set(withSpring(0, settle));
-        offsetY.set(withSpring(0, settle));
+        zoom.set(withSpring(1, settleSpring));
+        offsetX.set(withSpring(0, settleSpring));
+        offsetY.set(withSpring(0, settleSpring));
         return;
       }
       // Zoom in on the point tapped, as far as the edges allow.
-      zoom.set(withSpring(doubleTapZoom, settle));
-      offsetX.set(withSpring(clamp(-(event.x - centerX) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.width)), settle));
-      offsetY.set(withSpring(clamp(-(event.y - centerY) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.height)), settle));
+      zoom.set(withSpring(doubleTapZoom, settleSpring));
+      offsetX.set(withSpring(clamp(-(event.x - centerX) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.width)), settleSpring));
+      offsetY.set(withSpring(clamp(-(event.y - centerY) * (doubleTapZoom - 1), panLimit(size, doubleTapZoom, screen.height)), settleSpring));
     },
   });
 
@@ -186,7 +229,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   const tap = useTapGesture({
     onActivate: event => {
       'worklet';
-      if (zoom.value > 1.01) return;
+      if (closing.value || pinching.value || zoom.value > 1.01) return;
       const inside = Math.abs(event.x - centerX) <= size / 2 && Math.abs(event.y - centerY) <= size / 2;
       if (!inside) close();
     },
@@ -215,7 +258,7 @@ export function ArtworkViewer({ item, title, subtitle, origin, originRadius, ori
   // The title and the close button come in at the end of the opening, and step aside while the artwork is zoomed or dragged.
   const chromeStyle = useAnimatedStyle(() => ({ opacity: interpolate(progress.value, [0.55, 1], [0, 1], 'clamp') }));
   const asideStyle = useAnimatedStyle(() => {
-    const aside = zoom.value > 1.01 || dragX.value !== 0 || dragY.value !== 0;
+    const aside = zoom.value > 1.01 || dragging.value || closing.value;
     return { opacity: withTiming(aside ? 0 : 1, { duration: 160 }) };
   });
 
