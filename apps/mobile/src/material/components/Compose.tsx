@@ -28,6 +28,7 @@ import { sentenceCase } from '../../dialogButtons';
 import { materialSymbol } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
+import { withAlpha } from '../scheme';
 import { fonts } from '../tokens';
 
 /**
@@ -341,6 +342,12 @@ function StopsDialog<T extends string | number>({ title, options, value, onChang
 }
 
 /**
+ * How much a modal sheet's scrim dims what is under it. Material's 32 % barely shows over a pale
+ * page, and the sheet's surface is pale too; a darker scrim sets the sheet apart in both.
+ */
+const sheetScrim = { light: 0.4, dark: 0.5 } as const;
+
+/**
  * A modal bottom sheet: Compose's own (`surfaceContainerLow`, 28 dp top corners, the drag
  * handle, the scrim, M3's settle motion, and the predictive back gesture that shrinks it as
  * the user swipes back) holding React Native content. Render it while open; `onDismiss` runs
@@ -354,10 +361,11 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
-  const { colors } = useM3Scheme();
+  const { colors, dark } = useM3Scheme();
   return <M3Host style={styles.zero}>
     <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!fullHeight}
-      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle>
+      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle
+      scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>
         <View>{children}</View>
       </RNHostView>

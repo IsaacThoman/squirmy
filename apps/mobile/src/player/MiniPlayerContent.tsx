@@ -115,7 +115,7 @@ function Progress({ preview }: { preview: boolean }) {
   const clock = usePositionClock(durationMs, visible);
   if (!WavyBar) return null;
   return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={progressThickness} clock={clock} running={visible}
-    tint={colors.primary} trackTint={colors.secondaryContainer} />;
+    tint={colors.primary} trackTint={withAlpha(colors.primary, 0.22)} />;
 }
 
 /** The progress line's thickness: Material's linear progress indicator, 4 dp. */

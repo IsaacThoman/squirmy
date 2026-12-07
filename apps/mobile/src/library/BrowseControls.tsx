@@ -8,7 +8,7 @@ import { useMenuSheet } from '../MenuSheet';
 import { Icon } from '../ui';
 import { isAccessibilitySize } from '../fontScale';
 import {
-  Button, DropdownMenu, IconButton, SearchBar, Text, haptics, shape, state, useArtworkScheme, useM3Colors, withAlpha, type MenuEntry,
+  Button, DropdownMenu, IconButton, SearchBar, Text, haptics, shape, state, tileColor, useM3Colors, useM3Scheme, withAlpha, type MenuEntry,
 } from '../material';
 import { collectionLabel } from './collectionLabel';
 import { libraryViewLabels, type GridSize, type LibraryViewOption } from './gridLayout';
@@ -233,21 +233,21 @@ function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, act
 }
 
 /**
- * A genre's card: its name over a corner of a cover, in the cover's own tonal colours
- * (`secondaryContainer` of the scheme made from it: a light tone in light mode and a dark one in
- * dark, whatever the cover's own, so every card reads alike), so it holds in light and dark.
+ * A genre's card: its name over a corner of a cover, on the cover's dominant colour at full
+ * chroma (`tileColor`), deep enough for its white name at 4.5:1 in light and dark, as iOS's
+ * art-coloured tiles are, rather than a pastel container that greys the art.
  */
 function GenreCard({ title, width, cover, artwork, onPress }: GenreCardProps) {
-  const app = useM3Colors();
-  const colors = useArtworkScheme(artwork) ?? app;
+  const { dark } = useM3Scheme();
+  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
-    android_ripple={{ color: withAlpha(colors.onSecondaryContainer, state.pressed * 1.6), foreground: true }}
-    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1), backgroundColor: colors.secondaryContainer }]}>
+    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1), backgroundColor: fill }]}>
     {({ pressed }) => <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
       <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
-      <Text variant="titleMediumEmphasized" color={colors.onSecondaryContainer} numberOfLines={2}>{title}</Text>
+      <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
     </Animated.View>}
   </Pressable>;
 }
