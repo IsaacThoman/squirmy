@@ -1,4 +1,5 @@
 import { artworkUrl, streamUrl } from '@squirmy/client-core';
+import type { DolbyAtmosMode } from '@squirmy/contracts';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useAccountKey, useServerUrl, useSignedInApi } from '../account/AccountProvider';
 import { accountItem } from '../data/accountStorage';
@@ -7,7 +8,7 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { downloadNetwork } from '../downloads/files';
-import { playbackRequest } from '../player/engine';
+import { playbackRequest, supportedCodecs } from '../player/engine';
 import { StreamingCacheContext } from './context';
 import { cacheIndex } from './database';
 import { cacheFiles } from './files';
@@ -78,6 +79,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
         cellularQuality: live.current.settings?.qualityCellular ?? 'high',
       },
       downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
+      codecs: supportedCodecs,
     });
     // The index is read off the JavaScript thread; until it is, the cache holds nothing and
     // playback waits for it (`ready`).
@@ -110,6 +112,17 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (settings) cache?.setSettings({ wifiQuality: settings.qualityWifi, cellularQuality: settings.qualityCellular });
   }, [cache, settings?.qualityWifi, settings?.qualityCellular]);
+
+  // Changing Dolby Atmos changes which file the server chooses for albums with both stereo and Atmos.
+  useEffect(() => {
+    if (!cache || !account || !settings) return;
+    const next = settings.dolbyAtmos ?? 'off';
+    const item = accountItem<DolbyAtmosMode>('dolbyAtmosCache', account);
+    const previous = item.read();
+    if (previous === next) return;
+    item.write(next);
+    if (previous !== null || next === 'auto') cache.recheckAll();
+  }, [account, cache, settings?.dolbyAtmos]);
 
   const online = Boolean(socket) && !offline;
   useEffect(() => cache?.setOnline(online), [cache, online]);
