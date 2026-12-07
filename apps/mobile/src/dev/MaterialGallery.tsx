@@ -326,7 +326,11 @@ export function MaterialGallery() {
       { title: 'Remove from library', icon: 'trash', destructive: true, onPress: () => undefined },
     ]} />}
     <DropdownMenu anchor={anchor} visible={dropdown} onDismiss={() => setDropdown(false)}
-      entries={['Recently added', 'Title', 'Artist', 'Release date'].map(title => ({ title, selected: title === sort, onPress: () => setSort(title) }))} />
+      entries={[
+        ...['Recently added', 'Title', 'Artist', 'Release date'].map(title => ({ title, selected: title === sort, onPress: () => setSort(title) })),
+        { title: 'Folders', heading: 'Browse by', onPress: () => undefined },
+        { title: 'Genres', onPress: () => undefined },
+      ]} />
   </View>;
 }
 

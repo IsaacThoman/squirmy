@@ -1,6 +1,7 @@
 import type { HomeSection, TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { ReactElement, Ref } from 'react';
+import type { SharedValue } from 'react-native-reanimated';
 import { homeSeeAll } from './homeSeeAll';
 import type { LibraryListHandle } from './LibraryList';
 import { serverMusicHref, type Page } from './links';
@@ -17,6 +18,8 @@ export type HomeListProps = {
   top: number;
   contentGap: number;
   bottomInset: number;
+  /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
+  scrollY?: SharedValue<number>;
 };
 
 /** A rail's tiles' width, by what the section holds (`recently-added`'s are larger). */
