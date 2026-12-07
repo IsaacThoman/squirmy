@@ -202,6 +202,11 @@ export type SessionClientOptions = {
   onJamEvent?: (event: Extract<ServerEvent, { type: 'jam.invite' | 'jam.left' }>) => void
   /** Local clock. Defaults to `Date.now`. */
   now?: () => number
+  /**
+   * A clock that only runs forward at a steady rate, to notice the local clock being set.
+   * Defaults to `performance.now` where there is one, unless `now` is given.
+   */
+  steadyNow?: () => number
   /** After the session's position moves, the engine is re-seeked only when it is further off than this. Defaults to 1000. */
   driftThresholdMs?: number
   /** Engine reports are sent on status changes and at this interval. Defaults to 10000. */
@@ -225,6 +230,11 @@ const FADE_TICK_MS = 200
  */
 const SLEEP_OFFLINE_GRACE_MS = 2000
 const CLOCK_SAMPLES = 5
+/**
+ * The local clock moving this much further or less far than the steady clock between two
+ * readings was set (by network time, or an emulator catching up with its host), not slewed.
+ */
+const CLOCK_STEP_MS = 1000
 const RETRY_MS = 3000
 /** Signed URLs are refreshed this long before they expire. */
 const DESCRIPTOR_MARGIN_MS = 5 * 60_000
@@ -312,6 +322,9 @@ export class SessionClient {
   private device: ClientDevice
   private readonly player: SessionPlayer | undefined
   private readonly now: () => number
+  private readonly steadyNow: (() => number) | null
+  /** The local and steady clocks when the server's time was last reckoned (`followClockStep`). */
+  private clockMark: { local: number; steady: number } | null = null
   private readonly driftThresholdMs: number
   private readonly reportIntervalMs: number
   private readonly jamAlignIntervalMs: number
@@ -410,6 +423,10 @@ export class SessionClient {
     this.player = options.player
     this.airPlay = this.player?.engine.getStatus().airPlay ?? false
     this.now = options.now ?? (() => Date.now())
+    // A local clock passed in (a test's) has no steady clock to compare with unless one is passed too.
+    const performance = (globalThis as { performance?: { now?: () => number } }).performance
+    const steady = !options.now && typeof performance?.now === 'function' ? () => performance.now!() : null
+    this.steadyNow = options.steadyNow ?? steady
     this.driftThresholdMs = options.driftThresholdMs ?? 1000
     this.reportIntervalMs = options.reportIntervalMs ?? 10_000
     this.jamAlignIntervalMs = options.jamAlignIntervalMs ?? 2000
@@ -568,7 +585,31 @@ export class SessionClient {
 
   /** Current server time in epoch milliseconds, estimated from `time:sync` round trips. */
   serverNow(): number {
+    this.followClockStep()
     return this.now() + this.offset
+  }
+
+  /**
+   * The offset holds only for the local clock it was measured against. When that clock is set
+   * while the app runs, every position reckoned from the session's anchor would be off by the
+   * step: the engine is seeked there, its report re-anchors the session at the server's time,
+   * which is off by the step again, and playback jumps back and forth on every update. A step
+   * seen against the steady clock moves the offset with it, and the clock is sampled again.
+   */
+  private followClockStep(): void {
+    if (!this.steadyNow) return
+    const mark = { local: this.now(), steady: this.steadyNow() }
+    const last = this.clockMark
+    this.clockMark = mark
+    if (!last) return
+    const step = (mark.local - last.local) - (mark.steady - last.steady)
+    if (Math.abs(step) < CLOCK_STEP_MS) return
+    this.offset -= step
+    if (this.connection !== 'online') return
+    // A steady clock that stood still while the device slept looks like a step too: the
+    // server's own time settles it.
+    this.bestRtt = Infinity
+    this.syncClock(this.attempt, CLOCK_SAMPLES)
   }
 
   /** The session as `restore` takes it. */
@@ -913,9 +954,12 @@ export class SessionClient {
   /** Keeps the offset from the round trip with the lowest RTT, the least skewed by asymmetry. */
   private addClockSample(sentAt: number, serverTime: number, receivedAt: number): void {
     const rtt = receivedAt - sentAt
-    if (rtt >= this.bestRtt) return
+    // A round trip the local clock was set during says nothing of the offset.
+    if (rtt < 0 || rtt >= this.bestRtt) return
     this.bestRtt = rtt
     this.offset = serverTime - (sentAt + rtt / 2)
+    // A step before this sample is in it already.
+    this.clockMark = this.steadyNow ? { local: receivedAt, steady: this.steadyNow() } : null
   }
 
   private onQueue(update: { version: number; queueVersion: number; queue: SessionQueue }): void {
