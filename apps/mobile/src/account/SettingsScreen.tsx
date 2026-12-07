@@ -58,7 +58,7 @@ export function SettingsScreen() {
         {/* The device's own, so it changes at once and needs no account settings. */}
         {equalizerAvailable && <ChoiceItem headline="Equalizer" value={equalizer.preset} options={equalizerOptions} note={equalizerNote}
           onChange={preset => setEqualizer({ ...equalizer, preset })} />}
-        {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} />}
+        {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} stops />}
         {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={smartTransitionsNote}
           value={smartTransitions} onChange={setSmartTransitions} />}
       </SettingsSection>
