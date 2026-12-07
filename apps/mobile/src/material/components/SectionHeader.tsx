@@ -34,7 +34,7 @@ export const SectionHeader = memo(function SectionHeader({ title, overline, acti
       {overline ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{overline}</Text> : null}
       <Text variant="titleLargeEmphasized" accessibilityRole="header" numberOfLines={2}>{title}</Text>
     </View>
-    {actionLabel && onAction ? <Button variant="text" label={actionLabel} onPress={onAction} /> : null}
+    {actionLabel && onAction ? <Button variant="text" label={actionLabel} onPress={onAction} style={styles.action} /> : null}
     {!actionLabel && onPress ? <IconButton icon="chevron.right" accessibilityLabel={title} onPress={onPress} /> : null}
   </View>;
 });
@@ -42,5 +42,7 @@ export const SectionHeader = memo(function SectionHeader({ title, overline, acti
 const styles = StyleSheet.create({
   rail: { flexDirection: 'row', alignItems: 'flex-end', paddingLeft: gutter, paddingRight: 8, minHeight: 48, gap: 8 },
   titles: { flex: 1, paddingBottom: 8 },
+  // On the row's foot, its label on the title's baseline (a button otherwise hugs the top).
+  action: { alignSelf: 'flex-end' },
   list: { paddingHorizontal: gutter, paddingTop: 16, paddingBottom: 8 },
 });

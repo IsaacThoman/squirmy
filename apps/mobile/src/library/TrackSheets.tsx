@@ -1,4 +1,4 @@
-import { plural } from '@squirmy/client-core';
+import { fileSection, plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
@@ -8,7 +8,7 @@ import { useAccount } from '../account/AccountProvider';
 import { closeSheet } from '../closeSheet';
 import { awaitsTrackList } from '../data/albums';
 import { usePlaylistActions, useTrack } from '../data/library';
-import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from '../data/queries';
+import { useAlbum, useAllPlaylists, useTrackFile, useTrackSonic, useTrackVersions } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
@@ -26,10 +26,9 @@ import { playlistAddFailure } from './failures';
 import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
-import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction, type TrackActionId } from './trackActions';
-import { songQuickRow, songQuickTitles } from './songQuickRow';
+import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction } from './trackActions';
+import { songQuickTitles, songSheet, type SongSheetRow } from './songSheet';
 import { useVersionPick } from './useVersionPick';
-import { nowPlayingMenu } from '../player/nowPlayingMenu';
 
 /**
  * Android's song sheets: Track options, Credits, Track info, Add to playlist and Name playlist,
@@ -42,6 +41,10 @@ import { nowPlayingMenu } from '../player/nowPlayingMenu';
 /** Up to this many playlists the sheet lists them all; beyond, a search field filters them. */
 const fittingPlaylists = 8;
 const headerCover = 56;
+/** The song or album under a sheet's headline. */
+const subjectCover = 40;
+/** What a song sheet holds above its list: the drag handle, the header, the quick row and a divider. */
+const sheetChrome = 260;
 
 type SheetControl = {
   ref: RefObject<ModalBottomSheetRef | null>;
@@ -115,19 +118,25 @@ function Sheet({ control, children }: { control: SheetControl; children: ReactNo
 }
 
 /**
- * What the sheet is about: a cover, then `overline` (what the sheet does, such as "Credits") in
- * `primary`, the song or album as the title and its artist under it.
+ * What the sheet is about. A sheet that does one thing (Add to playlist, Track info, Credits)
+ * says so in its headline (titleLarge emphasized, as a bottom sheet's title is), with the song
+ * or album under it as a smaller cover, title and artist; a song's menu is about the song, so
+ * the song is its headline.
  */
-function SheetHeader({ artwork, cover, overline, title, subtitle }: {
-  artwork?: Artwork | null; cover?: ReactNode; overline?: string; title: string; subtitle?: string | null;
+function SheetHeader({ artwork, cover, headline, title, subtitle }: {
+  artwork?: Artwork | null; cover?: ReactNode; headline?: string; title: string; subtitle?: string | null;
 }) {
   const colors = useM3Colors();
-  return <View style={styles.header}>
-    {cover ?? <Cover artwork={artwork} size={headerCover} radius={shape.medium} />}
-    <View style={styles.headerText}>
-      {overline ? <Text variant="labelLarge" color={colors.primary} numberOfLines={1} accessibilityRole="header">{overline}</Text> : null}
-      <Text variant="titleMediumEmphasized" numberOfLines={2} accessibilityRole={overline ? undefined : 'header'}>{title}</Text>
-      {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={2}>{subtitle}</Text> : null}
+  const size = headline ? subjectCover : headerCover;
+  return <View style={styles.headerBlock}>
+    {headline ? <Text variant="titleLargeEmphasized" numberOfLines={2} accessibilityRole="header" style={styles.headline}>{headline}</Text> : null}
+    <View style={[styles.header, headline ? styles.subject : null]}>
+      {cover ?? <Cover artwork={artwork} size={size} radius={headline ? shape.small : shape.medium} />}
+      <View style={styles.headerText}>
+        <Text variant={headline ? 'bodyLargeEmphasized' : 'titleMediumEmphasized'} numberOfLines={headline ? 1 : 2}
+          accessibilityRole={headline ? undefined : 'header'}>{title}</Text>
+        {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={headline ? 1 : 2}>{subtitle}</Text> : null}
+      </View>
     </View>
   </View>;
 }
@@ -144,29 +153,9 @@ function Note({ error = false, children }: { error?: boolean; children: string }
     accessibilityLiveRegion={error ? 'polite' : 'none'}>{children}</Text>;
 }
 
-/**
- * The groups of a song's actions, in this order, each separated by a divider: playing it, keeping
- * it (library, rating, download, playlists, wantlist), finding more like it, where it leads,
- * blocking or removing it, and what is known of it. Within a group, the menu's order holds.
- */
-const actionGroup: Record<TrackActionId, number> = {
-  continue: 0, play: 0, resume: 0, next: 0, last: 0,
-  like: 1, unlike: 1, rating: 1, rate: 1, download: 1, retryDownload: 1, removeDownload: 1, playlist: 1, want: 1, unwant: 1,
-  similarSongs: 2, share: 2,
-  album: 3, artist: 3,
-  blockTrack: 4, unblockTrack: 4, blockArtist: 4, unblockArtist: 4, remove: 4,
-  credits: 5, info: 5,
-};
-
-function groupActions(actions: readonly TrackAction[]): TrackAction[][] {
-  const groups: TrackAction[][] = [];
-  for (const action of actions) (groups[actionGroup[action.id]] ??= []).push(action);
-  return groups.filter((group): group is TrackAction[] => Boolean(group));
-}
-
 export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, albumId, playlistId, itemId, nowPlaying = false }: {
   id: string; albumId?: string; playlistId?: string; itemId?: string;
-  /** Opened from Now Playing for the song playing: its own order, without Play (`nowPlayingMenu`). */
+  /** Opened from Now Playing for the song playing: without Play, which is the player's own button. */
   nowPlaying?: boolean;
 }) {
   const control = useSheetControl();
@@ -180,6 +169,8 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   const viewer = useViewer();
   const { open } = useTrackActionRunner(true);
   const [rating, setRating] = useState(false);
+  // The row of several artists (Go to artist, Block artist) shown opened in place.
+  const [expanded, setExpanded] = useState<string | null>(null);
   // The sheet animates away before the action runs, so a sheet or page it opens is not under it.
   const choose = (action: TrackAction) => control.leave(() => {
     action.run?.();
@@ -190,31 +181,41 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
     action.run?.();
     control.leave(() => open(action));
   };
-  const { quick, rest } = songQuickRow(actions, nowPlaying);
-  const groups = nowPlaying ? nowPlayingMenu(actions) : groupActions(rest);
+  const { quick, groups } = songSheet(actions, { nowPlaying });
+  const item = (action: TrackAction, child = false) => {
+    if (action.children) {
+      return <RatingItem key={trackActionKey(action)} action={action} expanded={rating}
+        onToggle={() => setRating(shown => !shown)} onRate={rate} />;
+    }
+    const tone = action.destructive ? colors.error : undefined;
+    // In a submenu Go to artist's rows name the artist (Block's say what they do to whom); the icon is the parent's, beside it.
+    return <ListItem key={trackActionKey(action)} headline={child && action.id === 'artist' ? action.subtitle ?? action.title : action.title}
+      supporting={child ? undefined : action.subtitle} headlineColor={tone} style={child ? styles.child : undefined}
+      leading={child ? undefined : { icon: action.icon, color: tone ?? colors.onSurfaceVariant }} onPress={() => choose(action)} />;
+  };
+  const row = (entry: SongSheetRow) => entry.kind === 'action' ? item(entry.action)
+    : <Fragment key={entry.key}>
+      <ListItem headline={entry.title} supporting={entry.subtitle} leading={{ icon: entry.icon, color: colors.onSurfaceVariant }}
+        trailing={<Icon name={expanded === entry.key ? 'chevron.up' : 'chevron.down'} size={list.icon} color={colors.onSurfaceVariant} />}
+        accessibilityHint={expanded === entry.key ? 'Hides the artists' : 'Shows each artist'}
+        onPress={() => setExpanded(shown => shown === entry.key ? null : entry.key)} />
+      {expanded === entry.key && entry.children.map(child => item(child, true))}
+    </Fragment>;
   return <Sheet control={control}>
     {track
       ? <SheetHeader artwork={track.album?.artwork} title={track.title}
         subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
       : <SheetHeader title="Track options" />}
     {track && quick.length > 0 && <QuickActions actions={quick.map(action => ({
-      key: trackActionKey(action), title: songQuickTitles[action.id]!, icon: action.icon, onPress: () => choose(action),
+      key: trackActionKey(action), title: songQuickTitles[action.id] ?? action.title, icon: action.icon, onPress: () => choose(action),
     }))} />}
     <Divider />
     {!track ? <View style={styles.loading}><LoadingIndicator /></View>
-      // Every row stays reachable on a small phone at a large font size: the list scrolls under the header.
-      : <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
-        {groups.map((group, index) => <Fragment key={trackActionKey(group[0]!)}>
+      // Sized so a song's whole menu shows on a phone; at a large font size the list scrolls under the header.
+      : <ScrollView style={{ maxHeight: Math.max(height * 0.5, height - insets.top - sheetChrome) }} contentContainerStyle={styles.rows}>
+        {groups.map((group, index) => <Fragment key={index}>
           {index > 0 && <Divider />}
-          {group.map(action => {
-            if (action.children) {
-              return <RatingItem key={trackActionKey(action)} action={action} expanded={rating}
-                onToggle={() => setRating(shown => !shown)} onRate={rate} />;
-            }
-            const tone = action.destructive ? colors.error : undefined;
-            return <ListItem key={trackActionKey(action)} headline={action.title} supporting={action.subtitle} headlineColor={tone}
-              leading={{ icon: action.icon, color: tone ?? colors.onSurfaceVariant }} onPress={() => choose(action)} />;
-          })}
+          {group.map(row)}
         </Fragment>)}
       </ScrollView>}
     {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
@@ -253,12 +254,14 @@ function RatingItem({ action, expanded, onToggle, onRate }: {
 export const TrackCreditsSheet = inOpenerScheme(function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: string }) {
   const control = useSheetControl();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
   const { open } = useTrackActionRunner(true);
   return <Sheet control={control}>
-    <SheetHeader artwork={track?.album?.artwork} overline="Credits" title={track?.title ?? 'Credits'} subtitle={track?.artistCredit} />
+    <SheetHeader artwork={track?.album?.artwork} headline="Credits" title={track?.title ?? 'Credits'} subtitle={track?.artistCredit} />
     <Divider />
-    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
+    {/* Compose's sheet draws under the gesture bar: the list's end scrolls above it. */}
+    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}>
       {creditEntries(track ?? {}).map(credit => <ListItem key={credit.key} headline={credit.name} supporting={credit.role}
         leading={{ icon: 'music.mic' }} onPress={() => control.leave(() =>
           open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } }))} />)}
@@ -269,21 +272,27 @@ export const TrackCreditsSheet = inOpenerScheme(function TrackCreditsSheet({ id,
 /**
  * Track info for the song playing: where it plays, its file, how it reaches that device and the
  * normalization applied, its tempo and key, then the versions of the song the server holds. The
- * audio facts are the playing device's own report.
+ * audio facts are the playing device's own report; before the song has played (a restored
+ * queue, paused), its file is described from the server, and only how it plays waits for it.
  */
 export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
   const control = useSheetControl();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { track, signal, output, session, current } = usePlaybackState();
+  const { offline } = useRealtime();
   const where = { signal, output: session.activeDeviceId ? output : null };
+  const reported = trackInfoSections(where);
+  const file = useTrackFile(track?.id, current?.albumId, { enabled: !signal && !offline }).data;
+  const sections = signal || !file ? reported : [...reported, fileSection(file)];
   const note = trackInfoNote(where);
   const analysis = analysisRows(useTrackSonic(track?.id).data);
   return <Sheet control={control}>
-    <SheetHeader artwork={track?.album?.artwork} overline="Track info" title={track?.title ?? 'Not playing'}
+    <SheetHeader artwork={track?.album?.artwork} headline="Track info" title={track?.title ?? 'Not playing'}
       subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
     <Divider />
-    <ScrollView style={{ maxHeight: height * 0.65 }} contentContainerStyle={styles.rows}>
-      {trackInfoSections(where).map(section => <Facts key={section.title} title={section.title} rows={section.rows} />)}
+    <ScrollView style={{ maxHeight: height * 0.65 }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}>
+      {sections.map(section => <Facts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <Note>{note}</Note>}
       {analysis.length > 0 && <Facts title="Analysis" rows={analysis} />}
       {current && <TrackVersionsSection open={control.open} trackId={current.trackId} albumId={current.albumId ?? null}
@@ -292,14 +301,18 @@ export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
   </Sheet>;
 });
 
-/** A section of label and value pairs, such as the song's file and how it plays. */
+/**
+ * A section of label and value pairs, such as the song's file and how it plays: 48 dp rows, the
+ * label at the start in `onSurfaceVariant`, the value at the end in `onSurface` and a step
+ * heavier, so the column of values is what the eye runs down. A long value wraps under itself.
+ */
 function Facts({ title, rows }: { title: string; rows: readonly { label: string; value: string }[] }) {
   const colors = useM3Colors();
   return <View>
     <SectionHeader variant="list" title={title} />
     {rows.map(row => <View key={row.label} style={styles.fact} accessible accessibilityLabel={`${row.label}: ${row.value}`}>
-      <Text variant="bodyMedium" color={colors.onSurfaceVariant} style={styles.factLabel}>{row.label}</Text>
-      <Text variant="bodyMedium" style={styles.factValue}>{row.value}</Text>
+      <Text variant="bodyLarge" color={colors.onSurfaceVariant} style={styles.factLabel}>{row.label}</Text>
+      <Text variant="bodyLargeEmphasized" style={styles.factValue}>{row.value}</Text>
     </View>)}
   </View>;
 }
@@ -469,7 +482,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
   }
 
   return <Sheet control={control}>
-    <SheetHeader overline="Add to playlist" title={album?.title ?? track?.title ?? ''} subtitle={what}
+    <SheetHeader headline="Add to playlist" title={album?.title ?? track?.title ?? ''} subtitle={what}
       artwork={album ? album.artwork : track?.album?.artwork} />
     {many && <SearchBar value={query} onChangeText={setQuery} placeholder="Find a playlist" style={styles.search}
       onFocus={() => setSearching(true)} onBlur={() => setSearching(false)} />}
@@ -601,7 +614,10 @@ export function TrackSheetError({ error, retry }: ErrorBoundaryProps) {
 }
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 24, paddingBottom: 16 },
+  headerBlock: { paddingBottom: 16, gap: 12 },
+  headline: { paddingHorizontal: 24 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 24 },
+  subject: { gap: 12 },
   headerText: { flex: 1, gap: 2 },
   divider: { height: 1, marginVertical: 8 },
   rows: { paddingBottom: 8 },
@@ -609,10 +625,12 @@ const styles = StyleSheet.create({
   // Under the Rating row's text, each star a 48 dp target.
   stars: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingLeft: list.padding + list.icon + list.gap - 8, paddingBottom: 8 },
   note: { paddingHorizontal: gutter, paddingVertical: 8 },
-  fact: { flexDirection: 'row', gap: 16, paddingHorizontal: gutter, paddingVertical: 6, minHeight: 36, alignItems: 'center' },
+  fact: { flexDirection: 'row', gap: 16, paddingHorizontal: gutter, paddingVertical: 12, minHeight: 48, alignItems: 'center' },
   factLabel: { flexShrink: 0, maxWidth: '45%' },
   factValue: { flex: 1, textAlign: 'right' },
   choice: { marginHorizontal: 8 },
+  // A submenu's rows sit under its text, as the rating's stars do.
+  child: { paddingLeft: list.icon + list.gap },
   search: { marginHorizontal: gutter, marginBottom: 8 },
   newPlaylist: { width: list.image, height: list.image, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   form: { paddingHorizontal: 24, paddingBottom: 16, gap: 16 },

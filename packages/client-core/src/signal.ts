@@ -175,29 +175,35 @@ export type TrackInfoRow = { label: string; value: string }
 export type TrackInfoSection = { title: string; rows: TrackInfoRow[] }
 
 /**
+ * Track info's File section: what the file a song plays from is, from its playback report or,
+ * before it plays, from `GET /tracks/:id/playback`'s `source`.
+ */
+export function fileSection(source: NonNullable<SignalReport['source']>): TrackInfoSection {
+  const quality = audioQualityOf(source)
+  const formatValue = isDolbyAtmos(source)
+    ? `Dolby Atmos · ${codecLabel(source.codec)}`
+    : quality ? `${codecLabel(source.codec)} · ${audioQualityLabel(quality)}` : codecLabel(source.codec)
+  return {
+    title: 'File',
+    rows: compact([
+      { label: 'Format', value: formatValue },
+      source.sampleRate ? { label: 'Sample rate', value: formatSampleRate(source.sampleRate) } : null,
+      source.bitDepth ? { label: 'Bit depth', value: `${source.bitDepth}-bit` } : null,
+      source.bitrate ? { label: 'Bitrate', value: formatBitrate(source.bitrate) } : null,
+      source.channels ? { label: 'Channels', value: channelsLabel(source.channels) } : null,
+      source.bytes ? { label: 'File size', value: formatBytes(source.bytes) } : null,
+    ]),
+  }
+}
+
+/**
  * The audio sections of a Track Info sheet, worded alike on every client: the file, how it
  * reaches the device, and loudness normalization. Rows the report does not know are left out.
  */
 export function signalSections(signal: SignalReport): TrackInfoSection[] {
   const { source, delivery, normalization } = signal
   const sections: TrackInfoSection[] = []
-  if (source) {
-    const quality = audioQualityOf(source)
-    const formatValue = isDolbyAtmos(source)
-      ? `Dolby Atmos · ${codecLabel(source.codec)}`
-      : quality ? `${codecLabel(source.codec)} · ${audioQualityLabel(quality)}` : codecLabel(source.codec)
-    sections.push({
-      title: 'File',
-      rows: compact([
-        { label: 'Format', value: formatValue },
-        source.sampleRate ? { label: 'Sample rate', value: formatSampleRate(source.sampleRate) } : null,
-        source.bitDepth ? { label: 'Bit depth', value: `${source.bitDepth}-bit` } : null,
-        source.bitrate ? { label: 'Bitrate', value: formatBitrate(source.bitrate) } : null,
-        source.channels ? { label: 'Channels', value: channelsLabel(source.channels) } : null,
-        source.bytes ? { label: 'File size', value: formatBytes(source.bytes) } : null,
-      ]),
-    })
-  }
+  if (source) sections.push(fileSection(source))
   const stream = delivery.profile === 'copy_mp4' ? `${codecLabel(delivery.codec)} in fragmented MP4` : delivery.transcoded
     ? `Transcoded to ${delivery.profile === 'original' ? codecLabel(delivery.codec) : profileNames[delivery.profile]}`
     : 'Original file'
