@@ -31,8 +31,9 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
     on.value = reduceMotion ? (playing ? 1 : 0) : withSpring(playing ? 1 : 0, motion.spatial.fast);
   }, [on, playing, reduceMotion]);
 
-  const container = size === 'large' ? colors.primary : colors.primaryContainer;
-  const content = size === 'large' ? colors.onPrimary : colors.onPrimaryContainer;
+  // Filled in both sizes and both themes: the one primary action wherever it is.
+  const container = colors.primary;
+  const content = colors.onPrimary;
 
   const shape = useAnimatedStyle(() => {
     const t = on.value;
