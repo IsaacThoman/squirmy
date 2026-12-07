@@ -12,12 +12,14 @@ import { IconButton } from './IconButton';
  * field, so selection handles, the keyboard and autofill behave natively) and a clear button
  * once there is text, or `trailing` (an avatar) while empty.
  */
-export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack, trailing, inputRef, style, ...input }: Omit<TextInputProps, 'style'> & {
+export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack, backVisible, trailing, inputRef, style, ...input }: Omit<TextInputProps, 'style'> & {
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
   /** Leaves search (shown as a back arrow while the field is focused). */
   onBack?: () => void;
+  /** Shows the back arrow whether or not the field is focused (an open search view); by default only while focused. */
+  backVisible?: boolean;
   trailing?: ReactNode;
   inputRef?: Ref<ComponentRef<typeof TextInput>>;
   style?: StyleProp<ViewStyle>;
@@ -25,7 +27,7 @@ export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack,
   const colors = useM3Colors();
   const [focused, setFocused] = useState(false);
   return <View style={[styles.bar, { backgroundColor: colors.surfaceContainerHigh }, style]}>
-    {focused && onBack
+    {(backVisible ?? focused) && onBack
       ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} color={colors.onSurface} />
       : <View style={styles.leading}><Icon name="magnifyingglass" size={24} color={colors.onSurface} /></View>}
     <TextInput

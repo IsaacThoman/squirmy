@@ -1,19 +1,98 @@
 import { homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection } from '@squirmy/contracts';
-import { memo, useImperativeHandle, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
-import Animated, { useAnimatedRef, useScrollOffset } from 'react-native-reanimated';
-import { scrollEdgeFade } from '../edgeFade';
+import { memo, useCallback, useImperativeHandle, useMemo, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { useAnimatedRef, useAnimatedScrollHandler } from 'react-native-reanimated';
+import { SectionHeader, Text, gutter, shape, state, useM3Colors, withAlpha } from '../material';
+import { useMenuSheet } from '../MenuSheet';
 import { usePlaybackActions } from '../playback';
-import { ScrollEdge } from '../ScrollEdge';
+import { unavailableOpacity } from '../theme';
+import { CollectionTile, type RowAction } from './BrowseControls';
+import { useCollectionActions } from './collectionActions';
+import { collectionLabel } from './collectionLabel';
 import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
-import { CollectionRail, SectionTitle, songListInset, tapFeedback } from './shared';
+import { CollectionCover, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
+import { ZoomLink } from './ZoomLink';
+
+/** Jump back in shows at most this many cards, two to a row (one at accessibility text sizes). */
+const quickLimit = 8;
+const quickGap = 8;
+const quickHeight = 64;
+/** Between a rail's tiles. */
+const railGap = 12;
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+/** A card eases down a little while pressed: a CSS transition Reanimated runs on the UI thread, no shared value per card. */
+const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
 /**
- * One section of Home. Drawn again only when its section changes:
- * a Home answer that leaves a section as it was leaves its rail alone.
+ * One of Jump back in's cards: the cover flush with the card's start (an artist's round, inset),
+ * the title beside it, on `surfaceContainerHigh`. A long press shows its menu.
+ */
+function QuickCardButton({ item, width, actions, onPress }: { item: Collection; width: number; actions: readonly RowAction[]; onPress?: () => void }) {
+  const colors = useM3Colors();
+  const menu = useMenuSheet();
+  const [pressed, setPressed] = useState(false);
+  return <AnimatedPressable accessibilityRole="button" accessibilityLabel={collectionLabel(item)} onPress={onPress}
+    onLongPress={actions.length ? () => menu.open(item.title, actions) : undefined}
+    onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
+    android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
+    style={[styles.quick, { width, backgroundColor: colors.surfaceContainerHigh }, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+    <View style={[item.round ? styles.quickAvatar : styles.quickCover, item.dim && styles.dim]}>
+      <CollectionCover item={item} size={item.round ? 44 : quickHeight} radius={0} />
+    </View>
+    <Text variant="titleSmall" numberOfLines={2} color={item.dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} style={styles.quickTitle}>{item.title}</Text>
+    {menu.sheet}
+  </AnimatedPressable>;
+}
+
+/**
+ * Jump back in (a section without a title): what to pick up again, at a glance, as a grid of
+ * compact cards at the top of Home, as Google's apps lead with their shortcuts.
+ */
+const QuickGrid = memo(function QuickGrid({ section, link }: { section: HomeSection } & Pick<HomeListProps, 'link'>) {
+  const { width, fontScale } = useWindowDimensions();
+  const collectionDim = useCollectionDim();
+  const actionsFor = useCollectionActions();
+  const items = useMemo(() => homeRailItems(section, link).slice(0, quickLimit).map(collectionDim), [collectionDim, link, section]);
+  const columns = fontScale >= largeTextScale ? 1 : 2;
+  const cardWidth = Math.floor((width - gutter * 2 - quickGap * (columns - 1)) / columns);
+  return <View style={styles.quickGrid}>
+    {items.map(item => <ZoomLink key={item.key} href={item.href} preview={item.preview}>
+      <QuickCardButton item={item} width={cardWidth} actions={actionsFor(item)} />
+    </ZoomLink>)}
+  </View>;
+});
+
+const railKey = (item: Collection) => item.key;
+const RailGap = () => <View style={styles.railGap} />;
+
+/**
+ * A rail of tiles that flings sideways. Every tile is the same width, so the list places them
+ * without measuring, and draws a screen's worth either side of what shows.
+ */
+const Rail = memo(function Rail({ items, size: baseSize }: { items: readonly Collection[]; size: number }) {
+  const { width, fontScale } = useWindowDimensions();
+  const size = railTileSize(baseSize, width, fontScale);
+  const collectionDim = useCollectionDim();
+  const actionsFor = useCollectionActions();
+  const data = useMemo(() => items.map(collectionDim), [items, collectionDim]);
+  const renderItem = useCallback(({ item }: { item: Collection }) => (
+    <CollectionTile title={item.title} subtitle={item.subtitle} size={size} dim={item.dim}
+      cover={<CollectionCover item={item} size={size} radius={item.round ? size / 2 : shape.medium} />} href={item.href} preview={item.preview} actions={actionsFor(item)} />
+  ), [actionsFor, size]);
+  const getItemLayout = useCallback((_: unknown, index: number) => ({ length: size + railGap, offset: gutter + (size + railGap) * index, index }), [size]);
+  const visible = Math.ceil(width / (size + railGap)) + 1;
+  return <FlatList horizontal data={data} renderItem={renderItem} keyExtractor={railKey} ItemSeparatorComponent={RailGap}
+    getItemLayout={getItemLayout} initialNumToRender={visible} maxToRenderPerBatch={visible} windowSize={5}
+    showsHorizontalScrollIndicator={false} contentContainerStyle={styles.railContent} />;
+});
+
+/**
+ * One section of Home: its title (titleLarge, emphasized, with See all where it leads
+ * somewhere), then a rail of tiles or a few songs. Drawn again only when its section changes.
  */
 const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: { section: HomeSection } & Pick<HomeListProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const actions = usePlaybackActions();
@@ -22,9 +101,10 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
   const context = section.kind === 'tracks' && section.mix
     ? { type: 'mix' as const, id: section.mix.id, title: section.mix.name }
     : { type: 'other' as const, id: section.id, title: section.title };
+  const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback);
   return <View style={styles.homeSection}>
-    {homeSectionTitled(section) && <SectionTitle title={section.title} onPress={homeSeeAllPress(section, { link, onOpen }, tapFeedback)} />}
-    {section.kind !== 'tracks' && <CollectionRail items={items} size={homeRailSize(section)} />}
+    <SectionHeader title={section.title} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
+    {section.kind !== 'tracks' && <Rail items={items} size={homeRailSize(section)} />}
     {section.kind === 'tracks' && <View style={styles.trackList}>
       <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={context}
         onPlay={start => actions.playTracks(section.tracks, { start, context })}
@@ -35,22 +115,35 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
 
 export type { HomeListProps } from './homeRails';
 
-/** Home's sections, each a rail of tiles or a few songs, in a React Native scroll view. On iOS a native list draws them (`HomeList.ios.tsx`). */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
+/**
+ * Home on Android: the large title (`header`), Jump back in's cards, then each section's rail or
+ * songs, in one scroll view whose position the top app bar follows on the UI thread
+ * (`scrollY`). On iOS a native list draws them (`HomeList.ios.tsx`).
+ */
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, scrollY }: HomeListProps) {
   const list = useAnimatedRef<Animated.ScrollView>();
-  const scrollOffset = useScrollOffset(list);
+  const onScroll = useAnimatedScrollHandler(event => {
+    if (scrollY) scrollY.value = event.contentOffset.y;
+  });
   useImperativeHandle(handle, () => ({ scrollToTop: animated => list.current?.scrollTo({ y: 0, animated }) }), [list]);
-  return <>
-    <Animated.ScrollView ref={list} contentInsetAdjustmentBehavior="never"
-      contentContainerStyle={{ paddingTop: top + contentGap, paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
-      {header}
-      {sections.map(section => <HomeRail key={section.id} section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} />)}
-    </Animated.ScrollView>
-    <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
-  </>;
+  return <Animated.ScrollView ref={list} onScroll={onScroll} scrollEventThrottle={16} contentInsetAdjustmentBehavior="never"
+    contentContainerStyle={{ paddingTop: top + contentGap, paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
+    {header}
+    {sections.map(section => homeSectionTitled(section)
+      ? <HomeRail key={section.id} section={section} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} />
+      : <QuickGrid key={section.id} section={section} link={link} />)}
+  </Animated.ScrollView>;
 }
 
 const styles = StyleSheet.create({
-  homeSection: { marginTop: 26 },
+  dim: { opacity: unavailableOpacity },
+  homeSection: { marginTop: 24 },
   trackList: { marginHorizontal: songListInset },
+  railContent: { paddingHorizontal: gutter },
+  railGap: { width: railGap },
+  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: quickGap, paddingHorizontal: gutter, marginTop: 4 },
+  quick: { height: quickHeight, borderRadius: shape.medium, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
+  quickCover: { width: quickHeight, height: quickHeight },
+  quickAvatar: { width: 44, height: 44, marginHorizontal: 10, borderRadius: 22, overflow: 'hidden' },
+  quickTitle: { flex: 1, paddingHorizontal: 12 },
 });

@@ -1,6 +1,7 @@
 import type { SearchItem } from '@squirmy/client-core';
 import type { Href } from 'expo-router';
 import type { ReactElement } from 'react';
+import type { SharedValue } from 'react-native-reanimated';
 import { StyleSheet, Text, View } from 'react-native';
 import { createThemedStyles } from '../theme';
 import { BrowseButton, type RowAction } from './BrowseControls';
@@ -36,6 +37,8 @@ export type SearchListProps = {
   onEndReached?: () => void;
   bottomInset: number;
   onOpen: (href: Href) => void;
+  /** Android: where the list is scrolled, for the header over it (`useTabScroll`). */
+  scrollY?: SharedValue<number>;
 };
 
 /** The soft edge where Search results meet the field pinned above them. */
