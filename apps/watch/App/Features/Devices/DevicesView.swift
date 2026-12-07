@@ -199,7 +199,13 @@ struct DevicesView: View {
         Haptics.success()
         let session = app.snapshot.session
         let verb = session.playing && !session.stalled ? "Playing on" : "Moved to"
-        app.notice = Notice("\(verb) \(target.name)", kind: .success, symbol: deviceKindSymbol(target.kind))
+        // Back on Now Playing, the chip, the line under the title or the output button says where it
+        // plays: a toast there would only take the controls' place. VoiceOver still hears it.
+        if navigator.isPlayerOpen && navigator.playerPage == .nowPlaying {
+          AccessibilityNotification.Announcement("\(verb) \(target.name)").post()
+        } else {
+          app.notice = Notice("\(verb) \(target.name)", kind: .success, symbol: deviceKindSymbol(target.kind))
+        }
         navigator.dismissSheet()
       case .failed("cancelled"):
         break
