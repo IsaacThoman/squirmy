@@ -31,11 +31,11 @@ struct HandoffFailure: Equatable {
 
 /**
  * A device that stopped answering while it played, in the same words everywhere (Now Playing's
- * line, the output page): "Living Room TV disconnected". Where a line has no room for it, only
- * "Disconnected" (the output button by the clock shows the device's glyph); VoiceOver hears the
- * whole of it.
+ * line, the output page): "Living Room TV disconnected". Where a line has no room for it, the
+ * device's name by the red warning glyph, so the wearer still knows which device dropped out
+ * (Try again and Play here sit right under it); VoiceOver hears the whole of it.
  */
 enum DisconnectedWording {
   static func message(_ name: String) -> String { "\(name) disconnected" }
-  static let short = "Disconnected"
+  static func short(_ name: String) -> String { name }
 }

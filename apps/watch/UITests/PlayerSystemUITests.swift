@@ -428,7 +428,7 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(code.count >= 8, code)
 
     try approve(code)
-    let home = app.buttons["Home"]
+    let home = app.buttons["Listen now"]
     let failure = app.staticTexts["signInError"]
     XCTAssertTrue(waitUntil(60) { home.exists || failure.exists }, "neither signed in nor refused")
     XCTAssertFalse(failure.exists, failure.exists ? failure.label : "")

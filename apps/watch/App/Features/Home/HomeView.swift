@@ -41,7 +41,7 @@ struct HomeView: View {
     .task { await home.load(app, .home()) }
   }
 
-  /// The page's title on the iPhone and the web; the root's row and the tab keep "Home".
+  /// The page's title on the iPhone and the web, and the root's row for it.
   static let title = "Listen now"
 }
 
@@ -306,7 +306,7 @@ struct HomeSectionView: View {
         }
       }
     }
-    .browseTitle(section?.title ?? "Home", inContent: section != nil)
+    .browseTitle(section?.title ?? HomeView.title, inContent: section != nil)
     .task { await home.load(app, .home()) }
   }
 }

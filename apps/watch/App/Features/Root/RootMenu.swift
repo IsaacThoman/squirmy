@@ -25,7 +25,7 @@ struct RootMenu: View {
           .listRowBackground(Color.clear)
       }
       Group {
-        NavigationLink(value: Route.home) { NavigationRow(title: "Home", symbol: "house.fill") }
+        NavigationLink(value: Route.home) { NavigationRow(title: HomeView.title, symbol: "house.fill") }
           .accessibilityIdentifier("root-home")
           .id(Self.top)
         NavigationLink(value: Route.radio) { NavigationRow(title: "Radio", symbol: "dot.radiowaves.left.and.right") }

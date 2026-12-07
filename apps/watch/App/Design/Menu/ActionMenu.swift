@@ -304,8 +304,8 @@ struct MenuHeader: View {
 }
 
 /**
- * One pill of a menu: its label on one line, else its short form with a line under it
- * ("Remove", "from library"), and wrapping only at accessibility sizes; the glyph in a narrow
+ * One pill of a menu: its label on one line (a little smaller where it is just too long), and
+ * wrapping only when it must; the glyph in a narrow
  * column at the trailing edge, which VoiceOver does not read.
  */
 struct MenuRow: View {
@@ -318,16 +318,13 @@ struct MenuRow: View {
     Button(action: action) {
       HStack(spacing: 4) {
         VStack(alignment: .leading, spacing: 1) {
-          ViewThatFits(in: .horizontal) {
-            title(item.title).lineLimit(1)
-            if let short = item.short {
-              VStack(alignment: .leading, spacing: 1) {
-                title(short.title).lineLimit(1)
-                subtitle(short.subtitle)
-              }
-            }
+          if typeSize.isAccessibilitySize {
             // At accessibility sizes a label wraps as far as it needs.
-            title(item.title).lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
+            title(item.title).fixedSize(horizontal: false, vertical: true)
+          } else {
+            // One line always; a label a little too long ("Remove from library" on 40 mm) gets
+            // slightly smaller rather than broken over two lines.
+            title(item.title).lineLimit(1).minimumScaleFactor(0.75)
           }
           if let text = item.subtitle { subtitle(text) }
         }

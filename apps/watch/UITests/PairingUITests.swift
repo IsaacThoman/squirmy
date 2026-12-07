@@ -25,7 +25,7 @@ final class PairingUITests: XCTestCase {
     XCTAssertTrue(withPhone.waitForExistence(timeout: 30), "no way to sign in with the iPhone: already signed in?")
     withPhone.tap()
     // The root's first row, signed in.
-    let signedIn = app.buttons["Home"]
+    let signedIn = app.buttons["Listen now"]
     let failure = app.descendants(matching: .any)["signInError"].firstMatch
     XCTAssertTrue(waitUntil(90) { signedIn.exists || failure.exists }, "neither signed in nor refused")
     XCTAssertFalse(failure.exists, failure.exists ? failure.label : "")
