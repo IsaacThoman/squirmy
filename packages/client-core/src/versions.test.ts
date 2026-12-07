@@ -1,6 +1,9 @@
-import type { AlbumVersion, AudioTier } from '@squirmy/contracts'
+import type { AcquirableFormat, AlbumVersion, AudioTier } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { acquirableFormatDetail, acquirableFormatLabel, albumFormat, audioTierLabel, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTitle } from './versions.js'
+import {
+  acquirableFormatDetail, acquirableFormatLabel, albumFormat, albumFormatChoices, audioTierLabel, canChooseAlbumFormat,
+  formatSpec, formatTitle, hasMultipleEditions, hasVersions, versionDetail, versionLabel, versionQuality, versionSongs, versionTier, versionTitle,
+} from './versions.js'
 
 const lp: AlbumVersion = {
   id: '00000000-0000-4000-8000-000000000101:hi_res_lossless', title: 'The Dark Side of the Moon', disambiguation: null,
@@ -32,6 +35,18 @@ describe('version labels', () => {
     expect(versionLabel(remaster)).toBe('2011 remaster — MP3 · 320 kbps')
   })
 
+  it('produces clean format titles and specs', () => {
+    expect(formatTitle(lp.quality)).toBe('Hi-Res Lossless')
+    expect(formatSpec(lp.quality)).toBe('FLAC · 24-bit/96 kHz')
+    expect(formatTitle(remaster.quality)).toBe('MP3')
+    expect(formatSpec(remaster.quality)).toBe('320 kbps')
+    expect(formatTitle({ tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: 773_000 })).toBe('Dolby Atmos')
+    expect(formatSpec({ tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: 773_000 })).toBe('E-AC-3 · 773 kbps')
+    expect(formatTitle(remaster.quality, 'Master AAC')).toBe('Master AAC')
+    expect(versionTier(lp.id)).toBe('hi_res_lossless')
+    expect(versionTier(null)).toBeNull()
+  })
+
   it('formats acquirable format labels and statuses', () => {
     expect(acquirableFormatLabel({ label: null, quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null } })).toBe('Lossless · FLAC 16-bit/44.1 kHz')
     expect(acquirableFormatLabel({ label: 'Dolby Atmos Mix', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null } })).toBe('Dolby Atmos Mix')
@@ -43,10 +58,15 @@ describe('version labels', () => {
     expect(audioTierLabel('hi_res_lossless')).toBe('Hi-Res Lossless')
   })
 
-  it('shows the control from two versions', () => {
+  it('shows the control from two versions or acquirable formats for requesters', () => {
     expect(hasVersions({ ownedVersions: [] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp] })).toBe(false)
     expect(hasVersions({ ownedVersions: [lp, remaster] })).toBe(true)
+    expect(hasMultipleEditions([lp, { ...lp, id: '00000000-0000-4000-8000-000000000101:lossy' }])).toBe(false)
+    expect(hasMultipleEditions([lp, remaster])).toBe(true)
+    expect(canChooseAlbumFormat({ ownedVersions: [], canAcquireFormats: true }, { role: 'admin', canAcquire: false })).toBe(true)
+    expect(canChooseAlbumFormat({ ownedVersions: [], canAcquireFormats: true }, { role: 'member', canAcquire: false })).toBe(false)
+    expect(canChooseAlbumFormat({ ownedVersions: [lp, remaster], canAcquireFormats: false }, { role: 'member', canAcquire: false })).toBe(true)
   })
 })
 
@@ -57,9 +77,11 @@ describe('albumFormat', () => {
   })
   const label = (album: Parameters<typeof albumFormat>[0]) => albumFormat(album)?.label ?? null
 
-  it('says the best format held for every song', () => {
+  it('says the best stereo format held for every song', () => {
     expect(label({ ownedVersions: [version('1', 'lossy', 10, 320_000), version('1', 'lossless')], versionId: null })).toBe('FLAC')
     expect(label({ ownedVersions: [version('1', 'lossy', 10, 128_000), version('2', 'lossy', 10, 318_000)], versionId: null })).toBe('MP3 320kbps')
+    // Stereo always wins over Dolby Atmos on Automatic, even when Atmos has all songs and stereo is partial or lossy.
+    expect(label({ ownedVersions: [version('1', 'dolby_atmos', 10, 768_000), version('1', 'lossy', 9, 320_000)], versionId: null })).toBe('MP3 320kbps')
   })
 
   it('leaves out a version missing songs while one has them all', () => {
@@ -67,12 +89,14 @@ describe('albumFormat', () => {
     expect(label({ ownedVersions: [version('1', 'lossy', 3, 128_000), version('2', 'lossless', 4)], versionId: null })).toBe('FLAC')
   })
 
-  it('says the picked version', () => {
+  it('says the picked version, or the picked tier when unheld on demand', () => {
     const lossy = version('2', 'lossy', 10, 256_000)
     expect(albumFormat({ ownedVersions: [version('1', 'lossless'), lossy], versionId: lossy.id })).toEqual({ label: 'MP3 256kbps', accessibilityLabel: 'MP3, 256 kilobits per second' })
+    expect(albumFormat({ ownedVersions: [], versionId: '00000000-0000-4000-8000-000000000101:hi_res_lossless' }))
+      .toEqual({ label: 'Hi-Res Lossless', accessibilityLabel: 'Hi-Res Lossless' })
   })
 
-  it('says Dolby Atmos for a picked or best Atmos version', () => {
+  it('says Dolby Atmos when explicitly picked or when only Atmos is held', () => {
     const atmos = version('2', 'dolby_atmos', 10, 768_000)
     expect(albumFormat({ ownedVersions: [version('1', 'lossless'), atmos], versionId: atmos.id })).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
     expect(label({ ownedVersions: [atmos], versionId: null })).toBe('Dolby Atmos')
@@ -81,5 +105,54 @@ describe('albumFormat', () => {
   it('says the codec alone without a bitrate, and nothing for an album without versions', () => {
     expect(label({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBe('MP3')
     expect(label({ ownedVersions: [], versionId: null })).toBeNull()
+  })
+})
+
+describe('albumFormatChoices', () => {
+  const release = '00000000-0000-4000-8000-000000000101'
+  const aac: AlbumVersion = {
+    ...lp, id: `${release}:lossy`, disambiguation: null, releaseDate: '2026-01-01', format: 'Digital Media',
+    label: 'Ninja Tune', catalogNumber: null, country: 'XW', trackCount: 11, ownedTrackCount: 10,
+    quality: { tier: 'lossy', codec: 'aac', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
+  }
+  const atmos: AlbumVersion = {
+    ...aac, id: `${release}:dolby_atmos`, ownedTrackCount: 11,
+    quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: 773_000 },
+  }
+  const remoteLossless: AcquirableFormat = {
+    tier: 'lossless', versionId: `${release}:lossless`, label: null,
+    quality: { tier: 'lossless', codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null },
+    trackCount: 11, ownedTrackCount: 0, missingTrackCount: 11, inFlight: false,
+  }
+
+  it('merges owned and acquirable formats cleanly on a single edition, stereo before spatial', () => {
+    const groups = albumFormatChoices({ ownedVersions: [atmos, aac], versionId: aac.id }, [remoteLossless])
+    expect(groups.map(group => ({ id: group.id, heading: group.heading, choices: group.choices.map(c => ({ title: c.title, subtitle: c.subtitle, checked: c.checked, pick: c.pick })) }))).toEqual([
+      { id: 'automatic', heading: null, choices: [{ title: 'Automatic', subtitle: 'Best stereo', checked: false, pick: null }] },
+      {
+        id: 'stereo', heading: 'Stereo', choices: [
+          { title: 'Lossless', subtitle: 'FLAC · 16-bit/44.1 kHz · On demand', checked: false, pick: { versionId: `${release}:lossless` } },
+          { title: 'AAC', subtitle: '320 kbps · 10 of 11 on server', checked: true, pick: { versionId: aac.id } },
+        ],
+      },
+      { id: 'spatial', heading: 'Spatial', choices: [{ title: 'Dolby Atmos', subtitle: 'E-AC-3 · 773 kbps · On server', checked: false, pick: { versionId: atmos.id } }] },
+    ])
+  })
+
+  it('groups by edition when multiple distinct editions are held', () => {
+    const groups = albumFormatChoices({ ownedVersions: [lp, remaster], versionId: null })
+    expect(groups.map(group => ({ heading: group.heading, subheading: group.subheading, titles: group.choices.map(c => c.title) }))).toEqual([
+      { heading: null, subheading: null, titles: ['Automatic'] },
+      { heading: '1973 · 12" Vinyl', subheading: 'Harvest · SHVL 804 · GB', titles: ['Hi-Res Lossless'] },
+      { heading: '2011 remaster', subheading: '2011 CD · EMI', titles: ['MP3'] },
+    ])
+  })
+
+  it('keeps an unheld picked tier visible while acquirable formats are still loading', () => {
+    const groups = albumFormatChoices({ ownedVersions: [], versionId: `${release}:lossless` })
+    expect(groups.map(group => ({ id: group.id, choices: group.choices.map(c => ({ title: c.title, checked: c.checked })) }))).toEqual([
+      { id: 'automatic', choices: [{ title: 'Automatic', checked: false }] },
+      { id: 'stereo', choices: [{ title: 'Lossless', checked: true }] },
+    ])
   })
 })
