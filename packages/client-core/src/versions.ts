@@ -415,3 +415,23 @@ export function albumFormatChoices(
   }
   return groups
 }
+
+/**
+ * Whether playing songs from this album should wait for the server's authoritative state
+ * (`preparing`) instead of optimistically loading whatever copy happens to be on disk:
+ * true when the viewer picked a format that is missing or incomplete on the server, or when
+ * the server only holds Dolby Atmos under stereo-by-default while an acquisition provider can
+ * fetch stereo.
+ */
+export function albumNeedsPreparing(
+  album: Pick<AlbumDetail, 'ownedVersions' | 'versionId' | 'canAcquireFormats'> | undefined,
+  viewer?: Viewer | null,
+): boolean {
+  if (!album?.canAcquireFormats || !canFetch(viewer)) return false
+  const owned = album.ownedVersions ?? []
+  if (album.versionId) {
+    const picked = owned.find(version => version.id === album.versionId)
+    return !picked || picked.trackCount === 0 || picked.ownedTrackCount < picked.trackCount
+  }
+  return owned.length > 0 && owned.every(version => version.quality.tier === 'dolby_atmos')
+}

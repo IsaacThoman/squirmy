@@ -82,7 +82,7 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  * `collection`: the listener played the list as a whole (a header's or card's Play), not one of
  * its songs by name, so a first song that cannot be had is passed over. Shuffle always is.
  */
-export type PlayOptions = { shuffle?: boolean; collection?: boolean }
+export type PlayOptions = { shuffle?: boolean; collection?: boolean; prepare?: boolean }
 
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {
@@ -135,7 +135,7 @@ export type PlayerControls = {
    * Loads songs again from the server the next time they start (all of them, or one track's),
    * for when the copy they play from changed: the user picked another version. What plays now goes on.
    */
-  forgetPlayback: (trackId?: string) => void
+  forgetPlayback: (trackId?: string, options?: { reloadCurrent?: boolean; albumId?: string }) => void
   /**
    * Says something on the player's status line, under the song: a playback command that failed
    * (an album that did not load to play, a device that could not be moved to), or what one
