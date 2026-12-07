@@ -2,11 +2,11 @@ import { formatBytes, formatDuration, plural } from '@squirmy/client-core';
 import { queryKeys, type UploadAlbum, type UploadFile } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { BackHandler } from 'react-native';
+import { useRef, useState } from 'react';
 import { closeSheet } from '../closeSheet';
 import { isNotFound, loadFailure } from '../data/errors';
 import { showAlert } from '../dialog';
+import { SystemBack } from '../systemBack';
 import { IconButton, ListItem } from '../material';
 import { useSignedInApi } from './AccountProvider';
 import { ActionItem, SectionLoading, SettingsPage, SettingsSection } from './SettingsList';
@@ -53,17 +53,6 @@ export function UploadsScreen() {
     },
   });
 
-  // System Back closes the open album first, as the bar's Back does.
-  useEffect(() => {
-    if (!selected) return;
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSelected(null);
-      setNote(null);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [selected]);
-
   const open = (album: UploadAlbum | null) => {
     setSelected(album);
     setNote(null);
@@ -89,6 +78,8 @@ export function UploadsScreen() {
     const gone = isNotFound(files.error) || files.data?.items.length === 0;
     const failed = !gone && (files.isError || files.fetchStatus === 'paused');
     return <SettingsPage key={selected.album.id} title={selected.album.title} onBack={() => open(null)}>
+      {/* System Back closes the open album first, as the bar's Back does. */}
+      <SystemBack enabled onBack={() => open(null)} />
       {status}
       {gone ? <SettingsSection footer="No uploaded files remain for this album." />
         : failed ? <LoadError error={files.error} retry={() => void files.refetch()} />
