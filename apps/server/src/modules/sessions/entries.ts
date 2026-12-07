@@ -9,6 +9,7 @@ import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { pickedTiersFor, tierOf } from '../catalog/versions.js'
 import { getUserSettings } from '../userdata/settings.js'
+import type { FormatHint } from './store.js'
 
 /**
  * Queue entries the server can trust. Clients send track ids with durations and states;
@@ -108,30 +109,39 @@ export async function isRequester(userId: string): Promise<boolean> {
 }
 
 /**
- * For tracks that already have some file on the server (`availability === 'server'`),
- * decides which `(trackId, albumId)` pairs should still enter `preparing` to try fetching
- * the user's selected format (or stereo when only Dolby Atmos is held under the stereo default).
- * Returns keys `${trackId}:${albumId ?? ''}`.
+ * Checks every entry's format requirement against the user's picks and stereo default.
+ * - `needing`: `${trackId}:${albumId ?? ''}` keys for already-owned (`availability === 'server'`)
+ *   entries that still need to enter `preparing` to fetch the selected tier or a stereo copy.
+ * - `hints`: per-entry target format (`tier` or `requireStereo`) for `requestRecording`,
+ *   covering both `on_demand` entries with an explicit pick and `needing` entries.
  */
 export async function entriesNeedingFormat(
   userId: string,
   entries: readonly { trackId: string; albumId: string | null }[],
   tracks: ReadonlyMap<string, TrackInfo>,
   fetchable: boolean,
-): Promise<Set<string>> {
+): Promise<{ needing: Set<string>; hints: Map<string, FormatHint> }> {
   const needing = new Set<string>()
-  if (!fetchable || entries.length === 0) return needing
-  const ownedPairs = entries.filter(({ trackId }) => tracks.get(trackId)?.availability === 'server')
-  if (ownedPairs.length === 0) return needing
-  const picks = await pickedTiersFor(userId, ownedPairs.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
+  const hints = new Map<string, FormatHint>()
+  if (!fetchable || entries.length === 0) return { needing, hints }
+  const relevant = entries.filter(({ trackId }) => {
+    const availability = tracks.get(trackId)?.availability
+    return availability === 'server' || availability === 'on_demand'
+  })
+  if (relevant.length === 0) return { needing, hints }
+  const picks = await pickedTiersFor(userId, relevant.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
 
   const missingTier: { key: string; recordingId: string; tier: AudioTier }[] = []
   const atmosOnly: { key: string; recordingId: string }[] = []
-  for (const { trackId, albumId } of ownedPairs) {
+  for (const { trackId, albumId } of relevant) {
     const track = tracks.get(trackId)
     if (!track) continue
     const key = `${trackId}:${albumId ?? ''}`
     const picked = picks.get(key)
+    if (track.availability === 'on_demand') {
+      if (picked) hints.set(key, { tier: picked })
+      continue
+    }
     if (picked) {
       if (!track.tiers.has(picked)) missingTier.push({ key, recordingId: trackId, tier: picked })
     } else if (!track.hasStereo && track.tiers.has('dolby_atmos')) {
@@ -142,7 +152,10 @@ export async function entriesNeedingFormat(
   if (missingTier.length > 0) {
     const acquirable = await acquirableRecordingTiers(missingTier)
     for (const item of missingTier) {
-      if (acquirable.has(`${item.recordingId}:${item.tier}`)) needing.add(item.key)
+      if (acquirable.has(`${item.recordingId}:${item.tier}`)) {
+        needing.add(item.key)
+        hints.set(item.key, { tier: item.tier })
+      }
     }
   }
   if (atmosOnly.length > 0) {
@@ -150,11 +163,14 @@ export async function entriesNeedingFormat(
     if (settings?.dolbyAtmos !== 'auto') {
       const covered = await onDemandRecordings(atmosOnly.map(item => item.recordingId))
       for (const item of atmosOnly) {
-        if (covered.has(item.recordingId)) needing.add(item.key)
+        if (covered.has(item.recordingId)) {
+          needing.add(item.key)
+          hints.set(item.key, { requireStereo: true })
+        }
       }
     }
   }
-  return needing
+  return { needing, hints }
 }
 
 /**
@@ -172,7 +188,7 @@ export async function trustSeeds(
   userId: string,
   seeds: readonly QueueSeed[],
   options: { keepBlocked?: boolean } = {},
-): Promise<{ seeds: QueueSeed[]; indexes: number[] }> {
+): Promise<{ seeds: QueueSeed[]; indexes: number[]; formatHints: Map<string, FormatHint> }> {
   const albumIds = seeds.flatMap(seed => (seed.albumId ? [seed.albumId] : []))
   const [tracks, albumMap, allowsExplicit] = await Promise.all([
     lookupTracks(seeds.map(seed => seed.trackId)),
@@ -206,7 +222,7 @@ export async function trustSeeds(
       index,
     })
   }
-  const needingFormat = await entriesNeedingFormat(
+  const { needing: needingFormat, hints: formatHints } = await entriesNeedingFormat(
     userId,
     kept.map(({ track, albumId }) => ({ trackId: track.id, albumId })),
     allTracks,
@@ -225,7 +241,7 @@ export async function trustSeeds(
     })
     indexes.push(index)
   }
-  return { seeds: trusted, indexes }
+  return { seeds: trusted, indexes, formatHints }
 }
 
 /** The known clean versions of explicit recordings, best first, with their availability. */
