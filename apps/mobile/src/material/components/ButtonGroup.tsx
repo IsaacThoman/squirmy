@@ -1,0 +1,137 @@
+import { Children, useEffect, type ReactNode } from 'react';
+import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { Icon } from '../../ui';
+import { haptics } from '../haptics';
+import { useM3Colors } from '../MaterialTheme';
+import { withAlpha } from '../scheme';
+import { buttonSizes, motion, state, type ButtonSize } from '../tokens';
+import { Text } from './Text';
+
+/**
+ * A standard button group: buttons (`Button`, `IconButton`) in a row 12 dp apart, for related
+ * actions such as a page's Play, Shuffle and Download. Each keeps its own shape morph.
+ * (Compose also widens a pressed button by 15% at its neighbours' expense; that changes
+ * layout every frame, so it is left out here.)
+ */
+export function ButtonGroup({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  return <View style={[styles.group, style]}>{Children.toArray(children)}</View>;
+}
+
+export type GroupOption<K extends string> = { key: K; label?: string; icon?: string; accessibilityLabel?: string; disabled?: boolean };
+
+type Position = 'only' | 'first' | 'middle' | 'last';
+
+function Segment<K extends string>({ option, position, selected, size, look, onPress }: {
+  option: GroupOption<K>; position: Position; selected: boolean; size: ButtonSize; look: 'connected' | 'segmented'; onPress: () => void;
+}) {
+  const colors = useM3Colors();
+  const spec = buttonSizes[size];
+  const full = spec.height / 2;
+  // Connected groups: outer corners full, inner 8 (4 while pressed, full when selected). Segmented buttons are one pill.
+  const inner = look === 'segmented' ? 0 : 8;
+  const innerPressed = look === 'segmented' ? 0 : 4;
+  const innerSelected = look === 'segmented' ? 0 : full;
+  const start = useSharedValue(position === 'first' || position === 'only' ? full : selected ? innerSelected : inner);
+  const end = useSharedValue(position === 'last' || position === 'only' ? full : selected ? innerSelected : inner);
+  const restStart = position === 'first' || position === 'only' ? full : selected ? innerSelected : inner;
+  const restEnd = position === 'last' || position === 'only' ? full : selected ? innerSelected : inner;
+  useEffect(() => {
+    start.value = withSpring(restStart, motion.spatial.fast);
+    end.value = withSpring(restEnd, motion.spatial.fast);
+  }, [end, restEnd, restStart, start]);
+  const corners = useAnimatedStyle(() => ({
+    borderTopLeftRadius: start.value, borderBottomLeftRadius: start.value,
+    borderTopRightRadius: end.value, borderBottomRightRadius: end.value,
+  }));
+  const disabled = option.disabled ?? false;
+  const container = look === 'segmented'
+    ? (selected ? colors.secondaryContainer : undefined)
+    : (selected ? colors.primary : colors.surfaceContainer);
+  const content0 = look === 'segmented'
+    ? (selected ? colors.onSecondaryContainer : colors.onSurface)
+    : (selected ? colors.onPrimary : colors.onSurfaceVariant);
+  const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : content0;
+  const icon = look === 'segmented' && selected ? 'checkmark' : option.icon;
+  return <Animated.View style={[
+    styles.segment,
+    look === 'segmented' && { borderColor: colors.outline, borderWidth: 1, marginLeft: position === 'first' || position === 'only' ? 0 : -1 },
+    { backgroundColor: container, minHeight: spec.height },
+    corners,
+  ]}>
+    <Pressable
+      disabled={disabled}
+      onPressIn={() => {
+        if (look === 'connected' && position !== 'first' && position !== 'only') start.value = withSpring(innerPressed, motion.effects.default);
+        if (look === 'connected' && position !== 'last' && position !== 'only') end.value = withSpring(innerPressed, motion.effects.default);
+      }}
+      onPressOut={() => {
+        start.value = withSpring(restStart, motion.effects.default);
+        end.value = withSpring(restEnd, motion.effects.default);
+      }}
+      onPress={onPress}
+      android_ripple={{ color: withAlpha(content0, state.pressed * 1.6), foreground: true }}
+      accessibilityRole={look === 'segmented' ? 'radio' : 'button'}
+      accessibilityLabel={option.accessibilityLabel ?? option.label}
+      accessibilityState={{ selected, checked: selected, disabled }}
+      style={[styles.segmentContent, { paddingHorizontal: look === 'segmented' ? 12 : spec.padding, gap: spec.gap }]}>
+      {icon ? <Icon name={icon} size={look === 'segmented' ? 18 : spec.icon} color={content} filled={selected} /> : null}
+      {option.label ? <Text variant={spec.label} color={content} numberOfLines={1}>{option.label}</Text> : null}
+    </Pressable>
+  </Animated.View>;
+}
+
+function position(index: number, count: number): Position {
+  if (count === 1) return 'only';
+  if (index === 0) return 'first';
+  return index === count - 1 ? 'last' : 'middle';
+}
+
+type ChoiceProps<K extends string> = {
+  options: readonly GroupOption<K>[];
+  size?: ButtonSize;
+  style?: StyleProp<ViewStyle>;
+  /** Stretch the options to share the group's width equally. */
+  fill?: boolean;
+  accessibilityLabel?: string;
+} & ({ multiple?: false; value: K | null; onChange: (value: K) => void } | { multiple: true; value: readonly K[]; onChange: (value: K[]) => void });
+
+function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' | 'segmented' }) {
+  const { options, size = 's', style, fill = false, look, accessibilityLabel } = props;
+  const isSelected = (key: K) => props.multiple ? props.value.includes(key) : props.value === key;
+  const press = (key: K) => {
+    haptics.segmentTick();
+    if (props.multiple) props.onChange(isSelected(key) ? props.value.filter(item => item !== key) : [...props.value, key]);
+    else props.onChange(key);
+  };
+  return <View accessibilityRole={props.multiple ? undefined : 'radiogroup'} accessibilityLabel={accessibilityLabel}
+    style={[look === 'connected' ? styles.connected : styles.segmented, style]}>
+    {options.map((option, index) => <View key={option.key} style={fill ? styles.fillItem : undefined}>
+      <Segment option={option} position={position(index, options.length)} selected={isSelected(option.key)}
+        size={size} look={look} onPress={() => press(option.key)} />
+    </View>)}
+  </View>;
+}
+
+/**
+ * Expressive's connected button group: a single or multiple choice of a few options (a view's
+ * Songs, Albums and Artists; Shuffle and Repeat), 2 dp apart. The selected option fills and its
+ * inner corners round off on a bouncy spring. Prefer it to `SegmentedButtons`.
+ */
+export function ConnectedButtonGroup<K extends string>(props: ChoiceProps<K>) {
+  return <Choices {...props} look="connected" />;
+}
+
+/** The classic outlined segmented buttons (a checkmark on the selected one), for settings-style choices. */
+export function SegmentedButtons<K extends string>(props: ChoiceProps<K>) {
+  return <Choices {...props} look="segmented" size="s" />;
+}
+
+const styles = StyleSheet.create({
+  group: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  connected: { flexDirection: 'row', alignItems: 'stretch', gap: 2 },
+  segmented: { flexDirection: 'row', alignItems: 'stretch' },
+  fillItem: { flex: 1 },
+  segment: { overflow: 'hidden', justifyContent: 'center' },
+  segmentContent: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+});

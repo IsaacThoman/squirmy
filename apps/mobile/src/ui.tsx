@@ -2,20 +2,21 @@ import type { Artwork } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { SymbolView, type AndroidSymbol } from 'expo-symbols';
 import { useState, type ComponentProps } from 'react';
-import { StyleSheet, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import { Symbol } from './material/Symbol';
 import { useArtworkImage } from './data/artwork';
 import { radii, useColors } from './theme';
 
 type AppleSymbol = Extract<ComponentProps<typeof SymbolView>['name'], string>;
 
 const material: Record<string, AndroidSymbol> = {
-  'arrow.down': 'arrow_downward', 'arrow.up.arrow.down': 'swap_vert',
+  'arrow.down': 'arrow_downward', 'arrow.left': 'arrow_back', 'arrow.up.arrow.down': 'swap_vert',
   'checkmark': 'check', 'checkmark.circle.fill': 'check_circle', 'chevron.down': 'expand_more',
   'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right',
   'chevron.up.chevron.down': 'unfold_more', 'clock.arrow.circlepath': 'history',
   'ellipsis': 'more_horiz', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
-  'backward.end.fill': 'skip_previous', 'heart': 'favorite_border', 'heart.fill': 'favorite',
+  'backward.end.fill': 'skip_previous', 'heart': 'favorite', 'heart.fill': 'favorite',
   'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac',
   'laptopcomputer': 'laptop_mac', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
@@ -27,8 +28,8 @@ const material: Record<string, AndroidSymbol> = {
   'square.grid.2x2': 'grid_view', 'person.crop.circle': 'account_circle', 'person.crop.circle.fill': 'account_circle',
   'person.crop.circle.badge.plus': 'person_add', 'server.rack': 'dns', 'arrow.left.arrow.right': 'swap_horiz',
   'rectangle.portrait.and.arrow.right': 'logout', 'safari': 'open_in_browser', 'ticket': 'confirmation_number', 'music.note.list': 'library_music', 'music.note.house': 'home',
-  'heart.slash': 'heart_broken', 'dot.radiowaves.left.and.right': 'radio', 'star': 'star_border', 'star.fill': 'star', 'star.slash': 'star_border',
-  'square.stack': 'album', 'music.mic': 'mic', 'minus.circle': 'remove_circle_outline', 'gearshape': 'settings',
+  'heart.slash': 'heart_broken', 'dot.radiowaves.left.and.right': 'radio', 'star': 'star', 'star.fill': 'star', 'star.slash': 'star_half',
+  'square.stack': 'album', 'music.mic': 'mic', 'minus.circle': 'remove_circle', 'gearshape': 'settings',
   'wifi': 'wifi', 'wifi.exclamationmark': 'wifi_off', 'antenna.radiowaves.left.and.right': 'signal_cellular_alt',
   'arrow.down.circle': 'download', 'arrow.down.circle.fill': 'download_done', 'arrow.down.circle.dotted': 'downloading',
   'wifi.slash': 'wifi_off', 'exclamationmark.circle': 'error', 'exclamationmark.circle.fill': 'error', 'arrow.clockwise': 'refresh', 'xmark.circle': 'cancel',
@@ -43,31 +44,35 @@ const material: Record<string, AndroidSymbol> = {
   'hearingdevice.ear': 'hearing', 'ear': 'hearing', 'tv': 'tv', 'display': 'desktop_mac', 'desktopcomputer': 'desktop_mac', 'airplayaudio': 'cast_connected',
   'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
-  'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle_outline',
+  'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle',
   'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
-  'exclamationmark.triangle': 'warning_amber', 'eye': 'visibility', 'folder': 'folder',
+  'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'folder': 'folder',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
-  'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info_outline',
+  'hifispeaker': 'speaker', 'house.fill': 'home', 'info.circle': 'info',
   'moon.zzz': 'bedtime', 'moon.zzz.fill': 'bedtime', 'music.note.house.fill': 'home',
   'music.note.square.stack.fill': 'library_music', 'nosign': 'block', 'pause.circle': 'pause_circle',
   'pencil': 'edit', 'person.2': 'group', 'person.2.fill': 'group',
   'person.crop.circle.badge.minus': 'group_remove', 'personalhotspot.slash': 'portable_wifi_off',
   'pin': 'push_pin', 'pin.fill': 'push_pin', 'pin.slash': 'wrong_location',
-  'play.circle': 'play_circle_outline', 'play.circle.fill': 'play_circle',
+  'play.circle': 'play_circle', 'play.circle.fill': 'play_circle',
   'plus.square.on.square': 'add_to_photos', 'slider.horizontal.3': 'tune', 'slider.vertical.3': 'equalizer',
   'sparkles': 'auto_awesome', 'speaker.minus.fill': 'volume_down', 'speaker.plus.fill': 'volume_up',
   'square.stack.fill': 'album', 'stop.circle': 'stop_circle', 'wand.and.stars': 'auto_awesome',
   'waveform.path': 'graphic_eq',
 };
 
-export function Icon({ name, size = 22, color, style }: {
+export function Icon({ name, size = 22, color, style, filled }: {
   name: string;
   size?: number;
   color?: ColorValue;
   style?: StyleProp<ViewStyle>;
+  /** Android: the filled Material Symbol (a selected tab or toggle). Defaults to whether the SF name is a `.fill` one; iOS draws the SF name as given. */
+  filled?: boolean;
 }) {
   const colors = useColors();
-  const alternate = material[name] ?? 'help_outline';
+  const alternate = material[name] ?? 'help';
+  // Android draws Material Symbols Rounded from the bundled font: an SF Symbol's `.fill` is the filled style.
+  if (Platform.OS === 'android') return <Symbol name={alternate} size={size} color={color ?? colors.text} filled={filled ?? /\.fill\b/.test(name)} style={style} />;
   return <SymbolView
     name={{ ios: name as AppleSymbol, android: alternate, web: alternate }}
     style={[{ width: size, height: size }, style]}

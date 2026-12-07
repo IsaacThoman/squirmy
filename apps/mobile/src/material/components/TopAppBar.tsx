@@ -1,0 +1,108 @@
+import type { ReactNode } from 'react';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { displayFontScale } from '../../fontScale';
+import { useM3Colors } from '../MaterialTheme';
+import { appBar, gutter } from '../tokens';
+import { IconButton } from './IconButton';
+import { Text } from './Text';
+
+/**
+ * The scroll position a top app bar follows, and the handler for the scroll view under it
+ * (`Animated.ScrollView`, `Animated.FlatList`, `FlashList` through `Animated.createAnimatedComponent`).
+ * Both run on the UI thread: scrolling re-renders nothing.
+ */
+export function useAppBarScroll() {
+  const scrollY = useSharedValue(0);
+  const onScroll = useAnimatedScrollHandler(event => {
+    scrollY.value = event.contentOffset.y;
+  });
+  return { scrollY, onScroll };
+}
+
+export type AppBarAction = { icon: string; accessibilityLabel: string; onPress: () => void; selected?: boolean };
+
+/**
+ * A top app bar, pinned under the status bar (it draws the status bar's inset itself; pages are
+ * edge to edge). `small` shows the title in the bar. `medium` and `large` are Expressive's
+ * flexible bars: their big title is `AppBarTitle`, the first thing in the scroll view, so it
+ * scrolls away with the content at no cost, and the bar's own small title fades in as it goes.
+ * The bar is transparent over the page at the top and turns `surfaceContainer` once content
+ * scrolls under it (M3's scrolled state), interpolated on the UI thread from `scrollY`.
+ */
+const noActions: readonly AppBarAction[] = [];
+
+export function TopAppBar({ title, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false }: {
+  title: string;
+  variant?: 'small' | 'medium' | 'large';
+  scrollY?: SharedValue<number>;
+  /** The leading button: Back (`arrow.left`, the default) or a close (`xmark`). */
+  navigation?: { icon?: string; accessibilityLabel: string; onPress: () => void };
+  actions?: readonly AppBarAction[];
+  /** Anything else at the end (an avatar button). */
+  trailing?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  /** Never fill, as over a cover's colours where the page draws its own edge. */
+  transparent?: boolean;
+}) {
+  const colors = useM3Colors();
+  const { top } = useSafeAreaInsets();
+  const collapseAt = variant === 'large' ? appBar.large - appBar.small : variant === 'medium' ? appBar.medium - appBar.small : 0;
+  const fill = useAnimatedStyle(() => {
+    const y = scrollY?.value ?? 0;
+    const scrolled = interpolate(y, [Math.max(0, collapseAt - 8), collapseAt + 8], [0, 1], 'clamp');
+    return { backgroundColor: transparent ? 'transparent' : interpolateColor(scrolled, [0, 1], [`${colors.surface.slice(0, 7)}00`, colors.surfaceContainer]) };
+  });
+  const smallTitle = useAnimatedStyle(() => {
+    if (variant === 'small') return { opacity: 1 };
+    const y = scrollY?.value ?? 0;
+    // Material's collapsed title comes in late and quickly (its TopTitleAlphaEasing).
+    return { opacity: interpolate(y, [collapseAt * 0.6, collapseAt], [0, 1], 'clamp') };
+  });
+  return <Animated.View style={[styles.bar, { paddingTop: top, height: top + appBar.small }, fill, style]}>
+    {navigation
+      ? <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress} color={colors.onSurface} />
+      : <View style={styles.inset} />}
+    <Animated.View style={[styles.titleSlot, smallTitle]}>
+      <Text variant="titleLarge" numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
+        accessibilityElementsHidden={variant !== 'small'} importantForAccessibility={variant === 'small' ? 'auto' : 'no-hide-descendants'}>{title}</Text>
+    </Animated.View>
+    <View style={styles.actions}>
+      {actions.map(action => <IconButton key={action.icon} icon={action.icon} accessibilityLabel={action.accessibilityLabel}
+        onPress={action.onPress} selected={action.selected} />)}
+      {trailing}
+    </View>
+  </Animated.View>;
+}
+
+/**
+ * The expanded title of a `medium` or `large` top app bar, placed first in the scroll view
+ * (its top padding leaves room for the bar). `large` uses displaySmall, `medium` headlineMedium;
+ * a subtitle goes under it.
+ */
+export function AppBarTitle({ title, subtitle, variant = 'large', style }: {
+  title: string;
+  subtitle?: string;
+  variant?: 'medium' | 'large';
+  style?: StyleProp<ViewStyle>;
+}) {
+  const colors = useM3Colors();
+  const { top } = useSafeAreaInsets();
+  const expanded = variant === 'large'
+    ? (subtitle ? appBar.largeWithSubtitle : appBar.large)
+    : (subtitle ? appBar.mediumWithSubtitle : appBar.medium);
+  return <View style={[styles.expanded, { paddingTop: top + appBar.small, minHeight: top + expanded, paddingBottom: variant === 'large' ? 20 : 16 }, style]}>
+    <Text variant={variant === 'large' ? 'displaySmallEmphasized' : 'headlineMediumEmphasized'} accessibilityRole="header"
+      maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
+    {subtitle ? <Text variant={variant === 'large' ? 'titleMedium' : 'labelLarge'} color={colors.onSurfaceVariant} numberOfLines={2}>{subtitle}</Text> : null}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  bar: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: appBar.padding },
+  inset: { width: gutter - appBar.padding },
+  titleSlot: { flex: 1, paddingHorizontal: 4 },
+  actions: { flexDirection: 'row', alignItems: 'center' },
+  expanded: { paddingHorizontal: gutter, justifyContent: 'flex-end', gap: 4 },
+});

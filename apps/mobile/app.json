@@ -22,7 +22,31 @@
         }
       ],
       "expo-sqlite",
-      ["expo-secure-store", { "faceIDPermission": false }]
+      ["expo-secure-store", { "faceIDPermission": false }],
+      [
+        "expo-font",
+        {
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "GoogleSansFlex",
+                "path": "./assets/fonts/GoogleSansFlex.ttf",
+                "fontDefinitions": [{ "weight": 400 }, { "weight": 500 }, { "weight": 600 }, { "weight": 700 }]
+              },
+              {
+                "fontFamily": "MaterialSymbolsRounded",
+                "path": "./assets/fonts/MaterialSymbolsRounded.ttf",
+                "fontDefinitions": [{ "weight": 400, "axes": { "FILL": 0 } }]
+              },
+              {
+                "fontFamily": "MaterialSymbolsRoundedFilled",
+                "path": "./assets/fonts/MaterialSymbolsRounded.ttf",
+                "fontDefinitions": [{ "weight": 400, "axes": { "FILL": 1 } }]
+              }
+            ]
+          }
+        }
+      ]
     ],
     "ios": {
       "bundleIdentifier": "com.isaacthoman.squirmy",
@@ -36,7 +60,12 @@
     },
     "android": {
       "package": "com.isaacthoman.squirmy",
-      "adaptiveIcon": { "foregroundImage": "./assets/adaptive-icon.png", "backgroundColor": "#9d99d6" }
+      "predictiveBackGestureEnabled": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
+        "backgroundColor": "#9d99d6"
+      }
     }
   }
 }

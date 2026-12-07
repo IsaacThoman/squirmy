@@ -26,7 +26,7 @@ const nativeBottomTabsHeight = 105;
 const nativeAccessoryHeight = 64;
 /** Room left between a page's last row and the top of the mini-player. */
 const clearance = 16;
-/** The floating mini-player and the opaque tab bar of older systems and Android. */
+/** The floating mini-player and the opaque tab bar of older iOS systems. */
 const fallbackInset = 155;
 
 /**
@@ -36,6 +36,8 @@ const fallbackInset = 155;
 export function useTabChrome(): { contentInset: number } {
   const insets = useSafeAreaInsets();
   const windowInsets = useContext(TabWindowInsets) ?? initialWindowMetrics?.insets ?? insets;
+  // Android's navigation bar and docked mini-player sit under the pages rather than over them.
+  if (Platform.OS === 'android') return { contentInset: clearance };
   if (!usesNativeTabs()) return { contentInset: fallbackInset };
   // A wide iPad window has top tabs and only the mini-player at the bottom. When the
   // window narrows, the top safe area drops and the tabs move below the mini-player.
