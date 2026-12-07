@@ -309,6 +309,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
   }
 
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil, needsWindowSync else { return }
+    needsWindowSync = false
+    syncLayout(offsetFromHome: nil, homeBefore: nil)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     if collectionView.frame != bounds {
@@ -485,6 +492,21 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     if let store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
     // The data source has the list's own layout lay out what changed; the pinned layout lays out everything again.
     if !isListMode { layout.invalidateLayout() }
+    // Off-window tabs keep their diffable snapshot current in the background, and defer layout
+    // until UIKit re-attaches the view (`didMoveToWindow`), avoiding off-hierarchy layout work.
+    if window == nil {
+      needsWindowSync = true
+      fitHeight()
+      return
+    }
+    needsWindowSync = false
+    syncLayout(offsetFromHome: offsetFromHome, homeBefore: homeBefore)
+  }
+
+  /** Whether snapshot or item updates landed while off-window and need a layout/visible sync on return. */
+  private var needsWindowSync = false
+
+  private func syncLayout(offsetFromHome: CGFloat?, homeBefore: CGFloat?) {
     collectionView.layoutIfNeeded()
     // A section that gains or loses its second row gains or loses its reorder handles; headings
     // are supplementary views, which the data source does not reconfigure.
@@ -510,6 +532,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   /** Content for these rows and headings arrived or changed: redraw the ones on screen, and lay out again if one's height changed. */
   func itemsChanged(_ ids: [String]) {
+    if window == nil { needsWindowSync = true }
     if isListMode {
       listItemsChanged(ids)
       return
@@ -537,8 +560,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       let homeBefore = layout.homeY
       let offsetFromHome = placed ? homeBefore.map { collectionView.contentOffset.y - $0 } : nil
       layout.invalidateLayout()
-      collectionView.layoutIfNeeded()
-      if let offsetFromHome, let homeAfter = layout.homeY, homeAfter != homeBefore { setOffset(homeAfter + offsetFromHome) }
+      if window != nil {
+        collectionView.layoutIfNeeded()
+        if let offsetFromHome, let homeAfter = layout.homeY, homeAfter != homeBefore { setOffset(homeAfter + offsetFromHome) }
+      }
     }
     placeIfNeeded()
   }
