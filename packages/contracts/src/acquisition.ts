@@ -279,8 +279,10 @@ export const AcquisitionJob = z.object({
   id: Id,
   providerId: Id,
   providerName: z.string(),
-  /** Username of whoever asked; null once that user is deleted. */
+  /** Username of whoever asked; null once that user is deleted or when requested by a peer server. */
   requestedBy: z.string().nullable(),
+  /** Name of the peer Squirmy instance that triggered this fetch via passthrough, when applicable. */
+  requestedByPeer: z.string().nullable().optional(),
   trackId: Id.nullable(),
   albumId: Id.nullable(),
   title: z.string(),
@@ -455,3 +457,64 @@ export const UpdateAcquisitionPolicy = z.object({
   deliveryBaseUrl: z.string().url().nullable(),
 }).partial()
 export type UpdateAcquisitionPolicy = z.infer<typeof UpdateAcquisitionPolicy>
+
+// ---------------------------------------------------------------------------
+// Serving this server as an acquisition provider to other Squirmy instances
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings for exposing this server as a protocol v1 acquisition provider under
+ * `/api/v1/acquisition/provider`. Off by default.
+ */
+export const ProviderServerSettings = z.object({
+  /** Whether peer Squirmy instances may query and fetch music from this server. */
+  enabled: z.boolean().default(false),
+  /** Also serve cached files fetched by this server's own acquisition providers (`_Fetched/`). */
+  includeCachedFiles: z.boolean().default(true),
+  /** Forward missing track requests to this server's own enabled acquisition providers. */
+  passthroughEnabled: z.boolean().default(false),
+  /** Maximum seconds to wait for an upstream provider to deliver a passthrough track. */
+  passthroughTimeoutSeconds: z.number().int().min(10).max(600).default(60),
+  /** Maximum chained Squirmy hops allowed when forwarding passthrough requests. */
+  passthroughMaxHops: z.number().int().min(1).max(3).default(1),
+  /** Maximum concurrent acquire jobs accepted from downstream peers. */
+  maxConcurrent: z.number().int().min(1).max(32).default(4),
+  /** Allow delivering files to RFC1918 LAN / Docker private addresses. */
+  allowPrivateDelivery: z.boolean().default(false),
+  /** Base URL downstream instances configure as a provider, derived from PUBLIC_URL. Read only. */
+  providerUrl: z.string().nullable().default(null),
+})
+export type ProviderServerSettings = z.infer<typeof ProviderServerSettings>
+
+/** `PATCH /admin/acquisition/server`. Keys left out keep their value. */
+export const UpdateProviderServerSettings = z.object({
+  enabled: z.boolean(),
+  includeCachedFiles: z.boolean(),
+  passthroughEnabled: z.boolean(),
+  passthroughTimeoutSeconds: z.number().int().min(10).max(600),
+  passthroughMaxHops: z.number().int().min(1).max(3),
+  maxConcurrent: z.number().int().min(1).max(32),
+  allowPrivateDelivery: z.boolean(),
+}).partial()
+export type UpdateProviderServerSettings = z.infer<typeof UpdateProviderServerSettings>
+
+/** Named shared secret authorizing a peer Squirmy instance to use this server as a provider. */
+export const ProviderPeerKey = z.object({
+  id: Id,
+  name: z.string(),
+  createdAt: IsoDateTime,
+  lastUsedAt: IsoDateTime.nullable(),
+  /** Returned once, on creation. */
+  secret: z.string().optional(),
+})
+export type ProviderPeerKey = z.infer<typeof ProviderPeerKey>
+
+/** `GET /admin/acquisition/server/keys`: every peer key, with `nextCursor: null`. */
+export const ProviderPeerKeyList = page(ProviderPeerKey)
+export type ProviderPeerKeyList = z.infer<typeof ProviderPeerKeyList>
+
+/** `POST /admin/acquisition/server/keys`. */
+export const CreateProviderPeerKeyRequest = z.object({
+  name: z.string().trim().min(1).max(80),
+})
+export type CreateProviderPeerKeyRequest = z.infer<typeof CreateProviderPeerKeyRequest>

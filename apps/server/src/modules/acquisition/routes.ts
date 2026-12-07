@@ -8,7 +8,7 @@ import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, albums, recordings, users } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionPeerKeys, acquisitionProviders, albums, recordings, users } from '../../database/schema.js'
 import { requireAdmin, requireUser } from '../../lib/auth.js'
 import { hashToken } from '../../lib/crypto.js'
 import { AppError, badRequest, conflict, unauthorized } from '../../lib/errors.js'
@@ -24,6 +24,7 @@ import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
 import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
 import { requestedTier } from './tiers.js'
+import { providerServerRoutes } from './server-routes.js'
 
 const IdParams = z.object({ id: Id })
 const JobParams = z.object({ jobId: Id })
@@ -55,19 +56,22 @@ async function selectJobs(where: SQL | undefined, limit: number): Promise<Acquis
     job: acquisitionJobs,
     providerName: acquisitionProviders.name,
     requestedBy: users.username,
+    requestedByPeer: acquisitionPeerKeys.name,
     title: sql<string | null>`coalesce(${recordings.title} || ' — ' || ${recordings.artistCredit}, ${albums.title} || ' — ' || ${albums.artistCredit})`,
   }).from(acquisitionJobs)
     .innerJoin(acquisitionProviders, eq(acquisitionProviders.id, acquisitionJobs.providerId))
     .leftJoin(users, eq(users.id, acquisitionJobs.requestedBy))
+    .leftJoin(acquisitionPeerKeys, eq(acquisitionPeerKeys.id, acquisitionJobs.peerKeyId))
     .leftJoin(recordings, eq(recordings.id, acquisitionJobs.recordingId))
     .leftJoin(albums, eq(albums.id, acquisitionJobs.albumId))
     .where(where)
     .orderBy(desc(acquisitionJobs.id)).limit(limit)
-  return rows.map(({ job, providerName, requestedBy, title }) => ({
+  return rows.map(({ job, providerName, requestedBy, requestedByPeer, title }) => ({
     id: job.id,
     providerId: job.providerId,
     providerName,
     requestedBy,
+    requestedByPeer,
     trackId: job.recordingId,
     albumId: job.albumId,
     title: title ?? 'Unknown',
@@ -278,4 +282,6 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     }
     return { ok: true }
   })
+
+  await providerServerRoutes(app)
 }
