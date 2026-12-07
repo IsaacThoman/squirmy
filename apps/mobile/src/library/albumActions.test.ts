@@ -23,6 +23,8 @@ describe('albumActions', () => {
     expect(run.setSaved).toHaveBeenCalledWith(true);
     expect(run.goToArtist).toHaveBeenCalledWith(0);
     expect(run.share).toHaveBeenCalledOnce();
+    // Android's sheets lift these four into their quick row.
+    expect(actions.filter(action => action.quick).map(action => action.title)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue']);
   });
 
   it('removes a saved album, and says a refused change failed so choosing it tries again', () => {
