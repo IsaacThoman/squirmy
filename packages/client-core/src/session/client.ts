@@ -238,6 +238,11 @@ const CLOCK_STEP_MS = 1000
 const RETRY_MS = 3000
 /** How many of its own reports a device recognises when the server's state comes back anchored at one. */
 const REPORTS_KEPT = 4
+/**
+ * How long after this device's own command, or its hello, a later anchor of the same position is
+ * taken for the server hearing it late rather than for another device seeking there.
+ */
+const RETIME_WINDOW_MS = 30_000
 /** How long playback resolution may wait before stalling the session clock so other devices do not tick through silence. */
 const DESCRIBE_STALL_MS = 500
 /** Signed URLs are refreshed this long before they expire. */
@@ -420,6 +425,8 @@ export class SessionClient {
    * the engine said it was (`syncPosition`), and seeing that come back is no reason to seek.
    */
   private readonly reported: { entryId: string; positionMs: number; stalled: boolean; at: number }[] = []
+  /** When (`now()`) this device last sent a command or said hello: what the server may anchor late. */
+  private ownTimingAt = -Infinity
   /** Command id the next `trackEnded` of this entry will use, fixed in advance so the preload predicts its entry ids. */
   private endCommand: { entryId: string; commandId: string } | null = null
   private readonly descriptors = new Map<string, ResolvedPlayback>()
@@ -850,6 +857,7 @@ export class SessionClient {
     this.setDevices(reply.devices)
     this.detached = snapshot.scope.type === 'device'
     this.greeted = true
+    this.ownTimingAt = this.now()
     this.remoteSignal = reply.signal ?? null
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
@@ -1070,6 +1078,7 @@ export class SessionClient {
   }
 
   private enqueue(command: SessionCommand, commandId: string): void {
+    this.ownTimingAt = this.now()
     this.pending.push({ commandId, command, at: this.serverNow(), ackVersion: null, sentEpoch: null })
   }
 
@@ -1353,7 +1362,10 @@ export class SessionClient {
       // The same position, anchored later: the server heard this device's own seek or play (or
       // its return after the connection dropped) a while after the engine acted on it, and
       // anchors it on arrival. The engine is ahead of that anchor by the time it took, not off.
+      // Only shortly after such a command or hello: another device seeking to the same position
+      // (a restart while the clock is still anchored at 0) is a seek.
       const retimed = !forceSeek && !followsJam(session)
+        && this.now() - this.ownTimingAt <= RETIME_WINDOW_MS
         && previous.current?.id === current.id
         && previous.activeDeviceId === this.device.id
         && previous.playing && session.playing
