@@ -1,4 +1,4 @@
-import type { AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ServerSettings } from '@squirmy/contracts'
+import type { AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ProviderPeerKey, ProviderServerSettings, ServerSettings } from '@squirmy/contracts'
 import { ApiError } from '@squirmy/client-core'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -27,6 +27,24 @@ const emptyUsage = {
   lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
 }
 
+const defaultServerSettings: ProviderServerSettings = {
+  enabled: false,
+  includeCachedFiles: true,
+  passthroughEnabled: false,
+  passthroughTimeoutSeconds: 60,
+  passthroughMaxHops: 1,
+  maxConcurrent: 4,
+  allowPrivateDelivery: false,
+  providerUrl: 'https://squirmy.deathgrips.org/api/v1/acquisition/provider',
+}
+
+const samplePeerKey: ProviderPeerKey = {
+  id: id(11),
+  name: 'Preview deployments',
+  createdAt: '2026-11-20T10:00:00.000Z',
+  lastUsedAt: null,
+}
+
 function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]> = {}) {
   const props = {
     providers: [provider], policy, usage: emptyUsage, managedRoots: [managed], jobs: [job], jobStatus: null, onJobStatusChange: vi.fn(),
@@ -34,6 +52,11 @@ function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]
     onTest: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })),
     onClearCache: vi.fn(async () => ({ deletedFiles: 0, deletedBytes: 0, usage: emptyUsage })),
     onSavePolicy: vi.fn(async () => policy),
+    serverSettings: defaultServerSettings,
+    peerKeys: [] as ProviderPeerKey[],
+    onSaveServerSettings: vi.fn(async () => defaultServerSettings),
+    onCreatePeerKey: vi.fn(async ({ name }: { name: string }) => ({ ...samplePeerKey, name, secret: 'sqp_created-secret' })),
+    onDeletePeerKey: vi.fn(async () => ({ ok: true })),
     ...overrides,
   }
   renderWithApp(<ProvidersAdmin {...props} />)
@@ -98,6 +121,44 @@ describe('providers admin', () => {
     renderProviders()
     expect(screen.getByText('Nothing cached yet')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Clear cache…' })).not.toBeInTheDocument()
+  })
+
+  it('configures sharing this server as a provider, validates passthrough timeout, and manages peer keys', async () => {
+    const props = renderProviders({
+      serverSettings: { ...defaultServerSettings, enabled: true, passthroughEnabled: true },
+      peerKeys: [samplePeerKey],
+    })
+    expect(screen.getByLabelText('Provider address')).toHaveValue('https://squirmy.deathgrips.org/api/v1/acquisition/provider')
+
+    const timeout = screen.getByLabelText('Passthrough time limit')
+    await userEvent.clear(timeout)
+    await userEvent.type(timeout, '5{Enter}')
+    expect(timeout).toHaveAttribute('aria-invalid', 'true')
+    expect(props.onSaveServerSettings).not.toHaveBeenCalled()
+
+    await userEvent.clear(timeout)
+    await userEvent.type(timeout, '90{Enter}')
+    expect(props.onSaveServerSettings).toHaveBeenCalledWith({ passthroughTimeoutSeconds: 90 })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add peer key' }))
+    await userEvent.type(screen.getByLabelText('Name'), 'Staging')
+    await userEvent.click(screen.getByRole('button', { name: 'Create key' }))
+    expect(props.onCreatePeerKey).toHaveBeenCalledWith({ name: 'Staging' })
+    expect(await screen.findByLabelText('Peer secret')).toHaveValue('sqp_created-secret')
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+
+    const peerList = screen.getByRole('list', { name: 'Peer keys' })
+    await userEvent.click(within(peerList).getByRole('button', { name: 'Revoke' }))
+    const dialog = screen.getByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    expect(props.onDeletePeerKey).toHaveBeenCalledWith(samplePeerKey.id)
+  })
+
+  it('shows peer attribution on passthrough requests in the Requests list', () => {
+    renderProviders({
+      jobs: [{ ...job, requestedBy: null, requestedByPeer: 'Preview deployments' }],
+    })
+    expect(screen.getByText(/Peer: Preview deployments/)).toBeInTheDocument()
   })
 
   it('clears cached files with lossy vs everything and saved/pinned options', async () => {

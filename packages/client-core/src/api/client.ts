@@ -29,6 +29,11 @@ import {
   AcquisitionProviderList,
   AcquisitionUsage,
   AlbumAcquirableFormats,
+  type CreateProviderPeerKeyRequest,
+  ProviderPeerKey,
+  ProviderPeerKeyList,
+  ProviderServerSettings,
+  type UpdateProviderServerSettings,
   AlbumDetail,
   AlbumPage,
   AlbumSummary,
@@ -760,6 +765,12 @@ export function createApiClient(options: ApiClientOptions) {
       clearCache: (body: Input<typeof ClearAcquisitionCacheRequest> = {}) =>
         send('POST', '/admin/acquisition/cache/clear', ClearAcquisitionCacheResponse, body),
       jobs: (query: Partial<AcquisitionJobListQuery> = {}) => get('/admin/acquisition/jobs', AcquisitionJobList, query),
+      serverSettings: () => get('/admin/acquisition/server', ProviderServerSettings),
+      updateServerSettings: (body: UpdateProviderServerSettings) => send('PATCH', '/admin/acquisition/server', ProviderServerSettings, body),
+      peerKeys: () => get('/admin/acquisition/server/keys', ProviderPeerKeyList),
+      /** Creates a named peer key; the secret is returned once. */
+      createPeerKey: (body: CreateProviderPeerKeyRequest) => send('POST', '/admin/acquisition/server/keys', ProviderPeerKey, body),
+      deletePeerKey: (keyId: string) => send('DELETE', `/admin/acquisition/server/keys/${id(keyId)}`, Ok),
       /** Fetches a track the server lacks. Playing one does this by itself. */
       acquireTrack: (trackId: string, query: AcquireQuery = {}) => request('POST', `/tracks/${id(trackId)}/acquire`, { schema: AcquireResponse, query }),
       acquireAlbum: (albumId: string, query: Omit<AcquireQuery, 'albumId'> = {}) =>
