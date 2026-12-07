@@ -4,9 +4,9 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  AppBarTitle, BottomSheet, Button, ButtonGroup, Card, Chip, CircularProgress, ConnectedButtonGroup, ContentScheme, Dialog,
-  DropdownMenu, elevation, Fab, IconButton, LinearProgress, ListGroup, ListItem, LoadingIndicator, MenuAnchor, MenuSheet,
-  motion, NavigationBar, SearchBar, SectionHeader, SegmentedButtons, shape, Slider, Switch, Symbol, Text, TopAppBar, type,
+  AppBarTitle, BottomSheet, Button, ButtonGroup, Card, ChoiceDialog, Chip, CircularProgress, ConnectedButtonGroup, ContentScheme, Dialog,
+  DropdownMenu, elevation, Fab, IconButton, LinearProgress, ListGroup, ListItem, LoadingIndicator, MaterialShape, MenuAnchor, MenuSheet,
+  motion, NavigationBar, SearchBar, SectionHeader, SegmentedButtons, shape, Slider, Switch, Symbol, Text, TextField, TopAppBar, type,
   useAppBarScroll, useM3Colors, useM3Scheme, type M3Role, type TypeRole,
 } from '../material';
 import { Icon } from '../ui';
@@ -79,6 +79,8 @@ export function MaterialGallery() {
   const [slider, setSlider] = useState(0.4);
   const [query, setQuery] = useState('');
   const [dialog, setDialog] = useState(false);
+  const [choice, setChoice] = useState(false);
+  const [field, setField] = useState('');
   const [sheet, setSheet] = useState(false);
   const [menu, setMenu] = useState(false);
   const [dropdown, setDropdown] = useState(false);
@@ -111,6 +113,13 @@ export function MaterialGallery() {
             <Text variant="labelSmall" color={colors.onSurfaceVariant}>{name}</Text>
           </View>)}
         </View>
+        <Row>
+          <MaterialShape name="Cookie9Sided" size={72} color={colors.primaryContainer} />
+          <MaterialShape name="Clover4Leaf" size={72} color={colors.secondaryContainer} />
+          <MaterialShape name="SoftBurst" size={72} color={colors.tertiaryContainer}>
+            <Icon name="music.note" size={28} color={colors.onTertiaryContainer} />
+          </MaterialShape>
+        </Row>
       </Section>
 
       <Section title="Motion (tap)">
@@ -147,6 +156,11 @@ export function MaterialGallery() {
           <Button label="Text" variant="text" onPress={() => undefined} />
           <Button label="Elevated" variant="elevated" icon="plus" onPress={() => undefined} />
           <Button label="Disabled" disabled />
+        </Row>
+        <Row>
+          <Button label="Signing in…" busy onPress={() => undefined} />
+          <Button label="Delete" destructive onPress={() => undefined} />
+          <Button label="Remove" variant="text" destructive onPress={() => undefined} />
         </Row>
         <Row>
           <Button label="XS" size="xs" icon="play.fill" onPress={() => undefined} />
@@ -231,6 +245,13 @@ export function MaterialGallery() {
           trailing={<IconButton icon="person.crop.circle" accessibilityLabel="Account" />} />
       </Section>
 
+      <Section title="Text fields">
+        <TextField label="Username" value={field} onChangeText={setField} supportingText="Letters, numbers and dots" />
+        <TextField label="Password" value="" secureTextEntry error supportingText="That password isn’t right."
+          trailing={{ icon: 'eye', accessibilityLabel: 'Show password', onPress: () => undefined }} />
+        <TextField label="Search" variant="filled" leadingIcon="magnifyingglass" />
+      </Section>
+
       <Section title="Selection controls (Compose)">
         <Row><Switch value={switchOn} onValueChange={setSwitchOn} accessibilityLabel="Switch" /><Switch value={!switchOn} onValueChange={next => setSwitchOn(!next)} accessibilityLabel="Switch 2" /><Switch value disabled onValueChange={() => undefined} /></Row>
         <Slider value={slider} onValueChange={setSlider} accessibilityLabel="Volume" />
@@ -247,6 +268,7 @@ export function MaterialGallery() {
       <Section title="Overlays">
         <Row>
           <Button label="Dialog" variant="tonal" onPress={() => setDialog(true)} />
+          <Button label="Choice" variant="tonal" onPress={() => setChoice(true)} />
           <Button label="Sheet" variant="tonal" onPress={() => setSheet(true)} />
           <Button label="Menu sheet" variant="tonal" onPress={() => setMenu(true)} />
         </Row>
@@ -284,8 +306,10 @@ export function MaterialGallery() {
       actions={[{ icon: 'magnifyingglass', accessibilityLabel: 'Search', onPress: () => undefined }]} />
 
     <Dialog visible={dialog} title="Remove download?" text="Pale Fruit will no longer be kept on this phone."
-      confirm={{ label: 'Remove', onPress: () => setDialog(false) }} dismiss={{ label: 'Cancel', onPress: () => setDialog(false) }}
+      confirm={{ label: 'Remove', destructive: true, onPress: () => setDialog(false) }} dismiss={{ label: 'Cancel', onPress: () => setDialog(false) }}
       onDismiss={() => setDialog(false)} />
+    <ChoiceDialog visible={choice} title="Streaming quality" value={quality} onChange={setQuality} onDismiss={() => setChoice(false)}
+      options={[{ value: 'low', label: 'Low' }, { value: 'high', label: 'High', description: 'AAC 256 kbps' }, { value: 'lossless', label: 'Lossless' }]} />
     {sheet && <BottomSheet onDismiss={() => setSheet(false)}>
       <View style={styles.sheetBody}>
         <Text variant="titleLarge">Bottom sheet</Text>
