@@ -1,15 +1,19 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { displayFontScale } from '../fontScale';
 import { IconButton, LoadingIndicator, Text, gutter, useM3Colors } from '../material';
 
 /**
- * The smart playlist sheet's Material header on Android: close, the title, and the sheet's
- * one main action at the end (Save or Create), so it stays in reach while the rules scroll.
- * Android only: `SmartPlaylistSheet` requires it behind a platform check.
+ * The smart playlist editor's Material header on Android, the top app bar of a full-screen
+ * dialog: close, the title, and its one main action at the end (Save or Create), opaque so the
+ * rules scroll under it, and in reach whichever rule is on screen. Android only:
+ * `SmartPlaylistSheet` requires it behind a platform check.
  */
 export function SmartPlaylistHeader({ title, onClose, action }: { title: string; onClose: () => void; action?: ReactNode }) {
-  return <View style={styles.header}>
+  const colors = useM3Colors();
+  const { top } = useSafeAreaInsets();
+  return <View style={[styles.header, { paddingTop: top, minHeight: top + 64, backgroundColor: colors.surface }]}>
     <IconButton icon="xmark" accessibilityLabel="Close" onPress={onClose} />
     <Text variant="titleLarge" accessibilityRole="header" numberOfLines={2} maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>
     {action}
@@ -19,7 +23,7 @@ export function SmartPlaylistHeader({ title, onClose, action }: { title: string;
 /** The sheet while the playlist being edited loads, or why it could not. */
 export function SmartPlaylistPlaceholder({ title, error, onClose }: { title: string; error?: string; onClose: () => void }) {
   const colors = useM3Colors();
-  return <View style={styles.page}>
+  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
     <SmartPlaylistHeader title={title} onClose={onClose} />
     <View style={styles.body}>
       {error
@@ -31,7 +35,7 @@ export function SmartPlaylistPlaceholder({ title, error, onClose }: { title: str
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 16, paddingBottom: 8, paddingLeft: 4, paddingRight: gutter, minHeight: 72 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 4, paddingRight: gutter, zIndex: 1 },
   title: { flex: 1 },
   body: { flex: 1, alignItems: 'center', paddingTop: 48, paddingHorizontal: gutter * 1.5 },
   error: { textAlign: 'center' },
