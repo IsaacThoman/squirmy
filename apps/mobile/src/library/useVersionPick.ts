@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useSignedInApi } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
+import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { useStreamingCache } from '../streamingCache/context';
 
@@ -19,6 +20,7 @@ export function useVersionPick() {
   const { expectEcho } = useRealtime();
   const { forgetPlayback } = usePlaybackActions();
   const cache = useStreamingCache();
+  const downloads = useDownloadManager();
   return useCallback(async (type: VersionPickType, id: string, pick: string | VersionPickRequest | null) => {
     if (!api) throw new Error('Not signed in');
     const key = type === 'album' ? queryKeys.album(id) : queryKeys.track(id);
@@ -35,10 +37,11 @@ export function useVersionPick() {
     // A copy kept from streaming plays before the server is asked, and a song may already be
     // resolved or playing from the old file: reload it in place when it is ready.
     cache?.forget(songs);
+    downloads?.recheck(songs);
     forgetPlayback(type === 'album' ? undefined : id, { reloadCurrent: true, ...(type === 'album' ? { albumId: id } : {}) });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: key }),
       ...(type === 'album' ? [queryClient.invalidateQueries({ queryKey: queryKeys.albumFormats(id) })] : []),
     ]);
-  }, [api, cache, expectEcho, forgetPlayback, queryClient]);
+  }, [api, cache, downloads, expectEcho, forgetPlayback, queryClient]);
 }
