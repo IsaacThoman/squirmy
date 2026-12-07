@@ -1,14 +1,13 @@
-import { albumNote, releaseSubtitle } from '@squirmy/client-core';
+import { albumFormat, albumNote, releaseSubtitle } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useWantlistEnabled } from '../../account/AccountProvider';
 import { awaitsTrackList } from '../../data/albums';
 import { useLibraryActions, useLiked, useLikeFailure, useWanted, useWantFailure } from '../../data/library';
-import { useAlbum, useSimilarMix } from '../../data/queries';
+import { useAlbum, useSimilarMix, useUserSettings } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useBriefFailures } from '../../inlineFeedback';
-import { AcquireFormatsPicker } from '../../library/AcquireFormatsPicker';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
 import { wantFailure as wantFailureMessage } from '../../library/failures';
 import { heartButton } from '../../library/heart';
@@ -20,8 +19,8 @@ import { songCount } from '../../library/songCount';
 import { albumFooter, discHeading } from '../../library/pageText';
 import { reportQueued } from '../../library/queued';
 import { useOverdue } from '../../library/useOverdue';
+import { useAlbumFormats } from '../../library/useAcquireFormats';
 import { useVersionPick } from '../../library/useVersionPick';
-import { useAcquireFormats } from '../../library/useAcquireFormats';
 import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
 import { Artwork } from '../Artwork';
@@ -52,7 +51,11 @@ const similarLimit = 16;
 export function AlbumPage({ id }: { id: string }) {
   const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
-  const acquire = useAcquireFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const settings = useUserSettings();
+  const formats = useAlbumFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const pickVersion = useVersionPick();
+  const versionPicks = useStartGuard();
+  const versionFailures = useBriefFailures<true>();
   const actions = usePlaybackActions();
   const liked = useLiked('album', id, album.data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -70,9 +73,6 @@ export function AlbumPage({ id }: { id: string }) {
   const data = album.data;
   // Other versions and more by the lead artist come with the album (`AlbumDetail.versions`, `moreBy`).
   const otherVersions = useMemo(() => data?.versions.filter(other => other.id !== data.id) ?? [], [data]);
-  const pickVersion = useVersionPick();
-  const versionPicks = useStartGuard();
-  const versionFailures = useBriefFailures<true>();
   const [checking, setChecking] = useState(false);
   const lookingUp = !album.isPlaceholderData && awaitsTrackList(data);
   const overdue = useOverdue(lookingUp, id);
@@ -110,7 +110,6 @@ export function AlbumPage({ id }: { id: string }) {
     goToArtist: index => openPage('artist', data.artists[index]!.id),
   // Play, Shuffle and the heart have buttons of their own.
   }).slice(playable ? 2 : 0);
-  if (acquire.action) rows.push(acquire.action);
   const more = {
     actions: rowMenu(rows, playlists, addRow),
     onAction: (choice: string) => {
@@ -119,18 +118,25 @@ export function AlbumPage({ id }: { id: string }) {
       rows[Number(choice)]?.onPress();
     },
   };
-  // Which edition plays by default, as on the phone; only from the server's answer, and online.
+  // Which format plays by default, as on the phone; only from the server's answer, and online.
   const versionFailed = versionFailures.failures.has('version');
-  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, versionId => {
+  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, pick => {
     versionFailures.drop('version');
-    versionPicks.run('version', () => pickVersion('album', data.id, versionId).catch(() => versionFailures.fail('version', true)));
-  }, acquire.action);
+    versionPicks.run('version', () => pickVersion('album', data.id, pick).catch(() => versionFailures.fail('version', true)));
+  }, {
+    viewer,
+    formats: formats.data?.items,
+    formatsError: formats.isError,
+    onRetryFormats: () => { void formats.refetch(); },
+    preferAtmos: settings.data?.dolbyAtmos === 'auto',
+  });
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
-  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
+  const format = album.isPlaceholderData ? null : albumFormat(data);
+  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, format?.label, albumNote(data, viewer)].filter(Boolean).join(' · ');
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
   const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
 
-  const page = <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
+  return <Page backdrop={data.artwork ?? null} top={tv.pushedTop}>
     <View style={styles.top}>
       <Artwork artwork={data.artwork} size={coverSize} radius={20} focusEffect={false} style={styles.cover} />
       <View style={styles.side}>
@@ -152,7 +158,6 @@ export function AlbumPage({ id }: { id: string }) {
           {more.actions.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${data.title}`} menu={more} />}
         </View>
         {failure && <Text style={styles.failure}>{failure}</Text>}
-        {acquire.status && <Text style={styles.status}>{acquire.status}</Text>}
         <Tracks album={data} tracks={tracks} awaiting={awaiting && !overdue} overdue={overdue} offline={offline} checking={checking}
           onCheck={checkNow} onPlay={start => play(false, start)} />
         <AlbumFooter album={data} tracks={tracks} />
@@ -167,7 +172,6 @@ export function AlbumPage({ id }: { id: string }) {
     {similar.data && similarTracks.length > 0 && <SimilarSongs mix={similar.data} tracks={similarTracks}
       onSeeAll={() => openPage('songs', similarSongsId('album', data.id))} />}
   </Page>;
-  return <>{page}<AcquireFormatsPicker {...acquire.picker} /></>;
 }
 
 /** The mix opens on the album's own best-known song, which the page has just listed, so the shelf starts after it. */

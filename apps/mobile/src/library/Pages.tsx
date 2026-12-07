@@ -1,4 +1,4 @@
-import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, ArtistDetail, Artwork, HistoryItem, HomeSection, MixDetail, MixSeed, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
 import { albumFormat, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -17,7 +17,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -25,7 +25,6 @@ import {
   useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist,
 } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
-import { announce, useBriefFailures } from '../inlineFeedback';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
@@ -43,16 +42,16 @@ import {
   mixCollection, OfflineBadge, playlistCollection,
   QueryState, recentCollection, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './shared';
+import { announce, useBriefFailures } from '../inlineFeedback';
 import { albumPlaylistSheet, useCollectionActions } from './collectionActions';
+import { useStartGuard } from './pending';
+import { useAlbumFormats } from './useAcquireFormats';
+import { useVersionPick } from './useVersionPick';
+import { versionFailure, versionsButton } from './versions';
 import { albumActions, albumMixAvailable, playActions } from './albumActions';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
-import { useVersionPick } from './useVersionPick';
-import { AcquireFormatsPicker } from './AcquireFormatsPicker';
-import { useAcquireFormats } from './useAcquireFormats';
-import { versionFailure, versionsButton } from './versions';
 import { reportQueued } from './queued';
 import { uniqueTracks } from './loadAll';
-import { useStartGuard } from './pending';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import { scrollEdgeFade } from '../edgeFade';
 import { ScrollEdge } from '../ScrollEdge';
@@ -424,7 +423,13 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const wanted = useWanted(id, data?.wanted);
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
-  const acquire = useAcquireFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const settings = useUserSettings();
+  const formats = useAlbumFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const pickVersion = useVersionPick();
+  const versionPicks = useStartGuard();
+  // A pick the server refused says so on the Versions button and under the buttons for a few
+  // seconds, as a radio that didn't start does; the menu opens again to try again.
+  const versionFailures = useBriefFailures<true>();
   const download = useDownloadActions();
   const liked = useLiked('album', id, data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -441,11 +446,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   // After a minute of looking the page says the songs are late, and offers to check again.
   const overdue = useOverdue(lookingUp, id);
   const firstScreen = useFirstScreenRows();
-  const pickVersion = useVersionPick();
-  const versionPicks = useStartGuard();
-  // A pick the server refused says so on the Versions button and under the buttons for a few
-  // seconds, as a radio that didn't start does; the menu opens again to try again.
-  const versionFailures = useBriefFailures<true>();
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
@@ -529,22 +529,27 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
     share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
   });
-  if (acquire.action) menu.push(acquire.action);
-
-  // Which edition plays by default, for every song of the album. The page is read again with the
-  // pick, whose edition may list other songs; the songs already loaded to play are loaded again.
+  // Which format plays by default, for every song of the album. Picking one updates the album
+  // page and plays (and fetches on demand) tracks in that format.
   const versionFailed = versionFailures.failures.has('version');
-  const chooseVersion = (versionId: string | null) => {
+  const chooseVersion = (pick: VersionPickRequest | null) => {
     tapFeedback();
     versionFailures.drop('version');
-    versionPicks.run('version', () => pickVersion('album', data.id, versionId).catch(() => {
+    versionPicks.run('version', () => pickVersion('album', data.id, pick).catch(() => {
       versionFailures.fail('version', true);
       announce(versionFailure(data.title));
     }));
   };
-  // Only from the server's answer, never from a download kept offline: the versions are the server's.
+  // Only from the server's answer, never from a download kept offline: formats belong to the server.
   const versions = album.data && !album.isPlaceholderData && !offline
-    ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion, acquire.action) : false;
+    ? versionsButton(album.data, { busy: versionPicks.pending('version'), failed: versionFailed }, chooseVersion, {
+        viewer,
+        formats: formats.data?.items,
+        formatsError: formats.isError,
+        onRetryFormats: () => { void formats.refetch(); },
+        preferAtmos: settings.data?.dolbyAtmos === 'auto',
+      })
+    : false;
 
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
@@ -554,7 +559,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
   });
-  const page = <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
+  return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
     artist={data.artistCredit} artistLinks={artistLinks}
     // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
@@ -563,7 +568,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       format && { text: format.label, spoken: format.accessibilityLabel },
       note ? { text: note } : null,
       tracks.length > 0 && { text: songCount(tracks, data.durationMs) },
-      acquire.status ? { text: acquire.status } : null,
     ]}
     buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
@@ -601,7 +605,6 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
               action={offline ? undefined : { title: 'Check again', onPress: () => void checkNow(), busy: checking }} />}
     </View>}
   </DetailPage>;
-  return <>{page}<AcquireFormatsPicker {...acquire.picker} /></>;
 }
 
 /** Rows of a Similar songs column, and columns shown before See all. */
