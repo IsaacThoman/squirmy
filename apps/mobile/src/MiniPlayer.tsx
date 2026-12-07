@@ -10,7 +10,13 @@ import { grab, miniCoverSize, present, settle, travel, usePlayerTransition } fro
 
 export { MiniPlayerContent };
 
-export function MiniPlayer({ compact = false, native = false }: Pick<MiniPlayerContentProps, 'compact' | 'native'>) {
+/**
+ * `docked` is Android's mini-player, a card docked on the navigation bar (`dockedMiniPlayer`): its
+ * cover size, inset and corner radius are its own, so Now Playing grows from exactly what is drawn.
+ */
+export function MiniPlayer({ compact = false, native = false, docked }: Pick<MiniPlayerContentProps, 'compact' | 'native'> & {
+  docked?: { coverSize: number; coverInset: number; radius: number };
+}) {
   const router = useRouter();
   const { motion, registerBubble } = usePlayerTransition();
   const bubble = useAnimatedRef<View>();
@@ -19,14 +25,15 @@ export function MiniPlayer({ compact = false, native = false }: Pick<MiniPlayerC
   const pullStart = useSharedValue(0);
   const startLead = useSharedValue(0);
   const startFollow = useSharedValue(0);
-  const coverSize = miniCoverSize(compact, native);
-  const coverInset = compact ? 10 : 12;
+  const coverSize = docked?.coverSize ?? miniCoverSize(compact, native);
+  const coverInset = docked?.coverInset ?? (compact ? 10 : 12);
+  const radius = docked?.radius;
 
   const locate = () => {
     'worklet';
     const frame = measure(bubble);
     if (!frame || frame.width <= 0 || frame.height <= 0) return null;
-    return { x: frame.pageX, y: frame.pageY, width: frame.width, height: frame.height, coverSize, coverInset, compact };
+    return { x: frame.pageX, y: frame.pageY, width: frame.width, height: frame.height, coverSize, coverInset, compact, radius };
   };
 
   const expand = () => {

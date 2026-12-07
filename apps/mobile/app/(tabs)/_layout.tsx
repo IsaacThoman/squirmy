@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { Tabs } from 'expo-router';
 import { NativeTabs } from 'expo-router/native-tabs';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MiniPlayer } from '../../src/MiniPlayer';
 import { miniPlayerMaxWidth, TabWindowInsets, usesNativeTabs } from '../../src/tabChrome';
@@ -14,6 +14,11 @@ const tabs = [
   { route: '(search)', label: 'Search', icon: 'magnifyingglass' },
 ] as const;
 
+// Android's Material tabs, loaded only there.
+const MaterialTabs: typeof import('../../src/material/shell/MaterialTabs').MaterialTabs | null = Platform.OS === 'android'
+  ? require('../../src/material/shell/MaterialTabs').MaterialTabs
+  : null;
+
 function Accessory() {
   return <MiniPlayer native compact={NativeTabs.BottomAccessory.usePlacement() === 'inline'} />;
 }
@@ -21,6 +26,7 @@ function Accessory() {
 export default function TabLayout() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  if (MaterialTabs) return <MaterialTabs tabs={tabs} />;
   if (!usesNativeTabs()) return <FallbackTabs />;
 
   return (
