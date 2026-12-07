@@ -43,9 +43,21 @@ Albums, artists, playlists, Liked Songs and the other song pages share one Andro
 - A playlist being reordered draws every row with a remove button and a drag handle (`ReorderRows.tsx`); a held row follows the finger on the UI thread and scrolls the list near its edges.
 - Track options, credits, track info, add to playlist and name playlist are Compose bottom sheets (`TrackSheets.tsx`), routed as transparent modals so they open above Now Playing too.
 
-The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through. Predictive back is on (`android.predictiveBackGestureEnabled`).
+The tab shell (`src/material/shell/MaterialTabs.tsx`) is expo-router's tabs with the navigation bar and a docked mini-player card above it; Now Playing grows out of the card. Tab switches fade through; pushes and pops use the shared axis X (the page slides 30 dp and cross-fades over 400 ms on the emphasized curve).
 
 Home, Library and Search share their chrome from `src/library/MaterialTab.tsx`: a large flexible app bar that is clear at the top and fills with `surfaceContainer` once the page scrolls under it, the page title in the list's header, filter chip rows (`FilterChips`, with titled groups such as Search's "Words in songs"), the extended FAB that shrinks while scrolling down, and Search's search view, which grows from the search bar to the full width with a back arrow, recent searches and the scope chips.
+
+## Back
+
+Predictive back is on (`android.predictiveBackGestureEnabled`), and back closes the topmost thing first:
+
+1. Compose sheets, dialogs and menus are their own windows and take back before the app.
+2. Overlays inside a page take it next. Now Playing shrinks with the finger through `PredictiveBack`; its queue and lyrics (back returns to the player), Search's search view and an album in Your uploads use `SystemBack` (`src/systemBack.tsx`).
+3. A pushed stack screen follows the finger: it shrinks to 90 %, moves to the edge with rounded corners over the page below, and pops on release or settles back on cancel. A form sheet such as the account sheet shrinks with the gesture. This lives in the `react-native-screens` patch (`ScreenStackPredictiveBack.kt`), because version 4 has no predictive back on Android.
+4. Library and Search go back to Home.
+5. At Home's root `AppBackPolicy` turns React Native's own back callback off, so Android shows its back-to-home preview and leaves the app.
+
+The account sheet replaces itself with Settings, Downloads or Your uploads rather than pushing them, so back from those pages reveals the app, not the sheet.
 
 ## Now Playing
 
