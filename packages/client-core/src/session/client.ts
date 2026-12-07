@@ -236,6 +236,8 @@ const CLOCK_SAMPLES = 5
  */
 const CLOCK_STEP_MS = 1000
 const RETRY_MS = 3000
+/** How many of its own reports a device recognises when the server's state comes back anchored at one. */
+const REPORTS_KEPT = 4
 /** How long playback resolution may wait before stalling the session clock so other devices do not tick through silence. */
 const DESCRIBE_STALL_MS = 500
 /** Signed URLs are refreshed this long before they expire. */
@@ -413,6 +415,11 @@ export class SessionClient {
   private engineState: EngineState = 'idle'
   private gain: number | null = null
   private lastReport: string | null = null
+  /**
+   * Positions this device last reported, the newest last. The server anchors the session where
+   * the engine said it was (`syncPosition`), and seeing that come back is no reason to seek.
+   */
+  private readonly reported: { entryId: string; positionMs: number; stalled: boolean; at: number }[] = []
   /** Command id the next `trackEnded` of this entry will use, fixed in advance so the preload predicts its entry ids. */
   private endCommand: { entryId: string; commandId: string } | null = null
   private readonly descriptors = new Map<string, ResolvedPlayback>()
@@ -1336,8 +1343,23 @@ export class SessionClient {
         && previous.playing && session.playing
         && !previous.stalled && !session.stalled
         && Math.abs(expected - positionAt(previous, now)) <= this.driftThresholdMs
+      // The server anchored the clock where this device's engine said it was. The engine was
+      // there and has played on since, at its own speed: it is the clock, not off it. Seeking it
+      // to the anchor would seek it to a moment that report was already late for (a busy
+      // JavaScript thread hears the engine late), its buffering would be reported, come back
+      // and be sought to in turn, and playback would jump back and forth for as long as it lasts.
+      const echo = !forceSeek && !followsJam(session) && previous.current?.id === current.id
+        && previous.playing === session.playing && this.isEcho(session)
+      // The same position, anchored later: the server heard this device's own seek or play (or
+      // its return after the connection dropped) a while after the engine acted on it, and
+      // anchors it on arrival. The engine is ahead of that anchor by the time it took, not off.
+      const retimed = !forceSeek && !followsJam(session)
+        && previous.current?.id === current.id
+        && previous.activeDeviceId === this.device.id
+        && previous.playing && session.playing
+        && session.positionMs === previous.positionMs && session.anchorAt > previous.anchorAt
       // While the clock settles, only a seek someone asked for moves the engine.
-      if (forceSeek || (!this.clockSettling && !sameClock && Math.abs(expected - status.positionMs) > this.driftThresholdMs)) engine.seek(expected)
+      if (forceSeek || (!this.clockSettling && !sameClock && !echo && !retimed && Math.abs(expected - status.positionMs) > this.driftThresholdMs)) engine.seek(expected)
     }
     const running = status.state === 'playing' || status.state === 'buffering' || status.state === 'loading'
     if (session.playing && (!running || (status.state === 'loading' && !previous.playing))) engine.play()
@@ -1673,7 +1695,7 @@ export class SessionClient {
         }
         const finishedLoading = this.engineState === 'loading' && event.status.state !== 'loading'
         this.engineState = event.status.state
-        this.report(event.status, false)
+        this.report(this.latest(event.status), false)
         // A command may have arrived while the engine was loading with the old play state.
         if (finishedLoading) this.syncEngine(this.local, false)
       }
@@ -1689,6 +1711,27 @@ export class SessionClient {
     const status = this.player!.engine.getStatus()
     if (followsJam(this.local) || status.entryId === endedId || status.entryId !== this.preloadTarget || status.positionMs < SKIPPED_START_MS) return
     this.enqueue({ type: 'seek', positionMs: Math.round(status.positionMs) }, this.newCommandId())
+  }
+
+  /**
+   * The engine's status now, while it holds the entry `status` is of. A status event can reach
+   * JavaScript well after the engine sent it (a busy thread), with the position it had then:
+   * reported with the time it is now, that would anchor the session behind the audio.
+   */
+  private latest(status: EngineStatus): EngineStatus {
+    const now = this.player?.engine.getStatus()
+    return now?.entryId === status.entryId ? now : status
+  }
+
+  /**
+   * The session is anchored where this device reported its current entry to be: at the report's
+   * time, or earlier when the server's clock had not reached it yet (the server never anchors in
+   * its future).
+   */
+  private isEcho(session: Session): boolean {
+    const entryId = session.current?.id
+    return this.reported.some(report => report.entryId === entryId && report.positionMs === session.positionMs
+      && report.stalled === session.stalled && session.anchorAt <= report.at)
   }
 
   private reportAt(session: Session): number {
@@ -1719,7 +1762,10 @@ export class SessionClient {
     const key = `${status.entryId}:${reported}`
     if (!periodic && key === this.lastReport) return
     this.lastReport = key
-    this.transport.report({ entryId: status.entryId, status: reported, positionMs: status.positionMs, at: this.reportAt(this.local) })
+    const at = this.reportAt(this.local)
+    this.reported.push({ entryId: status.entryId, positionMs: status.positionMs, stalled: reported === 'buffering' || reported === 'error', at })
+    if (this.reported.length > REPORTS_KEPT) this.reported.shift()
+    this.transport.report({ entryId: status.entryId, status: reported, positionMs: status.positionMs, at })
   }
 }
 
