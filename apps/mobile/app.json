@@ -12,10 +12,12 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-icon.png",
-          "imageWidth": 140,
           "backgroundColor": "#ffffff",
           "dark": { "backgroundColor": "#111014" },
+          "android": {
+            "image": "./assets/splash-icon.png",
+            "imageWidth": 140
+          },
           "ios": { "dark": { "backgroundColor": "#000000" } }
         }
       ],
