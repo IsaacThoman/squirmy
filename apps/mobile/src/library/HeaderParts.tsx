@@ -3,7 +3,8 @@ import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, gutter, IconButton, ListItem, LoadingIndicator, SectionHeader, Text, Touchable, useM3Colors, type ModalBottomSheetRef,
+  BottomSheet, Button, gutter, IconButton, ListItem, LoadingIndicator, QuickActions, SectionHeader, splitQuick, Text, Touchable, useM3Colors,
+  type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
 import type { AlbumNavProps, AlbumPlaybackProps, NavChoice } from './AlbumButtons';
@@ -107,8 +108,9 @@ function useCloseThen(onClose: () => void) {
 
 /**
  * A collection's ⋯ menu as a modal bottom sheet: the collection at the top (its cover, title
- * and artist), then its actions as list items, a destructive one (Delete Playlist) after a
- * divider in `error`. It scrolls when it is taller than the screen allows.
+ * and artist), Play, Shuffle, Play next and Add to queue as a row of buttons (`QuickActions`),
+ * then its other actions as list items, a destructive one (Delete Playlist) after a divider in
+ * `error`. It scrolls when it is taller than the screen allows.
  */
 export function ActionSheet({ title, subtitle, item, actions, onClose }: {
   title: string; subtitle?: string; item?: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
@@ -117,6 +119,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
   const { sheet, finish, choose } = useCloseThen(onClose);
+  const { quick, rest } = splitQuick(actions);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetHeader}>
       {item && <CollectionCover item={item} size={56} radius={item.round ? 28 : 12} />}
@@ -125,11 +128,12 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
         {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle}</Text> : null}
       </View>
     </View>
+    {quick.length > 0 && <QuickActions actions={quick.map(action => ({ key: action.title, title: action.title, icon: action.icon, onPress: () => choose(action.onPress) }))} />}
     <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
     <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={styles.sheetRows}>
-      {actions.map((action, index) => {
+      {rest.map((action, index) => {
         const tone = action.destructive ? colors.error : undefined;
-        const before = action.destructive && index > 0 && !actions[index - 1]!.destructive;
+        const before = action.destructive && index > 0 && !rest[index - 1]!.destructive;
         return <View key={`${action.title}${index}`}>
           {before && <View style={[styles.divider, styles.innerDivider, { backgroundColor: colors.outlineVariant }]} />}
           <ListItem headline={action.title} headlineColor={tone}
