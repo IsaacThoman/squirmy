@@ -676,6 +676,30 @@ describe('sessions', () => {
       expect(timers.pending()).toBe(0)
     })
 
+    it('times out a silent receiver at the fresh window after a song end late in the first one, within the requester’s deadline', async () => {
+      // The watch asks for 26 s. The song ends 11 s in, the receiver never answers: the handoff
+      // ends at 23 s (11 + 12), once the first window's timer has passed on to the new one.
+      const { clock, timers, source, receiver, entryId } = await playback()
+      const requestedAt = clock.now()
+      const pending = source.handoff(receiver.deviceId, requestedAt + 26_000)
+      await prepare(receiver)
+      clock.advance(11_000)
+      await source.send({ type: 'trackEnded', entryId })
+      const second = await prepare(receiver, 2)
+      expect(second.deadlineAt).toBe(requestedAt + 23_000)
+      clock.advance(1000)
+      timers.fireAll()
+      await eventually(timers.delays, (delays) => expect(delays).toEqual([11_000]))
+      expect(source.events('handoffAck')).toEqual([])
+      clock.advance(11_000)
+      timers.fireAll()
+      expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
+      expect(clock.now() - requestedAt).toBeLessThanOrEqual(26_000)
+      expect(receiver.events('session:handoffEnd')).toEqual([{ id: second.id }])
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: true, current: { id: 'handoff-album.1' } })
+      expect(timers.pending()).toBe(0)
+    })
+
     it('ends with track_not_ready when the next song is still being fetched, and leaves the source playing', async () => {
       const clock = stoppedClock()
       const timers = manualTimers()
