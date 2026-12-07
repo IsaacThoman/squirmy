@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from 'react';
+import type { StyleProp, ViewStyle } from 'react-native';
 import type { SharedValue } from 'react-native-reanimated';
 import type { SearchHandle } from './BrowseControls';
 import { gutter } from './gridLayout';
@@ -26,7 +27,7 @@ export function TabAppBar(_props: {
   return null;
 }
 
-export function OfflineMark() {
+export function OfflineMark(_props: { color?: string; style?: StyleProp<ViewStyle> } = {}) {
   return null;
 }
 
