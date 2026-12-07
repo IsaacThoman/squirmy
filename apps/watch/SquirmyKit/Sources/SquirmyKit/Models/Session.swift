@@ -841,6 +841,14 @@ public struct SessionHello: Codable, Sendable {
   public var canPlay: Bool
   public var detached: Bool
   public var prepareHandoff: Bool? = nil
+  /// What this device's player plays as it says hello (see the contract's `SessionHello.playing`).
+  public var playing: Playing? = nil
+
+  public struct Playing: Codable, Sendable, Equatable {
+    public var entryId: String
+    public var positionMs: Double
+    public var at: Double
+  }
 }
 
 public enum DetachedEnded: String, Codable, Sendable {

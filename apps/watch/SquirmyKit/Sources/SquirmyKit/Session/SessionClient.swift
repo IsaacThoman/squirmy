@@ -388,8 +388,10 @@ public final class SessionClient {
     return await withTaskCancellationHandler {
       guard !Task.isCancelled else { return .failed("cancelled") }
       return await withCheckedContinuation { continuation in
-        let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 14_000, id: id)
-        transport.request("session:handoff", payload, timeoutMs: 16_000) { [weak self] result in
+        // The server gives the receiver 12 s for a song, and a fresh 12 s when the song changes
+        // meanwhile (it follows the source), up to this deadline.
+        let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 26_000, id: id)
+        transport.request("session:handoff", payload, timeoutMs: 28_000) { [weak self] result in
           guard let self, self.epoch == epoch, self.connection == .online else {
             return continuation.resume(returning: .failed("disconnected"))
           }
@@ -528,7 +530,9 @@ public final class SessionClient {
     let attempt = self.attempt
     setConnection(.connecting)
     let sentAt = scheduler.now()
-    let hello = SessionHello(device: device, canPlay: player != nil, detached: detached, prepareHandoff: player != nil ? true : nil)
+    let hello = SessionHello(
+      device: device, canPlay: player != nil, detached: detached, prepareHandoff: player != nil ? true : nil, playing: playingHere()
+    )
     transport.request("session:hello", hello, timeoutMs: options.requestTimeoutMs) { [weak self] result in
       guard let self, attempt == self.attempt else { return }
       if case .success(let args) = result, let reply = try? args.decode(SessionHelloAck.self) {
@@ -1036,7 +1040,8 @@ public final class SessionClient {
     Task { @MainActor [weak self] in
       guard let self else { return }
       let descriptor = try? await resolving()
-      guard self.preparation?.id == request.id, self.serverNow() < request.deadlineAt else { return }
+      // The server asks again with the same id when the song changes: only the latest ask loads.
+      guard self.preparation?.id == request.id, self.preparation?.entry.id == entry.id, self.serverNow() < request.deadlineAt else { return }
       guard let descriptor, let url = self.streamURL(descriptor) else {
         self.reportPreparation(request, status: .error, positionMs: 0)
         return
@@ -1257,6 +1262,14 @@ public final class SessionClient {
     guard fade != self.fade else { return }
     self.fade = fade
     engine.setFade(fade)
+  }
+
+  /// What this device's player plays for the session, for a hello: an active device back within
+  /// the server's grace period resumes from it when its music played on, else where it stopped.
+  private func playingHere() -> SessionHello.Playing? {
+    guard isActive(), let status = player?.engine.status, let entryId = status.entryId,
+          status.state == .playing || status.state == .buffering else { return nil }
+    return SessionHello.Playing(entryId: entryId, positionMs: max(0, status.positionMs), at: serverNow())
   }
 
   private func engineIsPlaying() -> Bool {

@@ -82,8 +82,11 @@ type Handoff = {
   requesterSocket: string
   receiverSocket: string
   target: string
+  /** The entry the receiver is preparing: the current one, followed across song changes (see `commit`). */
   entryId: string
   deadlineAt: number
+  /** The requester's own deadline, which a song change can extend `deadlineAt` up to. */
+  requestedDeadlineAt: number
   timer: unknown
   ack: (reply: CommandAck) => void
 }
@@ -241,7 +244,10 @@ type Change = {
   queue: boolean
   devices: boolean
   base: { queue: SessionQueue; queueVersion: number } | null
-  interrupted?: Handoff
+  /** A handoff the change ended, and the error its requester gets. */
+  interrupted?: { handoff: Handoff; error: string }
+  /** A handoff whose receiver is to prepare the new current entry instead (see `commit`). */
+  retargeted?: Handoff
 }
 
 /**
@@ -256,13 +262,15 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   if (next === previous) return null
   // Sleep, catalog changes and the jam's host can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
-  let interrupted: Handoff | undefined
-  if (moving && (next.activeDeviceId !== previous.activeDeviceId || next.current?.id !== moving.entryId
-    || next.current.state !== 'ready' || next.current.blocked || next.playing !== previous.playing
-    || next.rate !== previous.rate
-    || next.jam?.id !== previous.jam?.id || next.jam?.role !== previous.jam?.role)) {
-    interrupted = moving
-    clearHandoff(record, moving)
+  let interrupted: Change['interrupted']
+  let retargeted: Handoff | undefined
+  if (moving) {
+    const outcome = handoffAfter(moving, previous, next, now)
+    if (outcome === 'retarget') retargeted = moving
+    else if (outcome) {
+      interrupted = { handoff: moving, error: outcome }
+      clearHandoff(record, moving)
+    }
   }
   const queue = queueChanged(previous, next)
   const base = queue ? { queue: splitSession(previous).queue, queueVersion: record.queueVersion } : null
@@ -285,7 +293,29 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   const devices = record.deviceId === null
     ? previous.activeDeviceId !== next.activeDeviceId
     : JSON.stringify(ownSummary(previous)) !== JSON.stringify(ownSummary(next))
-  return { queue, devices, base, interrupted }
+  return { queue, devices, base, interrupted, retargeted }
+}
+
+/**
+ * What a change does to a handoff in preparation: nothing (null), `retarget` when the
+ * current entry moved on (the song ended, or someone skipped) to another one that is ready,
+ * else the error that ends it. A retarget asks the receiver for the new entry with a fresh
+ * window, up to the requester's deadline, so a handoff started near the end of a song still
+ * completes; the source plays on meanwhile. Updates `moving` for the retarget.
+ */
+function handoffAfter(moving: Handoff, previous: Session, next: Session, now: number): 'retarget' | string | null {
+  if (next.activeDeviceId !== previous.activeDeviceId || next.playing !== previous.playing || next.rate !== previous.rate
+    || next.jam?.id !== previous.jam?.id || next.jam?.role !== previous.jam?.role) return 'output_changed'
+  const { current } = next
+  if (!current) return 'output_changed'
+  if (current.id === moving.entryId) return current.state === 'ready' && !current.blocked ? null : 'output_changed'
+  // The next song is still being fetched: the receiver could not load it in time.
+  if (current.state !== 'ready' || current.blocked) return 'track_not_ready'
+  const deadlineAt = Math.min(now + HANDOFF_TIMEOUT_MS, moving.requestedDeadlineAt)
+  if (deadlineAt <= now) return 'receiver_timeout'
+  moving.entryId = current.id
+  moving.deadlineAt = Math.max(moving.deadlineAt, deadlineAt)
+  return 'retarget'
 }
 
 /**
@@ -361,9 +391,20 @@ function closePlay(record: SessionRecord): void {
 function broadcast(record: SessionRecord, change: Change): void {
   broadcastState(record, change)
   if (change.interrupted) {
-    endPreparation(change.interrupted)
-    change.interrupted.ack({ ok: false, error: 'output_changed' })
+    endPreparation(change.interrupted.handoff)
+    change.interrupted.handoff.ack({ ok: false, error: change.interrupted.error })
   }
+  // After the state, so the receiver already has the entry as current when asked for it.
+  if (change.retargeted && handoffs.get(record.key) === change.retargeted) askToPrepare(record, change.retargeted)
+}
+
+/** Asks the receiver of `moving` to load the current entry silently at the source's moving position. */
+function askToPrepare(record: SessionRecord, moving: Handoff): void {
+  const { current, positionMs, anchorAt, rate, playing, stalled } = record.session
+  if (!current) return
+  io?.to(moving.receiverSocket).emit('session:handoffPrepare', {
+    id: moving.id, entry: current, positionMs, anchorAt, rate, playing, stalled, deadlineAt: moving.deadlineAt,
+  })
 }
 
 function broadcastState(record: SessionRecord, change: Change): void {
@@ -685,12 +726,13 @@ function stopClock(record: SessionRecord, key: string, at: number): void {
 }
 
 /**
- * The device the clock was stopped for is back within the grace period. Most likely only
- * its connection dropped and its audio played on, so the clock is put where it would have
- * been: the device's next report corrects it, and a device that stopped (an app relaunched)
- * says so with its own commands. Nothing happens when the session changed meanwhile.
+ * The device the clock was stopped for is back within the grace period. When its hello
+ * says its player played on through the song (only the connection dropped), the clock
+ * goes on from the player's position; otherwise (an app relaunched, a player that stopped)
+ * from where it stopped, so nothing of the song is skipped. The device's next report
+ * corrects what is left. Nothing happens when the session changed meanwhile.
  */
-function restartClock(record: SessionRecord, deviceId: string): void {
+function restartClock(record: SessionRecord, deviceId: string, heard: SessionHello['playing']): void {
   const key = `${record.key}#${deviceId}`
   const away = awayClocks.get(key)
   if (!away) return
@@ -700,7 +742,8 @@ function restartClock(record: SessionRecord, deviceId: string): void {
     && session.current?.id === away.entryId && session.anchorAt === away.at
   if (!unchanged) return
   const now = settings.now()
-  applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs: away.positionMs + Math.max(0, now - away.at) * session.rate, stalled: false }, now)
+  const positionMs = heard?.entryId === away.entryId ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate : away.positionMs
+  applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs, stalled: false }, now)
 }
 
 /** Cancels the grace period of a device in the shared session and in its own. */
@@ -770,7 +813,7 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     // The socket may have closed while this waited; then it joins nothing.
     if (!connectedDevice(userId, device.id)) return
     const { own, ended } = returning ? await placeReturning(userId, device.id, hello.detached) : { own: loadedOwn(userId, device.id) }
-    for (const held of [shared, own]) if (held) restartClock(held, device.id)
+    for (const held of [shared, own]) if (held) restartClock(held, device.id, hello.playing)
     const record = own ?? shared
     const moving = handoffs.get(record.key)
     if (moving?.receiverSocket === socketId && (!canPlay || !hello.prepareHandoff)) failHandoff(record, moving, 'receiver_failed')
@@ -1094,11 +1137,12 @@ export function handoff(userId: string, requester: string | null, requesterSocke
     const receiverSocket = connectedDevice(userId, target)?.handoffSockets.values().next().value
     if (!receiverSocket) return ack({ ok: false, error: 'receiver_unsupported' })
     const id = parsed.data.id ?? newId()
-    const moving: Handoff = { id, requesterSocket, receiverSocket, target, entryId: current.id, deadlineAt, timer: null, ack }
+    const moving: Handoff = {
+      id, requesterSocket, receiverSocket, target, entryId: current.id, deadlineAt, requestedDeadlineAt: parsed.data.deadlineAt, timer: null, ack,
+    }
     handoffs.set(record.key, moving)
     armHandoffTimer(record, moving)
-    const { positionMs, anchorAt, rate, playing, stalled } = record.session
-    io?.to(receiverSocket).emit('session:handoffPrepare', { id, entry: current, positionMs, anchorAt, rate, playing, stalled, deadlineAt })
+    askToPrepare(record, moving)
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })
@@ -1259,7 +1303,8 @@ function reportHandoff(record: SessionRecord, moving: Handoff, engine: EngineRep
   // The host can have moved on even if the member's queued mirror hasn't run yet.
   if (following(record)) {
     mirror(record.userId, record.session.jam!.id)
-    if (handoffs.get(record.key) !== moving) return
+    // Gone, or following the host to another song, which this report is not about.
+    if (handoffs.get(record.key) !== moving || engine.entryId !== moving.entryId) return
   }
   if (engine.status === 'error') return failHandoff(record, moving, 'receiver_failed')
   if (engine.status !== (record.session.playing ? 'playing' : 'paused')) return

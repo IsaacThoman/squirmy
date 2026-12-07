@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net'
 import { applyQueueOps, positionAt } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, QUEUE_LIMIT,
-  type ClientToServerEvents, type CommandAck, type EngineReport, type PlaybackContext, type QueueSeed, type ServerToClientEvents, type SessionCommand, type SessionHelloAck,
+  type ClientToServerEvents, type CommandAck, type EngineReport, type PlaybackContext, type QueueSeed, type ServerToClientEvents, type SessionCommand, type SessionHello, type SessionHelloAck,
   type ServerEvent, type SessionHandoffPrepare, type SessionQueue, type SessionState, type SignalReport,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
@@ -109,8 +109,8 @@ class Peer {
     })
   }
 
-  async hello(canPlay = true, prepareHandoff = true): Promise<SessionHelloAck> {
-    const ack: SessionHelloAck = await this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay, detached: false, prepareHandoff })
+  async hello(canPlay = true, prepareHandoff = true, playing?: SessionHello['playing']): Promise<SessionHelloAck> {
+    const ack: SessionHelloAck = await this.socket.emitWithAck('session:hello', { device: { id: this.deviceId, name: `Device ${this.deviceId}`, kind: 'web' }, canPlay, detached: false, prepareHandoff, playing })
     this.queue = ack.snapshot.queue
     return ack
   }
@@ -438,14 +438,14 @@ describe('sessions', () => {
     expect(await db.select({ msPlayed: plays.msPlayed }).from(plays).where(eq(plays.userId, user.id))).toEqual([{ msPlayed: 10_000 }])
   })
 
-  it('keeps the active device when it reconnects within the grace period, its clock going on from where it would be', async () => {
+  it('keeps the active device when it reconnects within the grace period, its clock going on from its player', async () => {
     // However slow the reconnect, the grace period only ends when the test says so.
     const timers = manualTimers()
     const clock = stoppedClock()
     const a = await device('device-a-0007')
     const b = await device('device-b-0007')
     await a.send(playAlbum())
-    await b.state(1)
+    const { current } = await b.state(1)
     clock.advance(5_000)
     a.socket.disconnect()
     await eventually(() => b.lastDevices()?.map((item) => item.id), (value) => expect(value).toEqual(['device-b-0007']))
@@ -453,13 +453,40 @@ describe('sessions', () => {
     expect(timers.pending()).toBe(1)
     clock.advance(3_000)
     const back = await open('device-a-0007')
-    const hello = await back.hello()
+    // Only the connection dropped: the player played on, and says where it is.
+    const hello = await back.hello(true, true, { entryId: current!.id, positionMs: 7_900, at: clock.now() - 100 })
     expect(timers.pending()).toBe(0)
     timers.fireAll()
-    // Most likely only the connection dropped and the music played on.
     expect(hello.snapshot.state).toMatchObject({ activeDeviceId: 'device-a-0007', playing: true, stalled: false, positionMs: 8_000, anchorAt: clock.now() })
     expect(await b.state(3)).toEqual(hello.snapshot.state)
     expect(b.states().map((update) => update.version)).toEqual([1, 2, 3])
+  })
+
+  it('resumes a device back within the grace period from where it stopped when its player did not play on', async () => {
+    const timers = manualTimers()
+    const clock = stoppedClock()
+    const a = await device('device-a-0031')
+    const b = await device('device-b-0031')
+    await a.send(playAlbum())
+    await b.state(1)
+    clock.advance(12_000)
+    a.socket.disconnect()
+    expect(await b.state(2)).toMatchObject({ stalled: true, positionMs: 12_000 })
+    clock.advance(11_000)
+    // As an app relaunched: its player has nothing, so the gap is not skipped.
+    const hello = await (await open('device-a-0031')).hello()
+    timers.fireAll()
+    expect(hello.snapshot.state).toMatchObject({ activeDeviceId: 'device-a-0031', playing: true, stalled: false, positionMs: 12_000, anchorAt: clock.now() })
+    expect(await b.state(3)).toEqual(hello.snapshot.state)
+    // A player on another song (one this device moved to offline) says nothing of this one's position.
+    const returned = hello.snapshot.state
+    clock.advance(1_000)
+    sockets.at(-1)!.disconnect()
+    expect(await b.state(4)).toMatchObject({ stalled: true, positionMs: 13_000 })
+    clock.advance(5_000)
+    const again = await (await open('device-a-0031')).hello(true, true, { entryId: 'another-entry', positionMs: 2_000, at: clock.now() })
+    expect(returned.current?.id).not.toBe('another-entry')
+    expect(again.snapshot.state).toMatchObject({ stalled: false, positionMs: 13_000, anchorAt: clock.now() })
   })
 
   it('never shows one user the session of another', async () => {
@@ -598,6 +625,74 @@ describe('sessions', () => {
       expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
       expect(await getSnapshot(user.id)).toEqual(before)
       expect(positionAt(before.state, clock.now())).toBe(7000)
+      expect(timers.pending()).toBe(0)
+    })
+
+    it('follows the source to its next song when the song ends during preparation, and completes there', async () => {
+      const { clock, timers, source, receiver, entryId, trialVersion } = await playback()
+      const pending = source.handoff(receiver.deviceId, clock.now() + 30_000, 'boundary-handoff')
+      const first = await prepare(receiver)
+      expect(first).toMatchObject({ id: 'boundary-handoff', entry: { id: entryId } })
+      clock.advance(10_000)
+      expect(await source.send({ type: 'trackEnded', entryId })).toEqual({ ok: true, version: trialVersion })
+      const second = await prepare(receiver, 2)
+      // Same handoff, the new song, from its start, with a fresh window up to the requester's deadline.
+      expect(second).toMatchObject({ id: 'boundary-handoff', entry: { id: 'handoff-album.1' }, playing: true, positionMs: 0, anchorAt: clock.now(), deadlineAt: clock.now() + 12_000 })
+      // The receiver has the song as current before it is asked for it.
+      const stateAt = receiver.log.findIndex(([event, payload]) => event === 'session:state' && (payload as { version: number }).version === trialVersion)
+      expect(stateAt).toBeGreaterThanOrEqual(0)
+      expect(stateAt).toBeLessThan(receiver.log.findIndex(([event, payload]) => event === 'session:handoffPrepare' && payload === second))
+      expect(receiver.events('session:handoffEnd')).toEqual([])
+      expect(source.events('handoffAck')).toEqual([])
+      // The source plays on meanwhile, and a ready report about the song that ended counts for nothing.
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: true, current: { id: 'handoff-album.1' } })
+      clock.advance(1000)
+      await report(receiver, { entryId, status: 'playing', positionMs: 13_000, at: clock.now(), handoffId: second.id })
+      expect(source.events('handoffAck')).toEqual([])
+      // Past the first window: the new song's one holds.
+      clock.advance(2000)
+      timers.fireAll()
+      await eventually(timers.delays, (delays) => expect(delays).toEqual([9000]))
+      receiver.socket.emit('session:report', { entryId: 'handoff-album.1', status: 'playing', positionMs: 3000, at: clock.now(), handoffId: second.id })
+      expect(await pending).toEqual({ ok: true, version: trialVersion + 1 })
+      expectFinalStateBeforeAck(source, trialVersion + 1)
+      expect(await receiver.state(trialVersion + 1)).toMatchObject({ activeDeviceId: receiver.deviceId, current: { id: 'handoff-album.1' }, playing: true, positionMs: 3000 })
+      expect(timers.pending()).toBe(0)
+    })
+
+    it('follows a skip during preparation, but never past the requester’s deadline', async () => {
+      const { clock, timers, source, receiver, before } = await playback()
+      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
+      await prepare(receiver)
+      clock.advance(9000)
+      await source.send({ type: 'next' })
+      const second = await prepare(receiver, 2)
+      expect(second).toMatchObject({ entry: { id: 'handoff-album.1' }, deadlineAt: before.state.anchorAt + 3000 + 14_000 })
+      clock.advance(5000)
+      timers.fireAll()
+      expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: true, current: { id: 'handoff-album.1' } })
+      expect(receiver.events('session:handoffEnd')).toEqual([{ id: second.id }])
+      expect(timers.pending()).toBe(0)
+    })
+
+    it('ends with track_not_ready when the next song is still being fetched, and leaves the source playing', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const source = await device('handoff-source')
+      const receiver = await device('handoff-receiver')
+      const partial = await createAlbum({ owned: [0] })
+      const [ready, fetching] = partial.tracks
+      onDemand.add(fetching!.recordingId)
+      const tracks = [ready!, fetching!].map((track) => ({ trackId: track.recordingId, albumId: partial.albumId, durationMs: 1 }))
+      await source.send({ type: 'playTracks', tracks, seed: 1 }, 'fetching-album')
+      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
+      const trial = await prepare(receiver)
+      expect(await source.send({ type: 'trackEnded', entryId: trial.entry.id })).toMatchObject({ ok: true })
+      expect(await pending).toEqual({ ok: false, error: 'track_not_ready' })
+      expect(receiver.events('session:handoffPrepare')).toHaveLength(1)
+      expect(receiver.events('session:handoffEnd')).toEqual([{ id: trial.id }])
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, current: { id: 'fetching-album.1', state: 'preparing' } })
       expect(timers.pending()).toBe(0)
     })
 
@@ -765,21 +860,25 @@ describe('sessions', () => {
       expect(timers.pending()).toBe(0)
     })
 
-    it('aborts a jam member’s handoff when the host changes tracks and keeps the new track', async () => {
+    it('follows the host to its next track during a jam member’s handoff', async () => {
       const { clock, timers, host, guest, source, receiver } = await listeningTogether()
       const before = await getSnapshot(guest.id)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
       await prepare(receiver)
       await host.send({ type: 'next' })
-      expect(await pending).toEqual({ ok: false, error: 'output_changed' })
-      expectFinalStateBeforeAck(source, before.version + 1)
+      const second = await prepare(receiver, 2)
+      expect(second.entry.id).toBe('jam-album.1')
       expect(await source.state(before.version + 1)).toMatchObject({
         current: { id: 'jam-album.1' }, activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 0,
       })
+      receiver.socket.emit('session:report', { entryId: 'jam-album.1', status: 'playing', positionMs: 0, at: clock.now(), handoffId: second.id })
+      expect(await pending).toEqual({ ok: true, version: before.version + 2 })
+      expectFinalStateBeforeAck(source, before.version + 2)
+      expect((await getSnapshot(guest.id)).state).toMatchObject({ current: { id: 'jam-album.1' }, activeDeviceId: receiver.deviceId })
       expect(timers.pending()).toBe(0)
     })
 
-    it('accepts a jam member’s track end during the host’s handoff', async () => {
+    it('accepts a jam member’s track end during the host’s handoff, which follows it', async () => {
       const { clock, host, source } = await listeningTogether()
       const receiver = await device('handoff-host-receiver')
       const durationMs = album.tracks[0]!.durationMs
@@ -787,8 +886,12 @@ describe('sessions', () => {
       const pending = host.handoff(receiver.deviceId, clock.now() + 14_000)
       await prepare(receiver)
       expect(await source.send({ type: 'trackEnded', entryId: 'jam-album.0' })).toMatchObject({ ok: true })
-      expect(await pending).toEqual({ ok: false, error: 'output_changed' })
+      const second = await prepare(receiver, 2)
+      expect(second.entry.id).toBe('jam-album.1')
       expect((await getSnapshot(user.id)).state.current?.id).toBe('jam-album.1')
+      receiver.socket.emit('session:report', { entryId: 'jam-album.1', status: 'playing', positionMs: 0, at: clock.now(), handoffId: second.id })
+      expect(await pending).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ current: { id: 'jam-album.1' }, activeDeviceId: receiver.deviceId })
     })
 
     it('keeps a detached device out of a shared handoff and protects the scope during preparation', async () => {

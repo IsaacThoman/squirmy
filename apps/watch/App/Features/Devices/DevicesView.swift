@@ -211,6 +211,9 @@ struct DevicesView: View {
     case "track_not_ready": "Wait for the song to finish loading and try again."
     case "handoff_busy": "Another transfer is in progress."
     case "already_selected": "\(target.name) is the current output."
+    case "output_changed": "Playback changed while connecting to \(target.name). Try again."
+    case "timeout": "\(target.name) took too long to answer."
+    case "server_stopped": "Your server restarted. Try again."
     default: "Couldn’t confirm a move to \(target.name)."
     }
   }
