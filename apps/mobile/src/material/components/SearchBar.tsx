@@ -28,7 +28,9 @@ export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack,
   const [focused, setFocused] = useState(false);
   return <View style={[styles.bar, { backgroundColor: colors.surfaceContainerHigh }, style]}>
     {(backVisible ?? focused) && onBack
-      ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} color={colors.onSurface} />
+      // Not focusable: submitting the query would hand focus to the arrow, which then kept a grey
+      // focus circle over the results.
+      ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} color={colors.onSurface} focusable={false} />
       : <View style={styles.leading}><Icon name="magnifyingglass" size={24} color={colors.onSurface} /></View>}
     <TextInput
       {...input}

@@ -10,6 +10,7 @@ import { unavailableOpacity } from '../theme';
 import { CollectionTile, type RowAction } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
+import { homeRailHeading } from './homeHeading';
 import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { MixCarousel } from './MixCarousel';
@@ -110,7 +111,7 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
     : { type: 'other' as const, id: section.id, title: section.title };
   const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback);
   return <View style={styles.homeSection}>
-    <SectionHeader title={section.title} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
+    <SectionHeader {...homeRailHeading(section)} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
     {section.kind !== 'tracks' && (section.id === madeForYou
       ? <MixCarousel items={items} />
       : <Rail items={items} size={homeRailSize(section)} />)}
