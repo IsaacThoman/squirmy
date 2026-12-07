@@ -432,6 +432,8 @@ final class AppModel {
     subscriptions.append(socket.on("changes") { [weak self] args in
       guard let self, let changes = try? args.decode(EntityChanges.self) else { return }
       self.tracks?.apply(changes)
+      // A heart changed elsewhere (the iPhone) is newer than one changed here earlier.
+      self.likeChanges.merge(changes.collectionLikes) { $1 }
       Task { await self.cache?.apply(changes) }
     })
     sessionConfirmed = false

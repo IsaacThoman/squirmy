@@ -121,6 +121,14 @@ struct QRMatrixTests {
       + [section("single", [album("s26", 2026)]), section("album", [album("a26", 2026), album("a20", 2020)]), section("appears_on", [album("x27", 2027)])].joined(separator: ",") + "]}"
     let artist = try JSONDecoder().decode(ArtistDetail.self, from: Data(json.utf8))
     #expect(artist.latestRelease?.id == "s26")
+
+  }
+
+  @Test func readsTheHeartsOfAlbumsAndArtistsFromChanges() throws {
+    let json = #"{"changes":[{"kind":"patch","entity":"album","id":"al1","fields":{"liked":false,"library":null}},{"kind":"patch","entity":"artist","id":"ar1","fields":{"inLibrary":true}},{"kind":"patch","entity":"artist","id":"ar2","fields":{"liked":true}},{"kind":"patch","entity":"track","id":"t1","fields":{"liked":true}}]}"#
+    let changes = try JSONDecoder().decode(EntityChanges.self, from: Data(json.utf8))
+    // An artist whose membership alone changed keeps its heart; songs keep theirs in the track store.
+    #expect(changes.collectionLikes == ["album:al1": false, "artist:ar2": true])
   }
 }
 

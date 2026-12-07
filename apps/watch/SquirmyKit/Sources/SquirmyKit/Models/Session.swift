@@ -1035,6 +1035,17 @@ public struct EntityChanges: Decodable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     _changes = try c.decode(Lossy<EntityChangeBox>.self, forKey: .changes)
   }
+
+  /// The hearts of albums and artists these changes set, by "type:id" (as `AppModel.likeChanges` keys them).
+  public var collectionLikes: [String: Bool] {
+    var likes: [String: Bool] = [:]
+    for box in changes {
+      if case .patch(let entity, let id, let fields) = box.change, entity == "album" || entity == "artist", let liked = fields.liked {
+        likes["\(entity):\(id)"] = liked
+      }
+    }
+    return likes
+  }
 }
 
 /// `invalidate`: query keys of lists whose members or order changed.
