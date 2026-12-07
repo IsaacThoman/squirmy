@@ -223,6 +223,19 @@ export function sizeMatches(written: number | null, expected: readonly (number |
   return expected.every(size => size === null || size === undefined || size < 0 || size === written);
 }
 
+/**
+ * Whether a stored file was transcoded only because the device didn't advertise its source codec
+ * when it was kept (e.g. a Dolby Atmos E-AC-3 file cached before native Dolby passthrough), when
+ * this device now decodes that codec natively.
+ */
+export function isCodecStale(
+  descriptor: (Pick<PlaybackDescriptor, 'transcoded' | 'transcodeReason'> & { source: { codec: string } }) | null | undefined,
+  supportedCodecs: ReadonlySet<string> | undefined,
+): boolean {
+  if (!descriptor?.transcoded || descriptor.transcodeReason !== 'codec' || !supportedCodecs?.size) return false;
+  return supportedCodecs.has(descriptor.source.codec.trim().toLowerCase());
+}
+
 const extensions: Record<string, string> = {
   'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
   'audio/m4a': 'm4a', 'audio/aac': 'aac', 'audio/aacp': 'aac', 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/wav': 'wav',
