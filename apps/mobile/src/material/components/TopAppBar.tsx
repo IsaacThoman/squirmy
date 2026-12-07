@@ -33,7 +33,7 @@ export type AppBarAction = { icon: string; accessibilityLabel: string; onPress: 
  */
 const noActions: readonly AppBarAction[] = [];
 
-export function TopAppBar({ title, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false }: {
+export function TopAppBar({ title, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false, collapseAt: titleAt }: {
   title: string;
   variant?: 'small' | 'medium' | 'large';
   scrollY?: SharedValue<number>;
@@ -45,19 +45,26 @@ export function TopAppBar({ title, variant = 'small', scrollY, navigation, actio
   style?: StyleProp<ViewStyle>;
   /** Never fill, as over a cover's colours where the page draws its own edge. */
   transparent?: boolean;
+  /**
+   * A small bar over a page with its own big title (an album's, under its cover): the scroll
+   * offset at which that title has gone under the bar, where the bar fills and shows its title.
+   */
+  collapseAt?: number;
 }) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
-  const collapseAt = variant === 'large' ? appBar.large - appBar.small : variant === 'medium' ? appBar.medium - appBar.small : 0;
+  const collapseAt = titleAt !== undefined ? titleAt : variant === 'large' ? appBar.large - appBar.small : variant === 'medium' ? appBar.medium - appBar.small : 0;
   const fill = useAnimatedStyle(() => {
     const y = scrollY?.value ?? 0;
     const scrolled = interpolate(y, [Math.max(0, collapseAt - 8), collapseAt + 8], [0, 1], 'clamp');
     return { backgroundColor: transparent ? 'transparent' : interpolateColor(scrolled, [0, 1], [`${colors.surface.slice(0, 7)}00`, colors.surfaceContainer]) };
   });
   const smallTitle = useAnimatedStyle(() => {
-    if (variant === 'small') return { opacity: 1 };
+    if (variant === 'small' && titleAt === undefined) return { opacity: 1 };
     const y = scrollY?.value ?? 0;
-    // Material's collapsed title comes in late and quickly (its TopTitleAlphaEasing).
+    // A page's own title (`collapseAt`) hands over to the bar's as the bar fills, so it never sits
+    // over the artwork; Material's collapsed title otherwise comes in late and quickly (its TopTitleAlphaEasing).
+    if (titleAt !== undefined) return { opacity: interpolate(y, [Math.max(0, collapseAt - 8), collapseAt + 8], [0, 1], 'clamp') };
     return { opacity: interpolate(y, [collapseAt * 0.6, collapseAt], [0, 1], 'clamp') };
   });
   return <Animated.View style={[styles.bar, { paddingTop: top, height: top + appBar.small }, fill, style]}>
@@ -66,7 +73,7 @@ export function TopAppBar({ title, variant = 'small', scrollY, navigation, actio
       : <View style={styles.inset} />}
     <Animated.View style={[styles.titleSlot, smallTitle]}>
       <Text variant="titleLarge" numberOfLines={1} maxFontSizeMultiplier={displayFontScale} accessibilityRole="header"
-        accessibilityElementsHidden={variant !== 'small'} importantForAccessibility={variant === 'small' ? 'auto' : 'no-hide-descendants'}>{title}</Text>
+        accessibilityElementsHidden={variant !== 'small' || titleAt !== undefined} importantForAccessibility={variant === 'small' && titleAt === undefined ? 'auto' : 'no-hide-descendants'}>{title}</Text>
     </Animated.View>
     <View style={styles.actions}>
       {actions.map(action => <IconButton key={action.icon} icon={action.icon} accessibilityLabel={action.accessibilityLabel}
