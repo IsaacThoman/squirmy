@@ -1,5 +1,5 @@
 import type { ChangePlan } from '@squirmy/client-core';
-import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type MixDetail, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
+import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type MixDetail, type PlaybackContext, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
 import type { LibraryStorage } from './database';
 import { LibraryIndex, type Dirty } from './model';
 
@@ -385,6 +385,12 @@ export class LibraryStore {
     if (this.stopped || !this.index.patch(plan)) return;
     this.index.changed();
     this.scheduleSave();
+  }
+
+  /** Optimistically moves a library collection to the front of Recently played when playback starts here. */
+  markPlayed(context: PlaybackContext | null | undefined): void {
+    if (this.stopped || !this.index.markPlayed(context, new Date(this.now()).toISOString())) return;
+    this.index.changed();
   }
 
   /** An album page the server just answered (the album is in the library): its rows follow it. */

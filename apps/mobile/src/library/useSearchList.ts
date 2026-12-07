@@ -7,6 +7,7 @@ import { useAccountKey } from '../account/AccountProvider';
 import { useSearch, useSearchPages } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
+import { useShownSubscription } from '../screenVisibility';
 import { searchItems } from './search';
 import { useLocalSearch } from './useLocalSearch';
 
@@ -146,7 +147,7 @@ export function useRecentSearches() {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }, []);
-  const json = useSyncExternalStore(subscribe, () => (key ? read(key) : null));
+  const json = useSyncExternalStore(useShownSubscription(subscribe), () => (key ? read(key) : null));
   const list = useMemo(() => parseRecentSearches(json), [json]);
   const write = useCallback((next: (list: RecentSearch[]) => RecentSearch[] | null) => {
     if (!key) return;
