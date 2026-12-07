@@ -19,12 +19,12 @@ import { CollectionCover, type Collection } from './shared';
 
 const noLinks: readonly { name: string; open: () => void }[] = [];
 
-/** The artist under a title, in `primary`: a link to their page, or to a choice of the credited artists. */
+/** The artist under a title, in `primary` and in full: a link to their page, or to a choice of the credited artists. */
 export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; artistLinks?: readonly { name: string; open: () => void }[] }) {
   const colors = useM3Colors();
   const [choosing, setChoosing] = useState(false);
   const text = <Text variant="titleMediumEmphasized" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
-    maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{artist}</Text>;
+    maxFontSizeMultiplier={secondaryFontScale}>{artist}</Text>;
   if (!artistLinks.length) return text;
   return <>
     <Touchable onPress={() => (artistLinks.length === 1 ? artistLinks[0]!.open() : setChoosing(true))} accessibilityRole="link"
@@ -123,7 +123,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
     <View style={styles.sheetHeader}>
       {item && <CollectionCover item={item} size={56} radius={item.round ? 28 : 12} />}
       <View style={styles.flex}>
-        <Text variant="titleMedium" numberOfLines={2} accessibilityRole="header">{title}</Text>
+        <Text variant="titleMediumEmphasized" numberOfLines={2} accessibilityRole="header">{title}</Text>
         {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle}</Text> : null}
       </View>
     </View>
