@@ -36,11 +36,43 @@ async function requireUserRow(id: string) {
   if (!row) throw notFound('No such user')
 }
 
-async function listDirectories(requested: string): Promise<DirectoryListing> {
+const DRIVE_LETTERS = Array.from({ length: 26 }, (_, index) => `${String.fromCharCode(65 + index)}:\\`)
+const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:[\\/]$/
+
+export type DirectoryFs = {
+  platform?: NodeJS.Platform
+  realpath?: (target: string) => Promise<string>
+  stat?: (target: string) => Promise<{ isDirectory(): boolean }>
+  readdir?: (target: string) => Promise<Array<{ name: string; isDirectory(): boolean; isSymbolicLink(): boolean }>>
+}
+
+export async function listDirectories(requested: string, fs: DirectoryFs = {}): Promise<DirectoryListing> {
+  const platform = fs.platform ?? process.platform
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const resolvePath = fs.realpath ?? realpath
+  const statPath = fs.stat ?? stat
+  const readDir = fs.readdir ?? ((target: string) => readdir(target, { withFileTypes: true }))
+
+  if (platform === 'win32' && requested === '/') {
+    const available = await Promise.all(
+      DRIVE_LETTERS.map(async (drive) => {
+        try {
+          return (await statPath(drive)).isDirectory() ? drive : null
+        } catch {
+          return null
+        }
+      }),
+    )
+    const directories = available
+      .filter((drive): drive is string => drive !== null)
+      .map((drive) => ({ name: drive, path: drive }))
+    return { path: '/', parent: null, directories }
+  }
+
   let directory: string
   try {
-    directory = await realpath(requested)
-    if (!(await stat(directory)).isDirectory()) throw badRequest('Not a directory', 'not_a_directory')
+    directory = await resolvePath(requested)
+    if (!(await statPath(directory)).isDirectory()) throw badRequest('Not a directory', 'not_a_directory')
   } catch (error) {
     if (error instanceof AppError) throw error
     const code = (error as NodeJS.ErrnoException).code
@@ -50,7 +82,7 @@ async function listDirectories(requested: string): Promise<DirectoryListing> {
   }
   let entries
   try {
-    entries = await readdir(directory, { withFileTypes: true })
+    entries = await readDir(directory)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'EACCES' || code === 'EPERM') throw forbidden('The server cannot read that directory', 'permission_denied')
@@ -59,14 +91,18 @@ async function listDirectories(requested: string): Promise<DirectoryListing> {
   const directories: DirectoryListing['directories'] = []
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
-    const full = path.join(directory, entry.name)
+    const full = pathApi.join(directory, entry.name)
     // A symlink counts when it points at a directory; broken links are skipped.
-    const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && await stat(full).then((info) => info.isDirectory(), () => false))
+    const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && await statPath(full).then((info) => info.isDirectory(), () => false))
     if (isDirectory) directories.push({ name: entry.name, path: full })
   }
   directories.sort((a, b) => a.name.localeCompare(b.name))
-  const parent = path.dirname(directory)
-  return { path: directory, parent: parent === directory ? null : parent, directories }
+  const rawParent = pathApi.dirname(directory)
+  // On Windows a drive root's dirname is itself, so point parent at the virtual '/' drive list.
+  const parent = platform === 'win32' && WINDOWS_DRIVE_ROOT.test(directory)
+    ? '/'
+    : rawParent === directory ? null : rawParent
+  return { path: directory, parent, directories }
 }
 
 export async function adminRoutes(app: FastifyInstance) {
