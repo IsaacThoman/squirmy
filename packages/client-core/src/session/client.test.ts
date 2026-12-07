@@ -948,24 +948,27 @@ describe('SessionClient engine', () => {
     return { ...context, clock }
   }
 
-  it('keeps the server\'s time when the phone\'s clock is set, so its own reports do not seek it', async () => {
-    const { client, server, transport, engine, calls, clock } = await playingWithClock()
+  it('asks the server the time again when the phone\'s clock is set, and does not seek on the way', async () => {
+    const { client, server, transport, engine, calls, settle, clock } = await playingWithClock()
     await vi.advanceTimersByTimeAsync(5000)
     expect(client.serverNow()).toBe(server.now())
     clock.skew = 10_000
-    expect(client.serverNow()).toBe(server.now())
-    // The engine's report re-anchors the session at the server's time, where it plays: no seek.
+    // The engine's reports re-anchor the session at the server's time, where it plays: no seek,
+    // neither before the server answers nor after.
     for (let report = 0; report < 3; report += 1) {
       server.apply({ type: 'syncPosition', entryId: client.getSnapshot().session.current!.id, positionMs: engine.getStatus().positionMs, stalled: false }, PHONE)
       transport.flush()
       await vi.advanceTimersByTimeAsync(2000)
     }
     expect(calls('seek')).toEqual([])
+    expect(client.serverNow()).toBe(server.now())
     clock.skew = -20_000
+    client.serverNow()
+    await settle()
     expect(client.serverNow()).toBe(server.now())
   })
 
-  it('asks the server the time again after a step, which a device asleep only seems to take', async () => {
+  it('keeps the server\'s time through a sleep, which the steady clock only seems to skip', async () => {
     const { client, server, settle, clock } = await playingWithClock()
     expect(client.serverNow()).toBe(server.now())
     // The steady clock stands still for a minute while the local one runs on.
@@ -973,7 +976,7 @@ describe('SessionClient engine', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     clock.asleep = 60_000
     clock.sleptAt = 0
-    expect(client.serverNow()).not.toBe(server.now())
+    expect(client.serverNow()).toBe(server.now())
     await settle()
     expect(client.serverNow()).toBe(server.now())
   })
